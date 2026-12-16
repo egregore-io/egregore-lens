@@ -1,0 +1,325 @@
+/* Needs you badge (badge v5): the bottom-right pill and the Projects panel it
+   opens into. The answer boxes inside keep their own CSS (DecisionAnswerCard,
+   the composer request row); this file only seats them. */
+@layer lens-features {
+  .lens-needs-you-pill {
+    position: fixed;
+    right: 10px;
+    bottom: 10px;
+    z-index: var(--lens-z-toast, 70);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-height: 28px;
+    max-width: min(12rem, calc(100vw - 20px));
+    border: var(--lens-border-width) solid var(--lens-border-default);
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-bg-tertiary);
+    color: var(--lens-text-secondary);
+    padding: 0 var(--lens-space-1) 0 var(--lens-space-3);
+    font: 500 var(--lens-text-xs) var(--lens-font-ui);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .lens-needs-you-pill[data-solo="true"] { padding-right: var(--lens-space-3); }
+  .lens-needs-you-pill:hover { border-color: var(--lens-border-strong); color: var(--lens-text-primary); }
+  .lens-needs-you-pill:focus-visible { outline: 1px solid var(--lens-border-focus); outline-offset: 2px; }
+
+  .lens-needs-you-pill > svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    stroke-width: 1.6;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-needs-you-pill-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .lens-needs-you-pill > .lens-status-badge { flex: none; }
+
+  /* Opened: a floating lens-projects-home-panel, up and left from the corner. */
+  .lens-projects-home-panel.lens-needs-you-panel {
+    position: fixed;
+    right: 10px;
+    bottom: 46px;
+    z-index: var(--lens-z-toast, 70);
+    width: min(28rem, calc(100vw - 20px));
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100dvh - 92px);
+    overflow: hidden;
+    box-shadow: var(--lens-shadow-popover);
+    color: var(--lens-text-secondary);
+    container-type: inline-size;
+    transform-origin: bottom right;
+    animation: lens-needs-you-open var(--lens-duration-fast, 120ms) var(--lens-easing-standard, ease-out);
+  }
+
+  @keyframes lens-needs-you-open {
+    from { opacity: 0; transform: scale(0.96); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-projects-home-panel.lens-needs-you-panel { animation: none; }
+  }
+
+  .lens-needs-you-panel > header { flex: none; min-width: 0; }
+  .lens-needs-you-panel > header .lens-icon-button { color: var(--lens-text-muted); }
+  .lens-needs-you-panel > header .lens-icon-button svg { width: 14px; height: 14px; stroke-width: 1.6; }
+  .lens-needs-you-panel > .lens-needs-you-switcher { flex: none; }
+  .lens-needs-you-panel > header > .lens-status-badge { font-family: var(--lens-font-ui); font-size: var(--lens-text-micro); }
+
+  .lens-needs-you-panel > header > .lens-needs-you-meta {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @container (max-width: 330px) {
+    .lens-needs-you-panel > header > .lens-needs-you-meta { display: none; }
+  }
+
+  .lens-needs-you-body {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .lens-needs-you-body > .lens-aux-action-card,
+  .lens-needs-you-sheet > .lens-needs-you-body > .lens-aux-action-card { margin-block: var(--lens-space-2); }
+
+  .lens-needs-you-clear {
+    margin: 0;
+    padding: var(--lens-space-3) 2px;
+    color: var(--lens-good);
+    font-size: var(--lens-text-sm);
+  }
+
+  /* A row (conversation, command): the waiting row's anatomy, monochrome marks. */
+  .lens-needs-you-row {
+    display: grid;
+    gap: var(--lens-space-2);
+    min-width: 0;
+    border-top: var(--lens-border-width) solid var(--lens-border-subtle);
+    padding: var(--lens-space-2) 2px var(--lens-space-3);
+  }
+
+  .lens-needs-you-row-head {
+    display: flex;
+    align-items: center;
+    gap: .625rem;
+    min-width: 0;
+    min-height: 2rem;
+  }
+
+  .lens-needs-you-row-head > .lens-waiting-title { flex: 1; }
+
+  .lens-needs-you-row .lens-waiting-kind,
+  .lens-needs-you-row-head .lens-waiting-kind {
+    width: 1.25rem;
+    height: 1.25rem;
+    background: none;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-needs-you-agent {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    flex: none;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-micro);
+    font-weight: 560;
+  }
+
+  .lens-needs-you-agent > .lens-waiting-avatar { border-radius: 4px; overflow: hidden; }
+
+  .lens-needs-you-row-detail {
+    display: grid;
+    gap: var(--lens-space-2);
+    min-width: 0;
+    padding-left: calc(1.25rem + .625rem);
+  }
+
+  .lens-needs-you-row-detail:empty { display: none; }
+
+  .lens-needs-you-ask {
+    margin: 0;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    overflow-wrap: anywhere;
+  }
+
+  .lens-needs-you-command {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-surface-inset);
+    padding: var(--lens-space-1) var(--lens-space-1) var(--lens-space-1) var(--lens-space-3);
+  }
+
+  .lens-needs-you-command > code {
+    flex: 1;
+    min-width: 0;
+    color: var(--lens-text-primary);
+    font: var(--lens-text-micro) var(--lens-font-code);
+    overflow-wrap: anywhere;
+  }
+
+  .lens-needs-you-command .lens-icon-button { color: var(--lens-text-muted); }
+  .lens-needs-you-command .lens-icon-button svg { width: 14px; height: 14px; stroke-width: 1.6; }
+
+  .lens-needs-you-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+  }
+
+  /* Done is checked (T-1649): a failed check stays on the row; a cleared one says how. */
+  .lens-needs-you-check-failed {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--lens-space-1);
+    margin: 0;
+    color: var(--lens-danger);
+    font-size: var(--lens-text-xs);
+    overflow-wrap: anywhere;
+  }
+
+  .lens-needs-you-check-failed > svg,
+  .lens-needs-you-done-line > svg { flex: none; width: .875rem; height: .875rem; margin-top: .125rem; }
+
+  .lens-needs-you-done-buttons {
+    display: flex;
+    flex: none;
+    gap: var(--lens-space-2);
+    margin-left: auto;
+  }
+
+  .lens-needs-you-done {
+    display: grid;
+    gap: var(--lens-space-1);
+    min-width: 0;
+  }
+
+  .lens-needs-you-done-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: var(--lens-space-1);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    font-weight: 560;
+  }
+
+  .lens-needs-you-done-line[data-verified] { color: var(--lens-good); }
+
+  .lens-needs-you-done-detail {
+    color: var(--lens-text-secondary);
+    font-weight: 400;
+    overflow-wrap: anywhere;
+  }
+
+  .lens-needs-you-done-note {
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-micro);
+    overflow-wrap: anywhere;
+  }
+
+  /* An AskUser question set: the chat's own docked card, then the jump (v5 C2). */
+  .lens-needs-you-askuser {
+    display: grid;
+    min-width: 0;
+  }
+
+  .lens-needs-you-askuser > .lens-aux-action-card { margin-block: var(--lens-space-2) 0; }
+
+  .lens-needs-you-askuser-note {
+    margin: var(--lens-space-2) 2px 0;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-micro);
+  }
+
+  .lens-needs-you-open-chat {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: var(--lens-space-1);
+  }
+
+  .lens-needs-you-open-chat .lens-button { color: var(--lens-text-muted); }
+  .lens-needs-you-open-chat .lens-button svg { width: .875rem; height: .875rem; }
+
+  /* The queue: the waiting toast's switcher plus the type marks as a jump list. */
+  .lens-needs-you-switcher {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+    border-top: var(--lens-border-width) solid var(--lens-border-subtle);
+    padding-top: var(--lens-space-2);
+  }
+
+  .lens-needs-you-switcher > .lens-icon-button { color: var(--lens-text-muted); }
+  .lens-needs-you-switcher svg { width: 12px; height: 12px; stroke-width: 1.6; }
+
+  .lens-needs-you-position {
+    color: var(--lens-text-muted);
+    font: 600 var(--lens-text-micro) var(--lens-font-mono);
+    padding-inline: .1rem;
+    white-space: nowrap;
+  }
+
+  .lens-needs-you-marks { display: inline-flex; gap: 2px; min-width: 0; overflow: hidden; }
+
+  .lens-needs-you-mark {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: none;
+    color: var(--lens-text-faint);
+    padding: 0;
+    cursor: pointer;
+  }
+
+  .lens-needs-you-mark:hover { color: var(--lens-text-secondary); }
+  .lens-needs-you-mark[aria-pressed="true"] { background: var(--lens-bg-active); color: var(--lens-text-primary); }
+  .lens-needs-you-mark:focus-visible { outline: 1px solid var(--lens-border-focus); outline-offset: -1px; }
+
+  /* Phone: the pill sits above the bottom bar; the panel opens as a sheet. */
+  html[data-lens-phone] .lens-needs-you-pill,
+  .lens-needs-you-pill[data-phone="true"] {
+    bottom: calc(var(--phone-bottom, 0px) + 10px);
+    right: max(10px, env(safe-area-inset-right));
+    max-width: min(16rem, calc(100vw - 20px));
+    z-index: var(--lens-z-floating, 60);
+  }
+
+  .lens-needs-you-sheet {
+    display: grid;
+    gap: var(--lens-space-2);
+    min-width: 0;
+    padding: 0 var(--lens-space-4) var(--lens-space-4);
+    overflow: auto;
+  }
+
+  /* The pane in the window's bottom-right corner keeps the pill's 28px clear under its composer. */
+  .lens-chat-shell-bottom-chrome-inner[data-needs-you-corner="true"] {
+    padding-bottom: calc(28px + var(--lens-space-3));
+  }
+}

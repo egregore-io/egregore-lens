@@ -431,27 +431,19 @@
     border: 0;
     border-color: transparent;
     border-radius: var(--lens-radius-sm);
-    background: transparent !important;
+
     color: var(--lens-text-muted);
     padding: 0 var(--lens-space-2);
     font-size: var(--lens-text-sm) !important;
     font-weight: var(--lens-font-weight-regular);
   }
 
-  .lens-header-side-tabs .lens-button:hover {
-    border-color: transparent;
-    background: var(--lens-bg-hover) !important;
-    color: var(--lens-text-primary);
+  .lens-header-side-tabs .lens-button:not([aria-selected="true"]) {
+    background: transparent !important;
   }
 
-  .lens-header-side-tabs .lens-button[aria-selected="true"] {
+  .lens-header-side-tabs .lens-button:not([aria-selected="true"]):hover {
     border-color: transparent;
-    background: var(--lens-bg-hover) !important;
-    color: var(--lens-text-primary);
-    box-shadow: none;
-  }
-
-  .lens-header-side-tabs .lens-button[aria-selected="true"]:hover {
     background: var(--lens-bg-hover) !important;
     color: var(--lens-text-primary);
   }

@@ -67,6 +67,7 @@ export const parsePage: ParsePage = (source) => {
     validateTitleStandards(title, titleLine, errors);
   }
   validateHeadingStandards(lines, bodyStartLine, errors);
+  validateDecisionPlacement(lines, bodyStartLine, errors);
   return {
     page: { frontmatter, nodes, ...(title ? { title } : {}), bodyStartLine },
     errors,
@@ -129,6 +130,149 @@ function validateHeadingStandards(lines: readonly string[], bodyStartLine: numbe
       errors.push({
         code: "heading-invalid",
         message: "Keep code spans and raw tags out of headings. Use plain words instead.",
+        range: { startLine: index + 1, endLine: index + 1 },
+      });
+    }
+  }
+}
+
+const LIST_ITEM_PREFIX = /^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+/;
+const THEMATIC_BREAK_OR_HEADING = /^(?:#{1,6}\s+|(?:-(?:[ \t]*-){2,}|\*(?:[ \t]*\*){2,}|_(?:[ \t]*_){2,})\s*$)/;
+const INLINE_CODE_SPAN = /(`+)(?:(?!\1).)*?\1/g;
+const DECISION_OPEN_TAG = /<Decision(?=[\s/>]|$)/g;
+const PLUGIN_END = /^ {0,3}:::[ \t]*$/;
+const DECISION_IN_LIST_MESSAGE =
+  "Decision tags inside list items render as chips instead of live cards; put the Decision on its own line outside lists.";
+
+function columnWidth(text: string): number {
+  let col = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    col += text[i] === "\t" ? 4 - (col % 4) : 1;
+  }
+  return col;
+}
+
+function leadingIndent(text: string): number {
+  let col = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === " ") col += 1;
+    else if (ch === "\t") col += 4 - (col % 4);
+    else break;
+  }
+  return col;
+}
+
+function stripBlockquotePrefix(rawLine: string): { depth: number; rest: string } {
+  let depth = 0;
+  let rest = rawLine;
+  while (true) {
+    const match = /^[ \t]*>[ \t]?/.exec(rest);
+    if (!match) break;
+    depth += 1;
+    rest = rest.slice(match[0].length);
+  }
+  return { depth, rest };
+}
+
+function validateDecisionPlacement(lines: readonly string[], bodyStartLine: number, errors: PageParseError[]): void {
+  let fence = "";
+  let pluginDepth = 0;
+  const listStack: Array<{ quoteDepth: number; markerIndent: number; contentIndent: number }> = [];
+  let afterBlank = false;
+
+  const noteSkipped = (raw: string) => {
+    if (!raw.trim()) {
+      afterBlank = true;
+      return;
+    }
+    const { depth, rest } = stripBlockquotePrefix(raw);
+    const indent = leadingIndent(rest);
+    while (listStack.length > 0) {
+      const top = listStack[listStack.length - 1]!;
+      if (depth < top.quoteDepth || indent < top.contentIndent) listStack.pop();
+      else break;
+    }
+    afterBlank = false;
+  };
+
+  for (let index = bodyStartLine - 1; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    const trimmed = line.trim();
+    if (fence) {
+      if (trimmed.startsWith(fence[0]!.repeat(fence.length)) && /^[`~]+\s*$/.test(trimmed)) fence = "";
+      continue;
+    }
+    if (PLUGIN_START.test(line)) {
+      if (pluginDepth === 0) noteSkipped(line);
+      pluginDepth += 1;
+      continue;
+    }
+    if (pluginDepth > 0) {
+      if (PLUGIN_END.test(line)) pluginDepth -= 1;
+      continue;
+    }
+    const openFence = FENCE.exec(line);
+    if (openFence) {
+      fence = openFence[1]!;
+      noteSkipped(line);
+      continue;
+    }
+
+    const { depth: quoteDepth, rest } = stripBlockquotePrefix(line);
+    const restTrimmed = rest.trim();
+    let inListItem = false;
+    if (!restTrimmed) {
+      afterBlank = true;
+    } else {
+      while (listStack.length > 0 && quoteDepth < listStack[listStack.length - 1]!.quoteDepth) {
+        listStack.pop();
+      }
+      if (THEMATIC_BREAK_OR_HEADING.test(restTrimmed)) {
+        listStack.length = 0;
+        afterBlank = false;
+      } else {
+        const listMatch = LIST_ITEM_PREFIX.exec(rest);
+        if (listMatch) {
+          const markerIndent = columnWidth(listMatch[1] ?? "");
+          const contentIndent = columnWidth(listMatch[0]);
+          while (listStack.length > 0) {
+            const top = listStack[listStack.length - 1]!;
+            if (top.quoteDepth === quoteDepth && top.markerIndent >= markerIndent) listStack.pop();
+            else break;
+          }
+          listStack.push({ quoteDepth, markerIndent, contentIndent });
+          afterBlank = false;
+          inListItem = true;
+        } else {
+          const indent = leadingIndent(rest);
+          if (afterBlank) {
+            while (listStack.length > 0) {
+              const top = listStack[listStack.length - 1]!;
+              if (top.quoteDepth !== quoteDepth || indent < top.contentIndent) listStack.pop();
+              else break;
+            }
+            afterBlank = false;
+            inListItem = listStack.length > 0;
+          } else {
+            while (listStack.length > 0) {
+              const top = listStack[listStack.length - 1]!;
+              if (top.quoteDepth !== quoteDepth || indent <= top.markerIndent) listStack.pop();
+              else break;
+            }
+            inListItem = listStack.length > 0;
+          }
+        }
+      }
+    }
+
+    if (!inListItem) continue;
+    const withoutCode = line.replace(INLINE_CODE_SPAN, "");
+    DECISION_OPEN_TAG.lastIndex = 0;
+    while (DECISION_OPEN_TAG.exec(withoutCode)) {
+      errors.push({
+        code: "decision-in-list",
+        message: DECISION_IN_LIST_MESSAGE,
         range: { startLine: index + 1, endLine: index + 1 },
       });
     }

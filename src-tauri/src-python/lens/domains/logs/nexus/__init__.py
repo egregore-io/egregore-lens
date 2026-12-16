@@ -1,7 +1,9 @@
 from .source import (
+    LENS_NEXUS_CHAT_SOURCE_ID,
     LENS_NEXUS_SOURCE_ID,
     NEXUS_SOURCE_ID,
     facets_nexus_logs_db,
+    lens_nexus_chat_source,
     lens_nexus_source,
     nexus_source_info,
     query_nexus_logs_db,
@@ -9,9 +11,11 @@ from .source import (
 )
 
 __all__ = [
+    "LENS_NEXUS_CHAT_SOURCE_ID",
     "LENS_NEXUS_SOURCE_ID",
     "NEXUS_SOURCE_ID",
     "facets_nexus_logs_db",
+    "lens_nexus_chat_source",
     "lens_nexus_source",
     "nexus_source_info",
     "query_nexus_logs_db",

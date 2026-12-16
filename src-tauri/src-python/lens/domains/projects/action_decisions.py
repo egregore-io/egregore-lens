@@ -430,9 +430,11 @@ def _transition(
             updated = _decision_from_row(_read_row(conn, decision_id))
             if decided:
                 from lens.domains.projects.action_decision_outcomes import append_system_outcome, freeze_outcome
+                from lens.domains.projects.action_dedupe_sweep import execute_dedupe_decision_in_tx
                 freeze_outcome(conn, updated, live_snapshot=live_snapshot)
                 words = f"({change.option_key}) {change.option_label}" if change.option_key else change.text or ""
                 append_system_outcome(conn, decision_id, updated.ref, words + (f". Note: {change.note}" if change.note else ""))
+                execute_dedupe_decision_in_tx(conn, updated)
             # Decided or withdrawn closes the decision's open discussions in this write.
             closed = lifecycle.Closed()
             lifecycle.close_for_subject(conn, "decision", decision_id, was_terminal, closed)
@@ -440,6 +442,8 @@ def _transition(
     except _Conflict as conflict:
         return ActionDecisionWriteResult(status="conflict", decision=conflict.decision)
     lifecycle.announce(app_handle, closed)
+    from lens.domains.projects.needs_you import notify_decision_needs_you_change
+    notify_decision_needs_you_change(updated, app_handle, change=change.change)
     return ActionDecisionWriteResult(status="ok", decision=updated)
 
 
@@ -622,6 +626,8 @@ async def action_decision_create_impl(
         )
         decision = _decision_from_row(_read_row(conn, decision_id))
         board_lane.stage(conn, "decision", decision_id, _change_event("created", decision))
+    from lens.domains.projects.needs_you import notify_decision_needs_you_change
+    notify_decision_needs_you_change(decision, app_handle, change="created")
     return decision
 
 

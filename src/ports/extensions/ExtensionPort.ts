@@ -102,6 +102,8 @@ export type SurfaceHeaderDescriptor = Readonly<{
     | Readonly<{ kind: "glyph"; id: SurfaceHeaderGlyphId }>
     | Readonly<{ kind: "avatar"; seed: string }>;
   status?: Readonly<{ tone: SurfaceHeaderStatusTone; label: string }>;
+  /** Optional tab-strip activity indicator kept live even while the tab is inactive/unmounted (T-1545). */
+  tabStatus?: Readonly<{ tone: SurfaceHeaderStatusTone; label: string }>;
 }>;
 
 /** The pane instance a header handle is created for (one params generation). */

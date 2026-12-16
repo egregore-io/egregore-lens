@@ -8,7 +8,14 @@ import type { AgentMemorySettingsResponse } from "../memorySettingsApi";
 import { makeDashboard } from "./Dashboard";
 import { resetLoopsCacheForTest } from "../loopsApi";
 import { NexusSettingsView, normalizeNexusSettingsSection } from "./NexusSettingsView";
-import { AgentMemoryModal } from "./AgentMemoryModal";
+import { AgentMemoryView } from "./AgentMemoryPage";
+
+const AGENT_MEMORY_PAGE = {
+  view: "agent-memory",
+  gatewayUrl: "http://127.0.0.1:4551",
+  agentId: "a_alpha",
+  sessionId: "s_alpha",
+};
 
 afterEach(() => {
   cleanup();
@@ -176,7 +183,7 @@ function makeUi(
   return { ui, invoke, runAgentLifecycleAction };
 }
 
-describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal", () => {
+describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent memory page", () => {
   it("does not submit a previous Gateway's settings while the new Gateway loads", async () => {
     const oldSettings = makeMemorySettings({ agents: { a_old: { memoryMax: "8G" } } });
     const snapshot = makeSnapshot();
@@ -207,7 +214,7 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal",
     );
     // Previous Gateway's form fields are immediately retired while new Gateway loads.
     expect(screen.queryByRole("region", { name: "Default memory limits" })).toBeNull();
-    const retained = screen.queryByLabelText("Slow down at");
+    const retained = screen.queryByLabelText("Slow down at (GB)");
     if (retained) {
       fireEvent.change(retained, { target: { value: "2.5G" } });
       const save = screen.queryByRole("button", { name: "Save limits" });
@@ -218,7 +225,7 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal",
     ).toEqual([]);
   });
 
-  it("retires the open agent inspection modal when the Gateway switches (Board P1 #1)", async () => {
+  it("retires the open restart review when the Gateway switches", async () => {
     const snapshot = makeSnapshot();
     const newGateway = "http://127.0.0.1:4552";
     const { ui } = makeUi(snapshot);
@@ -233,7 +240,7 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal",
     );
     const { rerender } = render(view());
     await screen.findByRole("region", { name: "Default memory limits" });
-    fireEvent.click(screen.getByRole("button", { name: /Ada/ }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Restart" })[0]!);
     expect(await screen.findByRole("dialog")).toBeTruthy();
 
     snapshot.status = { ...snapshot.status!, gatewayUrl: newGateway };
@@ -301,20 +308,17 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal",
 
     render(<Dashboard params={{}} active updateParams={updateParams} />);
 
-    expect(screen.getByText("Nexus Bus")).toBeTruthy();
-    expect(screen.getByText("Active Jobs")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Nexus" })).toBeTruthy();
+    expect(screen.getByText("Active jobs")).toBeTruthy();
     await waitFor(() => {
       expect(screen.getByText("Daily triage")).toBeTruthy();
     });
 
-    const toggle = screen.getByRole("switch");
-    fireEvent.click(toggle);
-    await waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith("loops_set_enabled", {
-        loopId: "job_1",
-        enabled: false,
-      });
-    });
+    // v5 home: jobs are rows that open Jobs; enabling and pausing live there.
+    expect(screen.queryByRole("switch")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Daily triage/ }));
+    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "loops" }, { title: "Nexus" });
+    expect(invoke).not.toHaveBeenCalledWith("loops_set_enabled", expect.anything());
 
     // Connected agents list shows honest state without role pills or fake memory numbers
     expect(screen.getByText("Alpha")).toBeTruthy();
@@ -324,7 +328,7 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal",
     expect(screen.queryByText(/Loops/i)).toBeNull();
 
     // Settings button navigates to settings view
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Settings/ }));
     expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "settings", section: "memory" }, { title: "Nexus" });
   });
 
@@ -345,32 +349,34 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal",
 
     // Only sections with real content are shown (no empty Delivery / Agent skills)
     expect(screen.getByRole("button", { name: "Memory & restarts" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Devices" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Voice" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Gateway" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Delivery/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Agent skills/i })).toBeNull();
 
-    // Idle restart is honestly marked unavailable; live memory readings stay No reading
-    expect(screen.getByText(/Idle restart is not available yet\./)).toBeTruthy();
-    expect(screen.getAllByText("No reading").length).toBe(2);
+    // Memory in use is honestly marked unavailable; live memory readings stay No reading
+    expect(screen.getByText("Memory in use is not available yet")).toBeTruthy();
+    expect(screen.getAllByText(/^No reading · /).length).toBe(2);
     expect(screen.queryByText(/In use now/i)).toBeNull();
     // Role tags removed from agent rows
     expect(screen.queryByText("lead")).toBeNull();
     expect(screen.queryByText("reviewer")).toBeNull();
 
     // T-661 default limits and Antigravity cap load and save
-    const slowDown = await screen.findByLabelText("Slow down at") as HTMLInputElement;
-    const stopAt = screen.getByLabelText("Stop at") as HTMLInputElement;
-    expect(slowDown.value).toBe("2G");
-    expect(stopAt.value).toBe("3G");
+    const slowDown = await screen.findByLabelText("Slow down at (GB)") as HTMLInputElement;
+    const stopAt = screen.getByLabelText("Stop at (GB)") as HTMLInputElement;
+    expect(slowDown.value).toBe("2");
+    expect(stopAt.value).toBe("3");
 
     // Validation rejects Slow down at > Stop at
-    fireEvent.change(slowDown, { target: { value: "5G" } });
+    fireEvent.change(slowDown, { target: { value: "5" } });
     fireEvent.click(screen.getByRole("button", { name: "Save limits" }));
     expect(screen.getByRole("alert").textContent).toMatch(/cannot exceed Stop at/);
 
     // Valid edit saves via agent_memory_settings_set
-    fireEvent.change(slowDown, { target: { value: "2.5G" } });
-    fireEvent.change(stopAt, { target: { value: "4G" } });
+    fireEvent.change(slowDown, { target: { value: "2.5" } });
+    fireEvent.change(stopAt, { target: { value: "4" } });
     fireEvent.click(screen.getByRole("button", { name: "Save limits" }));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith(
@@ -382,9 +388,8 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal",
       );
     });
 
-    // Antigravity cap controls & What this sets disclosure
-    expect(screen.getByText("What this sets")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Normal" }));
+    // Antigravity cap controls
+    fireEvent.change(screen.getByLabelText("Garbage collection"), { target: { value: "100" } });
     fireEvent.click(screen.getByRole("button", { name: "Save Antigravity cap" }));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith(
@@ -399,9 +404,11 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal",
       );
     });
 
-    // Clicking Restart now requires explicit confirmation
-    const restartButtons = screen.getAllByRole("button", { name: "Restart now" });
+    // Clicking Restart opens the focused review; nothing restarts until confirmed
+    const restartButtons = screen.getAllByRole("button", { name: "Restart" });
     fireEvent.click(restartButtons[0]!);
+    expect(screen.getByRole("dialog", { name: "Restart Alpha?" })).toBeTruthy();
+    expect(screen.getByText("Memory in use is not available yet · 4 GB limit.")).toBeTruthy();
     expect(runAgentLifecycleAction).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Confirm restart" }));
@@ -411,35 +418,29 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal",
     });
   });
 
-  it("renders AgentMemoryModal with Details, per-agent custom regression limits, and confirmed restart", async () => {
+  it("renders the agent memory page with per-agent custom limits and a confirmed restart", async () => {
     const snapshot = makeSnapshot();
     const { ui, invoke, runAgentLifecycleAction } = makeUi(snapshot);
 
-    render(
-      <AgentMemoryModal
-        ui={ui}
-        member={snapshot.members[0]!}
-        initialTab="memory"
-        onClose={vi.fn()}
-      />,
-    );
+    render(<AgentMemoryView ui={ui} params={AGENT_MEMORY_PAGE} />);
 
-    const dialog = screen.getByRole("dialog", { name: /Ada/ });
-    expect(
-      within(dialog).getByText("Memory readings and idle restart are not available yet."),
-    ).toBeTruthy();
-    expect(within(dialog).queryByText(/Swap/i)).toBeNull();
+    const page = screen.getByTestId("nexus-agent-memory");
+    expect(within(page).getByText("Alpha · This session")).toBeTruthy();
+    expect(within(page).getByText("Memory readings are not available yet.")).toBeTruthy();
+    expect(within(page).getByText("Restart history is not available yet.")).toBeTruthy();
+    expect(within(page).queryByText(/Swap/i)).toBeNull();
 
     // Switch to Custom per-agent limits and save
-    await within(dialog).findByRole("button", { name: "Custom" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Custom" }));
-    fireEvent.change(within(dialog).getByLabelText("Slow down at"), {
-      target: { value: "4G" },
+    const mode = await within(page).findByLabelText("Limit mode");
+    await waitFor(() => expect((mode as HTMLSelectElement).disabled).toBe(false));
+    fireEvent.change(mode, { target: { value: "custom" } });
+    fireEvent.change(within(page).getByLabelText("Slow down at · GB"), {
+      target: { value: "4" },
     });
-    fireEvent.change(within(dialog).getByLabelText("Stop at"), {
-      target: { value: "6G" },
+    fireEvent.change(within(page).getByLabelText("Stop at · GB"), {
+      target: { value: "6" },
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save custom limits" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Save limits" }));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith(
         "agent_memory_settings_set",
@@ -451,19 +452,23 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal",
       );
     });
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Restart now" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Restart now" }));
     expect(runAgentLifecycleAction).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm restart" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm restart" }));
     await waitFor(() => {
       expect(runAgentLifecycleAction).toHaveBeenCalledWith(snapshot.members[0], "restart");
     });
 
-    // Switching to Details tab displays observed metadata
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Details" }));
-    expect(within(dialog).getByText("Reviewing Jobs UI")).toBeTruthy();
+    // Workspace defaults opens the settings memory section
+    fireEvent.click(within(page).getByRole("button", { name: "Workspace defaults" }));
+    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus",
+      { view: "settings", section: "memory" },
+      { title: "Nexus" },
+    );
   });
 
-  it.each(["settings", "modal"] as const)(
+  it.each(["settings", "page"] as const)(
     "retires a %s Restart confirmation when the Gateway authority changes",
     (seat) => {
       const snapshot = makeSnapshot();
@@ -478,10 +483,12 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal",
             onSetGateway={vi.fn()}
           />
         ) : (
-          <AgentMemoryModal ui={ui} member={snapshot.members[0]!} onClose={vi.fn()} />
+          <AgentMemoryView ui={ui} params={AGENT_MEMORY_PAGE} />
         );
       const mounted = render(view());
-      fireEvent.click(screen.getAllByRole("button", { name: "Restart now" })[0]!);
+      fireEvent.click(
+        screen.getAllByRole("button", { name: seat === "settings" ? "Restart" : "Restart now" })[0]!,
+      );
       expect(screen.getByRole("button", { name: "Confirm restart" })).toBeTruthy();
       snapshot.status = { ...snapshot.status!, gatewayUrl: "http://127.0.0.1:4552" };
       mounted.rerender(view());
@@ -525,58 +532,55 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal",
       />,
     );
     expect(screen.getByText("Restart failed")).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "Restart now" })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "Restart" })).toHaveLength(2);
   });
 
-  it("does not silently drop a click on a different enabled job while the first is pending", async () => {
+  it("lists each recurring job on the v5 home with its schedule and kind, three at most", async () => {
     const { ui, invoke } = makeUi(makeSnapshot());
     const previous = invoke.getMockImplementation()!;
-    let release!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      release = resolve;
-    });
     invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "loops_set_enabled" && args?.loopId === "job_1") await pending;
       const response = await previous(cmd, args);
       return cmd === "loops_list"
         ? {
             ...response,
-            loops: [...response.loops, { ...response.loops[0], id: "job_2", name: "Second job" }],
+            loops: [
+              ...response.loops,
+              ...["Second job", "Third job", "Fourth job"].map((name, i) => ({
+                ...response.loops[0],
+                id: `job_${i + 2}`,
+                name,
+              })),
+            ],
           }
         : response;
     });
     const Dashboard = makeDashboard(ui);
     render(<Dashboard params={{}} active updateParams={vi.fn()} />);
-    const first = (await screen.findByRole("switch", { name: "Enable Daily triage" })) as HTMLButtonElement;
-    const second = (await screen.findByRole("switch", { name: "Enable Second job" })) as HTMLButtonElement;
-    fireEvent.click(first);
-    const offered = !second.disabled && second.getAttribute("aria-disabled") !== "true";
-    if (offered) fireEvent.click(second);
-    release();
-    if (offered) {
-      await waitFor(() =>
-        expect(invoke).toHaveBeenCalledWith("loops_set_enabled", {
-          loopId: "job_2",
-          enabled: false,
-        }),
-      );
-    }
+    const jobs = await screen.findByRole("region", { name: "Recurring jobs" });
+    await waitFor(() => expect(within(jobs).getByText("Daily triage")).toBeTruthy());
+    expect(within(jobs).getByText("Third job")).toBeTruthy();
+    expect(within(jobs).queryByText("Fourth job")).toBeNull();
+    expect(within(jobs).queryByRole("switch")).toBeNull();
   });
 
-  it("keeps keyboard focus inside the modal while agent details is open", () => {
+  it("opens an agent's memory page from its settings row", async () => {
     const snapshot = makeSnapshot();
     const { ui } = makeUi(snapshot);
     render(
-      <>
-        <AgentMemoryModal ui={ui} member={snapshot.members[0]!} onClose={vi.fn()} />
-        <button type="button">Background control</button>
-      </>,
+      <NexusSettingsView
+        ui={ui}
+        section="memory"
+        onSection={vi.fn()}
+        onBack={vi.fn()}
+        onSetGateway={vi.fn()}
+      />,
     );
-    const dialog = screen.getByRole("dialog", { name: /Ada/ });
-    expect(dialog.contains(document.activeElement)).toBe(true);
-    expect(screen.queryByRole("button", { name: "Background control" })).toBeNull();
-    screen.getByRole("button", { name: "Background control", hidden: true }).focus();
-    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Inspect Alpha" }));
+    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus",
+      { view: "agent-memory", gatewayUrl: "http://127.0.0.1:4551", agentId: "a_alpha", sessionId: "s_alpha" },
+      { title: "Nexus" },
+    );
   });
 });
 
@@ -604,6 +608,60 @@ describe("Nexus settings section routing", () => {
     expect(screen.queryByTestId("nexus-settings-memory")).toBeNull();
     expect(screen.getByText("This settings page isn't available yet.")).toBeTruthy();
     // The section list stays usable: Devices is one click away.
-    fireEvent.click(screen.getByRole("button", { name: "Devices & remote access" }));
+    fireEvent.click(screen.getByRole("button", { name: "Devices" }));
+  });
+});
+
+describe("memory in use and restart history", () => {
+  const GB = 1024 ** 3;
+  const usage = {
+    available: true,
+    machine: { currentBytes: 6.8 * GB, peakBytes: 7.2 * GB, limitBytes: null, history: [
+      { at: new Date(Date.now() - 3600_000).toISOString(), bytes: 5 * GB },
+      { at: new Date().toISOString(), bytes: 6.8 * GB },
+    ] },
+    agents: [
+      { agentId: "a_alpha", name: "Alpha", state: "running", currentBytes: 2.8 * GB, peakBytes: 3.1 * GB, limitBytes: 6 * GB },
+      { agentId: "a_bravo", name: "Bravo", state: "idle", currentBytes: 0.9 * GB, peakBytes: 1.2 * GB, limitBytes: 6 * GB },
+    ],
+    restarts: [{ agentId: "a_alpha", at: new Date().toISOString(), trigger: "manual", reason: "user", actor: "Owner" }],
+  };
+  const withUsage = (snapshot: NexusSnapshot, reply: unknown = usage) => {
+    const made = makeUi(snapshot);
+    const base = made.invoke.getMockImplementation()!;
+    made.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) =>
+      cmd === "admin_memory_usage" ? reply : base(cmd, args),
+    );
+    return made;
+  };
+
+  it("fills the Settings headline, chart, per-agent readings and the restart confirm", async () => {
+    const { ui, invoke } = withUsage(makeSnapshot());
+    render(<NexusSettingsView ui={ui} section="memory" onSection={vi.fn()} onBack={vi.fn()} onSetGateway={vi.fn()} />);
+    expect(await screen.findByText("6.8 GB in use")).toBeTruthy();
+    expect(invoke).toHaveBeenCalledWith("admin_memory_usage", { windowHours: 24 });
+    expect(screen.getByText(/1 restart in the last 24 hours\./)).toBeTruthy();
+    expect(screen.getByTestId("nexus-settings-memory-chart").querySelectorAll("i")).toHaveLength(2);
+    expect(screen.getByText("2.8 GB · Idle")).toBeTruthy();
+    expect(screen.getByText("0.9 GB · Idle")).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "Restart" })[0]!);
+    expect(await screen.findByText("Using 2.8 GB of the 3 GB limit.")).toBeTruthy();
+  });
+
+  it("fills the agent memory page with in use, peak and restart history", async () => {
+    const { ui } = withUsage(makeSnapshot());
+    render(<AgentMemoryView ui={ui} params={AGENT_MEMORY_PAGE} />);
+    const page = screen.getByTestId("nexus-agent-memory");
+    expect((await within(page).findByTestId("nexus-agent-memory-reading")).textContent).toBe("2.8 GB");
+    expect(within(page).getByText("3.1 GB")).toBeTruthy();
+    expect(within(page).getByText("Restarted by Owner")).toBeTruthy();
+  });
+
+  it("keeps the not-available state when the Gateway refuses the memory route", async () => {
+    const { ui, invoke } = withUsage(makeSnapshot(), { available: false });
+    render(<NexusSettingsView ui={ui} section="memory" onSection={vi.fn()} onBack={vi.fn()} onSetGateway={vi.fn()} />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("admin_memory_usage", { windowHours: 24 }));
+    expect(screen.getByText("Memory in use is not available yet")).toBeTruthy();
+    expect(screen.getAllByText(/^No reading · /).length).toBe(2);
   });
 });

@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WaitingAgentRequest } from "@/ports/attention";
-import { NeedsYouGroupHeading, WaitingAgentGroup, WaitingAgentToast } from "./WaitingAgentRequests";
+import { NeedsYouGroupHeading, WaitingAgentGroup } from "./WaitingAgentRequests";
 
 function waiting(
   key: string,
@@ -55,138 +55,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("WaitingAgentToast", () => {
-  it.each(["Allow", "Allow for session", "Decline"])("answers a generic permission directly: %s", async (label) => {
-    const request = waiting("tool", "permission");
-    const labels = { a: "Allow", s: "Allow for session", d: "Decline", cancel: "Cancel request" };
-    const offer = {
-      ...request,
-      toastActions: ["a", "s", "d"],
-      control: {
-        ...request.control, purpose: "tool_permission" as const, allowedActions: Object.keys(labels),
-        presentation: { ...request.control.presentation!, kind: "permission" as const, actionLabels: labels },
-      },
-    };
-    const open = vi.fn();
-    render(<WaitingAgentToast requests={[offer]} onOpenRequest={open} />);
-    expect(screen.queryByText("Cancel request")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: label }));
-    await waitFor(() => expect(request.control.respond).toHaveBeenCalledWith(
-      Object.keys(labels).find(id => labels[id as keyof typeof labels] === label),
-    ));
-    expect(open).not.toHaveBeenCalled();
-  });
-
-  it("lists each request, starts with the newest, and switches by arrow or avatar", () => {
-    const old = waiting("ray", "command", { openedAtMs: 1 });
-    const middle = waiting("prism", "command", { openedAtMs: 2 });
-    const newest = waiting("ray-second", "edit", {
-      openedAtMs: 3,
-      title: "Another request",
-      agent: old.agent,
-    });
-    render(<WaitingAgentToast requests={[newest, old, middle]} onOpenRequest={vi.fn()} />);
-    expect(screen.getByText("3/3")).toBeTruthy();
-    const toast = screen.getByRole("status");
-    expect(toast.querySelectorAll(".lens-waiting-switcher-ring > .lens-waiting-avatar")).toHaveLength(3);
-    expect(within(toast).getByRole("button", { name: "ray · Another request" }).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
-    expect(screen.getByText("2/3")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    expect(screen.getByText("3/3")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "ray · Request ray" }));
-    expect(screen.getByText("1/3")).toBeTruthy();
-  });
-
-  it("responds with the exact offered action and advances on settlement", async () => {
-    const first = waiting("a", "command", { openedAtMs: 1 });
-    const second = waiting("b", "edit", { openedAtMs: 2 });
-    const onOpenRequest = vi.fn();
-    const { rerender } = render(<WaitingAgentToast requests={[first, second]} onOpenRequest={onOpenRequest} />);
-    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
-    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
-    await waitFor(() => expect(first.control.respond).toHaveBeenCalledWith("provider-yes"));
-    expect(second.control.respond).not.toHaveBeenCalled();
-    rerender(<WaitingAgentToast requests={[second]} onOpenRequest={onOpenRequest} />);
-    expect(screen.getByRole("button", { name: "b · Request b" }).getAttribute("aria-pressed")).toBe("true");
-    rerender(<WaitingAgentToast requests={[]} onOpenRequest={onOpenRequest} />);
-    expect(screen.queryByRole("status")).toBeNull();
-  });
-
-  it("hides only the toast and reopens for a new offer, including while other requests are pending", () => {
-    const first = waiting("a", "command", { openedAtMs: 1 });
-    const second = waiting("b", "command", { openedAtMs: 2 });
-    const third = waiting("c", "command", { openedAtMs: 3 });
-    const onOpenRequest = vi.fn();
-    const view = (requests: readonly WaitingAgentRequest[]) => (
-      <>
-        <WaitingAgentToast requests={requests} onOpenRequest={onOpenRequest} />
-        <WaitingAgentGroup requests={requests} />
-      </>
-    );
-    const { rerender } = render(view([first, second]));
-    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
-    expect(screen.queryByRole("status")).toBeNull();
-    expect(within(screen.getByRole("region", { name: "Agents waiting" })).getAllByRole("listitem")).toHaveLength(2);
-    rerender(view([{ ...second }]));
-    expect(screen.queryByRole("status")).toBeNull();
-    expect(within(screen.getByRole("region", { name: "Agents waiting" })).getAllByRole("listitem")).toHaveLength(1);
-    rerender(view([second, third]));
-    expect(screen.getByRole("status")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "c · Request c" }).getAttribute("aria-pressed")).toBe("true");
-  });
-
-  it.each(["question", "form", "sign-in"] as const)("opens the exact Needs you row for %s", (kind) => {
-    const request = waiting("a", kind);
-    const onOpenRequest = vi.fn();
-    render(<WaitingAgentToast requests={[request]} onOpenRequest={onOpenRequest} />);
-    fireEvent.click(screen.getByRole("button", { name: "Answer" }));
-    expect(onOpenRequest).toHaveBeenCalledWith(request.key);
-    expect(request.control.respond).not.toHaveBeenCalled();
-  });
-
-  it("does not let a held Allow click answer the offer that replaces it", () => {
-    const first = waiting("a", "command", { openedAtMs: 1 });
-    const second = waiting("b", "command", { openedAtMs: 2 });
-    const onOpenRequest = vi.fn();
-    const { rerender } = render(<WaitingAgentToast requests={[first, second]} onOpenRequest={onOpenRequest} />);
-    fireEvent.mouseDown(screen.getByRole("button", { name: "Allow once" }));
-    rerender(<WaitingAgentToast requests={[first]} onOpenRequest={onOpenRequest} />);
-    fireEvent.mouseUp(screen.getByRole("button", { name: "Allow once" }));
-    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
-    expect(first.control.respond).not.toHaveBeenCalled();
-    expect(second.control.respond).not.toHaveBeenCalled();
-  });
-
-  it("does not let a held Answer or See it in Needs you click open a replacement offer", () => {
-    const firstQ = waiting("a", "question", { openedAtMs: 1 });
-    const secondQ = waiting("b", "question", { openedAtMs: 2 });
-    const onOpenRequest = vi.fn();
-    const { rerender } = render(<WaitingAgentToast requests={[firstQ, secondQ]} onOpenRequest={onOpenRequest} />);
-    fireEvent.mouseDown(screen.getByRole("button", { name: "Answer" }));
-    rerender(<WaitingAgentToast requests={[firstQ]} onOpenRequest={onOpenRequest} />);
-    fireEvent.mouseUp(screen.getByRole("button", { name: "Answer" }));
-    fireEvent.click(screen.getByRole("button", { name: "Answer" }));
-    expect(onOpenRequest).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Answer" }));
-    expect(onOpenRequest).toHaveBeenCalledExactlyOnceWith(firstQ.key);
-
-    onOpenRequest.mockClear();
-    const firstCmd = waiting("c", "command", { openedAtMs: 3 });
-    const secondCmd = waiting("d", "command", { openedAtMs: 4 });
-    rerender(<WaitingAgentToast requests={[firstCmd, secondCmd]} onOpenRequest={onOpenRequest} />);
-    fireEvent.mouseDown(screen.getByRole("button", { name: "See it in Needs you" }));
-    rerender(<WaitingAgentToast requests={[firstCmd]} onOpenRequest={onOpenRequest} />);
-    fireEvent.mouseUp(screen.getByRole("button", { name: "See it in Needs you" }));
-    fireEvent.click(screen.getByRole("button", { name: "See it in Needs you" }));
-    expect(onOpenRequest).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "See it in Needs you" }));
-    expect(onOpenRequest).toHaveBeenCalledExactlyOnceWith(firstCmd.key);
-  });
-});
-
 describe("WaitingAgentGroup", () => {
-  it("marks the kind before the agent and harness, opens the focused row and uses real peek steps", () => {
+  it("marks the kind before the agent and harness, opens the row and uses real peek steps", () => {
     const request = waiting("alpha", "edit", {
       lastMessage: "I found the path.",
       steps: [{ kind: "tool", text: "Read notes.md" }, { kind: "agent", text: "I found the path." }],
@@ -194,14 +64,13 @@ describe("WaitingAgentGroup", () => {
     });
     render(
       <>
-        <WaitingAgentGroup requests={[request]} focusRequest={{ key: request.key }} />
+        <WaitingAgentGroup requests={[request]} openKey={request.key} />
         <NeedsYouGroupHeading kind="decisions" count={2} />
       </>,
     );
     expect(screen.getAllByRole("heading").map((heading) => heading.textContent)).toEqual(["Agents waiting1", "Decisions, reviews and tickets2"]);
     const row = screen.getByRole("button", { name: /Wants to edit a file.*Request ada/ });
     expect(row.getAttribute("aria-expanded")).toBe("true");
-    expect(document.activeElement).toBe(row);
     expect(within(row).getByRole("img", { name: "Wants to edit a file" })).toHaveProperty("className", "lens-waiting-kind");
     expect(within(row).getAllByRole("img").map((mark) => mark.getAttribute("aria-label"))).toEqual([
       "Wants to edit a file", "cora", "alpha", "Antigravity",
@@ -223,7 +92,7 @@ describe("WaitingAgentGroup", () => {
         otherField: { id: "question_0_other", label: "Other" },
       }],
     };
-    render(<WaitingAgentGroup requests={[request]} focusRequest={{ key: request.key }} />);
+    render(<WaitingAgentGroup requests={[request]} openKey={request.key} />);
     const writeIn = screen.getByPlaceholderText("Type your own answer...").closest(".lens-composer-auxbar-write-in");
     expect(writeIn?.querySelector("button[aria-label=Send]")).toBeTruthy();
     fireEvent.click(screen.getByRole("radio", { name: "EPUB" }));
@@ -275,7 +144,7 @@ describe("WaitingAgentGroup", () => {
       ],
     };
 
-    render(<WaitingAgentGroup requests={[request]} focusRequest={{ key: request.key }} />);
+    render(<WaitingAgentGroup requests={[request]} openKey={request.key} />);
 
     // Page 1/4: only Q1 is shown; Previous is disabled; Next is enabled; Send is absent.
     expect(screen.getByText("Target environment")).toBeTruthy();
@@ -371,7 +240,7 @@ describe("WaitingAgentGroup", () => {
         { id: "port", label: "Port", type: "number", required: true },
       ],
     };
-    render(<WaitingAgentGroup requests={[request]} focusRequest={{ key: request.key }} />);
+    render(<WaitingAgentGroup requests={[request]} openKey={request.key} />);
     expect(screen.getByLabelText("Host")).toBeTruthy();
     expect(screen.getByLabelText("Port")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Previous" })).toBeNull();
@@ -381,7 +250,7 @@ describe("WaitingAgentGroup", () => {
 
   it("discloses recorded context even when there is no agent message", () => {
     const request = waiting("alpha", "command", { steps: [{ kind: "tool", text: "Read notes.md" }] });
-    render(<WaitingAgentToast requests={[request]} onOpenRequest={vi.fn()} />);
+    render(<WaitingAgentGroup requests={[request]} openKey={request.key} />);
     expect(screen.getByText("Context")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "What alpha was doing before asking" }));
     expect(screen.getByText("Read notes.md")).toBeTruthy();
@@ -392,7 +261,7 @@ describe("WaitingAgentGroup", () => {
     vi.stubGlobal("lensElectron", { openExternal });
     const request = waiting("alpha", "sign-in");
     request.control.presentation!.signInUrl = "https://example.com/sign-in";
-    render(<WaitingAgentGroup requests={[request]} focusRequest={{ key: request.key }} />);
+    render(<WaitingAgentGroup requests={[request]} openKey={request.key} />);
     expect(screen.queryByRole("button", { name: "I signed in" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open sign-in" }));
     expect(await screen.findByText("opened in your browser")).toBeTruthy();
@@ -404,74 +273,9 @@ describe("WaitingAgentGroup", () => {
   it("keeps Decline available when an unsafe sign-in URL cannot be opened", async () => {
     const request = waiting("alpha", "sign-in");
     request.control.presentation!.signInUrl = "javascript:alert(1)";
-    render(<WaitingAgentGroup requests={[request]} focusRequest={{ key: request.key }} />);
+    render(<WaitingAgentGroup requests={[request]} openKey={request.key} />);
     expect(screen.queryByRole("button", { name: "Open sign-in" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Decline" }));
     await waitFor(() => expect(request.control.respond).toHaveBeenCalledWith("decline"));
   });
-});
-
-describe("phone request banner", () => {
-  afterEach(() => {
-    document.documentElement.removeAttribute("data-lens-mobile");
-    document.documentElement.removeAttribute("data-lens-phone");
-  });
-
-  it("keeps an expanded request targeted across arrivals and collapses on settlement", async () => {
-    document.documentElement.setAttribute("data-lens-mobile", "");
-    document.documentElement.setAttribute("data-lens-phone", "");
-    const a = waiting("alpha");
-    const b = waiting("beacon", "command", { openedAtMs: Date.now() });
-    const view = (requests: WaitingAgentRequest[]) =>
-      <WaitingAgentToast requests={requests} onOpenRequest={vi.fn()} />;
-    const { rerender } = render(view([a]));
-    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Review ada/ }));
-    rerender(view([a, b]));
-    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
-    await waitFor(() => expect(a.control.respond).toHaveBeenCalledWith("provider-yes"));
-    expect(b.control.respond).not.toHaveBeenCalled();
-    rerender(view([b]));
-    expect(screen.getByRole("button", { name: /Review bea/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
-  });
-
-  it("minimizes a question without responding or navigating", () => {
-    document.documentElement.setAttribute("data-lens-mobile", "");
-    document.documentElement.setAttribute("data-lens-phone", "");
-    const request = waiting("alpha", "question");
-    const open = vi.fn();
-    render(<WaitingAgentToast requests={[request]} onOpenRequest={open} />);
-    fireEvent.click(screen.getByRole("button", { name: /Review ada/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Minimize" }));
-    expect(screen.getByRole("button", { name: /Review ada/ })).toBeTruthy();
-    expect(open).not.toHaveBeenCalled();
-    expect(request.control.respond).not.toHaveBeenCalled();
-  });
-});
-
-it("retains a phone answer across minimizing and replies through the original form", async () => {
-  document.documentElement.setAttribute("data-lens-mobile", "");
-  document.documentElement.setAttribute("data-lens-phone", "");
-  try {
-    const request = waiting("alpha", "question");
-    request.control.presentation!.formPrompt = {
-      fields: [{ id: "format", type: "single", label: "Which format?",
-        options: [{ label: "EPUB", value: "epub" }],
-        otherField: { id: "other", label: "Other" } }],
-    };
-    render(<WaitingAgentToast requests={[request]} onOpenRequest={vi.fn()} />);
-    const expand = () => fireEvent.click(screen.getByRole("button", { name: /Review ada/ }));
-    expand();
-    const field = () => screen.getByPlaceholderText("Type your own answer...");
-    fireEvent.change(field(), { target: { value: "HTML" } });
-    fireEvent.click(screen.getByRole("button", { name: "Minimize" }));
-    expand();
-    expect((field() as HTMLInputElement).value).toBe("HTML");
-    fireEvent.click(screen.getByRole("radio", { name: "EPUB" }));
-    await waitFor(() => expect(request.control.respond).toHaveBeenCalledWith("accept", { format: "epub" }));
-  } finally {
-    document.documentElement.removeAttribute("data-lens-mobile");
-    document.documentElement.removeAttribute("data-lens-phone");
-  }
 });

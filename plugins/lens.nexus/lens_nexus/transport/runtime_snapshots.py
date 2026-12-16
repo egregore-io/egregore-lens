@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from collections.abc import Callable
 from contextlib import suppress
@@ -18,6 +19,21 @@ import httpx
 from ..config import NexusAuth, normalize_gateway_url
 from ..models.runtime_snapshot import parse_runtime_snapshot
 from ..models.runtime_telemetry import bounded_identity
+from .observability import emit_transport_event
+
+logger = logging.getLogger(__name__)
+
+
+def _emit_runtime_stream_event(event: str, summary: str, *, agent: str, data: dict | None = None) -> None:
+    emit_transport_event(
+        event=event,
+        level="warn",
+        component="lens.nexus.stream",
+        outcome="retry",
+        agent=agent,
+        summary=summary,
+        data=data,
+    )
 
 
 class RuntimeSnapshotStream:
@@ -102,8 +118,19 @@ class RuntimeSnapshotStream:
                                 if not ws.closed:
                                     with suppress(Exception):
                                         await asyncio.wait_for(ws.send_json({"t": "runtime.unsubscribe", "subscriptionId": subscription_id}), 1)
-                    except (aiohttp.ClientError, OSError, TimeoutError):
-                        pass
+                    except (aiohttp.ClientError, OSError, TimeoutError) as exc:
+                        err_kind = type(exc).__name__
+                        logger.warning(
+                            "[stream.runtime_watch.disconnected] agent=%s error_type=%s",
+                            self.agent_id,
+                            err_kind,
+                        )
+                        _emit_runtime_stream_event(
+                            "stream.runtime_watch.disconnected",
+                            f"runtime snapshot stream disconnected ({err_kind})",
+                            agent=self.agent_id,
+                            data={"error_type": err_kind},
+                        )
                     emit(subscription_id, "disconnected", reason=reason)
                     if not self._closed:
                         await asyncio.sleep(1)

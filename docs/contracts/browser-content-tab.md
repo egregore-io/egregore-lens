@@ -45,11 +45,15 @@ type BrowserContentTab = Readonly<{
 
 ## 1.5 Surface shape (Owner, 2026-07-08 — CORRECTED same day)
 
-- **Main tab strip (top):** ONE MAIN TAB PER OPEN ITEM — a pdf is its own main
-  tab, a pptx is its own main tab, an xlsx is its own main tab. This is the C19
-  tab container. Plus one **web** main tab hosting browsing.
-- **Sub-tab strip (bottom):** ONLY the web main tab has sub-tabs — one per open
-  website/page. Document main tabs have NO sub-tab strip.
+- T-1550/T-1555. Browser has one strip of website tabs. File tabs live in Files.
+  Resting the pointer on the website strip reveals the address bar over the page.
+  Focus keeps it visible. Pinning reserves space below the tabs and persists locally
+  across restarts, independently of the Files path bar. Empty and new tabs show
+  the field without a hover. The phone drawer keeps its compact header and copy
+  action. Tap the selected tab to edit the address.
+- Ctrl/Cmd+L selects the address in the focused Browser. Electron forwards that
+  shortcut from a website only to its owning window with the guest ID. Only
+  the matching active guest's surface responds. Escape cancels editing.
 - Browser website titles stay on one line, truncate with an ellipsis, and
   expose the full title and URL on hover. The `+` button stays visible beside
   the scrolling website strip and opens a blank URL draft without replacing

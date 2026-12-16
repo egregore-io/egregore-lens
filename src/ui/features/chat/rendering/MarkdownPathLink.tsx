@@ -1,3 +1,6 @@
+// The web link's and the path peek's styles ship with the link, so a surface
+// that draws it outside chat (ticket text, T-1665) gets chat's look too.
+import "./rendering.css";
 import {
   Children,
   createContext,
@@ -525,7 +528,8 @@ function textFromChildren(children: ReactNode): string {
   return text;
 }
 
-function parseWebLink(href: string | undefined): string | null {
+/** The http(s) URL a link opens as a web link (chat's scheme allowlist), or null. */
+export function parseWebLink(href: string | undefined): string | null {
   const source = href?.trim();
   if (!source) return null;
   try {

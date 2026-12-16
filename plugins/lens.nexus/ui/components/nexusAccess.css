@@ -1,0 +1,127 @@
+/* Nexus access surfaces use the current Lens palette, including custom themes. */
+.nx-settings,
+.nx-links-page,
+.nx-dev-embedded,
+.nx-wizard-backdrop {
+  --nx-access-panel:
+    linear-gradient(
+      145deg,
+      color-mix(in srgb, var(--lens-text-primary) 4%, transparent),
+      transparent 13rem
+    ),
+    var(--lens-bg-surface);
+  --nx-access-rule: 1px solid var(--lens-border-subtle);
+}
+.nx-access-caption {
+  color: var(--lens-text-muted);
+  font: 500 var(--lens-text-xs)/1.4 var(--lens-font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.nx-links-page .nx-links-title-row h3,
+.nx-links-page .nx-dev-head h2,
+.nx-settings .nx-hero h1,
+.nx-wizard-backdrop .nx-wizard h2 {
+  font-size: clamp(1.4rem, 3cqi, 2rem);
+  letter-spacing: -0.035em;
+  line-height: 1.18;
+  font-weight: 570;
+}
+.nx-settings .nx-settings-panel,
+.nx-dev-page .nx-dev-card,
+.nx-links-page .nx-machines-list,
+.nx-wizard-backdrop .nx-wizard {
+  border: var(--nx-access-rule);
+  border-radius: var(--lens-radius-xl);
+  background: var(--nx-access-panel);
+}
+.nx-links-page .nx-links-header-actions,
+.nx-links-page .nx-dev-head {
+  flex-wrap: wrap;
+}
+.nx-wizard-backdrop .nx-wizard {
+  max-width: calc(100% - 28px);
+  max-height: calc(100dvh - 28px);
+  overflow: auto;
+}
+.nx-wizard-backdrop .nx-wizard input {
+  border-radius: var(--lens-radius-lg);
+  min-width: 0;
+}
+.nx-wizard-backdrop .nx-wizard .nx-send {
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-text-primary);
+  color: var(--lens-bg-primary);
+}
+.nx-mgr-feature {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+}
+.nx-mgr-feature {
+  gap: 9px;
+  padding: clamp(15px, 2cqi, 24px);
+  border: var(--nx-access-rule);
+  border-radius: var(--lens-radius-xl);
+  background: var(--nx-access-panel);
+  overflow-wrap: anywhere;
+  justify-items: start;
+}
+.nx-mgr-feature :is(h2, p) {
+  margin: 0;
+}
+.nx-mgr-feature h2 {
+  font-size: var(--lens-text-xl);
+  font-weight: 540;
+  letter-spacing: -0.025em;
+}
+.nx-mgr-feature p {
+  color: var(--lens-text-secondary);
+  line-height: 1.55;
+}
+.nx-mgr-feature details {
+  width: 100%;
+}
+.nx-mgr-feature summary {
+  cursor: pointer;
+  padding-block: 6px;
+}
+.nx-mgr-feature button {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+.nx-mgr-feature button {
+  min-width: 0;
+  max-width: 100%;
+  font: inherit;
+  color: var(--lens-text-primary);
+  border: var(--nx-access-rule);
+  border-radius: var(--lens-radius-lg);
+  background: var(--lens-bg-primary);
+  padding: 8px 12px;
+  cursor: pointer;
+  white-space: normal;
+}
+.nx-mgr-feature button:is(:hover, [aria-pressed="true"]) {
+  background: var(--lens-bg-hover);
+}
+.nx-settings .nx-list-row:has(.nx-restart-review) {
+  flex-wrap: wrap;
+}
+.nx-settings .nx-restart-review {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.nx-restart-review > span {
+  flex: 1 1 14rem;
+  overflow-wrap: anywhere;
+}

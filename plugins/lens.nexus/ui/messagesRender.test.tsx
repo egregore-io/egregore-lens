@@ -206,7 +206,8 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
     await vi.advanceTimersByTimeAsync(20);
     expect(historyReads()).toHaveLength(1);
 
-    // After transient backoff expires, the next push recovers cleanly.
+    // After transient backoff expires, the bounded auto-retry recovers cleanly
+    // without waiting for another push, and subsequent pushes remain unwedged.
     setSavedEvents([savedUserInput(10, "cm-recovered", "Recovered after 503")]);
     setHistoryImpl(async () => ({
       events: [savedUserInput(10, "cm-recovered", "Recovered after 503")],
@@ -217,6 +218,10 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
       recording_warning: null,
     }));
     await vi.advanceTimersByTimeAsync(2_100);
+    expect(historyReads()).toHaveLength(2);
+    const recoveredRows = ui.sessionConversationRows("triage", "Owner", AUTHORITY);
+    expect(recoveredRows.some((r) => r.mine && r.body === "Recovered after 503")).toBe(true);
+
     emit({
       session: "triage",
       gateway: GATEWAY,
@@ -227,7 +232,7 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
     });
     await vi.advanceTimersByTimeAsync(20);
 
-    expect(historyReads()).toHaveLength(2);
+    expect(historyReads()).toHaveLength(3);
     const rows = ui.sessionConversationRows("triage", "Owner", AUTHORITY);
     expect(rows.some((r) => r.mine && r.body === "Recovered after 503")).toBe(true);
     release();
@@ -274,6 +279,10 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
       canonical: [oldRow],
       isCurrent: () => true,
     });
+    // T-1513: while still "sending", lives in pendingAuxMessages, not transcript.
+    expect(outgoing.pendingAuxMessages(lane).map((r) => r.clientMessageId)).toEqual(["cm-sent-1"]);
+    expect(outgoing.pendingAuxMessages(lane)[0]?.dismissible).toBe(false);
+    outgoing.confirmTier(lane, "cm-sent-1", "hook");
 
     // Simulate cursor-less reconnect replay: 20 historical live rows re-stamped with
     // when = 9000 (> local.when = 2000) and rotated keys/markers that no longer match anchors.
@@ -382,6 +391,7 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
       canonical: [runningTool],
       isCurrent: () => true,
     });
+    outgoing.confirmTier(lane, "cm-queued-1", "hook");
 
     // The turn finishes with a reply, and only then does the harness consume the
     // follow-up at canonical index 2. Stale pre-turn anchor `call-1` must NOT
@@ -434,6 +444,10 @@ describe("cursor_reset catch-up, transient hydrate recovery, reveal refresh, out
       canonical: [prior],
       isCurrent: () => true,
     });
+    // T-1513: while "sending", lives in aux bar only; once confirmed "sent",
+    // queue-tray suppression still hides the transcript bubble until dequeued.
+    expect(outgoing.pendingAuxMessages(lane).map((r) => r.clientMessageId)).toEqual(["cm-tray-1"]);
+    outgoing.confirmTier(lane, "cm-tray-1", "hook");
 
     const whileQueued = outgoing.project(
       lane,

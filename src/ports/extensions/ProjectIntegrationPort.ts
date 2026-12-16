@@ -211,6 +211,15 @@ export type PresentationMark = Readonly<{
   emphasis?: "normal" | "muted";
 }>;
 
+/**
+ * The member's avatar as its provider draws it: an identicon seed, or a
+ * base64 PNG/JPEG/WebP data URL with the seed as its fallback.
+ */
+export type ProjectFleetAvatar = Readonly<
+  | { kind: "identicon"; seed: string }
+  | { kind: "image"; seed: string; dataUrl: string }
+>;
+
 export type ProjectFleetCompaction = Readonly<{
   trigger?: "auto" | "manual";
   waitingCount?: number;
@@ -234,6 +243,8 @@ export type ProjectFleetLinkRow = Readonly<{
   compacting?: ProjectFleetCompaction;
   /** Optional Lens metadata job role id or label. */
   jobRole?: string | null;
+  /** The member's avatar, when the provider has one. */
+  avatar?: ProjectFleetAvatar;
 }>;
 
 /**
@@ -322,6 +333,7 @@ export type ProjectFileOwnerAgent = Readonly<{
   node: string | null;
   label: string;
   state: "online" | "offline" | "unavailable" | "unresolved";
+  memberKind?: "agent" | "human";
 }>;
 
 export type ProjectFileOwnerDeliveryInput = Readonly<
@@ -346,6 +358,8 @@ export type ProjectFileOwnerDeliverySource = {
 export type ProjectCommentDeliverySource = {
   send(input: ProjectCommentDeliveryInput): Promise<ProjectCommentDeliveryResult>;
   fileOwners?: ProjectFileOwnerDeliverySource;
+  /** Full connected roster (agents and humans) for comment recipient and @mention pickers. */
+  roster?: ProjectFileOwnerDeliverySource;
 };
 
 export type ProjectIntegrationRenderProps = {

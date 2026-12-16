@@ -114,7 +114,7 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + health (A-
       </ChatContractProvider>,
     );
 
-    expect(screen.getByText("2 queued · sent when this turn ends")).toBeTruthy();
+    expect(screen.getByText("2 queued")).toBeTruthy();
     expect(screen.getByText("Keep the cap at 16 for now.")).toBeTruthy();
     expect(screen.getByText(/↩ Theo/)).toBeTruthy();
     const sendNowBtn = screen.getByRole("button", { name: "Send queued now" });

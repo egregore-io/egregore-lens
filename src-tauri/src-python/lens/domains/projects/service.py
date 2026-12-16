@@ -12,12 +12,24 @@ from lens.runtime.command import CommandService, register_command
 
 class _RolePolicyArgs(BaseModel):
     model_config = ConfigDict(extra="allow")
+from lens.domains.projects.project_roles import (
+    GlobalRoleDefaultsDocument,
+    GlobalRoleDefaultsReadArgs,
+    GlobalRoleDefaultsSaveArgs,
+    ProjectRolesDocument,
+    ProjectRolesImportLegacyArgs,
+    ProjectRolesReadArgs,
+    ProjectRolesSaveArgs,
+)
 from lens.domains.projects.role_skills import (
     ProjectSkillFile,
     ProjectSkillFileArgs,
     ProjectSkillFileSaveArgs,
     ProjectSkillFileVersionArgs,
     ProjectSkillFileVersionBody,
+    TeamRulesFile,
+    TeamRulesFileArgs,
+    TeamRulesFileSaveArgs,
 )
 from lens.schemas import (
     ActionBoardChangesSinceArgs,
@@ -41,8 +53,17 @@ from lens.schemas import (
     ActionColumnsReorderArgs,
     ActionColumnsResult,
     ActionColumnUpdateArgs,
+    ActionDedupeSweepArgs,
+    ActionDedupeSweepResult,
+    ActionDedupeSweepSchedule,
+    ActionDedupeSweepScheduleSetArgs,
     ActionItem,
+    ActionItemArchiveArgs,
     ActionItemAssociationsListArgs,
+    ActionItemCheckDuplicatesArgs,
+    ActionItemCheckDuplicatesResult,
+    ActionItemRestoreArgs,
+    ActionItemsArchivedListArgs,
     ActionItemAssociationsResult,
     ActionItemCreateArgs,
     ActionItemDeleteArgs,
@@ -78,6 +99,14 @@ from lens.schemas import (
     AddScopedProjectRuntimeLinkArgs,
     CreateProjectArgs,
     GetProjectArgs,
+    NeedsYouClearForReplyArgs,
+    NeedsYouClearForReplyResult,
+    NeedsYouListArgs,
+    NeedsYouListResult,
+    NeedsYouRequestArgs,
+    NeedsYouRequestResult,
+    NeedsYouResolveArgs,
+    NeedsYouResolveResult,
     Project,
     ProjectActivityListArgs,
     ProjectActivityListResult,
@@ -386,6 +415,21 @@ class ProjectsService(CommandService):
         return await dashboard_layout_write_impl(body, app_handle)
 
     @register_command
+    async def team_rules_file_read(self, body: TeamRulesFileArgs, app_handle: "AppHandle") -> TeamRulesFile:
+        """wire: projects.team_rules_file_read"""
+        from lens.domains.projects.role_skills import team_rules_file_read_impl
+        return await team_rules_file_read_impl(body, app_handle)
+
+    @register_command
+    async def team_rules_file_save(self, body: TeamRulesFileSaveArgs, app_handle: "AppHandle") -> TeamRulesFile:
+        """wire: projects.team_rules_file_save"""
+        from lens.bridge_events import emit_change
+        from lens.domains.projects.role_skills import team_rules_file_save_impl
+        result = await team_rules_file_save_impl(body, app_handle)
+        emit_change(app_handle, "projects_changed", {"team_rules_saved": True})
+        return result
+
+    @register_command
     async def project_skill_file_read(self, body: ProjectSkillFileArgs, app_handle: "AppHandle") -> ProjectSkillFile:
         """wire: projects.project_skill_file_read"""
         from lens.domains.projects.role_skills import project_skill_file_read_impl
@@ -404,6 +448,55 @@ class ProjectsService(CommandService):
         from lens.domains.projects.role_skills import project_skill_file_save_impl
         result = await project_skill_file_save_impl(body, app_handle)
         emit_change(app_handle, "projects_changed", {"id": body.project_id, "skill_saved": True})
+        return result
+
+    @register_command
+    async def global_role_defaults_read(
+        self, body: GlobalRoleDefaultsReadArgs, app_handle: "AppHandle"
+    ) -> GlobalRoleDefaultsDocument:
+        """wire: projects.global_role_defaults_read"""
+        from lens.domains.projects.project_roles import global_role_defaults_read_impl
+        return await global_role_defaults_read_impl(body, app_handle)
+
+    @register_command
+    async def global_role_defaults_save(
+        self, body: GlobalRoleDefaultsSaveArgs, app_handle: "AppHandle"
+    ) -> GlobalRoleDefaultsDocument:
+        """wire: projects.global_role_defaults_save"""
+        from lens.bridge_events import emit_change
+        from lens.domains.projects.project_roles import global_role_defaults_save_impl
+        result = await global_role_defaults_save_impl(body, app_handle)
+        emit_change(app_handle, "projects_changed", {"global_role_defaults_saved": True})
+        return result
+
+    @register_command
+    async def project_roles_read(
+        self, body: ProjectRolesReadArgs, app_handle: "AppHandle"
+    ) -> ProjectRolesDocument:
+        """wire: projects.project_roles_read"""
+        from lens.domains.projects.project_roles import project_roles_read_impl
+        return await project_roles_read_impl(body, app_handle)
+
+    @register_command
+    async def project_roles_save(
+        self, body: ProjectRolesSaveArgs, app_handle: "AppHandle"
+    ) -> ProjectRolesDocument:
+        """wire: projects.project_roles_save"""
+        from lens.bridge_events import emit_change
+        from lens.domains.projects.project_roles import project_roles_save_impl
+        result = await project_roles_save_impl(body, app_handle)
+        emit_change(app_handle, "projects_changed", {"id": body.project_id, "roles_saved": True})
+        return result
+
+    @register_command
+    async def project_roles_import_legacy(
+        self, body: ProjectRolesImportLegacyArgs, app_handle: "AppHandle"
+    ) -> ProjectRolesDocument:
+        """wire: projects.project_roles_import_legacy"""
+        from lens.bridge_events import emit_change
+        from lens.domains.projects.project_roles import project_roles_import_legacy_impl
+        result = await project_roles_import_legacy_impl(body, app_handle)
+        emit_change(app_handle, "projects_changed", {"id": body.project_id, "roles_imported": True})
         return result
 
     @register_command
@@ -668,6 +761,62 @@ class ProjectsService(CommandService):
         return await action_item_delete_impl(body, app_handle)
 
     @register_command
+    async def action_item_check_duplicates(
+        self, body: ActionItemCheckDuplicatesArgs, app_handle: "AppHandle"
+    ) -> ActionItemCheckDuplicatesResult:
+        """wire: projects.action_item_check_duplicates"""
+        from lens.domains.projects.action_dedupe import action_item_check_duplicates_impl
+        return await action_item_check_duplicates_impl(body, app_handle)
+
+    @register_command
+    async def action_item_archive(
+        self, body: ActionItemArchiveArgs, app_handle: "AppHandle"
+    ) -> ActionItem:
+        """wire: projects.action_item_archive"""
+        from lens.domains.projects.action_dedupe import action_item_archive_impl
+        return await action_item_archive_impl(body, app_handle)
+
+    @register_command
+    async def action_item_restore(
+        self, body: ActionItemRestoreArgs, app_handle: "AppHandle"
+    ) -> ActionItem:
+        """wire: projects.action_item_restore"""
+        from lens.domains.projects.action_dedupe import action_item_restore_impl
+        return await action_item_restore_impl(body, app_handle)
+
+    @register_command
+    async def action_items_archived_list(
+        self, body: ActionItemsArchivedListArgs, app_handle: "AppHandle"
+    ) -> ActionItemsListResult:
+        """wire: projects.action_items_archived_list"""
+        from lens.domains.projects.action_dedupe import action_items_archived_list_impl
+        return await action_items_archived_list_impl(body, app_handle)
+
+    @register_command
+    async def action_dedupe_sweep(
+        self, body: ActionDedupeSweepArgs, app_handle: "AppHandle"
+    ) -> ActionDedupeSweepResult:
+        """wire: projects.action_dedupe_sweep"""
+        from lens.domains.projects.action_dedupe_sweep import action_dedupe_sweep_impl
+        return await action_dedupe_sweep_impl(body, app_handle)
+
+    @register_command
+    async def action_dedupe_sweep_schedule_get(
+        self, app_handle: "AppHandle"
+    ) -> ActionDedupeSweepSchedule:
+        """wire: projects.action_dedupe_sweep_schedule_get"""
+        from lens.domains.projects.action_dedupe_sweep import action_dedupe_sweep_schedule_get_impl
+        return await action_dedupe_sweep_schedule_get_impl(app_handle)
+
+    @register_command
+    async def action_dedupe_sweep_schedule_set(
+        self, body: ActionDedupeSweepScheduleSetArgs, app_handle: "AppHandle"
+    ) -> ActionDedupeSweepSchedule:
+        """wire: projects.action_dedupe_sweep_schedule_set"""
+        from lens.domains.projects.action_dedupe_sweep import action_dedupe_sweep_schedule_set_impl
+        return await action_dedupe_sweep_schedule_set_impl(body, app_handle)
+
+    @register_command
     async def action_items_group_into_story(
         self, body: ActionItemsGroupIntoStoryArgs, app_handle: "AppHandle"
     ) -> ActionItemsGroupIntoStoryResult:
@@ -883,6 +1032,36 @@ class ProjectsService(CommandService):
         """wire: projects.action_decision_events_list"""
         from lens.domains.projects.action_decisions import action_decision_events_list_impl
         return await action_decision_events_list_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Needs-you cross-project attention queue (T-1638)
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def needs_you_list(self, body: NeedsYouListArgs, app_handle: "AppHandle") -> NeedsYouListResult:
+        """wire: projects.needs_you_list"""
+        from lens.domains.projects.needs_you import needs_you_list_impl
+        return await needs_you_list_impl(body, app_handle)
+
+    @register_command
+    async def needs_you_request(self, body: NeedsYouRequestArgs, app_handle: "AppHandle") -> NeedsYouRequestResult:
+        """wire: projects.needs_you_request"""
+        from lens.domains.projects.needs_you import needs_you_request_impl
+        return await needs_you_request_impl(body, app_handle)
+
+    @register_command
+    async def needs_you_resolve(self, body: NeedsYouResolveArgs, app_handle: "AppHandle") -> NeedsYouResolveResult:
+        """wire: projects.needs_you_resolve"""
+        from lens.domains.projects.needs_you import needs_you_resolve_impl
+        return await needs_you_resolve_impl(body, app_handle)
+
+    @register_command
+    async def needs_you_clear_for_reply(
+        self, body: NeedsYouClearForReplyArgs, app_handle: "AppHandle"
+    ) -> NeedsYouClearForReplyResult:
+        """wire: projects.needs_you_clear_for_reply"""
+        from lens.domains.projects.needs_you import needs_you_clear_for_reply_impl
+        return await needs_you_clear_for_reply_impl(body, app_handle)
 
     # ------------------------------------------------------------------
     # Display aliases (T-12, TR-3, TH-7, D-4)

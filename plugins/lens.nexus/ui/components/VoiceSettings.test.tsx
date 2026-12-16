@@ -1,46 +1,149 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { NexusUi } from "../runtime";
 import { VoiceSettings } from "./VoiceSettings";
+import { loadReadAloudPrefs } from "../readAloudPrefs";
 
-afterEach(cleanup);
-it("phone shows the read-only model registry, never desktop endpoint controls", async () => {
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+function makeUi(invoke: (cmd: string, data?: unknown) => Promise<unknown>) {
+  const openSurface = vi.fn();
+  const snap = { members: [], threads: [], runtimes: [] };
+  const store = {
+    getSnapshot: () => snap,
+    subscribe: () => () => {},
+  };
+  return {
+    ui: { ctx: { backend: { invoke: vi.fn(invoke) }, nav: { openSurface } }, store } as unknown as NexusUi,
+    openSurface,
+  };
+}
+
+const registry = (models: unknown[]) => ({ models, cleanupModel: "codex" });
+
+it("phone shows the read-only model registry, never endpoint controls", async () => {
   document.documentElement.setAttribute("data-lens-mobile", "");
   try {
-    const invoke = vi.fn(async (_: string) => ({ models: [{ name: "kokoro", type: "text-to-speech", location: "colab", enabled: true, revision: "a" }] }));
-    render(<VoiceSettings ui={{ ctx: { backend: { invoke } } } as unknown as NexusUi} />);
-    await waitFor(() => expect(invoke.mock.calls[0]?.[0]).toBe("model_registry"));
-    await screen.findByText("kokoro");
-    const select = screen.getByLabelText("Dictation") as HTMLSelectElement;
+    const { ui } = makeUi(async (cmd) =>
+      cmd === "model_registry"
+        ? registry([{ name: "kokoro", type: "text-to-speech", location: "colab", enabled: true, revision: "a" }])
+        : Promise.reject(new Error(`unexpected ${cmd}`)),
+    );
+    render(<VoiceSettings ui={ui} />);
+    await screen.findByText("Kokoro");
+    expect(screen.getByText("On")).toBeTruthy();
+    const select = screen.getByLabelText("Speech recognition") as HTMLSelectElement;
     expect(select.value).toBe("phone");
-    fireEvent.change(select, {target:{value:"whisper"}});
+    fireEvent.change(select, { target: { value: "whisper" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(localStorage.getItem("lens.phone.dictation")).toBe("whisper");
-    localStorage.removeItem("lens.phone.dictation");
-    expect(screen.queryByText("Save")).toBeNull();
+    expect(screen.queryByText("Add model")).toBeNull();
+    expect(screen.queryByLabelText("Clean up the transcript")).toBeNull();
+    fireEvent.click(screen.getByText("Kokoro"));
     expect(screen.queryByLabelText("Endpoint")).toBeNull();
-  } finally { document.documentElement.removeAttribute("data-lens-mobile"); }
+  } finally {
+    document.documentElement.removeAttribute("data-lens-mobile");
+  }
 });
-it("saves voice models together, sends references only, and permits removing one", async () => {
+
+it("adds a model on the Voice model page, validates the reference and saves all models together", async () => {
   const listen = { type: "speech-to-text", name: "whisper", endpoint: "https://node.test/v1" };
-  const invoke = vi.fn(async (_: string, data?: unknown) => data ?? { models: [listen] });
-  render(<VoiceSettings ui={{ ctx: { backend: { invoke } } } as unknown as NexusUi} />);
-  await screen.findByDisplayValue("whisper");
-  fireEvent.click(screen.getByText("Add model"));
-  const input = (label: string, value: string) => fireEvent.change(screen.getAllByLabelText(label)[1]!, { target: { value } });
-  input("Name", "speech");
-  input("Endpoint", "https://node.test");
-  input("Key reference", "not-a-reference");
-  fireEvent.click(screen.getByText("Save"));
-  expect(invoke).toHaveBeenCalledTimes(1);
-  input("Key reference", "secret://voice");
-  fireEvent.click(screen.getByText("Save"));
-  await screen.findByText("Saved");
-  expect(invoke).toHaveBeenLastCalledWith("voice_configure", { cleanupModel: "codex", models: [listen, {
-    type: "text-to-speech", name: "speech", endpoint: "https://node.test", keyRef: "secret://voice",
-  }] });
-  fireEvent.click(screen.getAllByText("Remove")[1]!);
-  expect(screen.queryByLabelText("Cleanup model")).toBeNull();
-  fireEvent.click(screen.getByText("Save"));
-  await waitFor(() => expect(invoke).toHaveBeenLastCalledWith("voice_configure", { cleanupModel: "codex", models: [listen] }));
+  const { ui, openSurface } = makeUi(async (cmd, data) =>
+    cmd === "voice_models"
+      ? { models: [listen], cleanupModel: "codex" }
+      : cmd === "model_registry"
+        ? registry([{ ...listen, location: "custom", enabled: true, revision: "r" }])
+        : data,
+  );
+  const invoke = ui.ctx.backend.invoke as ReturnType<typeof vi.fn>;
+  render(<VoiceSettings ui={ui} />);
+  expect(await screen.findByText("Whisper")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Add model" }));
+  const page = await screen.findByTestId("nexus-voice-model");
+  const field = (label: string, value: string) =>
+    fireEvent.change(within(page).getByLabelText(label), { target: { value } });
+  field("Name", "speech");
+  field("Endpoint", "https://node.test");
+  field("Vault reference", "not-a-reference");
+  fireEvent.click(within(page).getByRole("button", { name: "Save model" }));
+  expect(screen.getByText("Check the name, an HTTPS endpoint and a secret:// reference.")).toBeTruthy();
+  expect(invoke.mock.calls.some(([cmd]) => cmd === "voice_configure")).toBe(false);
+  field("Vault reference", "secret://voice");
+  expect((within(page).getByRole("checkbox", { name: /Enable model/ }) as HTMLInputElement).disabled).toBe(false);
+  fireEvent.click(within(page).getByRole("button", { name: "Save model" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenLastCalledWith("voice_configure", {
+      cleanupModel: "codex",
+      models: [listen, { type: "text-to-speech", name: "speech", endpoint: "https://node.test", keyRef: "secret://voice" }],
+    }),
+  );
+  expect(await screen.findByText("Waiting for vault")).toBeTruthy();
+
+  fireEvent.click(screen.getByText("Whisper"));
+  fireEvent.click(await screen.findByRole("button", { name: /View vault/ }));
+  expect(openSurface).toHaveBeenCalledWith("nexus", { view: "manager", section: "secrets" }, { title: "Nexus" });
+});
+
+it("saves dictation cleanup and read-aloud choices, and the Read aloud page reorders the voice", async () => {
+  const models = [
+    { type: "speech-to-text", name: "whisper", endpoint: "https://a.test/v1" },
+    { type: "text-to-speech", name: "kokoro", endpoint: "https://b.test/v1" },
+    { type: "text-to-speech", name: "studio", endpoint: "https://c.test/v1" },
+  ];
+  const { ui } = makeUi(async (cmd, data) =>
+    cmd === "voice_models" ? { models, cleanupModel: "codex" } : cmd === "model_registry" ? registry([]) : data,
+  );
+  const invoke = ui.ctx.backend.invoke as ReturnType<typeof vi.fn>;
+  render(<VoiceSettings ui={ui} />);
+  await screen.findByText("Studio");
+  expect(screen.getByText("Standby")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Clean up the transcript"), { target: { value: "off" } });
+  fireEvent.click(screen.getByText("Read replies aloud").closest("label")!.querySelector("input")!);
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenLastCalledWith("voice_configure", { cleanupModel: "off", models }),
+  );
+  expect(loadReadAloudPrefs().mode).toBe("always");
+
+  fireEvent.click(screen.getByText("Read replies aloud"));
+  const page = await screen.findByTestId("nexus-read-aloud");
+  fireEvent.change(within(page).getByLabelText("Voice model"), { target: { value: "2" } });
+  fireEvent.click(within(page).getByRole("checkbox", { name: "Skip code blocks" }));
+  fireEvent.click(within(page).getByRole("checkbox", { name: "Clean up punctuation" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenLastCalledWith("voice_configure", {
+      cleanupModel: "codex",
+      models: [models[0], models[2], models[1]],
+    }),
+  );
+  expect(loadReadAloudPrefs()).toMatchObject({ mode: "always", skipCode: false });
+  fireEvent.click(within(page).getByRole("button", { name: "Voice settings" }));
+  expect(await screen.findByTestId("nexus-settings-voice")).toBeTruthy();
+});
+
+it("switches a stored model on and off with voice_model_set_enabled", async () => {
+  const listen = { type: "speech-to-text", name: "whisper", endpoint: "https://node.test/v1", enabled: true };
+  const { ui } = makeUi(async (cmd, data) =>
+    cmd === "voice_models"
+      ? { models: [listen], cleanupModel: "codex" }
+      : cmd === "model_registry"
+        ? registry([{ ...listen, location: "custom", revision: "r" }])
+        : cmd === "voice_model_set_enabled"
+          ? { models: [{ ...listen, enabled: (data as { enabled: boolean }).enabled }], cleanupModel: "codex" }
+          : data,
+  );
+  render(<VoiceSettings ui={ui} />);
+  fireEvent.click(await screen.findByText("Whisper"));
+  const box = within(await screen.findByTestId("nexus-voice-model")).getByRole("checkbox", { name: /Enable model/ }) as HTMLInputElement;
+  expect(box.checked).toBe(true);
+  fireEvent.click(box);
+  await waitFor(() =>
+    expect(ui.ctx.backend.invoke).toHaveBeenCalledWith("voice_model_set_enabled", { id: "whisper", type: "speech-to-text", enabled: false }),
+  );
+  await waitFor(() => expect(box.checked).toBe(false));
 });

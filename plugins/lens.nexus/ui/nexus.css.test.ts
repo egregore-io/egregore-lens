@@ -90,3 +90,17 @@ describe("threads rail and header chrome styles", () => {
     expect(cssRule(".nx-chat-choice-dm")).toMatch(/flex:\s*none/);
   });
 });
+
+describe("rail usage strip", () => {
+  it("matches the usage strip design: 6px meter gap, one 3px track, quiet marks, dashed signed-out track", () => {
+    expect(cssRule(".lens-nexus-usage-strip .lens-rl-usage:not(.is-empty)")).toMatch(/column-gap:\s*6px/);
+    expect(cssRule(".lens-nexus-usage-strip .usage-allowance-tracks[data-rail]")).toMatch(/height:\s*3px/);
+    expect(cssRule(".lens-nexus-usage-strip .usage-allowance-tracks[data-rail][data-overlap] .usage-allowance-layer[data-series]"))
+      .toMatch(/inset-block:\s*0/);
+    expect(cssRule(".lens-nexus-usage-strip .lens-rl-meter-mark")).toMatch(/opacity:\s*\.78/);
+    expect(cssRule('.lens-nexus-usage-strip .lens-rl-meter[data-unavailable="true"] .lens-rl-meter-mark')).toMatch(/opacity:\s*\.38/);
+    const empty = cssRule(".lens-nexus-usage-strip .usage-allowance-tracks[data-rail][data-empty]");
+    expect(empty).toMatch(/border:\s*0/);
+    expect(empty).toMatch(/repeating-linear-gradient/);
+  });
+});

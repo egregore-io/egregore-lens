@@ -1,0 +1,337 @@
+/* Access flows (T-1544). Lens tokens only; the darker Nexus panel comes from
+   .nx-home (--nx-panel, --nx-edge). */
+.nx-ax-page {
+  overflow-wrap: anywhere;
+}
+.nx-ax-page > * {
+  min-width: 0;
+}
+/* v5 rhythm: title, then tabs, then the page (25px / 20px in the mock). */
+.nx-ax-page > .nx-tabs {
+  margin: var(--lens-space-3) 0 var(--lens-space-1);
+}
+.nx-ax-line {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  flex-wrap: wrap;
+}
+
+/* Lead card */
+.nx-ax-lead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 1.25rem;
+  padding: 1.5rem;
+  overflow: hidden;
+  border: 1px solid var(--nx-edge);
+  border-radius: var(--lens-radius-xl);
+  background: linear-gradient(
+    120deg,
+    color-mix(in srgb, var(--lens-text-primary) 9%, var(--nx-panel)),
+    var(--nx-panel) 68%
+  );
+}
+.nx-ax-lead .nx-page-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  margin: 0;
+}
+.nx-ax-lead h2 {
+  margin: var(--lens-space-2) 0;
+  font-size: clamp(1.375rem, 3cqi, 1.875rem);
+  font-weight: 550;
+  letter-spacing: -0.04em;
+  line-height: 1.15;
+  color: var(--lens-text-primary);
+}
+.nx-ax-lead p,
+.nx-ax-note {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--lens-text-secondary);
+}
+.nx-ax-lead .nx-ax-line {
+  margin-top: 1.125rem;
+}
+
+/* Node diagram */
+.nx-ax-node {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 1.125rem 0.25rem;
+}
+.nx-ax-node > i {
+  flex: 1;
+  min-width: 0.625rem;
+  max-width: 4.6875rem;
+  border-top: 2px dotted var(--lens-text-muted);
+}
+.nx-ax-node > span {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 3.625rem;
+  height: 3.625rem;
+  border-radius: var(--lens-radius-full);
+  border: 1px solid color-mix(in srgb, var(--lens-text-primary) 20%, transparent);
+  background: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--lens-text-primary) 2%, transparent);
+  color: var(--lens-text-primary);
+}
+.nx-ax-node[data-live="true"] > span:nth-of-type(2) {
+  color: var(--lens-good);
+  background: color-mix(in srgb, var(--lens-good) 8%, transparent);
+}
+.nx-ax-node[data-live="false"] > span:nth-of-type(2) {
+  color: var(--lens-text-muted);
+}
+
+/* Centred step card */
+.nx-ax-mid {
+  width: 100%;
+  max-width: 33.125rem;
+  margin: clamp(0.25rem, 4vh, 3.75rem) auto;
+  box-sizing: border-box;
+}
+.nx-page .nx-panel.nx-ax-step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-4);
+  padding: clamp(1rem, 3cqi, 2rem);
+}
+.nx-ax-step h1 {
+  margin: var(--lens-space-4) 0 0.4375rem;
+  font-size: 1.75rem;
+  font-weight: 550;
+  letter-spacing: -0.045em;
+  line-height: 1.15;
+  color: var(--lens-text-primary);
+}
+.nx-ax-stamp {
+  display: grid;
+  place-items: center;
+  width: 3.25rem;
+  height: 3.25rem;
+  border-radius: 1.0625rem;
+  background: color-mix(in srgb, var(--lens-text-primary) 9%, transparent);
+  color: var(--lens-text-primary);
+}
+.nx-ax-foot {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+  padding-top: 1.125rem;
+  border-top: 1px solid var(--lens-border-subtle);
+}
+/* v5: the alternative actions in a step (Use a pairing code, Codes differ,
+   Use this machine instead) span the card, like the mock's stacked .btn. */
+.nx-panel > .nx-ax-inset {
+  align-self: flex-start;
+}
+.nx-ax-step > .lens-button,
+.nx-ax-step > .nx-ax-inset {
+  align-self: stretch;
+}
+.nx-ax-fine {
+  font-size: var(--lens-text-micro);
+  color: var(--lens-text-secondary);
+  text-align: center;
+}
+.nx-ax-code {
+  display: block;
+  padding: 1.25rem 0;
+  border-block: 1px dashed var(--lens-border-strong);
+  font: 500 clamp(1.375rem, 4cqi, 2.125rem) / 1.2 var(--lens-font-mono);
+  letter-spacing: 0.12em;
+  text-align: center;
+  color: var(--lens-text-primary);
+}
+.nx-ax-field {
+  display: grid;
+  gap: var(--lens-space-2);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--lens-text-primary);
+}
+.nx-ax-field .lens-input,
+.nx-ax-field .lens-select {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.5rem;
+  box-sizing: border-box;
+  border-color: var(--lens-border-strong);
+  border-radius: var(--lens-radius-md);
+  font-weight: 400;
+}
+.nx-ax-field .lens-select {
+  appearance: auto;
+}
+.nx-ax-err {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--lens-status-danger);
+}
+
+/* Choice line (checkbox or radio with a description) */
+.nx-ax-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.875rem 0;
+  border-top: 1px solid var(--lens-border-subtle);
+  cursor: pointer;
+}
+.nx-ax-choice > div {
+  flex: 1;
+  min-width: 0;
+}
+.nx-ax-choice b {
+  font-weight: 550;
+  color: var(--lens-text-primary);
+}
+.nx-ax-choice-desc {
+  margin-top: var(--lens-space-1);
+  font-size: var(--lens-text-micro);
+  color: var(--lens-text-secondary);
+}
+.nx-ax-choice input {
+  flex: none;
+  width: 1.0625rem;
+  height: 1.0625rem;
+  margin: 0;
+  /* The mock's checks are drawn in the foreground colour, never accent blue. */
+  accent-color: var(--lens-text-primary);
+}
+.nx-ax-choice:has(input:disabled) {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* Inset box */
+.nx-ax-inset {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--lens-space-2) var(--lens-space-3);
+  padding: 0.875rem;
+  border-radius: var(--lens-radius-lg);
+  background: var(--lens-surface-raised);
+  color: var(--lens-text-primary);
+  font-size: 0.8125rem;
+}
+.nx-ax-inset > p {
+  margin: 0;
+  flex: 1 1 14rem;
+  color: var(--lens-text-secondary);
+}
+.nx-ax-inset[data-layout="inline"] > p {
+  flex: 0 1 auto;
+}
+.nx-ax-inset[data-layout="stacked"] {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.nx-ax-inset[data-layout="stacked"] > p {
+  flex: none;
+}
+.nx-ax-inset .nx-ax-code {
+  flex: 1 1 100%;
+  border: 0;
+  padding: var(--lens-space-1) 0;
+  font-size: 1.25rem;
+}
+
+/* QR tile */
+.nx-ax-qr {
+  display: grid;
+  place-items: center;
+  width: 9.125rem;
+  height: 9.125rem;
+  margin: auto;
+  border-radius: 0.875rem;
+  background: #fafafa; /* lens-style-allow: a QR code needs a light quiet zone to scan */
+  color: #0d0d0d; /* lens-style-allow: dark QR modules on the light tile */
+}
+.nx-ax-qr svg {
+  width: 7rem;
+  height: 7rem;
+}
+
+/* Confirm card */
+.nx-page .nx-panel.nx-ax-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-4);
+}
+.nx-ax-confirm h2 {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 560;
+  letter-spacing: -0.025em;
+  color: var(--lens-text-primary);
+}
+.nx-ax-confirm p {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--lens-text-secondary);
+}
+/* v5 .detail .actions: the confirm's buttons sit on the right. */
+.nx-ax-confirm-actions {
+  justify-content: flex-end;
+}
+.nx-ax-confirm-icon {
+  display: inline-flex;
+  color: var(--lens-text-secondary);
+}
+
+/* Panel action below a list (Save access, Remove this device) */
+.nx-ax-panel-action {
+  margin-top: var(--lens-space-2);
+}
+.nx-ax-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+  padding-top: var(--lens-space-2);
+}
+.nx-ax-pending-actions {
+  justify-content: flex-end;
+}
+
+@container nx-dash (max-width: 41.25rem) {
+  .nx-ax-lead {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--lens-space-4);
+    gap: 0.75rem;
+  }
+  .nx-ax-node {
+    padding: 0.625rem;
+  }
+  .nx-ax-node > span {
+    width: 2.875rem;
+    height: 2.875rem;
+  }
+  .nx-ax-foot {
+    justify-content: space-between;
+  }
+}
+
+/* Alternative actions inside step forms span the card too (Use a pairing token). */
+.nx-ax-step .nx-stack > .lens-button {
+  align-self: stretch;
+}
+/* Embedded in Nexus settings: the same rhythm as a page. */
+.nx-ax-page.nx-dev-embedded {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-4);
+}

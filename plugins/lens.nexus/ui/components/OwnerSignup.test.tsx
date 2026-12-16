@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import fs from "node:fs";
 import path from "node:path";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import * as devicesApi from "../devicesApi";
 import { DevicesRemoteAccessView, throughLabel, turnOnPayload } from "./DevicesRemoteAccessView";
-import { OwnerSignupModal, type PasskeyStepState } from "./OwnerSignupModal";
+import { OwnerSignupPage, type PasskeyStepState } from "./OwnerSignupModal";
 
 const GATEWAY = "http://127.0.0.1:4551";
 
@@ -281,48 +281,53 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
     expect(pairSrc).not.toContain("node.egregorelabs.io");
   });
 
-  it("zero-prompt default: opens straight in without modal, shows Owner automatic local sign-in and No relay", async () => {
+  it("zero-prompt default: opens straight in without a prompt, shows Owner signed in on this machine and no relay", async () => {
     const harness = makeHarness({ ownerEnrolled: false });
     render(<DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} />);
 
     const ownerGroup = await screen.findByTestId("devices-owner-group");
     expect(ownerGroup.textContent).toContain("Operator");
     expect(ownerGroup.textContent).toContain("Owner");
-    expect(ownerGroup.textContent).toContain("Signed in on this machine");
-    expect(ownerGroup.textContent).toContain("Automatic. Nothing to sign in to here.");
-    expect(within(ownerGroup).getByRole("button", { name: /Sign up/i })).toBeTruthy();
+    await waitFor(() => expect(ownerGroup.textContent).toContain("Signed in on pop-os"));
+    expect(within(ownerGroup).getByTestId("devices-add-passkey").textContent).toContain("Create your passkey");
 
-    // No modal pops up automatically.
+    // No passkey page opens by itself.
     expect(screen.queryByTestId("owner-signup-modal")).toBeNull();
     expect(screen.queryByTestId("pair-device-modal")).toBeNull();
 
-    // Default machine reachability is "Your network only" / "No relay", never node.egregorelabs.io.
-    const reach = await screen.findByTestId("devices-machine-reach");
-    expect(reach.textContent).toContain("No relay");
-    expect(reach.textContent).not.toContain("node.egregorelabs.io");
+    // The default route is off / your network only, never node.egregorelabs.io.
+    const lead = await screen.findByTestId("devices-lead");
+    expect(lead.textContent).not.toContain("node.egregorelabs.io");
+    fireEvent.click(within(lead).getByRole("button", { name: "Manage access" }));
+    const panel = await screen.findByTestId("devices-reach-panel");
+    expect(
+      (within(within(panel).getByTestId("reach-option-none")).getByRole("radio") as HTMLInputElement).checked,
+    ).toBe(true);
+
+    // Owner identity: signed in here, automatically.
+    fireEvent.click(screen.getByRole("button", { name: "Devices" }));
+    fireEvent.click(await screen.findByTestId("devices-owner-row"));
+    const passkeys = await screen.findByTestId("devices-owner-passkeys");
+    expect(passkeys.textContent).toContain("Signed in on this machine");
+    expect(passkeys.textContent).toContain("Automatic. Nothing to sign in to here.");
   });
 
-  it("Relay choice panel defaults to None, requires explicit consent for Egregore relay, and supports Self-hosted relay", async () => {
+  it("Remote access defaults to None, shows the consent wording for Egregore relay, and supports Self-hosted relay", async () => {
     const harness = makeHarness({ ownerEnrolled: true });
-    render(<DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} />);
-
-    const card = await screen.findByTestId("devices-machine-card");
-    fireEvent.click(within(card).getByRole("button", { name: "Change" }));
+    render(<DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} initialPage={{ kind: "reach" }} />);
 
     const panel = await screen.findByTestId("devices-reach-panel");
-    const noneRadio = within(panel).getByRole("radio", { name: /None/i }) as HTMLInputElement;
-    const egregoreRadio = within(panel).getByRole("radio", { name: /Egregore relay/i }) as HTMLInputElement;
-    const selfHostedRadio = within(panel).getByRole("radio", { name: /Self-hosted relay/i }) as HTMLInputElement;
-    expect(noneRadio.checked).toBe(true);
-    expect(selfHostedRadio.checked).toBe(false);
+    const pick = (option: string) =>
+      within(within(panel).getByTestId(`reach-option-${option}`)).getByRole("radio") as HTMLInputElement;
+    expect(pick("none").checked).toBe(true);
+    expect(pick("self_hosted_relay").checked).toBe(false);
     expect(within(panel).queryByText(/We don't store your data, we only count traffic\./)).toBeNull();
 
-    // Selecting Egregore relay shows Owner's exact consent wording and requires Agree and turn on.
-    fireEvent.click(egregoreRadio);
+    // Egregore relay shows Owner's exact consent wording; applying it sends the consent.
+    fireEvent.click(pick("egregore_relay"));
     expect(panel.textContent).toContain("We don't store your data, we only count traffic.");
-    const agreeBtn = within(panel).getByRole("button", { name: "Agree and turn on" });
-    fireEvent.click(agreeBtn);
-
+    fireEvent.click(within(within(panel).getByTestId("ra-switch")).getByRole("checkbox"));
+    fireEvent.click(within(panel).getByRole("button", { name: "Apply changes" }));
     await waitFor(() => {
       expect(harness.invoke).toHaveBeenCalledWith("remote_access_update", {
         expectedGatewayUrl: GATEWAY,
@@ -334,15 +339,18 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
       });
     });
 
-    // Self-hosted relay has one URL field and "Use this relay".
-    fireEvent.click(within(card).getByRole("button", { name: "Change" }));
+    // Self-hosted relay has one HTTPS address field.
     const panel2 = await screen.findByTestId("devices-reach-panel");
-    fireEvent.click(within(panel2).getByRole("radio", { name: /Self-hosted relay/i }));
-    const input = within(panel2).getByLabelText("Relay address") as HTMLInputElement;
+    await waitFor(() =>
+      expect(
+        (within(within(panel2).getByTestId("reach-option-egregore_relay")).getByRole("radio") as HTMLInputElement).checked,
+      ).toBe(true),
+    );
+    fireEvent.click(within(within(panel2).getByTestId("reach-option-self_hosted_relay")).getByRole("radio"));
+    const input = within(panel2).getByLabelText("HTTPS address") as HTMLInputElement;
     expect(input.value).toBe("");
     fireEvent.change(input, { target: { value: "https://relay.example.com" } });
-    fireEvent.click(within(panel2).getByRole("button", { name: "Use this relay" }));
-
+    fireEvent.click(within(panel2).getByRole("button", { name: "Apply changes" }));
     await waitFor(() => {
       expect(harness.invoke).toHaveBeenCalledWith("remote_access_update", {
         expectedGatewayUrl: GATEWAY,
@@ -354,20 +362,25 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
     });
   });
 
-  it("Pairing before sign-up shows 'First, make your passkey' with purely-local privacy line", async () => {
+  it("Pairing before sign-up opens Create your passkey first, with the purely-local privacy line", async () => {
     const harness = makeHarness({ ownerEnrolled: false });
     render(<DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} />);
 
     const pairBtn = await screen.findByTestId("devices-pair-btn");
+    await waitFor(() => expect((pairBtn as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(pairBtn);
 
-    const signupDlg = await screen.findByTestId("owner-signup-modal");
-    expect(signupDlg.textContent).toContain("First, make your passkey");
-    expect(signupDlg.textContent).toContain("Stays on your machines. Nothing is sent to Egregore's servers.");
+    const signup = await screen.findByTestId("owner-signup-modal");
+    expect(within(signup).getByRole("heading", { name: "Create your passkey" })).toBeTruthy();
+    expect(signup.textContent).toContain("Before you pair a device, choose where to keep the passkey for pop-os.");
+    expect(signup.textContent).toContain("You can keep using this machine without signing up.");
+    expect(signup.textContent).toContain("Stays on your machines. Nothing is sent to Egregore's servers.");
+    // Owner's policy: the phone QR is offered first.
+    expect((within(signup).getByRole("radio", { name: /Use your phone/ }) as HTMLInputElement).checked).toBe(true);
     expect(screen.queryByTestId("pair-device-modal")).toBeNull();
   });
 
-  it("Passkey modal supports all 4 states (waiting, success, error, cancelled) cleanly", () => {
+  it("Create your passkey shows every outcome (waiting, success, error, cancelled) cleanly", () => {
     const states: PasskeyStepState[] = [
       { kind: "waiting-machine" },
       { kind: "success", label: "iPhone 15" },
@@ -375,94 +388,86 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
       { kind: "cancelled" },
     ];
     for (const state of states) {
+      const onDone = vi.fn();
       const { unmount } = render(
-        <OwnerSignupModal
-          open
+        <OwnerSignupPage
           ownerName="Operator"
           machineName="pop-os"
-          initialStep={state}
-          onClose={vi.fn()}
+          step={state}
+          onCancel={vi.fn()}
+          onDone={onDone}
           onStartMachinePasskey={vi.fn()}
           onStartPhoneQr={vi.fn()}
         />,
       );
-      const modal = screen.getByTestId("owner-signup-modal");
+      const page = screen.getByTestId("owner-signup-modal");
+      expect(page.getAttribute("data-step")).toBe(state.kind);
       if (state.kind === "waiting-machine") {
-        expect(modal.textContent).toContain("Follow the passkey prompt");
-        expect(modal.textContent).toContain("Stays on your machines. Nothing is sent to Egregore's servers.");
+        expect(page.textContent).toContain("Follow the passkey prompt");
+        expect(page.textContent).toContain("Stays on your machines. Nothing is sent to Egregore's servers.");
+        expect((within(page).getByTestId("owner-signup-create") as HTMLButtonElement).disabled).toBe(true);
       } else if (state.kind === "success") {
-        expect(modal.textContent).toContain("You're signed up");
-        expect(modal.textContent).toContain("Passkey on iPhone 15");
+        expect(page.textContent).toContain("You're signed up");
+        expect(page.textContent).toContain("Operator's passkey is on iPhone 15");
+        fireEvent.click(within(page).getByRole("button", { name: "Done" }));
+        expect(onDone).toHaveBeenCalledTimes(1);
       } else if (state.kind === "error") {
-        expect(modal.textContent).toContain("The passkey wasn't saved");
+        expect(page.textContent).toContain("The passkey wasn't saved");
+        expect(within(page).getByTestId("owner-signup-create").textContent).toBe("Try again");
       } else {
-        expect(modal.textContent).toContain("No passkey made");
-        expect(modal.textContent).toContain("Nothing changed. This machine still knows you.");
+        expect(page.textContent).toContain("No passkey made");
+        expect(page.textContent).toContain("Nothing changed. This machine still knows you.");
       }
       unmount();
     }
   });
 
-  it("Signed-up Owner group shows passkeys with Remove/Add a passkey, Revoke everywhere, and Your machines with inline Revoke", async () => {
+  it("Owner identity lists passkeys, removes one after a confirm (scope everywhere), offers Add passkey and Revoke everywhere", async () => {
     const now = Date.now();
+    const ownerKey = (deviceId: string, label: string, kind: devicesApi.DeviceKind, lastSeenAt: number | null) => ({
+      deviceId,
+      label,
+      deviceKind: kind,
+      authKind: "webauthn_es256" as const,
+      publicKeySpkiB64: "MFkw",
+      publicKeyFingerprint: `fp_${deviceId}`,
+      credentialId: `cred_${deviceId}`,
+      keyEpoch: 2,
+      role: "owner" as const,
+      ownerName: "Operator",
+      status: "active" as const,
+      scopes: ["read", "message", "operate"] as devicesApi.DeviceScope[],
+      createdAt: now - 3600_000,
+      approvedAt: now - 3600_000,
+      lastSeenAt,
+      revokedAt: null,
+      revokedReason: null,
+    });
     const harness = makeHarness({
       ownerEnrolled: true,
       devices: [
-        {
-          deviceId: "dev_owner_iphone",
-          label: "iPhone 15",
-          deviceKind: "phone",
-          authKind: "webauthn_es256",
-          publicKeySpkiB64: "MFkw",
-          publicKeyFingerprint: "fp_1",
-          credentialId: "cred_1",
-          keyEpoch: 2,
-          role: "owner",
-          ownerName: "Operator",
-          status: "active",
-          scopes: ["read", "message", "operate"],
-          createdAt: now - 3600_000,
-          approvedAt: now - 3600_000,
-          lastSeenAt: now - 240_000,
-          revokedAt: null,
-          revokedReason: null,
-        },
-        {
-          deviceId: "dev_owner_key",
-          label: "Security key",
-          deviceKind: "browser",
-          authKind: "webauthn_es256",
-          publicKeySpkiB64: "MFkw",
-          publicKeyFingerprint: "fp_2",
-          credentialId: "cred_2",
-          keyEpoch: 2,
-          role: "owner",
-          ownerName: "Operator",
-          status: "active",
-          scopes: ["read", "message", "operate"],
-          createdAt: now - 3600_000,
-          approvedAt: now - 3600_000,
-          lastSeenAt: null,
-          revokedAt: null,
-          revokedReason: null,
-        },
-      ],
-      links: [
-        { node: "studio-mac", status: "connected", mode: "owner" },
-        { node: "office-nuc", status: "offline", mode: "owner" },
+        ownerKey("dev_owner_iphone", "iPhone 15", "phone", now - 240_000),
+        ownerKey("dev_owner_key", "Security key", "browser", null),
       ],
     });
-    render(<DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} />);
+    render(<DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} initialPage={{ kind: "owner" }} />);
 
-    const ownerGroup = await screen.findByTestId("devices-owner-group");
-    expect(ownerGroup.textContent).toContain("Signed up");
-    expect(ownerGroup.textContent).toContain("iPhone 15");
-    expect(ownerGroup.textContent).toContain("Security key");
-    expect(within(ownerGroup).getByRole("button", { name: /Add a passkey/i })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Owner identity" })).toBeTruthy();
+    const passkeys = await screen.findByTestId("devices-owner-passkeys");
+    await waitFor(() => expect(passkeys.textContent).toContain("iPhone 15"));
+    expect(passkeys.textContent).toContain("Security key");
+    expect(passkeys.textContent).toContain("Last used 4 minutes ago");
+    expect(passkeys.textContent).toContain("Not used yet");
+    expect(within(passkeys).getByRole("button", { name: /Add passkey/ })).toBeTruthy();
 
-    // Remove passkey invokes owner_passkey_revoke with default scope="everywhere".
-    const removeButtons = within(ownerGroup).getAllByRole("button", { name: "Remove" });
-    fireEvent.click(removeButtons[0]!);
+    fireEvent.click(within(passkeys).getByTestId("owner-passkey-dev_owner_iphone"));
+    expect(harness.invoke.mock.calls.some(([c]) => c === "owner_passkey_revoke")).toBe(false);
+    const confirm = await screen.findByTestId("owner-remove-confirm");
+    expect(confirm.textContent).toContain("Remove iPhone 15?");
+    expect(confirm.textContent).toContain(
+      "This passkey will no longer approve a connection. Your other passkeys will still work.",
+    );
+    fireEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
     await waitFor(() => {
       expect(harness.invoke).toHaveBeenCalledWith("owner_passkey_revoke", {
         expectedGatewayUrl: GATEWAY,
@@ -471,21 +476,12 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
       });
     });
 
-    // Your machines group shows pop-os, studio-mac, office-nuc and inline Revoke confirm.
-    const machinesGroup = await screen.findByTestId("devices-machines-group");
-    expect(machinesGroup.textContent).toContain("pop-os");
-    expect(machinesGroup.textContent).toContain("studio-mac");
-    expect(machinesGroup.textContent).toContain("office-nuc");
-
-    const officeRow = within(machinesGroup).getByTestId("machine-row-office-nuc");
-    fireEvent.click(within(officeRow).getByRole("button", { name: "Revoke" }));
-    expect(officeRow.textContent).toContain("Stops knowing you at once");
-    expect(within(officeRow).getByRole("button", { name: "Keep" })).toBeTruthy();
-    fireEvent.click(within(officeRow).getByRole("button", { name: "Revoke" }));
+    fireEvent.click(screen.getByTestId("owner-revoke-everywhere"));
+    fireEvent.click(await screen.findByTestId("owner-confirm-revoke-everywhere"));
     await waitFor(() => {
-      expect(harness.invoke).toHaveBeenCalledWith("link_remove", {
+      expect(harness.invoke).toHaveBeenCalledWith("owner_passkey_revoke", {
         expectedGatewayUrl: GATEWAY,
-        node: "office-nuc",
+        scope: "everywhere",
       });
     });
     expect(
@@ -536,16 +532,13 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
     const harness = makeHarness({ ownerEnrolled: false });
     render(<DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} />);
 
-    const ownerGroup = await screen.findByTestId("devices-owner-group");
-    fireEvent.click(within(ownerGroup).getByRole("button", { name: /Sign up/i }));
-
+    fireEvent.click(await screen.findByTestId("devices-add-passkey"));
     const dlg = await screen.findByTestId("owner-signup-modal");
+    fireEvent.click(within(dlg).getByRole("radio", { name: /This machine or a security key/ }));
     fireEvent.click(within(dlg).getByRole("button", { name: /Create passkey/i }));
-    await screen.findByRole("button", { name: /Use this machine or a security key/i });
-    fireEvent.click(within(dlg).getByRole("button", { name: /Use this machine or a security key/i }));
 
     await waitFor(() => {
-      expect(dlg.textContent).toContain("You're signed up");
+      expect(screen.getByTestId("owner-signup-modal").textContent).toContain("You're signed up");
     });
 
     expect(createMock).toHaveBeenCalledTimes(1);
@@ -588,22 +581,21 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
     expect(devicesApiSrc).toContain('"everywhere" | "local"');
   });
 
-  it("P1-3: shows guidance instead of 127.0.0.1 QR when no reachable HTTPS address exists, with machine + Reach shortcuts", async () => {
+  it("P1-3: Set up on your phone shows guidance instead of a 127.0.0.1 QR when no reachable HTTPS address exists, with machine and Remote access shortcuts", async () => {
     const harness = makeHarness({
       ownerEnrolled: false,
       remoteAccess: { enabled: false, publicUrl: null, relayUrl: null },
     });
     render(<DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} />);
 
-    const ownerGroup = await screen.findByTestId("devices-owner-group");
-    fireEvent.click(within(ownerGroup).getByRole("button", { name: /Sign up/i }));
+    fireEvent.click(await screen.findByTestId("devices-add-passkey"));
+    fireEvent.click(within(await screen.findByTestId("owner-signup-modal")).getByRole("button", { name: /Create passkey/i }));
 
     const dlg = await screen.findByTestId("owner-signup-modal");
-    fireEvent.click(within(dlg).getByRole("button", { name: /Create passkey/i }));
-
     await waitFor(() => {
-      expect(dlg.textContent).toContain(
-        "Turn on a relay or set your HTTPS address to create a passkey on your phone — or create one on this machine below",
+      expect(screen.getByRole("heading", { name: "Set up on your phone" })).toBeTruthy();
+      expect(screen.getByTestId("owner-signup-unreachable").textContent).toContain(
+        "Phones can't reach pop-os yet. Turn on a relay or set your HTTPS address in Remote access, or create the passkey on this machine.",
       );
     });
     expect(screen.queryByTestId("owner-signup-qr-svg")).toBeNull();
@@ -611,8 +603,8 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
     expect(harness.invoke.mock.calls.some(([cmd]) => cmd === "device_issue_enrollment")).toBe(false);
 
     // Direct buttons to switch to on-machine passkey or open Reach settings.
-    expect(within(dlg).getByRole("button", { name: /Use this machine or a security key/i })).toBeTruthy();
-    const reachBtn = within(dlg).getByRole("button", { name: /Open Reach settings/i });
+    expect(within(screen.getByTestId("owner-signup-modal")).getByRole("button", { name: "Use this machine instead" })).toBeTruthy();
+    const reachBtn = within(screen.getByTestId("owner-signup-modal")).getByRole("button", { name: "Change remote access" });
     fireEvent.click(reachBtn);
 
     await waitFor(() => {
@@ -621,7 +613,7 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
     });
   });
 
-  it("P1-3: when reachable HTTPS address exists, QR uses device enrollment -> polls -> approves as owner -> advances Pair flow", async () => {
+  it("P1-3: when a reachable HTTPS address exists, the phone QR uses device enrollment -> polls -> approves as owner -> continues to Pair a device", async () => {
     const harness = makeHarness({
       ownerEnrolled: false,
       remoteAccess: {
@@ -634,12 +626,14 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
 
     // Open from Pair a device so signupFromPairing = true.
     const pairBtn = await screen.findByTestId("devices-pair-btn");
+    await waitFor(() => expect((pairBtn as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(pairBtn);
 
-    const dlg = await screen.findByTestId("owner-signup-modal");
-    fireEvent.click(within(dlg).getByRole("button", { name: /Create passkey/i }));
+    fireEvent.click(within(await screen.findByTestId("owner-signup-modal")).getByRole("button", { name: /Create passkey/i }));
 
     const qrSvg = await screen.findByTestId("owner-signup-qr-svg");
+    expect(screen.getByRole("heading", { name: "Set up on your phone" })).toBeTruthy();
+    expect(screen.getByText("Scan the code, then follow the passkey prompt on your device.")).toBeTruthy();
     expect(qrSvg.getAttribute("data-qr-value")).toBe(
       "https://my-mac.example.com/login?mode=device&pair=K7QP-2MX2&intent=owner",
     );
@@ -681,18 +675,18 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
     );
 
     await waitFor(() => {
-      expect(dlg.textContent).toContain("You're signed up");
+      expect(screen.getByTestId("owner-signup-modal").textContent).toContain("You're signed up");
     });
 
-    // Clicking Done closes signup modal and opens PairDeviceModal.
-    fireEvent.click(within(dlg).getByRole("button", { name: "Done" }));
+    // Done leaves the passkey page and opens Pair a device.
+    fireEvent.click(within(screen.getByTestId("owner-signup-modal")).getByRole("button", { name: "Done" }));
     await waitFor(() => {
       expect(screen.queryByTestId("owner-signup-modal")).toBeNull();
       expect(screen.getByTestId("pair-device-modal")).toBeTruthy();
     });
   });
 
-  it("P1-3: QR signup handles refused/expired enrollment cleanly and cancels polling on close", async () => {
+  it("P1-3: QR signup handles refused/expired enrollment cleanly and stops polling on Cancel", async () => {
     const harness = makeHarness({
       ownerEnrolled: false,
       remoteAccess: {
@@ -703,12 +697,10 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
     });
     render(<DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} />);
 
-    const ownerGroup = await screen.findByTestId("devices-owner-group");
-    fireEvent.click(within(ownerGroup).getByRole("button", { name: /Sign up/i }));
-
-    const dlg = await screen.findByTestId("owner-signup-modal");
-    fireEvent.click(within(dlg).getByRole("button", { name: /Create passkey/i }));
+    fireEvent.click(await screen.findByTestId("devices-add-passkey"));
+    fireEvent.click(within(await screen.findByTestId("owner-signup-modal")).getByRole("button", { name: /Create passkey/i }));
     await screen.findByTestId("owner-signup-qr-svg");
+    const dlg = screen.getByTestId("owner-signup-modal");
 
     const now = Date.now();
     harness.setEnrollments([
@@ -745,63 +737,36 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
     expect(callsAfterClose).toBe(callsAtClose);
   });
 
-  it("checks responsive CSS constraints for 630px and 736px widths without fixed overflow", () => {
-    const css = fs.readFileSync(path.join(__dirname, "../nexus.css"), "utf8");
-    expect(css).toContain(".nx-su-");
-    expect(css).toMatch(/\.nx-dev-modal-panel[\s\S]*?max-width:\s*calc\(100vw\s*-\s*32px\)/);
+  it("keeps the step pages inside narrow widths: the Access CSS stacks the lead and wraps the footer below 660px", () => {
+    const css = fs.readFileSync(path.join(__dirname, "access/access.css"), "utf8");
+    expect(css).toMatch(/\.nx-ax-mid\s*\{[\s\S]*?max-width:\s*33\.125rem/);
+    expect(css).toMatch(/@container nx-dash \(max-width: 41\.25rem\)\s*\{[\s\S]*?\.nx-ax-lead\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0, 1fr\)/);
+    expect(css).toMatch(/\.nx-ax-foot\s*\{[\s\S]*?flex-wrap:\s*wrap/);
   });
 
-  it("mounts fixed viewport overlay (nx-modal-overlay) on OwnerSignupModal and PairDeviceModal so clicking Sign up or Pair displays visibly on screen", async () => {
-    const css = fs.readFileSync(path.join(__dirname, "../nexus.css"), "utf8");
-    expect(css).toMatch(/\.nx-modal-overlay\s*\{[\s\S]*?position:\s*fixed;[\s\S]*?inset:\s*0;[\s\S]*?z-index:/);
-
-    // 1. OwnerSignupModal (Sign up click when ownerEnrolled=false)
+  it("opens Create your passkey and Pair a device as pages in the Nexus view, not overlays", async () => {
     const signupHarness = makeHarness({
       ownerEnrolled: false,
       remoteAccess: { enabled: true, carrierMode: "relay", relayUrl: "https://node.egregorelabs.io" },
     });
     const first = render(<DevicesRemoteAccessView ui={signupHarness.ui} onBack={vi.fn()} />);
-    const ownerGroup = await screen.findByTestId("devices-owner-group");
-    fireEvent.click(within(ownerGroup).getByRole("button", { name: /Sign up/i }));
-    const signupDialog = await screen.findByTestId("owner-signup-modal");
-    const signupOverlay = signupDialog.closest(".lens-modal-overlay");
-    expect(signupOverlay).not.toBeNull();
-    expect(signupOverlay!.classList.contains("nx-modal-overlay")).toBe(true);
+    fireEvent.click(await screen.findByTestId("devices-add-passkey"));
+    const signupPage = await screen.findByTestId("owner-signup-modal");
+    expect(signupPage.closest(".lens-modal-overlay")).toBeNull();
+    expect(signupPage.closest('[data-testid="nexus-devices-view"]')?.getAttribute("data-page")).toBe("signup");
     first.unmount();
 
-    // 2. PairDeviceModal (Pair a device click when ownerEnrolled=true)
     const pairHarness = makeHarness({
       ownerEnrolled: true,
-      devices: [
-        {
-          deviceId: "dev_owner_1",
-          label: "Owner's iPhone",
-          deviceKind: "phone",
-          authKind: "webauthn_es256",
-          publicKeySpkiB64: "MFkw",
-          publicKeyFingerprint: "fp-owner-1",
-          credentialId: "cred-owner-1",
-          keyEpoch: 2,
-          role: "owner",
-          ownerName: "Operator",
-          status: "active",
-          scopes: ["read", "message", "operate"],
-          createdAt: Date.now() - 60_000,
-          approvedAt: Date.now() - 60_000,
-          lastSeenAt: Date.now(),
-          revokedAt: null,
-          revokedReason: null,
-        },
-      ],
       remoteAccess: { enabled: true, carrierMode: "relay", relayUrl: "https://node.egregorelabs.io" },
     });
     render(<DevicesRemoteAccessView ui={pairHarness.ui} onBack={vi.fn()} />);
     const pairBtn = await screen.findByTestId("devices-pair-btn");
+    await waitFor(() => expect((pairBtn as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(pairBtn);
-    const pairDialog = await screen.findByTestId("pair-device-modal");
-    const pairOverlay = pairDialog.closest(".lens-modal-overlay");
-    expect(pairOverlay).not.toBeNull();
-    expect(pairOverlay!.classList.contains("nx-modal-overlay")).toBe(true);
+    const pairPage = await screen.findByTestId("pair-device-modal");
+    expect(pairPage.closest(".lens-modal-overlay")).toBeNull();
+    expect(pairPage.closest('[data-testid="nexus-devices-view"]')?.getAttribute("data-page")).toBe("pair");
   });
 
   it("bounded auto-poll refreshes Devices overview while relay tunnel is connecting or pairing is not yet ready, then stops", async () => {
@@ -827,8 +792,8 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
         },
       },
     });
-    const view = render(<DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} />);
-    await screen.findByText(/Connecting…/);
+    const view = render(<DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} initialPage={{ kind: "reach" }} />);
+    await screen.findByText(/Relay connecting/);
     const callsInitial = harness.invoke.mock.calls.filter(([c]) => c === "devices_overview").length;
 
     // Tunnel connects, but ACME leaf cert / pairing.ready is still false -> keeps polling.
@@ -865,8 +830,8 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
     });
     const callsAtReady = harness.invoke.mock.calls.filter(([c]) => c === "devices_overview").length;
     expect(callsAtReady).toBeGreaterThan(callsAfterConnected);
-    expect(screen.queryByText(/Connecting…/)).toBeNull();
-    expect(screen.getByText(/Connected/)).toBeTruthy();
+    expect(screen.queryByText(/Relay connecting/)).toBeNull();
+    expect(screen.getByText(/Relay connected/)).toBeTruthy();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(6_500);
@@ -896,8 +861,8 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
         },
       },
     });
-    render(<DevicesRemoteAccessView ui={stuckHarness.ui} onBack={vi.fn()} />);
-    await screen.findByText(/Connecting…/);
+    render(<DevicesRemoteAccessView ui={stuckHarness.ui} onBack={vi.fn()} initialPage={{ kind: "reach" }} />);
+    await screen.findByText(/Relay connecting/);
     for (let i = 0; i < 20; i += 1) {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(2_200);
@@ -960,16 +925,20 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
       return await baseInvoke(cmd, args);
     });
 
-    render(<DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} />);
-    await screen.findByText(/Connecting…/);
-    const refreshBtn = screen.getByRole("button", { name: /^Refresh$/i }) as HTMLButtonElement;
-    expect(refreshBtn.disabled).toBe(false);
+    // The Devices view has no Refresh button in v5; drive the same hook refresh directly.
+    const hook = renderHook(() =>
+      devicesApi.useDevicesOverview(harness.ui.ctx.backend, GATEWAY, "scope-h2"),
+    );
+    await waitFor(() => expect(hook.result.current.overview?.remoteAccess.tunnelStatus?.state).toBe("connecting"));
+    expect(hook.result.current.loading).toBe(false);
 
     // Advance close to the 2000ms readiness poll timer, then trigger manual Refresh.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_800);
     });
-    fireEvent.click(refreshBtn);
+    act(() => {
+      void hook.result.current.refresh();
+    });
     expect(overviewCalls).toBe(2);
 
     // Advance past 2000ms while manual refresh is still in flight.
@@ -1001,9 +970,9 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
 
     // Manual refresh must win (not superseded by silent poll), update to Connected, and clear loading.
     expect(overlappingSilentCalls).toBe(0);
-    expect(screen.queryByText(/Connecting…/)).toBeNull();
-    expect(screen.getByText(/Connected/)).toBeTruthy();
-    expect(refreshBtn.disabled).toBe(false);
+    await waitFor(() => expect(hook.result.current.overview?.remoteAccess.tunnelStatus?.state).toBe("connected"));
+    expect(hook.result.current.loading).toBe(false);
+    expect(hook.result.current.error).toBeNull();
   });
 
   it("held old-scope manual refresh never suppresses readiness polling after switching the mounted view to a new gateway scope", async () => {
@@ -1056,14 +1025,14 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
     } as unknown as NexusUi;
 
     // 1. Mount on gateway A with its initial manual refresh held open.
-    const view = render(<DevicesRemoteAccessView ui={harnessA.ui} onBack={vi.fn()} />);
+    const view = render(<DevicesRemoteAccessView ui={harnessA.ui} onBack={vi.fn()} initialPage={{ kind: "reach" }} />);
     await waitFor(() => {
       expect(harnessA.invoke.mock.calls.some(([c]) => c === "devices_overview")).toBe(true);
     });
 
     // 2. Switch the SAME mounted component to gateway B (no remount key on Dashboard/Settings).
-    view.rerender(<DevicesRemoteAccessView ui={uiB} onBack={vi.fn()} />);
-    await screen.findByText(/Connecting…/);
+    view.rerender(<DevicesRemoteAccessView ui={uiB} onBack={vi.fn()} initialPage={{ kind: "reach" }} />);
+    await screen.findByText(/Relay connecting/);
     const callsBInitial = harnessB.invoke.mock.calls.filter(([c]) => c === "devices_overview").length;
 
     // 3. Gateway B becomes connected + ready while gateway A's old manual refresh is STILL pending.
@@ -1088,8 +1057,8 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
     expect(harnessB.invoke.mock.calls.filter(([c]) => c === "devices_overview").length).toBeGreaterThan(
       callsBInitial,
     );
-    expect(screen.queryByText(/Connecting…/)).toBeNull();
-    expect(screen.getByText(/Connected/)).toBeTruthy();
+    expect(screen.queryByText(/Relay connecting/)).toBeNull();
+    expect(screen.getByText(/Relay connected/)).toBeTruthy();
 
     // 4. Release stale gateway A manual refresh; gateway B remains Connected and unaffected.
     const staleOverviewA = await baseInvokeA("devices_overview", {});
@@ -1098,7 +1067,7 @@ describe("zero-prompt auth, zero default relay, and signup/owner/relay UI", () =
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(screen.getByText(/Connected/)).toBeTruthy();
+    expect(screen.getByText(/Relay connected/)).toBeTruthy();
     expect(GATEWAY_A).not.toBe(GATEWAY_B);
   });
 });

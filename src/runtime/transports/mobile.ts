@@ -3,6 +3,7 @@ import admission from "../../../electron/mobileAdmission.json";
 import snapshotReads from "../../../electron/mobileReplica.json";
 import { takeSendTrace } from "@/lib/lensSendTrace";
 import { MobileDisconnect } from "@/lib/mobileDisconnect";
+import { reportRendererFailure } from "@/lib/rendererLog";
 import { activatePhoneCache, clearLegacyPhoneProjections, wipePhoneCache } from "@/lib/phoneCache";
 import { replicate, type ReplicaRequest } from "@/lib/phoneReplica";
 import { assertWireCommandId, BackendTimeoutError, isTauriRuntime } from "./nativeBackend";
@@ -308,6 +309,12 @@ async function registerChannel(owner: WebSocket, event: string, channel: Channel
     // A disconnect must not reject the original subscription promise: lane
     // owners would dispose the local listener, making restoration impossible.
     if (peer !== owner || channels.get(event) !== channel || error instanceof MobileDisconnect) return;
+    reportRendererFailure(
+      "mobile.channel.restore_failed",
+      "lens.runtime.mobile",
+      `mobile channel registration failed (${event})`,
+      { level: "error", error, details: { event, command: channel.command, opening: Boolean(channel.opening) } },
+    );
     if (channel.opening) {
       channels.delete(event);
       channel.opening.reject(error instanceof Error ? error : new Error("Live updates are temporarily unavailable."));
@@ -395,7 +402,15 @@ function receive(data: unknown) {
   if (frame?.type !== "result" || typeof frame.id !== "string") throw new Error(UNREADABLE_REPLY_MESSAGE);
   const calls = pendingSends.has(frame.id) ? pendingSends : pending;
   const entry = calls.get(frame.id);
-  if (!entry) return; // A late response after timeout is never reassigned.
+  if (!entry) {
+    reportRendererFailure(
+      "mobile.reply.late_dropped",
+      "lens.runtime.mobile",
+      `dropped late mobile RPC reply (${frame.id})`,
+      { details: { frameId: frame.id } },
+    );
+    return; // A late response after timeout is never reassigned.
+  }
   calls.delete(frame.id);
   clearTimeout(entry.timer);
   if (entry.ticketSlot) ticketSlots.delete(entry.ticketSlot);
@@ -450,11 +465,23 @@ function disconnect(code: number, cause: CloseCause = "socket", wasClean = false
     void wipePhoneCache();
   }
   if (refused) {
+    reportRendererFailure(
+      "mobile.socket.disconnected",
+      "lens.runtime.mobile",
+      `mobile socket refused (code=${code}, cause=${cause})`,
+      { level: "error", details: { code, cause, wasClean, refused: true } },
+    );
     publish("disconnected");
     return;
   }
   const delay = RETRY_DELAYS[Math.min(attempts, RETRY_DELAYS.length - 1)];
   attempts += 1;
+  reportRendererFailure(
+    "mobile.socket.disconnected",
+    "lens.runtime.mobile",
+    `mobile socket disconnected (code=${code}, cause=${cause}, retryInMs=${delay})`,
+    { details: { code, cause, wasClean, attempts, delayMs: delay } },
+  );
   retry = setTimeout(connect, delay);
   publish("reconnecting");
 }
@@ -465,14 +492,28 @@ function connect() {
   let current: WebSocket;
   try {
     current = new WebSocket(url.href);
-  } catch {
+  } catch (error) {
+    reportRendererFailure(
+      "mobile.socket.disconnected",
+      "lens.runtime.mobile",
+      "mobile WebSocket constructor failed",
+      { level: "error", error },
+    );
     disconnect(1006);
     return;
   }
   socket = current;
   const trace = { connectionId: connectionId(), startedAt: Date.now(), backgrounded: pageHidden(), networkChanged: false };
   socketTrace = trace;
-  const deadline = setTimeout(() => current.close(), 10_000);
+  const deadline = setTimeout(() => {
+    reportRendererFailure(
+      "mobile.socket.handshake_timeout",
+      "lens.runtime.mobile",
+      "mobile WebSocket handshake timed out after 10000ms",
+      { level: "error", details: { connectionId: trace.connectionId } },
+    );
+    current.close();
+  }, 10_000);
   current.onopen = () => {
     if (socket !== current) return;
     try {
@@ -500,11 +541,27 @@ function connect() {
           }
           if (socket === current && current.readyState === WebSocket.OPEN) await activate(current);
         };
-        void start().catch(() => current.close(4001, "Lens restore failed"));
+        void start().catch((error: unknown) => {
+          reportRendererFailure(
+            "mobile.channel.restore_failed",
+            "lens.runtime.mobile",
+            "mobile cache/channel activation failed",
+            { level: "error", error },
+          );
+          current.close(4001, "Lens restore failed");
+        });
       } else {
         receive(data);
       }
-    } catch { current.close(4000, "Invalid Lens frame"); }
+    } catch (error) {
+      reportRendererFailure(
+        "mobile.socket.disconnected",
+        "lens.runtime.mobile",
+        "closing mobile socket after invalid frame",
+        { error },
+      );
+      current.close(4000, "Invalid Lens frame");
+    }
   };
   current.onclose = ({ code, wasClean }) => {
     clearTimeout(deadline);

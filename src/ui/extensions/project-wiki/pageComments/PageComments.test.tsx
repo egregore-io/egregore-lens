@@ -518,7 +518,8 @@ describe("reading saved local page notes", () => {
     });
     fireEvent.click(screen.getAllByRole("button",{name:"Comment here"})[0]!);
     fireEvent.change(screen.getByLabelText("Review note"),{target:{value:entry.body}});
-    fireEvent.change(screen.getByLabelText("Recipient"),{target:{value:"local"}});
+    fireEvent.click(screen.getByRole("button", { name: "Recipient" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Save here only" }));
     fireEvent.click(screen.getByRole("button",{name:"Add to review"}));
     fireEvent.click(screen.getByRole("button",{name:"Save here"}));
     const saved = await screen.findByRole("region",{name:"Saved on this page"});

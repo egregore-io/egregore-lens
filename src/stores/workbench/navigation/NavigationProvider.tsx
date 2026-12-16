@@ -475,6 +475,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             inputs.length > 0 &&
             inputs[0]?.regionAffinity === "main";
 
+          let restoredToMain = false;
           if (mounted) {
             if (
               layout.state.maximized &&
@@ -485,7 +486,6 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             // A history step (Back/Forward) restores what main showed: the
             // entry's surface comes back to main. That is a restore of main's
             // view, not an open, so it does not follow the focus-in-place rule.
-            let restoredToMain = false;
             if (
               isHistoryNav &&
               mounted.placement === "tiled" &&
@@ -548,13 +548,20 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
               : {}),
             navProvenance: markNavDriven("to"),
           }));
+          const refreshingMountedInMain =
+            Boolean(mounted) &&
+            mounted!.placement === "tiled" &&
+            mounted!.regionId === "main" &&
+            !restoredToMain;
           const openedId = wantsMain
             ? openWorkAreaTab(layout, navInputs[0]!)
             : layout.openSurface(navInputs[0]!);
-          for (const input of navInputs.slice(1)) {
-            layout.openSurface(input);
+          if (!refreshingMountedInMain) {
+            for (const input of navInputs.slice(1)) {
+              layout.openSurface(input);
+            }
+            if (navInputs.length > 1) layout.focusSurface(openedId);
           }
-          if (navInputs.length > 1) layout.focusSurface(openedId);
           return openedId;
         },
         openAppPage: (page) => {

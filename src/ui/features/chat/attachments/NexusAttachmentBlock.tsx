@@ -1,5 +1,10 @@
 import { useContext, useEffect, useState } from "react";
 import { ChatFileSourceAgentContext, openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
+import {
+  attachmentGalleryImage,
+  isGalleryAttachment,
+  useChatImageGalleryOpener,
+} from "./chatGalleryImages";
 
 export type NexusAttachmentRef = {
   label: string;
@@ -63,6 +68,7 @@ export function NexusAttachmentCards({
       {attachments.map((attachment) => (
         <NexusAttachmentCard
           attachment={attachment}
+          attachments={attachments}
           key={`${attachment.path}:${attachment.thumbPath}`}
         />
       ))}
@@ -72,10 +78,13 @@ export function NexusAttachmentCards({
 
 function NexusAttachmentCard({
   attachment,
+  attachments,
 }: {
   attachment: NexusAttachmentRef;
+  attachments: readonly NexusAttachmentRef[];
 }) {
   const sourceAgent = useContext(ChatFileSourceAgentContext);
+  const openGallery = useChatImageGalleryOpener();
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -101,7 +110,17 @@ function NexusAttachmentCard({
       href={attachment.path}
       onClick={(event) => {
         event.preventDefault();
-        openChatFileInRail(attachment.path, { sourceAgent });
+        // T-1619: an image opens the conversation's gallery; other files open in the editor.
+        if (!isGalleryAttachment(attachment)) {
+          openChatFileInRail(attachment.path, { sourceAgent });
+          return;
+        }
+        const images = attachments.filter(isGalleryAttachment);
+        openGallery(
+          event.currentTarget,
+          (rowId) => images.map((image) => attachmentGalleryImage(rowId, image, sourceAgent)),
+          images.indexOf(attachment),
+        );
       }}
       title={attachment.label}
     >

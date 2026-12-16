@@ -92,10 +92,10 @@ it("keeps activity read-only, filters by work kind, refreshes from the board lan
   render(<LensRuntimeProvider runtime={runtime({ listBoardEvents, listBoardActivity })}>
     <TicketActivity item={item} />
   </LensRuntimeProvider>);
-  expect(await screen.findByText("Todo → Done")).toBeTruthy();
+  expect(await screen.findByLabelText("Todo → Done")).toBeTruthy();
   expect(screen.queryByRole("textbox")).toBeNull();
   fireEvent.click(screen.getByRole("button", {name:"Tests"}));
-  expect(screen.queryByText("Todo → Done")).toBeNull();
+  expect(screen.queryByLabelText("Todo → Done")).toBeNull();
   expect(screen.getByText("5 passed · 0 failed")).toBeTruthy();
   const before = listBoardEvents.mock.calls.length;
   const activityBefore = listBoardActivity.mock.calls.length;
@@ -116,12 +116,12 @@ it("filters cmd.exec and projects only condensed fields, once per event", async 
   render(<LensRuntimeProvider runtime={runtime({ listBoardActivity })}>
     <TicketActivity item={item} />
   </LensRuntimeProvider>);
-  await screen.findByText("Todo → Done");
+  await screen.findByLabelText("Todo → Done");
   fireEvent.click(screen.getByRole("button", { name: "Commands" }));
   expect(screen.getByText("cargo test")).toBeTruthy();
   expect(screen.getByText("Failed").getAttribute("data-verdict")).toBe("HOLD");
   expect(screen.getByText("2m 38s")).toBeTruthy();
-  expect(screen.queryByText("Todo → Done")).toBeNull();
+  expect(screen.queryByLabelText("Todo → Done")).toBeNull();
 });
 
 it("loads the producer cursor, retries a failed page without losing prior rows and deduplicates overlaps", async () => {

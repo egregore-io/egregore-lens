@@ -101,7 +101,9 @@ describe("Talk invites from Lens", () => {
     await waitFor(() => expect(screen.getByTestId("nexus-links-open-add")).toBeTruthy());
     fireEvent.click(screen.getByTestId("nexus-links-open-add"));
 
-    expect(screen.getByTestId("nexus-links-invite-mode-talk").getAttribute("aria-checked")).toBe("true");
+    expect((screen.getByTestId("nexus-links-invite-mode") as HTMLSelectElement).value).toBe("talk");
+    expect(screen.getByRole("heading", { name: "Invite a machine" })).toBeTruthy();
+    expect(screen.getByText("Send a single-use invitation to the owner of the other Gateway.")).toBeTruthy();
     const submit = screen.getByTestId("nexus-links-create-submit") as HTMLButtonElement;
     expect(submit.disabled).toBe(false);
     fireEvent.click(submit);
@@ -119,7 +121,7 @@ describe("Talk invites from Lens", () => {
     render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId("nexus-links-open-add")).toBeTruthy());
     fireEvent.click(screen.getByTestId("nexus-links-open-add"));
-    fireEvent.click(screen.getByTestId("nexus-links-invite-mode-owner"));
+    fireEvent.change(screen.getByTestId("nexus-links-invite-mode"), { target: { value: "owner" } });
     const submit = screen.getByTestId("nexus-links-create-submit") as HTMLButtonElement;
     expect(submit.disabled).toBe(true);
     fireEvent.change(screen.getByTestId("nexus-links-invite-node"), { target: { value: "laptop" } });
@@ -141,7 +143,8 @@ describe("Talk invites from Lens", () => {
     render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId("nexus-links-open-add")).toBeTruthy());
     fireEvent.click(screen.getByTestId("nexus-links-open-add"));
-    fireEvent.click(screen.getByRole("tab", { name: "I have an invite" }));
+    fireEvent.click(screen.getByRole("button", { name: "I have an invite" }));
+    expect(screen.getByRole("heading", { name: "Join a machine" })).toBeTruthy();
     const code = encodeInvite({
       v: 1, node: "pop-os", url: "https://relay.example/peer/slot", token: "nxinv_1234567890abcdef",
       mode: "talk", owner: "Owner", expiresAt: Date.now() + 600_000,
@@ -151,6 +154,8 @@ describe("Talk invites from Lens", () => {
     expect(preview).toContain("Talk only");
     expect(preview).toContain("each machine keeps its own sessions");
     expect(preview).not.toContain("permission prompts");
+    expect(preview).toContain("Available");
+    expect(screen.getByTestId("nexus-links-accept-submit").textContent).toBe("Link machine");
     fireEvent.click(screen.getByTestId("nexus-links-accept-submit"));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("link_accept", { expectedGatewayUrl: GATEWAY, inviteCode: code }));
   });
@@ -199,9 +204,9 @@ describe("Talk invites from Lens", () => {
     expect(invoke).toHaveBeenCalledWith("link_invite_revoke", { expectedGatewayUrl: GATEWAY, inviteId: "inv_1" });
     expect(screen.queryByTestId("nexus-links-created-invite")).toBeNull();
     expect(screen.queryByTestId("nexus-links-invite-token")).toBeNull();
-    expect(document.body.textContent).not.toContain("Enter URL and pairing token manually");
+    expect(document.body.textContent).not.toContain("Use a pairing token");
 
-    fireEvent.change(screen.getByPlaceholderText("e.g. http://100.64.0.10:8795"), {
+    fireEvent.change(screen.getByLabelText("Reachable Gateway URL (optional)"), {
       target: { value: "http://100.64.0.10:4100" },
     });
     fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
@@ -226,13 +231,13 @@ describe("Talk invites from Lens", () => {
     render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId("nexus-links-open-add")).toBeTruthy());
     fireEvent.click(screen.getByTestId("nexus-links-open-add"));
-    fireEvent.click(screen.getByTestId("nexus-links-invite-mode-owner"));
+    fireEvent.change(screen.getByTestId("nexus-links-invite-mode"), { target: { value: "owner" } });
     fireEvent.change(screen.getByTestId("nexus-links-invite-node"), { target: { value: "laptop" } });
     fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
     await waitFor(() => expect(screen.getByTestId("nexus-links-invite-token").textContent).toBe("nxinv_ownertoken12345"));
     const help = screen.getByTestId("nexus-links-manual-token-help").textContent ?? "";
     expect(help).toContain("not an invite code");
-    expect(help).toContain("Enter URL and pairing token manually");
+    expect(help).toContain("Use a pairing token");
     expect(help).toContain("pop-os");
   });
 
@@ -452,7 +457,7 @@ describe("Talk invites from Lens", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { ui, invoke } = setup();
     render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
-    await waitFor(() => expect(screen.getByTestId("nexus-link-invite-inv_talk")).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId("nexus-links-pending-row")).toBeTruthy());
 
     // An invite loaded on mount keeps the view listening without opening its result.
     const beforePush = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
@@ -462,7 +467,7 @@ describe("Talk invites from Lens", () => {
 
     await act(async () => { await vi.advanceTimersByTimeAsync(15 * 60_000 + 1); });
     expect(invoke.mock.calls.length).toBe(settled);
-    expect.soft(screen.queryByTestId("nexus-link-invite-inv_talk")).toBeNull();
+    expect.soft(screen.queryByTestId("nexus-links-pending-row")).toBeNull();
     expect.soft(screen.queryByTestId("nexus-links-empty")).not.toBeNull();
 
     await pushPeerLinksChange();

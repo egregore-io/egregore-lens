@@ -133,13 +133,28 @@ export function nowLine(item: Pick<ActionItem, "description">): string | null {
 // A leading date stamp the update repeats ("2026-11-25 18:22 PHT — ", "2026-11-25: ").
 const DATE_STAMP = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?(?:\s*[A-Z]{2,5})?\s*(?:[—–:-]\s*)?/;
 
-/** One line of an update body as plain words: no Markdown marks, no repeated date stamp. */
-function plainLine(raw: string): string {
-  return raw
-    .replace(/^\s*(?:#{1,6}\s*|>\s*|[-*+]\s+|\d+[.)]\s+)+/, "")
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+// Markdown links and absolute paths (web addresses included) kept for
+// ReferenceText; emphasis stripping must not touch them (a path like
+// /tmp/a__b.py keeps its "__"). A path stops before a closing mark (`, *).
+const KEPT_LINK = /(\[[^\]]*\]\([^)]*\)|(?<![\w/])\/[^\s)`*]+)/;
+
+function stripEmphasis(text: string): string {
+  return text
     .replace(/(\*\*|__|`+|~~)/g, "")
-    .replace(/(^|\s)[*_](\S[^*_]*\S|\S)[*_](?=\s|$|[.,;:!?)])/g, "$1$2")
+    .replace(/(^|\s)[*_](\S[^*_]*\S|\S)[*_](?=\s|$|[.,;:!?)])/g, "$1$2");
+}
+
+/** One line of an update body as plain words: no Markdown marks, no repeated date stamp. */
+function plainLine(raw: string, keepLinks = false): string {
+  const unmarked = raw.replace(/^\s*(?:#{1,6}\s*|>\s*|[-*+]\s+|\d+[.)]\s+)+/, "");
+  const stripped = keepLinks
+    ? unmarked
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .split(KEPT_LINK)
+        .map((part, i) => (i % 2 === 1 ? part : stripEmphasis(part)))
+        .join("")
+    : stripEmphasis(unmarked.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1"));
+  return stripped
     .replace(DATE_STAMP, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -148,11 +163,13 @@ function plainLine(raw: string): string {
 /**
  * The list's second line: the ticket's latest real update from its Updates
  * log (not an automatic one), as one plain line, or null (then no second line).
+ * `keepLinks`: Markdown links stay written (for a surface that draws them as
+ * chips through ReferenceText); otherwise only their label is kept.
  */
-export function updateLine(item: Pick<ActionItem, "latestUpdate">): string | null {
+export function updateLine(item: Pick<ActionItem, "latestUpdate">, { keepLinks = false }: { keepLinks?: boolean } = {}): string | null {
   const latest = item.latestUpdate;
   if (!latest || latest.auto || isLegacyCliDuplicateNote(latest)) return null;
-  const text = latest.body.split(/\r?\n/).map(plainLine).filter(Boolean).join(" · ");
+  const text = latest.body.split(/\r?\n/).map(line => plainLine(line, keepLinks)).filter(Boolean).join(" · ");
   return text || null;
 }
 

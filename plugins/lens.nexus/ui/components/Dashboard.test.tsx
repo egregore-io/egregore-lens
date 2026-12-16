@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createElement } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { registerBundledExtension, unregisterExtension } from "@/stores/extensions/extensionHost";
@@ -19,6 +19,16 @@ import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { makeDashboard } from "./Dashboard";
+
+/** The v5 harness card's own "View status" button. */
+function viewStatus(harness: string) {
+  const card = document.querySelector<HTMLElement>(`[data-nxh="${harness}"]`);
+  if (!card) throw new Error(`no ${harness} harness card`);
+  return within(card).getByRole("button", { name: "View status" });
+}
+function statusHeading(label: RegExp) {
+  return screen.getByRole("heading", { level: 1, name: label });
+}
 
 afterEach(async () => {
   cleanup();
@@ -66,7 +76,9 @@ const baseSnapshot: NexusSnapshot = {
     writeAuthenticated: true,
     gatewayUrl: "http://127.0.0.1:4551",
   },
-  threads: [],
+  // One channel: an empty Gateway shows the v5 "Your first conversation"
+  // page instead of the dashboard (see the home-state tests below).
+  threads: [{ name: "general", threadId: "t_general", members: [], lastAt: 1 }],
   members: [],
   runtimes: [],
   avatars: new Map(),
@@ -112,13 +124,14 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
 
     const view = render(<Dashboard params={{}} active updateParams={updateParams} />);
     await act(async () => { await Promise.resolve(); });
-    // The redesigned home has no "Agents" tile: Online, Sessions and Manage agents open Agents.
+    // v5 home: the census opens Agents, Sessions, Jobs and Harnesses; the
+    // panels' own buttons open All agents and All jobs.
     const entries: Array<[RegExp, Record<string, string>]> = [
       [/^Online/, { view: "agents" }],
-      [/^Sessions/, { view: "agents" }],
-      [/^Manage agents$/, { view: "agents" }],
+      [/^Sessions/, { view: "sessions" }],
+      [/^All agents$/, { view: "agents" }],
       [/^Harnesses/, { view: "harnesses" }],
-      [/^Active Jobs/, { view: "loops" }],
+      [/^Active jobs/, { view: "loops" }],
       [/^All jobs$/, { view: "loops" }],
     ];
     for (const [name, params] of entries) {
@@ -131,7 +144,7 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
     expect(updateParams).not.toHaveBeenCalled();
 
     view.rerender(<Dashboard params={{ view: "harnesses" }} active updateParams={updateParams} />);
-    fireEvent.click(screen.getByRole("button", { name: /Claude/ }));
+    fireEvent.click(viewStatus("claude"));
     expect(openSurface).toHaveBeenLastCalledWith(
       "nexus",
       { view: "harness-status", harness: "claude" },
@@ -141,8 +154,9 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
     view.rerender(
       <Dashboard params={{ view: "harness-status", harness: "claude" }} active updateParams={updateParams} />,
     );
-    expect(screen.getByRole("heading", { name: /Claude status/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /← Harnesses/ }));
+    expect(statusHeading(/Claude Code/)).toBeTruthy();
+    expect(screen.getByText("Harness status · Local")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "All harnesses" }));
     expect(openSurface).toHaveBeenLastCalledWith(
       "nexus",
       { view: "harnesses" },
@@ -153,7 +167,7 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
     view.rerender(
       <Dashboard params={{ view: "harness-status", harness: "invalid-harness" }} active updateParams={updateParams} />,
     );
-    expect(screen.getByRole("heading", { name: /Codex status/ })).toBeTruthy();
+    expect(statusHeading(/Codex/)).toBeTruthy();
   });
 
   async function mountDashboardWithNavigation(initialParams: Record<string, string> = {}) {
@@ -346,18 +360,18 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
     expect(first.activeParams()).toEqual({ view: "harnesses" });
 
     act(() => {
-      fireEvent.click(screen.getByRole("button", { name: /Claude/ }));
+      fireEvent.click(viewStatus("claude"));
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(800);
     });
     expect(screen.getByTestId("nexus-harness-status")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: /Claude status/ })).toBeTruthy();
+    expect(statusHeading(/Claude Code/)).toBeTruthy();
     expect(first.activeParams()).toEqual({ view: "harness-status", harness: "claude" });
 
     // Return to Harnesses (no leftover harness key) -> visit Codex
     act(() => {
-      fireEvent.click(screen.getByRole("button", { name: /← Harnesses/ }));
+      fireEvent.click(screen.getByRole("button", { name: "All harnesses" }));
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(800);
@@ -366,12 +380,12 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
     expect(first.activeParams()).toEqual({ view: "harnesses" });
 
     act(() => {
-      fireEvent.click(screen.getByRole("button", { name: /Codex/ }));
+      fireEvent.click(viewStatus("codex"));
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(800);
     });
-    expect(screen.getByRole("heading", { name: /Codex status/ })).toBeTruthy();
+    expect(statusHeading(/Codex/)).toBeTruthy();
     expect(first.activeParams()).toEqual({ view: "harness-status", harness: "codex" });
 
     // Back twice -> restores Claude (not Codex), Forward twice -> restores Codex
@@ -389,7 +403,7 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(800);
     });
-    expect(screen.getByRole("heading", { name: /Claude status/ })).toBeTruthy();
+    expect(statusHeading(/Claude Code/)).toBeTruthy();
     expect(first.activeParams()).toEqual({ view: "harness-status", harness: "claude" });
 
     act(() => {
@@ -406,18 +420,26 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(800);
     });
-    expect(screen.getByRole("heading", { name: /Codex status/ })).toBeTruthy();
+    expect(statusHeading(/Codex/)).toBeTruthy();
     expect(first.activeParams()).toEqual({ view: "harness-status", harness: "codex" });
 
     // Machines Back/Forward stays clean past the 750ms assertNavHeadMatchesView settle window
     act(() => {
-      fireEvent.click(screen.getByRole("button", { name: /← Harnesses/ }));
+      fireEvent.click(screen.getByRole("button", { name: "All harnesses" }));
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(800);
     });
+    // v5 directory pages carry no in-page back button: the Nexus rail item
+    // opens the home, as the host navigation does here.
     act(() => {
-      fireEvent.click(screen.getByRole("button", { name: /← Dashboard/ }));
+      first.navigation.to({
+        kind: "extension-surface",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus",
+        params: {},
+        title: "Nexus",
+      });
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(800);
@@ -461,7 +483,50 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
       await vi.advanceTimersByTimeAsync(800);
     });
     expect(screen.getByTestId("nexus-harness-status")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: /Claude status/ })).toBeTruthy();
+    expect(statusHeading(/Claude Code/)).toBeTruthy();
     expect(remounted.activeParams()).toEqual({ view: "harness-status", harness: "claude" });
+  });
+});
+
+describe("Nexus home states (v5 offline, read-only, empty)", () => {
+  it("an empty Gateway shows Your first conversation; its rows launch, connect and accept", () => {
+    const { ui, openSurface } = makeUi({ ...baseSnapshot, threads: [] });
+    const Dashboard = makeDashboard(ui);
+    render(<Dashboard params={{}} active updateParams={vi.fn()} />);
+    expect(screen.queryByTestId("nexus-dashboard")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Your first conversation");
+    fireEvent.click(screen.getByRole("button", { name: "Connect to a gateway" }));
+    expect(openSurface).toHaveBeenLastCalledWith("nexus", { view: "settings", section: "gateway" }, { title: "Nexus" });
+    fireEvent.click(screen.getByRole("button", { name: "Accept an invite" }));
+    expect(openSurface).toHaveBeenLastCalledWith("nexus", { view: "links" }, { title: "Nexus" });
+  });
+
+  it("an unreachable Gateway shows Nexus is offline; Try again refreshes and Check connection opens the gateway settings", () => {
+    const { ui, openSurface } = makeUi({
+      ...baseSnapshot,
+      status: { configured: true, connected: false, gatewayUrl: "http://127.0.0.1:4551", error: "ECONNREFUSED" },
+    });
+    const Dashboard = makeDashboard(ui);
+    render(<Dashboard params={{}} active updateParams={vi.fn()} />);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Nexus is offline");
+    const refreshes = (ui.store.refresh as ReturnType<typeof vi.fn>).mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect((ui.store.refresh as ReturnType<typeof vi.fn>).mock.calls.length).toBe(refreshes + 1);
+    fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
+    expect(openSurface).toHaveBeenLastCalledWith("nexus", { view: "settings", section: "gateway" }, { title: "Nexus" });
+    fireEvent.click(screen.getByRole("button", { name: "Open saved messages" }));
+    expect(openSurface).toHaveBeenLastCalledWith("nexus", { view: "sessions" }, { title: "Nexus" });
+  });
+
+  it("signed out shows Sign in to send messages; Keep reading shows the dashboard", () => {
+    const { ui } = makeUi({
+      ...baseSnapshot,
+      status: { ...baseSnapshot.status!, writeAuthenticated: false },
+    });
+    const Dashboard = makeDashboard(ui);
+    render(<Dashboard params={{}} active updateParams={vi.fn()} />);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Sign in to send messages");
+    fireEvent.click(screen.getByRole("button", { name: "Keep reading" }));
+    expect(screen.getByTestId("nexus-dashboard")).toBeTruthy();
   });
 });

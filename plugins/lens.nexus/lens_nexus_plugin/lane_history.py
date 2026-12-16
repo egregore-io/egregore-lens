@@ -493,6 +493,7 @@ class LaneHistoryStore:
         write_epoch: int | None = None,
         retire_stream_id: bool = False,
         stale_supplement: bool = False,
+        replace: bool = False,
     ):
         with closing(self._open()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -504,8 +505,9 @@ class LaneHistoryStore:
                 WHERE viewer=? AND agent=? AND session=? AND kind=?""",
                 key,
             ).fetchone()
-            if (json.loads(old[0]) if old else None) != previous:
-                return False
+            if not (replace and kind == "saved"):
+                if (json.loads(old[0]) if old else None) != previous:
+                    return False
             written_value = value
             if kind == "live" and isinstance(value, dict):
                 old_value = None
@@ -1206,7 +1208,7 @@ async def latest_window(
                     continue
                 raise
 
-    if not old or not old["last"]:
+    if not old or (not old.get("last") and not (old.get("head") and old.get("after"))):
         req_limit = limit
         while True:
             page, used_count = await read_adaptive(None, req_limit)
@@ -1225,8 +1227,17 @@ async def latest_window(
     head, previous = newest["head"], old["head"]
     same_file = bool(head and previous and head["root_id"] == previous["root_id"]
                      and head["revision"] >= previous["revision"])
-    if events and same_file and events[-1]["id"] == old["last"]:
-        if page_header(newest)["digest"] != old["digest"]:
+    old_last = old.get("last")
+    old_digest = old.get("digest")
+    if events and same_file and (
+        (old_last is not None and events[-1]["id"] == old_last)
+        or (
+            old_last is None
+            and head["revision"] == previous["revision"]
+            and token(newest, "after") == old.get("after")
+        )
+    ):
+        if old_digest is not None and page_header(newest)["digest"] != old_digest:
             raise RuntimeError("Gateway evidence identity conflict; saved history was not replaced")
         return {**newest, "events": []}, True
     # On replacement or a burst wider than the catch-up/wire budget, return a
@@ -1254,9 +1265,11 @@ async def latest_window(
         # Stop once the read reaches the copy: its last row is in hand (the
         # usual small gap: probe plus one page), the read crossed into the copy's
         # revisions, or the first visible row of the next revision is held.
-        if same_file and (any(row["id"] == old["last"] for row in events)
-                          or first_rev <= previous_rev
-                          or starts_next_revision(events[0], previous_rev)):
+        if same_file and (
+            (old_last is not None and any(row["id"] == old_last for row in events))
+            or first_rev <= previous_rev
+            or starts_next_revision(events[0], previous_rev)
+        ):
             break
         if catchup_enabled and (requests >= max_requests or time.monotonic() >= deadline):
             break
@@ -1319,7 +1332,8 @@ async def latest_window(
     # A full page may begin inside the copy, so the boundary row (first
     # visible row of previous_rev + 1) can sit anywhere in the suffix.
     contiguous = bool(same_file and events and (
-        any(row["id"] == old["last"] for row in events)
+        (old_last is not None and any(row["id"] == old_last for row in events))
+        or (old_last is None and any(position(row)[0] <= previous_rev for row in events))
         or any(starts_next_revision(row, previous_rev) for row in events)))
     return {**newest, "events": events, "has_before": first_page["has_before"],
             "cursors": {"before": first_page["cursors"]["before"], "after": newest["cursors"]["after"]},

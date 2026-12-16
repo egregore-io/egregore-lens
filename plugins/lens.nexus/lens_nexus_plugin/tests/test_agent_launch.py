@@ -391,9 +391,14 @@ def test_agent_launch_options_reach_gateway_unchanged(
         ),
         object(),
     ))
-    expected = {"kind": kind, "name": "alpha", "cwd": "/repo", "headless": headless}
+    expected: dict = {"kind": kind, "name": "alpha", "cwd": "/repo", "headless": headless}
     if prompt is not None:
         expected["initialPrompt"] = prompt
+    if kind == "claude":
+        expected["launchConfig"] = {
+            "version": 1,
+            "settings": {"promptSuggestionEnabled": False},
+        }
     assert calls == [("/api/v1/agents", expected, backend_module._LAUNCH_TIMEOUT_S)]
     assert result.name == "alpha"
     assert result.session_id == "s_alpha"
@@ -417,8 +422,16 @@ def test_agent_launch_options_do_not_retry_a_gateway_rejection(monkeypatch):
     assert err.value is rejection
     assert calls == [(
         "/api/v1/agents",
-        {"kind": "claude", "name": "alpha", "headless": True,
-         "initialPrompt": "Read the plan."},
+        {
+            "kind": "claude",
+            "name": "alpha",
+            "headless": True,
+            "initialPrompt": "Read the plan.",
+            "launchConfig": {
+                "version": 1,
+                "settings": {"promptSuggestionEnabled": False},
+            },
+        },
     )]
 
 

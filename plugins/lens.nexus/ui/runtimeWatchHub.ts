@@ -1,4 +1,5 @@
 import type { PluginContext, Unsubscribe } from "./plugin-api";
+import { emitNexusPluginLog } from "./chatStreamLog";
 import type { RuntimeReportBinding } from "./runtimeReportState";
 import {
   createRuntimeSnapshotState,
@@ -347,8 +348,17 @@ function startWatch(entry: Entry): boolean {
         }, 1000);
       }
     });
-  } catch {
+  } catch (error) {
     // Older hosts have no declared runtime stream. Their REST view stays Snapshot-only.
+    emitNexusPluginLog({
+      component: "lens.nexus.stream",
+      event: "stream.runtime_watch.unavailable",
+      level: "warn",
+      outcome: "fail",
+      agent: entry.agentId,
+      summary: `runtime watch stream unavailable for ${entry.agentId}; falling back to snapshot polling: ${error instanceof Error ? error.message : String(error)}`,
+      data: { gateway: entry.gatewayUrl },
+    });
     return false;
   }
   if (!listener.ready) {

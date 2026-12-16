@@ -1,10 +1,11 @@
 // The wire's New-agent modal (internal/wire/variants/nexus-new-agent.payload.html)
 // made real: @name (launch gated on it), harness chips with the real marks,
-// Project/Role grid, working directory, progressive "+ Join channels on boot"
+// Project, working directory, progressive "+ Join channels on boot"
 // and "+ Add initial prompt", Headed-PTY/Headless mode toggle, ghost Cancel +
 // primary Launch. Hosted on the shared ModalDialog and portalled to
 // document.body — an inline modal gets clipped by the rail (bit Owner live
-// 2026-07-10).
+// 2026-07-10). No Role field: Nexus is unopinionated and roles live in Lens
+// (Owner 2026-12-16), so the launch never sends one, matching the v5 page.
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { humanErrorMessage } from "@/lib/humanErrors";
@@ -61,7 +62,6 @@ export function NewAgentModal({
   const [kind, setKind] = useState<LaunchableHarness>("claude");
   const [name, setName] = useState("");
   const [project, setProject] = useState("");
-  const [role, setRole] = useState("");
   const [cwd, setCwd] = useState("");
   const [prompt, setPrompt] = useState("");
   const [promptOpen, setPromptOpen] = useState(false);
@@ -86,7 +86,6 @@ export function NewAgentModal({
     const body = {
       kind,
       name: clean,
-      ...(role.trim() ? { role: role.trim() } : {}),
       ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
       ...(project.trim() ? { project: project.trim() } : {}),
       // R-012: the launch's first prompt starts with the one boot line naming
@@ -148,35 +147,17 @@ export function NewAgentModal({
       <label className="nx-field-label">Harness</label>
       <HarnessChoices kind={kind} setKind={setKind} />
 
-      <div className="nx-newagent-grid2">
-        <div>
-          <label className="nx-field-label" htmlFor="nx-newagent-project">
-            Project <span className="nx-field-optional">optional</span>
-          </label>
-          <div className="nx-input">
-            <input
-              id="nx-newagent-project"
-              className="nx-input-field"
-              placeholder="configured project"
-              value={project}
-              onChange={(event) => setProject(event.target.value)}
-            />
-          </div>
-        </div>
-        <div>
-          <label className="nx-field-label" htmlFor="nx-newagent-role">
-            Role <span className="nx-field-optional">optional</span>
-          </label>
-          <div className="nx-input">
-            <input
-              id="nx-newagent-role"
-              className="nx-input-field"
-              placeholder="e.g. reviewer"
-              value={role}
-              onChange={(event) => setRole(event.target.value)}
-            />
-          </div>
-        </div>
+      <label className="nx-field-label" htmlFor="nx-newagent-project">
+        Project <span className="nx-field-optional">optional</span>
+      </label>
+      <div className="nx-input">
+        <input
+          id="nx-newagent-project"
+          className="nx-input-field"
+          placeholder="configured project"
+          value={project}
+          onChange={(event) => setProject(event.target.value)}
+        />
       </div>
 
       <label className="nx-field-label" htmlFor="nx-newagent-cwd">

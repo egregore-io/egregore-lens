@@ -21,7 +21,6 @@ import {
   type ProjectsHomeNeed,
 } from "./ProjectsHomeNeedsModel";
 import { ProjectsHomeProjectMark } from "./ProjectsHomeCards";
-import { consumeWaitingRequestLanding, useWaitingRequestLanding } from "./waitingRequestNavigation";
 import { ProjectLandscape } from "@/ui/design/ProjectLandscape";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import "./ProjectsHomeNeeds.css";
@@ -168,7 +167,6 @@ export function ProjectsHomeNeeds({
   unknown = false,
   requests = [],
   alerts = [],
-  active = false,
 }: {
   scope: Scope;
   summary?: boolean;
@@ -178,7 +176,6 @@ export function ProjectsHomeNeeds({
   requests?: readonly WaitingAgentRequest[];
   /** Agent health alerts (setup screens, unreachable agents): the global queue only. */
   alerts?: readonly AgentHealthAlert[];
-  active?: boolean;
 }) {
   const ctx = useNeeds();
   const [more, setMore] = useState(false);
@@ -186,19 +183,7 @@ export function ProjectsHomeNeeds({
   const [kind, setKind] = useState<keyof typeof needLabels | null>(null);
   const heading = useId();
   const [queueClosed, setQueueClosed] = useState(false);
-  const landing = useWaitingRequestLanding();
-  const focusRequest = scope === "queue" && active ? landing : null;
   const requestPrefix = scope + "/request/";
-  const focusKey = focusRequest && requests.some((request) => request.key === focusRequest.key)
-    ? focusRequest.key : null;
-  useEffect(() => {
-    if (!focusRequest) return;
-    if (focusKey) {
-      setQueueClosed(false);
-      ctx.setOpen(requestPrefix + focusKey, scope);
-    }
-    consumeWaitingRequestLanding(focusRequest);
-  }, [ctx.setOpen, focusKey, focusRequest, requestPrefix, scope]);
   const entries = new Map(ctx.rows.map((row) => [row.key, row]));
   for (const receipt of ctx.receipts) if (!entries.has(receipt.row.key)) entries.set(receipt.row.key, receipt.row);
   const all = [...entries.values()]
@@ -223,7 +208,7 @@ export function ProjectsHomeNeeds({
   // Automatic summaries must never hide agent requests or pending undo receipts.
   const summarize = summary && scope === "queue" && groups.size > 1 && !unknown
     && !requests.length && !alerts.length && !pending.size;
-  const closed = portfolio && queueClosed && !focusKey;
+  const closed = portfolio && queueClosed;
   useEffect(() => {
     if (!total && !alerts.length && !requests.length) setQueueClosed(false);
   }, [total, alerts.length, requests.length]);
@@ -254,8 +239,7 @@ export function ProjectsHomeNeeds({
       <div className="ph-agent-requests" hidden={closed}>
         <WaitingAgentGroup
           requests={requests}
-          focusRequest={focusRequest ?? undefined}
-          openKey={focusKey ?? (ctx.open?.startsWith(requestPrefix) ? ctx.open.slice(requestPrefix.length) : null)}
+          openKey={ctx.open?.startsWith(requestPrefix) ? ctx.open.slice(requestPrefix.length) : null}
           onOpenChange={(key) => ctx.setOpen(key ? requestPrefix + key : null, scope)}
         />
         <HealthRows alerts={alerts} heading={!requests.length && total > 0} />

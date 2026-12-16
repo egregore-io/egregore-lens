@@ -16,8 +16,13 @@ import uuid
 from .nexus_loops_runner import bus_context
 from .nexus_loops_systemd import SystemdAdapter, change_source, status
 from .nexus_sdk_jobs import (
+    apply_weekdays_to_schedule,
     can_manage_job,
+    format_plain_schedule,
+    format_systemd_on_calendar,
     normalize_allowed_actors,
+    normalize_time_zone,
+    normalize_weekdays,
     require_manage_job,
     resolve_owner,
 )
@@ -97,11 +102,34 @@ def _validate(draft):
         if val and (len(val) > max_len or any(ord(c) < 32 for c in val) or CREDENTIAL.search(val)):
             raise ValueError(f"Invalid {opt_key}.")
         out[opt_key] = val
+    raw_tz = draft.get("time_zone") if "time_zone" in draft else draft.get("timeZone")
+    out["time_zone"] = normalize_time_zone(raw_tz)
+    raw_wd = draft.get("weekdays")
+    out["weekdays"] = normalize_weekdays(raw_wd)
+    if out["weekdays"] is not None and out["schedule"] is not None:
+        out["schedule"] = apply_weekdays_to_schedule(out["schedule"], out["weekdays"])
     return out
 
 
+def _same_schedule(new, old):
+    """True when an edit keeps the stored schedule (compared in canonical plain-language form)."""
+    def canon(value):
+        if not isinstance(value, str) or not value.strip():
+            return None
+        try:
+            return format_plain_schedule(value) or value.strip().casefold()
+        except Exception:  # an unparsed schedule compares by its text
+            return value.strip().casefold()
+    return canon(new) == canon(old)
+
+
 def merge_preserved_fields(data, draft, old):
-    """Preserve adopted/owner/working_dir/access metadata across edits when omitted from draft."""
+    """Preserve adopted/owner/working_dir/access metadata across edits when omitted from draft.
+
+    The schedule's zone and days belong to its schedule (T-1528, T-1621): they carry over
+    only when the edit omits them AND keeps the same schedule. An explicit null clears them,
+    and choosing another schedule (a preset, or daily) drops them.
+    """
     if not old:
         return data
     merged = dict(data)
@@ -120,6 +148,11 @@ def merge_preserved_fields(data, draft, old):
         merged["owner_id"] = old["owner_id"]
     if ("allowed_actors" not in draft or draft.get("allowed_actors") is None) and old.get("allowed_actors"):
         merged["allowed_actors"] = list(old["allowed_actors"])
+    same_schedule = _same_schedule(merged.get("schedule"), old.get("schedule"))
+    if same_schedule and ("time_zone" not in draft and "timeZone" not in draft) and old.get("time_zone"):
+        merged["time_zone"] = old["time_zone"]
+    if same_schedule and "weekdays" not in draft and old.get("weekdays"):
+        merged["weekdays"] = list(old["weekdays"])
     return merged
 
 
@@ -259,9 +292,10 @@ class LoopService:
             body += "Type=oneshot\n"
         files = {self.adapter.unit_dir / service: body.encode()}
         if activation != service:
+            on_cal = format_systemd_on_calendar(record["schedule"], record.get("time_zone"))
             files[self.adapter.unit_dir / activation] = (
                 marker + "[Unit]\nDescription=Schedule for Lens Nexus loop " + record["id"] +
-                "\n[Timer]\nOnCalendar=" + record["schedule"] + "\nPersistent=true\nUnit=" + service +
+                "\n[Timer]\nOnCalendar=" + on_cal + "\nPersistent=true\nUnit=" + service +
                 "\n[Install]\nWantedBy=timers.target\n").encode()
         return files
 

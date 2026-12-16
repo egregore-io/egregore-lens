@@ -13,7 +13,9 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatTurn } from "./ChatTurn";
+import { DELIVERY_FIRST_CHECK, DELIVERY_SECOND_CHECK } from "./DeliveryDoubleCheck";
 import { ChatRowActionsContext } from "../quotes/chatReplies";
+import { __resetOverlaysForTest, peekTopModalOverlay } from "@/stores/workbench/overlays/overlayStore";
 
 const { requestExplorerFileOpen, requestPaneActivation } = vi.hoisted(() => ({
   requestExplorerFileOpen: vi.fn(),
@@ -242,10 +244,14 @@ describe("ChatTurn", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Open attachment diagram.png" }),
     );
-    expect(requestPaneActivation).toHaveBeenCalledExactlyOnceWith("files", { reveal: true, filesMode: "edit" });
-    expect(requestExplorerFileOpen).toHaveBeenCalledExactlyOnceWith(
-      "/tmp/session/media/blobs/extensionless-sha", { targetSurfaceId: "rail-editor" },
-    );
+    // T-1619: the thumbnail opens the image gallery, not the editor.
+    expect(requestExplorerFileOpen).not.toHaveBeenCalled();
+    expect(peekTopModalOverlay()?.ref).toMatchObject({
+      kind: "chat-image-gallery",
+      index: 0,
+      images: [{ label: "diagram.png", localPath: "/tmp/session/media/blobs/extensionless-sha", mimeType: "image/png" }],
+    });
+    __resetOverlaysForTest();
   });
 
   it("renders canonical attachment blocks as attachment cards instead of raw text", async () => {
@@ -369,6 +375,50 @@ describe("ChatTurn", () => {
       />,
     );
     expect(renderCalls).toHaveBeenCalledTimes(2);
+  });
+
+  it("marks in-context delivery with one overlapping grey double check and keeps the single sent check", () => {
+    const { container, unmount } = render(
+      <ChatTurn role="user" content="Seen prompt" timestamp={1} metadata={{ outgoingStatus: "in_context", outgoingTier: "pact" }} />,
+    );
+    const inContext = container.querySelector('.lens-chat-user-delivery-status[data-delivery-status="in_context"]');
+    expect(inContext?.getAttribute("aria-label")).toBe("In context");
+    expect(inContext?.getAttribute("title")).toBe("In context · confirmed by pact");
+    const check = inContext?.querySelector(".lens-chat-user-delivery-check");
+    expect(check?.textContent).toBe("");
+    const glyphs = check?.querySelectorAll("svg") ?? [];
+    expect(glyphs).toHaveLength(1);
+    expect(glyphs[0]!.getAttribute("aria-hidden")).toBe("true");
+    expect(glyphs[0]!.getAttribute("stroke")).toBe("currentColor");
+    expect(glyphs[0]!.getAttribute("stroke-linecap")).toBe("round");
+    expect(glyphs[0]!.getAttribute("stroke-linejoin")).toBe("round");
+    expect(glyphs[0]!.querySelectorAll("path")).toHaveLength(1);
+    unmount();
+
+    const sent = render(<ChatTurn role="user" content="Sent prompt" timestamp={1} metadata={{ outgoingStatus: "sent" }} />);
+    const sentStatus = sent.container.querySelector('.lens-chat-user-delivery-status[data-delivery-status="sent"]');
+    expect(sentStatus?.getAttribute("aria-label")).toBe("Sent");
+    expect(sentStatus?.querySelector(".lens-chat-user-delivery-check")?.textContent).toBe("✓");
+    expect(sentStatus?.querySelector("svg")).toBeNull();
+
+    // Both checks take the muted token.
+    expect(declarationsFor(".lens-chat-user-delivery-label,\n  .lens-chat-user-delivery-check").get("color")).toBe("var(--lens-text-muted)");
+  });
+
+  it("draws the second check starting on the first check's long arm, so the strokes overlap", () => {
+    const points = (d: string) => [...d.matchAll(/-?\d+(?:\.\d+)?/g)].map(Number);
+    // First check: M x0 y0, absolute corner, relative long arm.
+    const [, , cx, cy, dx, dy] = points(DELIVERY_FIRST_CHECK);
+    const [sx, sy, sCornerX] = points(DELIVERY_SECOND_CHECK);
+    const ax = cx!, ay = cy!, bx = cx! + dx!, by = cy! + dy!;
+    const t = Math.max(0, Math.min(1, ((sx! - ax) * (bx - ax) + (sy! - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2)));
+    const distance = Math.hypot(sx! - (ax + t * (bx - ax)), sy! - (ay + t * (by - ay)));
+    // Stroke width is 2: a start within half a stroke of the first arm's centre line lies inside it.
+    expect(distance).toBeLessThan(1);
+    expect(t).toBeGreaterThan(0);
+    expect(t).toBeLessThan(1);
+    // The second check sits to the right of the first, not on top of it.
+    expect(sCornerX!).toBeGreaterThan(cx!);
   });
 
   it("renders Not delivered status and working Resend button on user bubbles with deliveryStatus=not_delivered", async () => {

@@ -39,7 +39,8 @@ from lens.stores.ref_counters import allocate_ref_number
 pytestmark = pytest.mark.loopback
 
 _METHODS = frozenset({
-    "projects.cli_context", "projects.action_items_list", "projects.ref_lookup",
+    "projects.cli_context", "projects.list_projects", "projects.action_items_list", "projects.ref_lookup",
+    "projects.action_item_check_duplicates",
     "projects.action_item_create", "projects.action_item_update",
     "projects.action_item_update_add", "projects.action_item_updates_list",
     "projects.action_item_link_add", "projects.action_item_associations_list",
@@ -178,8 +179,8 @@ def test_console_entry_round_trip_uses_canonical_store(console_entry, cdp_store)
         return launch(console_entry, cdp_store, "ticket", *words, **kwargs)
 
     created = ticket(
-        "create", "--title", "Quartz routing repair", "--assignee", "Owner",
-        "--priority", "high", "--label", "transport", "--who", "Timber",
+        "create", "--title", "Quartz routing repair", "--project", cdp_store.project.id,
+        "--assignee", "Owner", "--priority", "high", "--label", "transport", "--who", "Timber",
         stdin="Current scope: repair the quartz route.\n",
     )
     ref = created.stdout.strip().splitlines()[-1]

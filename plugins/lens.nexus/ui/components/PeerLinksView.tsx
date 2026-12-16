@@ -1,13 +1,23 @@
-// Machines & peer-link management UI (owner-only pin over /api/v1/links).
-// Covers:
-//   1. Machines list page (This machine, linked machines, active unused invites)
-//   2. Two-tab "Add a machine" modal (Invite a machine / I have an invite with client-side preview)
-//   3. One machine's page (shared threads toggle with Undo, what the peer shares with you, Remove link modal)
+// Machines & peer-link pages (v5 Access rows 87–90, 96; owner-only pin over /api/v1/links):
+//   1. Machines (This machine, linked machines, pending invitations)
+//   2. Invite a machine and Join a machine (centred step pages)
+//   3. One machine's page (staged shared threads, remote agents) and Remove machine link
 // Strictly honest data only — zero fabricated owner names, key marks, or occupancy.
-import { useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { Check, Clock, Copy, Hash, Monitor, Plus, RefreshCw } from "lucide-react";
-import { ModalDialog } from "@/ui/design/patterns/frames";
+import "./nexusAccess.css";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Check,
+  Copy,
+  Laptop,
+  Mail,
+  MailOpen,
+  Monitor,
+  Network,
+  Plus,
+  Unlink,
+  Unplug,
+} from "lucide-react";
+import { Button, Input, Select } from "@/ui/design/primitives/controls";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
 import {
@@ -21,7 +31,6 @@ import {
   currentPeerLinksScopeId,
   decodePeerInviteCode,
   formatPeerLinkError,
-  formatRelativeSeen,
   formatTimeLeft,
   subscribePeerLinksChanged,
   usePeerLinks,
@@ -34,17 +43,51 @@ import { Identicon } from "../identicon";
 import { avatarForMember } from "../store";
 import { RemoteMachineMark } from "../shared";
 import { GatewayOfflineMark } from "./StatusBanner";
+import {
+  DetailPage,
+  ListRow,
+  PageHeader,
+  Panel,
+  StatePanel,
+  StatusPill,
+} from "./kit";
+import {
+  AccessLead,
+  AccessTabs,
+  BackButton,
+  CenteredStepPanel,
+  ChoiceLine,
+  ConfirmCard,
+  countWord,
+  InsetBox,
+  NodeDiagram,
+  type AccessTab,
+} from "./access/AccessKit";
 
 const EXPIRY_OPTIONS: ReadonlyArray<{ label: string; ms: number }> = [
-  { label: "15 min", ms: 15 * 60 * 1000 },
+  { label: "15 minutes", ms: 15 * 60 * 1000 },
   { label: "1 hour", ms: 60 * 60 * 1000 },
   { label: "24 hours", ms: 24 * 60 * 60 * 1000 },
 ];
 
-type UndoRecord = {
-  label: string;
-  restore: () => Promise<void>;
-};
+export type PeerLinksPage = "invite" | "accept";
+
+/** page=invite or page=accept from surface params. */
+export function peerLinksPageFromParams(
+  params: Record<string, unknown> | undefined,
+): PeerLinksPage | null {
+  return params?.page === "invite" || params?.page === "accept" ? params.page : null;
+}
+
+/** "12 minutes", "2 hours", "3 days". */
+function expiresInWords(expiresAt: number, now = Date.now()): string {
+  const mins = Math.max(1, Math.ceil((expiresAt - now) / 60_000));
+  if (mins < 60) return `${mins} minute${mins === 1 ? "" : "s"}`;
+  const hours = Math.ceil(mins / 60);
+  if (hours < 48) return `${hours} hour${hours === 1 ? "" : "s"}`;
+  const days = Math.ceil(hours / 24);
+  return `${days} day${days === 1 ? "" : "s"}`;
+}
 
 function modeLabel(mode: PeerLinkMode): string {
   return mode === "talk" ? "Talk only" : "My machine";
@@ -52,34 +95,15 @@ function modeLabel(mode: PeerLinkMode): string {
 
 function linkStatusInfo(link: PeerLink): {
   label: string;
-  tone: "linked" | "warn" | "bad";
+  tone: "good" | "warning";
 } {
   if (link.status === "connected") {
-    return {
-      label: link.rosterSynced ? "Linked" : "Syncing",
-      tone: "linked",
-    };
+    return { label: link.rosterSynced ? "Linked" : "Syncing", tone: "good" };
   }
   if (link.status === "connecting") {
-    return { label: "Connecting", tone: "warn" };
+    return { label: "Connecting", tone: "warning" };
   }
-  return { label: "Unreachable", tone: "warn" };
-}
-
-function displayKeyMark(link: Pick<PeerLink, "fingerprint" | "remoteNodeId">): string | null {
-  const fp = link.fingerprint?.trim();
-  if (fp) return fp;
-  return shortKeyMark(link.remoteNodeId);
-}
-
-function shortKeyMark(remoteNodeId: string | null | undefined): string | null {
-  const clean = remoteNodeId?.trim();
-  if (!clean) return null;
-  const alnum = clean.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
-  if (alnum.length >= 8) {
-    return `${alnum.slice(0, 4)}·${alnum.slice(4, 8)}`;
-  }
-  return clean.slice(0, 12);
+  return { label: "Unreachable", tone: "warning" };
 }
 
 function isInviteActive(invite: PeerInvite, now = Date.now()): boolean {
@@ -92,13 +116,17 @@ const USED_INVITE_RECONCILE_MS = 60_000;
 export function PeerLinksView({
   ui,
   initialNode = null,
+  initialPage = null,
   onBack,
   onOpenDevices,
 }: {
   ui: NexusUi;
   initialNode?: string | null;
+  /** Open Invite a machine or Join a machine first. */
+  initialPage?: PeerLinksPage | null;
   onBack: () => void;
-  onOpenDevices?: () => void;
+  /** Open the Devices view (Devices tab, Remote access tab, This machine…). */
+  onOpenDevices?: (page?: string) => void;
 }) {
   const snapshot = useNexusSnapshot(ui.store);
   const gatewayUrl = snapshot.status?.connected
@@ -116,7 +144,6 @@ export function PeerLinksView({
     scopeId,
     localNode,
     localOwnerName,
-    localFingerprint,
     links,
     invites,
     sharedThreadsByNode,
@@ -152,7 +179,9 @@ export function PeerLinksView({
     | { kind: "remove"; node: string }
   >(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [undo, setUndo] = useState<UndoRecord | null>(null);
+  // Staged thread sharing on a machine's page (Save sharing applies it).
+  const [shareDraft, setShareDraft] = useState<{ node: string; shared: Record<string, boolean> } | null>(null);
+  const [unlinkOpen, setUnlinkOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   // Create invite modal state. Talk is the 0.2.2 default (as `nexus link invite`).
@@ -186,7 +215,7 @@ export function PeerLinksView({
     setSelectedNode(null);
     setModal(null);
     setCreatedInvite(null);
-    setUndo(null);
+    setShareDraft(null);
     setActionError(null);
     setAcceptError(null);
     setBusy(false);
@@ -206,7 +235,7 @@ export function PeerLinksView({
       setSelectedNode(null);
       setModal(null);
       setCreatedInvite(null);
-      setUndo(null);
+      setShareDraft(null);
       setBusy(false);
     } else if (scopeReady && selectedNode && !links.some((l) => l.node === selectedNode)) {
       setSelectedNode(null);
@@ -312,9 +341,7 @@ export function PeerLinksView({
   }, [nextDeadline]);
   const visibleLocalNode = scopeReady ? localNode : null;
   const visibleLocalOwnerName = scopeReady ? localOwnerName : null;
-  const visibleLocalFingerprint = scopeReady ? localFingerprint : null;
   const visibleSharedThreadsByNode = scopeReady ? sharedThreadsByNode : {};
-  const visibleUndo = scopeReady ? undo : null;
   const visibleModal = scopeReady ? modal : null;
   const visibleCreatedInvite = scopeReady ? createdInvite : null;
 
@@ -467,7 +494,8 @@ export function PeerLinksView({
       if (latestScopeIdRef.current !== capturedScopeId) return;
       setModal(null);
       if (selectedNode === node) setSelectedNode(null);
-      setUndo(null);
+      setShareDraft(null);
+      setUnlinkOpen(false);
       await Promise.all([refresh(), ui.store.refresh()]);
     } catch (err) {
       if (latestScopeIdRef.current !== capturedScopeId) return;
@@ -477,1003 +505,731 @@ export function PeerLinksView({
     }
   }
 
-  async function handleToggleSharedThread(
-    node: string,
-    threadName: string,
-    currentlyShared: boolean,
-  ) {
+  /** Apply the staged sharing for one machine: share or stop sharing each changed thread. */
+  async function handleSaveSharing(node: string, changes: Record<string, boolean>) {
     if (!scopeReady) return;
     const capturedScopeId = expectedScopeId;
     setBusy(true);
     setActionError(null);
     try {
-      if (currentlyShared) {
-        await api.unshareThread(node, threadName);
+      for (const [threadName, share] of Object.entries(changes)) {
+        if (share) await api.shareThread(node, threadName);
+        else await api.unshareThread(node, threadName);
         if (latestScopeIdRef.current !== capturedScopeId) return;
-        setUndo({
-          label: `Stopped sharing #${threadName} with ${node}.`,
-          restore: async () => {
-            if (latestScopeIdRef.current !== capturedScopeId) return;
-            await api.shareThread(node, threadName);
-            if (latestScopeIdRef.current === capturedScopeId) await refresh();
-          },
-        });
-      } else {
-        await api.shareThread(node, threadName);
-        if (latestScopeIdRef.current !== capturedScopeId) return;
-        setUndo(null);
       }
+      setShareDraft(null);
       await refresh();
     } catch (err) {
       if (latestScopeIdRef.current !== capturedScopeId) return;
       setActionError(formatPeerLinkError(err));
+      await refresh().catch(() => undefined);
     } finally {
       if (latestScopeIdRef.current === capturedScopeId) setBusy(false);
     }
   }
 
-  async function runUndo() {
-    if (!scopeReady || !undo) return;
-    const capturedScopeId = expectedScopeId;
-    const action = undo;
-    setBusy(true);
-    setActionError(null);
-    try {
-      await action.restore();
-      if (latestScopeIdRef.current === capturedScopeId) setUndo(null);
-    } catch (err) {
-      if (latestScopeIdRef.current === capturedScopeId) {
-        setActionError(formatPeerLinkError(err));
-      }
-    } finally {
-      if (latestScopeIdRef.current === capturedScopeId) setBusy(false);
+  // Deep link: page=invite / page=accept opens once the list is ready.
+  const pendingInitialPageRef = useRef(initialPage);
+  useEffect(() => {
+    const wanted = pendingInitialPageRef.current;
+    if (!wanted || !scopeReady) return;
+    pendingInitialPageRef.current = null;
+    openAddModal(wanted === "invite" ? "create" : "accept");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeReady]);
+
+  const localName = visibleLocalNode?.trim() || "This machine";
+
+  const openTab = (tab: AccessTab) => {
+    if (tab === "devices") onOpenDevices?.();
+    else if (tab === "reach") onOpenDevices?.("reach");
+    else {
+      setModal(null);
+      setSelectedNode(null);
+      setShareDraft(null);
+      setUnlinkOpen(false);
     }
-  }
+  };
 
-  function renderAddMachineModal() {
-    if (!scopeReady || !visibleModal || visibleModal.kind !== "add") return null;
-    const tab = visibleModal.tab;
-    const canSubmitAccept = acceptManual
-      ? Boolean(acceptNode.trim() && acceptUrl.trim() && acceptToken.trim().length >= 16)
-      : invitePreview.status === "valid";
-    const resolvedPreview =
-      invitePreview.status === "valid"
-        ? {
-            machine: invitePreview.preview.node,
-            owner: invitePreview.preview.owner,
-            mode: invitePreview.preview.mode,
-            fingerprint: invitePreview.preview.fingerprint,
-            url: invitePreview.preview.url,
-            expiresAt: invitePreview.preview.expiresAt,
-          }
-        : null;
-
-    return createPortal(
-      <ModalDialog
-        open
-        title="Add a machine"
-        onClose={closeModal}
-        footer={
-          tab === "create" ? (
-            visibleCreatedInvite ? (
-              <div className="nx-modal-actions">
-                <button
-                  type="button"
-                  className="nx-btn nx-btn-ghost"
-                  disabled={busy}
-                  data-testid="nexus-links-modal-cancel-invite"
-                  onClick={() => void handleRevokeInvite(visibleCreatedInvite.invite.inviteId)}
-                >
-                  Cancel invite
-                </button>
-                <button
-                  type="button"
-                  className="nx-btn nx-btn-ghost"
-                  onClick={() =>
-                    void copyText(
-                      "created",
-                      visibleCreatedInvite.inviteCode ?? visibleCreatedInvite.token,
-                    )
-                  }
-                >
-                  {copiedField === "created" ? (
-                    <Check size={13} aria-hidden="true" />
-                  ) : (
-                    <Copy size={13} aria-hidden="true" />
-                  )}
-                  <span>{copiedField === "created" ? "Copied" : "Copy"}</span>
-                </button>
-                <button
-                  type="button"
-                  className="nx-btn nx-btn-primary"
-                  onClick={closeModal}
-                >
-                  Done
-                </button>
-              </div>
-            ) : (
-              <div className="nx-modal-actions">
-                <button
-                  type="button"
-                  className="nx-btn nx-btn-ghost"
-                  onClick={closeModal}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="nx-btn nx-btn-primary"
-                  disabled={busy || (inviteMode === "owner" && !inviteNode.trim())}
-                  data-testid="nexus-links-create-submit"
-                  onClick={(event) => void handleCreateInvite(event)}
-                >
-                  {busy ? "Creating…" : "Create invite"}
-                </button>
-              </div>
-            )
-          ) : (
-            <div className="nx-modal-actions">
-              <button
-                type="button"
-                className="nx-btn nx-btn-ghost"
-                onClick={closeModal}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="nx-btn nx-btn-primary"
-                disabled={busy || !canSubmitAccept}
-                data-testid="nexus-links-accept-submit"
-                onClick={(event) => void handleAcceptInvite(event)}
-              >
-                {busy ? "Linking…" : "Accept"}
-              </button>
-            </div>
-          )
-        }
-      >
-        <div
-          className="nx-seg"
-          role="tablist"
-          aria-label="Add a machine"
-          data-testid="nexus-links-modal-tabs"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "create"}
-            data-on={tab === "create" ? "true" : undefined}
-            onClick={() => openAddModal("create")}
-          >
-            Invite a machine
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "accept"}
-            data-on={tab === "accept" ? "true" : undefined}
-            onClick={() => openAddModal("accept")}
-          >
-            I have an invite
-          </button>
-        </div>
-
-        {tab === "create" ? (
-          visibleCreatedInvite ? (
-            <div
-              className="nx-links-modal-body"
-              data-testid="nexus-links-created-invite"
-            >
-              {visibleCreatedInvite.inviteCode ? (
-                <p className="nx-links-modal-copy">
-                  Send this to the other machine ({modeLabel(visibleCreatedInvite.invite.mode)}). It
-                  works once and expires in{" "}
-                  <b>{formatTimeLeft(visibleCreatedInvite.invite.expiresAt)}</b>. On that machine,
-                  paste it under I have an invite, or run <code>nexus link accept</code> with it.
-                </p>
-              ) : (
-                <p className="nx-links-modal-copy" data-testid="nexus-links-manual-token-help">
-                  This is a pairing token, not an invite code. It works once and expires in{" "}
-                  <b>{formatTimeLeft(visibleCreatedInvite.invite.expiresAt)}</b>. On the other
-                  machine, choose I have an invite, then Enter URL and pairing token manually, with
-                  this machine&apos;s name{visibleLocalNode ? <> (<b>{visibleLocalNode}</b>)</> : null},
-                  its Gateway URL, and this token.
-                </p>
-              )}
-              {visibleCreatedInvite.inviteCode ? (
-                <div
-                  className="nx-codebox"
-                  data-testid="nexus-links-invite-code"
-                >
-                  {visibleCreatedInvite.inviteCode}
-                </div>
-              ) : (
-                <div
-                  className="nx-codebox"
-                  data-testid="nexus-links-invite-token"
-                >
-                  {visibleCreatedInvite.token}
-                </div>
-              )}
-              {createdUsed ? (
-                <div className="nx-links-note" role="status" data-testid="nexus-links-invite-used">
-                  <Check size={14} aria-hidden="true" />
-                  <span>
-                    Used.{" "}
-                    {witnessedLink ? (
-                      <>
-                        <b>{witnessedLink.node}</b> is now in the Machines list.
-                      </>
-                    ) : usedLookupExpired ? null : (
-                      "Waiting for the new machine to show in the Machines list."
-                    )}
-                  </span>
-                </div>
-              ) : (
-                <div className="nx-links-note" role="status">
-                  <Clock size={14} aria-hidden="true" />
-                  <span>
-                    Waiting for it to be used. You can close this; the invite stays in the Machines list until it is used, expires, or you cancel it.
-                  </span>
-                </div>
-              )}
-            </div>
-          ) : (
-            <form
-              className="nx-links-modal-body"
-              data-testid="nexus-links-create-form"
-              onSubmit={(event) => void handleCreateInvite(event)}
-            >
-              <div className="nx-links-field">
-                <span>Link type</span>
-                <div
-                  className="nx-seg"
-                  role="radiogroup"
-                  aria-label="Link type"
-                  data-testid="nexus-links-invite-mode"
-                >
-                  {(["talk", "owner"] as const).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      role="radio"
-                      aria-checked={inviteMode === mode}
-                      data-on={inviteMode === mode ? "true" : undefined}
-                      data-testid={`nexus-links-invite-mode-${mode}`}
-                      onClick={() => setInviteMode(mode)}
-                    >
-                      {modeLabel(mode)}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <label className="nx-links-field">
-                <span>
-                  {inviteMode === "owner"
-                    ? "Peer machine name"
-                    : "Peer machine name (optional)"}
-                </span>
-                <input
-                  type="text"
-                  value={inviteNode}
-                  onChange={(e) => setInviteNode(e.target.value)}
-                  placeholder={inviteMode === "owner" ? "e.g. laptop" : "any machine"}
-                  required={inviteMode === "owner"}
-                  data-testid="nexus-links-invite-node"
-                />
-              </label>
-
-              <p className="nx-links-modal-copy">
-                {inviteMode === "owner"
-                  ? "Your own machines share everything with each other: agents, threads, and permission prompts."
-                  : "Agents on both machines can message each other and share channels. Each machine keeps its own sessions and settings."}
-              </p>
-
-              <div className="nx-links-field">
-                <span>The invite works once and expires after</span>
-                <div className="nx-seg" role="radiogroup" aria-label="Invite expiry">
-                  {EXPIRY_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.ms}
-                      type="button"
-                      role="radio"
-                      aria-checked={inviteExpiryMs === opt.ms}
-                      data-on={inviteExpiryMs === opt.ms ? "true" : undefined}
-                      onClick={() => setInviteExpiryMs(opt.ms)}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <label className="nx-links-field">
-                <span>Reachable Gateway URL (optional)</span>
-                <input
-                  type="text"
-                  value={invitePublicUrl}
-                  onChange={(e) => setInvitePublicUrl(e.target.value)}
-                  placeholder="e.g. http://100.64.0.10:8795"
-                />
-              </label>
-
-              {actionError ? (
-                <div className="nx-links-note nx-links-note--bad" role="alert">
-                  {actionError}
-                </div>
-              ) : null}
-            </form>
-          )
-        ) : (
-          <form
-            className="nx-links-modal-body"
-            data-testid="nexus-links-accept-form"
-            onSubmit={(event) => void handleAcceptInvite(event)}
-          >
-            {!acceptManual ? (
-              <>
-                <label className="nx-links-field">
-                  <span>Paste the invite</span>
-                  <textarea
-                    rows={3}
-                    value={acceptCode}
-                    onChange={(e) => {
-                      setAcceptCode(e.target.value);
-                      setAcceptError(null);
-                    }}
-                    placeholder="nxinvite_…"
-                    data-testid="nexus-links-accept-code-input"
-                  />
-                </label>
-
-                {resolvedPreview ? (
-                  <div
-                    className="nx-links-note"
-                    data-testid="nexus-links-accept-preview"
-                  >
-                    <Monitor size={14} aria-hidden="true" />
-                    <span>
-                      The invite says it links this machine to <b>{resolvedPreview.machine}</b>
-                      {resolvedPreview.owner ? (
-                        <>
-                          {" "}
-                          (<b>{resolvedPreview.owner}</b>)
-                        </>
-                      ) : null}{" "}
-                      as <b>{modeLabel(resolvedPreview.mode)}</b>
-                      {resolvedPreview.expiresAt
-                        ? ` · ${formatTimeLeft(resolvedPreview.expiresAt)}`
-                        : ""}
-                      {resolvedPreview.fingerprint ? (
-                        <>
-                          {" "}
-                          · key mark <code>{resolvedPreview.fingerprint}</code>
-                        </>
-                      ) : null}
-                      {" "}({resolvedPreview.url}).{" "}
-                      {resolvedPreview.mode === "owner"
-                        ? "Both machines share agents, threads, and permission prompts."
-                        : "Agents on both machines can message each other; each machine keeps its own sessions."}
-                    </span>
-                  </div>
-                ) : invitePreview.status === "expired" ? (
-                  <div
-                    className="nx-links-note nx-links-note--warn"
-                    role="alert"
-                    data-testid="nexus-links-accept-preview-expired"
-                  >
-                    <span>{invitePreview.message}</span>
-                  </div>
-                ) : invitePreview.status === "malformed" ? (
-                  <div
-                    className="nx-links-note nx-links-note--warn"
-                    role="alert"
-                    data-testid="nexus-links-accept-preview-malformed"
-                  >
-                    <span>{invitePreview.message}</span>
-                  </div>
-                ) : null}
-              </>
-            ) : (
-              <div className="nx-links-form-grid">
-                <label className="nx-links-field">
-                  <span>Peer machine name</span>
-                  <input
-                    type="text"
-                    value={acceptNode}
-                    onChange={(e) => setAcceptNode(e.target.value)}
-                    placeholder="e.g. workstation"
-                    required
-                  />
-                </label>
-                <label className="nx-links-field">
-                  <span>Peer Gateway URL</span>
-                  <input
-                    type="text"
-                    value={acceptUrl}
-                    onChange={(e) => setAcceptUrl(e.target.value)}
-                    placeholder="http://100.64.0.10:8795"
-                    required
-                  />
-                </label>
-                <label className="nx-links-field">
-                  <span>Pairing token</span>
-                  <input
-                    type="password"
-                    value={acceptToken}
-                    onChange={(e) => setAcceptToken(e.target.value)}
-                    placeholder="nxinv_… or nxlink_…"
-                    required
-                  />
-                </label>
-              </div>
-            )}
-
-            <button
-              type="button"
-              className="nx-ghostbtn nx-links-manual-toggle"
-              onClick={() => {
-                setAcceptManual((prev) => !prev);
-                setAcceptError(null);
-              }}
-            >
-              {acceptManual
-                ? "Use invite code instead"
-                : "Enter URL and pairing token manually"}
-            </button>
-
-            {acceptError ? (
-              <div
-                className={`nx-links-note ${
-                  acceptError.kind === "refused"
-                    ? "nx-links-note--bad"
-                    : "nx-links-note--warn"
-                }`}
-                role="alert"
-                data-testid="nexus-links-accept-error"
-              >
-                <span>{acceptError.message}</span>
-              </div>
-            ) : null}
-          </form>
-        )}
-      </ModalDialog>,
-      document.body,
-    );
-  }
-
-  function renderRemoveModal() {
-    if (!scopeReady || !visibleModal || visibleModal.kind !== "remove") return null;
-    const node = visibleModal.node;
-    if (!visibleLinks.some((l) => l.node === node)) return null;
-    return createPortal(
-      <ModalDialog
-        open
-        title={`Remove the link to ${node}?`}
-        onClose={closeModal}
-        footer={
-          <div className="nx-modal-actions">
-            <button
-              type="button"
-              className="nx-btn nx-btn-ghost"
-              onClick={closeModal}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="nx-btn nx-btn-primary"
-              disabled={busy}
-              data-testid={`nexus-link-confirm-remove-${node}`}
-              onClick={() => void handleRemoveLink(node)}
-            >
-              {busy ? "Removing…" : "Remove link"}
-            </button>
-          </div>
-        }
-      >
-        <p className="nx-links-modal-copy">
-          Shared agents and channels disconnect at once. History already on each
-          machine stays where it is. Linking again needs a new invite.
-        </p>
-      </ModalDialog>,
-      document.body,
-    );
-  }
-
-  // ── Piece 3: One machine's page ───────────────────────────────────────────
-  if (scopeReady && selectedLink) {
-    const status = linkStatusInfo(selectedLink);
-    const keyMark = displayKeyMark(selectedLink);
-    const ownerLabel = selectedLink.ownerName?.trim() || null;
-    const subjectLabel = ownerLabel ?? selectedLink.node;
-    const seen = formatRelativeSeen(
-      selectedLink.status === "connected"
-        ? selectedLink.updatedAt
-        : selectedLink.lastDisconnectedAt ?? selectedLink.lastConnectedAt,
-    );
-    const sharedThreadNames = new Set(
-      (visibleSharedThreadsByNode[selectedLink.node] ?? []).map((t) => t.threadName),
-    );
-    const peerSharedAgents = allMembers.filter(
-      (member) => remoteNodeOf(member) === selectedLink.node,
-    );
-    const isUnreachable =
-      selectedLink.status === "disconnected" || selectedLink.status === "error";
-
-    return (
-      <div
-        className="nx-dash nx-links-page"
-        data-testid={`nexus-machine-detail-${selectedLink.node}`}
-      >
-        {snapshot.gatewayOffline && (
-          <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
-        )}
-
-        <div className="nx-dash-sect">
-          <div className="nx-crumb">
-            <button
-              type="button"
-              className="nx-ghostbtn"
-              onClick={() => setSelectedNode(null)}
-            >
-              Nexus / Machines
-            </button>
-            <span>/</span>
-            <span>{selectedLink.node}</span>
-          </div>
-
-          <div className="nx-links-header">
-            <div className="nx-links-title-row">
-              <span className="nx-machine-icon nx-machine-icon--lg" aria-hidden="true">
-                <Monitor size={16} />
-              </span>
-              <div>
-                <h3>{selectedLink.node}</h3>
-                <div className="nx-links-submeta">
-                  {ownerLabel ? (
-                    <>
-                      <span>{ownerLabel}</span>
-                      <span>·</span>
-                    </>
-                  ) : null}
-                  <span>{modeLabel(selectedLink.mode)}</span>
-                  {keyMark ? (
-                    <>
-                      <span>·</span>
-                      <span>
-                        key mark <code>{keyMark}</code>
-                      </span>
-                    </>
-                  ) : null}
-                  {seen ? (
-                    <>
-                      <span>·</span>
-                      <span>last seen {seen}</span>
-                    </>
-                  ) : null}
-                </div>
-              </div>
-            </div>
-            <div className="nx-links-header-actions">
-              <span className="nx-link-pill">{modeLabel(selectedLink.mode)}</span>
-              <span
-                className="nx-machine-status"
-                data-tone={status.tone}
-                data-testid={`nexus-link-status-${selectedLink.node}`}
-              >
-                <span className="nx-link-status-dot" data-status={selectedLink.status} />
-                <span>{status.label}</span>
-              </span>
-            </div>
-          </div>
-
-          {isUnreachable ? (
-            <div
-              className="nx-links-note nx-links-note--warn"
-              role="status"
-              data-testid="nexus-machine-unreachable-note"
-            >
-              <span>
-                Can&apos;t reach {selectedLink.node}. Lens keeps trying. What you
-                share stays as set and applies again when it is back.
-              </span>
-            </div>
-          ) : null}
-
-          {actionError ? (
-            <div
-              className="nx-links-note nx-links-note--bad"
-              role="alert"
-              data-testid="nexus-links-action-error"
-            >
-              <span>{actionError}</span>
-            </div>
-          ) : null}
-
-          <div className="nx-links-note">
-            <span>
-              Your own machines share everything: every agent, thread, and
-              permission prompt.
-            </span>
-          </div>
-
-          <div className="nx-sec-label">Shared threads</div>
-          <div
-            className="nx-machines-list"
-            data-testid="nexus-machine-thread-grants"
-          >
-            {channels.length === 0 ? (
-              <div className="nx-grant-row">
-                <div className="nx-grant-copy">
-                  <span>No channels on this machine yet.</span>
-                </div>
-              </div>
-            ) : (
-              channels.map((thread) => {
-                const shared = sharedThreadNames.has(thread.name);
-                return (
-                  <div
-                    className="nx-grant-row"
-                    key={thread.name}
-                    data-testid={`nexus-link-thread-${thread.name}`}
-                  >
-                    <Hash size={14} aria-hidden="true" />
-                    <div className="nx-grant-copy">
-                      <b>{thread.name}</b>
-                      <span>
-                        {shared
-                          ? `${selectedLink.node} can read and post here`
-                          : "Not shared"}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={shared}
-                      aria-label={`${shared ? "Unshare" : "Share"} #${thread.name} with ${selectedLink.node}`}
-                      className="nx-switch"
-                      data-on={shared ? "true" : undefined}
-                      disabled={busy}
-                      onClick={() =>
-                        void handleToggleSharedThread(
-                          selectedLink.node,
-                          thread.name,
-                          shared,
-                        )
-                      }
-                    />
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          <div className="nx-sec-label">
-            What {subjectLabel} shares with you
-          </div>
-          <div className="nx-machines-list">
-            {peerSharedAgents.length === 0 ? (
-              <div className="nx-grant-row">
-                <div className="nx-grant-copy">
-                  <span>
-                    No remote agents projected from {selectedLink.node} right now.
-                  </span>
-                </div>
-              </div>
-            ) : (
-              peerSharedAgents.map((agent) => (
-                <div
-                  className="nx-grant-row"
-                  key={`${agent.agentId ?? agent.sessionId}:${agent.name}`}
-                >
-                  <span className="nx-grant-av nx-remote-av-wrap">
-                    <Identicon
-                      name={avatarForMember(agent, snapshot.avatars).seed}
-                    />
-                    <RemoteMachineMark node={selectedLink.node} />
-                  </span>
-                  <div className="nx-grant-copy">
-                    <b>
-                      {memberShortName(agent)}
-                      <span className="nx-at-machine">@{selectedLink.node}</span>
-                    </b>
-                    <span>Running on your linked machine.</span>
-                  </div>
-                  <button
-                    type="button"
-                    className="nx-btn nx-btn-ghost"
-                    onClick={() =>
-                      ui.openConversation(
-                        selectedLink.mode === "owner" ? "session" : "dm",
-                        agent.name,
-                        agent.agentId && agent.sessionId
-                          ? {
-                              agentId: agent.agentId,
-                              sessionId: agent.sessionId,
-                              ...(gatewayUrl ? { gatewayUrl } : {}),
-                              node: selectedLink.node,
-                            }
-                          : undefined,
-                      )
-                    }
-                  >
-                    Open
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-
-          {visibleUndo ? (
-            <div className="nx-links-note" role="status" data-testid="nexus-links-undo">
-              <span>{visibleUndo.label}</span>
-              <button
-                type="button"
-                className="nx-btn nx-btn-ghost nx-links-undo-btn"
-                disabled={busy}
-                onClick={() => void runUndo()}
-              >
-                Undo
-              </button>
-            </div>
-          ) : null}
-
-          <div className="nx-links-footer-row">
-            <button
-              type="button"
-              className="nx-btn nx-btn-ghost nx-btn-danger-text"
-              data-testid={`nexus-link-remove-${selectedLink.node}`}
-              onClick={() => setModal({ kind: "remove", node: selectedLink.node })}
-            >
-              Remove link…
-            </button>
-            <span className="nx-admin-spacer" />
-            <span className="nx-links-submeta">
-              {`${peerSharedAgents.length} remote ${peerSharedAgents.length === 1 ? "agent" : "agents"}`}
-            </span>
-          </div>
-        </div>
-
-        {renderAddMachineModal()}
-        {renderRemoveModal()}
-      </div>
-    );
-  }
-
-  // ── Piece 1: Machines list page ───────────────────────────────────────────
-  return (
-    <div className="nx-dash nx-links-page" data-testid="nexus-links-view">
+  const frame = (body: ReactNode, opts: { testId: string; width?: "wide" | "narrow" }) => (
+    <DetailPage width={opts.width} className="nx-ax-page" data-testid={opts.testId}>
       {snapshot.gatewayOffline && (
         <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
       )}
+      {body}
+    </DetailPage>
+  );
 
-      <div className="nx-dash-sect">
-        <div className="nx-crumb">
-          <button type="button" className="nx-ghostbtn" onClick={onBack}>
-            Nexus
-          </button>
-          <span>/</span>
-          <span>Machines</span>
-        </div>
+  const errorNote = (message: string | null, testId: string) =>
+    message ? (
+      <p className="nx-ax-err" role="alert" data-testid={testId}>
+        {message}
+      </p>
+    ) : null;
 
-        <div className="nx-links-header">
-          <div className="nx-links-title-row">
-            <h3>Machines</h3>
-          </div>
-          <div className="nx-links-header-actions">
-            {onOpenDevices ? (
-              <button
-                type="button"
-                className="nx-btn nx-btn-ghost"
-                data-testid="nexus-links-open-devices"
-                onClick={onOpenDevices}
+  const pendingInvites = visibleInvites.filter(
+    (invite) => invite.inviteId !== visibleCreatedInvite?.invite.inviteId,
+  );
+
+  // ── Invite a machine (89) ─────────────────────────────────────────────────
+  if (scopeReady && visibleModal?.kind === "add" && visibleModal.tab === "create") {
+    const created = visibleCreatedInvite;
+    return frame(
+      <CenteredStepPanel
+        testId="nexus-links-invite-page"
+        step={created ? "created" : "form"}
+        icon={<Network size={25} />}
+        title="Invite a machine"
+        note="Send a single-use invitation to the owner of the other Gateway."
+        footer={
+          created ? null : (
+            <>
+              <Button variant="default" onClick={closeModal}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                disabled={busy || (inviteMode === "owner" && !inviteNode.trim())}
+                data-testid="nexus-links-create-submit"
+                onClick={(event) => void handleCreateInvite(event)}
               >
-                <span>Devices &amp; remote access</span>
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="nx-btn nx-btn-ghost"
-              onClick={() => void refresh()}
-              disabled={loading || busy || !gatewayUrl}
+                {busy ? "Creating…" : "Create invite"}
+              </Button>
+            </>
+          )
+        }
+      >
+        {created ? (
+          <InsetBox testId="nexus-links-created-invite">
+            {created.inviteCode ? (
+              <p>
+                Send this to the other machine ({modeLabel(created.invite.mode)}). It works once
+                and expires in {expiresInWords(created.invite.expiresAt)}. On that machine, open
+                Join a machine and paste it.
+              </p>
+            ) : (
+              <p data-testid="nexus-links-manual-token-help">
+                This is a pairing token, not an invite code. It works once and expires in{" "}
+                {expiresInWords(created.invite.expiresAt)}. On the other machine, open Join a
+                machine, choose Use a pairing token, and enter this machine&apos;s name
+                {visibleLocalNode ? ` (${visibleLocalNode})` : ""}, its Gateway URL and this
+                token.
+              </p>
+            )}
+            <span
+              className="nx-ax-code"
+              data-testid={created.inviteCode ? "nexus-links-invite-code" : "nexus-links-invite-token"}
             >
-              <RefreshCw size={13} aria-hidden="true" />
-              <span>Refresh</span>
-            </button>
-            {scopeReady ? (
-              <button
-                type="button"
-                className="nx-btn nx-btn-primary"
-                data-testid="nexus-links-open-add"
-                onClick={() => openAddModal("create")}
-                disabled={!gatewayUrl}
-              >
-                <Plus size={13} aria-hidden="true" />
-                <span>Add a machine</span>
-              </button>
-            ) : null}
-          </div>
-        </div>
-
-        <p className="nx-links-lede">
-          Your linked machines share agents, threads, and permission prompts.
-        </p>
-
-        {error ? (
-          <div
-            className="nx-links-note nx-links-note--bad"
-            role="alert"
-            data-testid="nexus-links-error"
+              {created.inviteCode ?? created.token}
+            </span>
+            <p role="status" data-testid={createdUsed ? "nexus-links-invite-used" : undefined}>
+              {createdUsed ? (
+                <>
+                  Used.{" "}
+                  {witnessedLink ? (
+                    <>
+                      <b>{witnessedLink.node}</b> is now in the Machines list.
+                    </>
+                  ) : usedLookupExpired ? null : (
+                    "Waiting for the new machine to show in the Machines list."
+                  )}
+                </>
+              ) : (
+                "Waiting for it to be used. You can leave this page; the invite stays under Pending invitations until it is used, expires, or you cancel it."
+              )}
+            </p>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void copyText("created", created.inviteCode ?? created.token)}
+            >
+              {copiedField === "created" ? (
+                <Check size={14} aria-hidden="true" />
+              ) : (
+                <Copy size={14} aria-hidden="true" />
+              )}
+              {copiedField === "created" ? "Copied" : "Copy"}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              data-testid="nexus-links-modal-cancel-invite"
+              onClick={() => void handleRevokeInvite(created.invite.inviteId)}
+            >
+              Cancel invite
+            </Button>
+            <Button variant="default" size="sm" onClick={closeModal}>
+              Done
+            </Button>
+          </InsetBox>
+        ) : (
+          <form
+            className="nx-stack"
+            data-testid="nexus-links-create-form"
+            onSubmit={(event) => void handleCreateInvite(event)}
           >
-            <span>{error}</span>
+            <label className="nx-ax-field">
+              Link type
+              <Select
+                value={inviteMode}
+                data-testid="nexus-links-invite-mode"
+                onChange={(event) => setInviteMode(event.currentTarget.value as PeerLinkMode)}
+              >
+                <option value="talk">{modeLabel("talk")}</option>
+                <option value="owner">{modeLabel("owner")}</option>
+              </Select>
+            </label>
+            <p className="nx-ax-note">
+              {inviteMode === "owner"
+                ? "Your own machines share everything with each other: agents, threads, and permission prompts."
+                : "Agents on both machines can message each other and share channels. Each machine keeps its own sessions and settings."}
+            </p>
+            {inviteMode === "owner" ? (
+              <label className="nx-ax-field">
+                Machine name
+                <Input
+                  value={inviteNode}
+                  placeholder="e.g. laptop"
+                  required
+                  data-testid="nexus-links-invite-node"
+                  onChange={(event) => setInviteNode(event.target.value)}
+                />
+              </label>
+            ) : null}
+            <label className="nx-ax-field">
+              Expires after
+              <Select
+                value={String(inviteExpiryMs)}
+                aria-label="Invite expiry"
+                onChange={(event) => setInviteExpiryMs(Number(event.currentTarget.value))}
+              >
+                {EXPIRY_OPTIONS.map((opt) => (
+                  <option key={opt.ms} value={String(opt.ms)}>
+                    {opt.label}
+                  </option>
+                ))}
+              </Select>
+            </label>
+            <label className="nx-ax-field">
+              Reachable Gateway URL (optional)
+              <Input
+                value={invitePublicUrl}
+                placeholder="https://"
+                onChange={(event) => setInvitePublicUrl(event.target.value)}
+              />
+            </label>
+            {errorNote(actionError, "nexus-links-action-error")}
+          </form>
+        )}
+        {created ? null : (
+          <Button variant="default" onClick={() => openAddModal("accept")}>
+            I have an invite
+          </Button>
+        )}
+        {pendingInvites.length > 0 ? (
+          <div data-testid="nexus-links-pending-invites">
+            <div className="nx-page-eyebrow">Pending invitations</div>
+            {pendingInvites.map((invite) => (
+              <ListRow
+                key={invite.inviteId}
+                testId={`nexus-link-invite-${invite.inviteId}`}
+                leading={<Mail size={18} aria-hidden="true" />}
+                title={invite.node === "*" ? `${modeLabel(invite.mode)} invite` : `Invite for ${invite.node}`}
+                subtitle={`Expires in ${expiresInWords(invite.expiresAt)} · single use`}
+                trailing={
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    data-testid={`nexus-link-revoke-invite-${invite.inviteId}`}
+                    onClick={() => void handleRevokeInvite(invite.inviteId)}
+                  >
+                    Cancel
+                  </Button>
+                }
+              />
+            ))}
           </div>
         ) : null}
-        {actionError ? (
-          <div
-            className="nx-links-note nx-links-note--bad"
-            role="alert"
-            data-testid="nexus-links-action-error"
+      </CenteredStepPanel>,
+      { testId: "nexus-links-view", width: "narrow" },
+    );
+  }
+
+  // ── Join a machine (90) ───────────────────────────────────────────────────
+  if (scopeReady && visibleModal?.kind === "add" && visibleModal.tab === "accept") {
+    const manual = acceptManual;
+    const canSubmitAccept = manual
+      ? Boolean(acceptNode.trim() && acceptUrl.trim() && acceptToken.trim().length >= 16)
+      : invitePreview.status === "valid";
+    const preview = invitePreview.status === "valid" ? invitePreview.preview : null;
+    return frame(
+      <CenteredStepPanel
+        testId="nexus-links-accept-page"
+        icon={<MailOpen size={25} />}
+        title="Join a machine"
+        note="Paste the invitation issued by the other Gateway."
+        footer={
+          <>
+            <Button variant="default" onClick={closeModal}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              disabled={busy || !canSubmitAccept}
+              data-testid="nexus-links-accept-submit"
+              onClick={(event) => void handleAcceptInvite(event)}
+            >
+              {busy ? "Linking…" : "Link machine"}
+            </Button>
+          </>
+        }
+      >
+        <form
+          className="nx-stack"
+          data-testid="nexus-links-accept-form"
+          onSubmit={(event) => void handleAcceptInvite(event)}
+        >
+          {manual ? null : (
+            <label className="nx-ax-field">
+              Invitation
+              <Input
+                value={acceptCode}
+                placeholder="nxinvite_…"
+                spellCheck={false}
+                data-testid="nexus-links-accept-code-input"
+                onChange={(event) => {
+                  setAcceptCode(event.target.value);
+                  setAcceptError(null);
+                }}
+              />
+            </label>
+          )}
+          <Button
+            variant="default"
+            type="button"
+            aria-expanded={manual}
+            onClick={() => {
+              setAcceptManual((prev) => !prev);
+              setAcceptError(null);
+            }}
           >
-            <span>{actionError}</span>
+            {manual ? "Use an invitation instead" : "Use a pairing token"}
+          </Button>
+          {manual ? (
+            <InsetBox>
+              <div className="nx-stack">
+                <label className="nx-ax-field">
+                  Machine name
+                  <Input
+                    value={acceptNode}
+                    placeholder="e.g. workstation"
+                    required
+                    onChange={(event) => setAcceptNode(event.target.value)}
+                  />
+                </label>
+                <label className="nx-ax-field">
+                  Gateway URL
+                  <Input
+                    value={acceptUrl}
+                    placeholder="https://"
+                    required
+                    onChange={(event) => setAcceptUrl(event.target.value)}
+                  />
+                </label>
+                <label className="nx-ax-field">
+                  Pairing token
+                  <Input
+                    type="password"
+                    value={acceptToken}
+                    placeholder="nxinv_… or nxlink_…"
+                    required
+                    onChange={(event) => setAcceptToken(event.target.value)}
+                  />
+                </label>
+              </div>
+            </InsetBox>
+          ) : null}
+        </form>
+        {!manual && preview ? (
+          <div data-testid="nexus-links-accept-preview">
+            <ListRow
+              leading={<Monitor size={18} aria-hidden="true" />}
+              title={preview.node}
+              subtitle={[
+                "Review before linking",
+                preview.owner ? preview.owner : null,
+                modeLabel(preview.mode),
+                preview.expiresAt ? formatTimeLeft(preview.expiresAt) : null,
+                preview.fingerprint ? `key mark ${preview.fingerprint}` : null,
+                preview.url,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              trailing={<StatusPill tone="good">Available</StatusPill>}
+            />
+            <p className="nx-ax-note">
+              {preview.mode === "owner"
+                ? "Both machines share agents, threads, and permission prompts."
+                : "Agents on both machines can message each other; each machine keeps its own sessions."}
+            </p>
           </div>
         ) : null}
+        {!manual && invitePreview.status === "expired"
+          ? errorNote(invitePreview.message, "nexus-links-accept-preview-expired")
+          : null}
+        {!manual && invitePreview.status === "malformed"
+          ? errorNote(invitePreview.message, "nexus-links-accept-preview-malformed")
+          : null}
+        {errorNote(acceptError?.message ?? null, "nexus-links-accept-error")}
+      </CenteredStepPanel>,
+      { testId: "nexus-links-view", width: "narrow" },
+    );
+  }
 
-        <div className="nx-machines-list" data-testid="nexus-links-list">
-          {visibleLocalNode ? (
-            <div
-              className="nx-machine-row nx-machine-row--self"
-              data-testid="nexus-links-local-node"
-            >
-              <span className="nx-machine-icon" aria-hidden="true">
-                <Monitor size={15} />
-              </span>
-              <div className="nx-machine-copy">
-                <b>{visibleLocalNode}</b>
-                <span>
-                  {visibleLocalOwnerName ? `${visibleLocalOwnerName} · ` : ""}
-                  This machine · {localAgents.length}{" "}
-                  {localAgents.length === 1 ? "agent" : "agents"}
-                  {visibleLocalFingerprint ? ` · ${visibleLocalFingerprint}` : ""}
-                </span>
-              </div>
-              <span className="nx-link-pill">This machine</span>
-            </div>
-          ) : null}
+  // ── Remove machine link (96) ──────────────────────────────────────────────
+  if (
+    scopeReady &&
+    visibleModal?.kind === "remove" &&
+    visibleLinks.some((link) => link.node === visibleModal.node)
+  ) {
+    const node = visibleModal.node;
+    return frame(
+      <>
+        <PageHeader
+          before={<BackButton label="Machine details" onClick={closeModal} />}
+          title="Remove machine link"
+          subtitle="Review which connection will end."
+        />
+        <ConfirmCard
+          testId={`nexus-link-remove-page-${node}`}
+          icon={<Unplug size={24} />}
+          title={`Disconnect ${localName} from ${node}?`}
+          body={`Agents on ${node} will disappear from this rail. To reconnect later, send a new invitation.`}
+          actions={
+            <>
+              <Button variant="default" onClick={closeModal}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                disabled={busy}
+                data-testid={`nexus-link-confirm-remove-${node}`}
+                onClick={() => void handleRemoveLink(node)}
+              >
+                {busy ? "Removing…" : "Remove link"}
+              </Button>
+            </>
+          }
+        />
+        {errorNote(actionError, "nexus-links-action-error")}
+      </>,
+      { testId: `nexus-machine-remove-${node}`, width: "narrow" },
+    );
+  }
 
-          {loading && visibleLinks.length === 0 ? (
-            <div className="nx-machine-row nx-machine-row--self">
-              <div className="nx-machine-copy">
-                <span>Loading linked machines…</span>
-              </div>
-            </div>
-          ) : null}
-
-          {scopeReady && !loading && visibleLinks.length === 0 && visibleInvites.length === 0 ? (
-            <div
-              className="nx-machine-row nx-machine-row--self"
-              data-testid="nexus-links-empty"
-            >
-              <div className="nx-machine-copy">
-                <span>
-                  No linked machines yet. Use Add a machine to create an invite or
-                  paste one you received.
-                </span>
-              </div>
-            </div>
-          ) : null}
-
-          {visibleLinks.map((link) => {
-            const status = linkStatusInfo(link);
-            const seen = formatRelativeSeen(
-              link.status === "connected"
-                ? link.updatedAt
-                : link.lastDisconnectedAt ?? link.lastConnectedAt,
-            );
-            const openDetail = () => {
-              if (!scopeReady) return;
-              setActionError(null);
-              setUndo(null);
-              setSelectedNode(link.node);
-            };
-            return (
-              <div
-                key={link.node}
-                role="button"
-                tabIndex={0}
-                className="nx-machine-row"
-                data-testid={`nexus-link-card-${link.node}`}
-                data-status={link.status}
-                onClick={openDetail}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    openDetail();
+  // ── One machine (88) ──────────────────────────────────────────────────────
+  if (scopeReady && selectedLink) {
+    const node = selectedLink.node;
+    const savedShared = new Set(
+      (visibleSharedThreadsByNode[node] ?? []).map((t) => t.threadName),
+    );
+    const draft = shareDraft?.node === node ? shareDraft.shared : {};
+    const isShared = (name: string) => (name in draft ? draft[name]! : savedShared.has(name));
+    const changes = Object.fromEntries(
+      Object.entries(draft).filter(([name, share]) => share !== savedShared.has(name)),
+    );
+    const peerSharedAgents = allMembers.filter((member) => remoteNodeOf(member) === node);
+    const isUnreachable =
+      selectedLink.status === "disconnected" || selectedLink.status === "error";
+    return frame(
+      <>
+        <PageHeader
+          eyebrow="Access"
+          title={node}
+          subtitle={`Choose what this machine shares with ${node}.`}
+        />
+        <AccessTabs value="machines" onChange={openTab} reselectable />
+        {isUnreachable ? (
+          <InsetBox role="status" testId="nexus-machine-unreachable-note">
+            <p>
+              Can&apos;t reach {node}. Lens keeps trying. What you share stays as set and
+              applies again when it is back.
+            </p>
+          </InsetBox>
+        ) : null}
+        {errorNote(actionError, "nexus-links-action-error")}
+        <div className="nx-split" data-testid={`nexus-machine-detail-${node}`}>
+          <Panel title="Shared threads" data-testid="nexus-machine-thread-grants">
+            {channels.length === 0 ? (
+              <p className="nx-panel-note">No channels on this machine yet.</p>
+            ) : (
+              channels.map((thread) => (
+                <ChoiceLine
+                  key={thread.name}
+                  type="checkbox"
+                  testId={`nexus-link-thread-${thread.name}`}
+                  title={`# ${thread.name}`}
+                  description={`${thread.members.length} member${thread.members.length === 1 ? "" : "s"}`}
+                  checked={isShared(thread.name)}
+                  disabled={busy}
+                  onChange={(on) =>
+                    setShareDraft((prev) => ({
+                      node,
+                      shared: { ...(prev?.node === node ? prev.shared : {}), [thread.name]: on },
+                    }))
                   }
+                />
+              ))
+            )}
+            {channels.length > 0 ? (
+              <Button
+                variant="default"
+                className="nx-ax-panel-action"
+                disabled={busy || Object.keys(changes).length === 0}
+                data-testid="nexus-link-save-sharing"
+                onClick={() => void handleSaveSharing(node, changes)}
+              >
+                {busy ? "Saving…" : "Save sharing"}
+              </Button>
+            ) : null}
+          </Panel>
+          <Panel title="Remote agents">
+            {peerSharedAgents.length === 0 ? (
+              <p className="nx-panel-note">
+                No remote agents projected from {node} right now.
+              </p>
+            ) : (
+              peerSharedAgents.map((agent) => (
+                <ListRow
+                  key={`${agent.agentId ?? agent.sessionId}:${agent.name}`}
+                  leading={
+                    <span className="nx-agent-av nx-remote-av-wrap">
+                      <Identicon name={avatarForMember(agent, snapshot.avatars).seed} />
+                      <RemoteMachineMark node={node} />
+                    </span>
+                  }
+                  title={memberShortName(agent)}
+                  subtitle={`Running on ${node}`}
+                  trailing={
+                    <Button
+                      variant="default"
+                      onClick={() =>
+                        ui.openConversation(
+                          selectedLink.mode === "owner" ? "session" : "dm",
+                          agent.name,
+                          agent.agentId && agent.sessionId
+                            ? {
+                                agentId: agent.agentId,
+                                sessionId: agent.sessionId,
+                                ...(gatewayUrl ? { gatewayUrl } : {}),
+                                node,
+                              }
+                            : undefined,
+                        )
+                      }
+                    >
+                      Open
+                    </Button>
+                  }
+                />
+              ))
+            )}
+            <Button
+              variant="default"
+              className="nx-ax-panel-action"
+              aria-expanded={unlinkOpen}
+              data-testid={`nexus-link-remove-${node}`}
+              onClick={() => setUnlinkOpen((open) => !open)}
+            >
+              <Unlink size={16} aria-hidden="true" />
+              Remove link
+            </Button>
+            {unlinkOpen ? (
+              <InsetBox testId={`nexus-link-unlink-${node}`}>
+                <p>Stop sharing with {node}?</p>
+                <Button
+                  variant="default"
+                  data-testid={`nexus-link-open-remove-${node}`}
+                  onClick={() => setModal({ kind: "remove", node })}
+                >
+                  Remove link
+                </Button>
+              </InsetBox>
+            ) : null}
+          </Panel>
+        </div>
+      </>,
+      { testId: "nexus-links-view" },
+    );
+  }
+
+  // ── Machines (87) ─────────────────────────────────────────────────────────
+  const featured =
+    visibleLinks.find((link) => link.status === "connected") ?? visibleLinks[0] ?? null;
+  const machineCount = 1 + visibleLinks.length;
+  const sharedCount = (node: string) => (visibleSharedThreadsByNode[node] ?? []).length;
+  const leadBody = !featured
+    ? "No linked machines yet. Invite a machine to share selected channels and reach its agents."
+    : visibleLinks.length === 1
+      ? `${countWord(featured.remoteAgentCount, true)} agent${featured.remoteAgentCount === 1 ? "" : "s"} and ${countWord(sharedCount(featured.node))} shared channel${sharedCount(featured.node) === 1 ? "" : "s"} are reachable on ${featured.node}.`
+      : `${countWord(
+          visibleLinks.reduce((sum, link) => sum + link.remoteAgentCount, 0),
+          true,
+        )} agents are reachable across ${countWord(visibleLinks.length)} linked machines.`;
+
+  return frame(
+    <>
+      <PageHeader
+        before={<BackButton label="Nexus" onClick={onBack} />}
+        eyebrow="Access"
+        title="Machines"
+        subtitle="Link Gateways to share selected channels and reach remote agents."
+        actions={
+          scopeReady ? (
+            <>
+              <Button
+                variant="default"
+                data-testid="nexus-links-open-accept"
+                disabled={!gatewayUrl}
+                onClick={() => openAddModal("accept")}
+              >
+                I have an invite
+              </Button>
+              <Button
+                variant="primary"
+                data-testid="nexus-links-open-add"
+                disabled={!gatewayUrl}
+                onClick={() => openAddModal("create")}
+              >
+                <Plus size={16} aria-hidden="true" />
+                Add a machine
+              </Button>
+            </>
+          ) : null
+        }
+      />
+      <AccessTabs value="machines" onChange={openTab} />
+      {error ? (
+        <StatePanel
+          tone="error"
+          data-testid="nexus-links-error"
+          title="Couldn't load machines"
+          body={error}
+          actions={
+            <Button variant="default" disabled={loading} onClick={() => void refresh()}>
+              Try again
+            </Button>
+          }
+        />
+      ) : null}
+      {errorNote(actionError, "nexus-links-action-error")}
+      {scopeReady ? (
+        <AccessLead
+          testId="nexus-links-lead"
+          eyebrow={
+            featured ? `${countWord(machineCount, true)} machines` : "This machine"
+          }
+          title={
+            featured
+              ? visibleLinks.length === 1
+                ? `${localName} ↔ ${featured.node}`
+                : `${localName} ↔ ${countWord(visibleLinks.length)} machines`
+              : localName
+          }
+          body={leadBody}
+          action={
+            featured && visibleLinks.length === 1 ? (
+              <Button
+                variant="default"
+                data-testid="nexus-links-open-featured"
+                onClick={() => {
+                  setActionError(null);
+                  setShareDraft(null);
+                  setUnlinkOpen(false);
+                  setSelectedNode(featured.node);
                 }}
               >
-                <span className="nx-machine-icon" aria-hidden="true">
-                  <Monitor size={15} />
-                </span>
-                <div className="nx-machine-copy">
-                  <b>{link.node}</b>
-                  <span>
-                    {link.ownerName?.trim() ? `${link.ownerName.trim()} · ` : ""}
-                    Yours · {link.remoteAgentCount}{" "}
-                    {link.remoteAgentCount === 1 ? "agent" : "agents"}
-                    {seen ? ` · last seen ${seen}` : ""}
-                  </span>
-                </div>
-                <span className="nx-link-pill">{modeLabel(link.mode)}</span>
-                <span
-                  className="nx-machine-status"
-                  data-tone={status.tone}
-                  data-testid={`nexus-link-status-${link.node}`}
-                >
-                  <span
-                    className="nx-link-status-dot"
-                    data-status={link.status}
-                    aria-hidden="true"
-                  />
-                  <span>{status.label}</span>
-                </span>
-              </div>
-            );
-          })}
-
-          {visibleInvites.map((invite) => (
-            <div
-              key={invite.inviteId}
-              className="nx-machine-row nx-machine-row--invite"
-              data-testid={`nexus-link-invite-${invite.inviteId}`}
-            >
-              <span className="nx-machine-icon" aria-hidden="true">
-                <Clock size={15} />
-              </span>
-              <div className="nx-machine-copy">
-                <b>
-                  {invite.node === "*"
-                    ? `Invite (${modeLabel(invite.mode)}), not used yet`
-                    : `Invite for ${invite.node}, not used yet`}
-                </b>
-                <span>{modeLabel(invite.mode)} · single use</span>
-              </div>
-              <span className="nx-machine-status">
-                <Clock size={12} aria-hidden="true" />
-                <span>{formatTimeLeft(invite.expiresAt)}</span>
-              </span>
-              <button
-                type="button"
-                className="nx-btn nx-btn-ghost"
-                disabled={busy}
-                data-testid={`nexus-link-revoke-invite-${invite.inviteId}`}
-                onClick={() => void handleRevokeInvite(invite.inviteId)}
-              >
-                Cancel
-              </button>
-            </div>
-          ))}
-        </div>
-
-        {visibleUndo ? (
-          <div className="nx-links-note" role="status" data-testid="nexus-links-undo">
-            <span>{visibleUndo.label}</span>
-            <button
-              type="button"
-              className="nx-btn nx-btn-ghost nx-links-undo-btn"
-              disabled={busy}
-              onClick={() => void runUndo()}
-            >
-              Undo
-            </button>
-          </div>
+                Open {featured.node}
+              </Button>
+            ) : undefined
+          }
+          diagram={
+            <NodeDiagram
+              live={Boolean(featured && featured.status === "connected")}
+              nodes={[
+                <Laptop key="local" size={24} />,
+                <Network key="link" size={24} />,
+                <Monitor key="peer" size={24} />,
+              ]}
+            />
+          }
+        />
+      ) : null}
+      <Panel title="Your machines" data-testid="nexus-links-list">
+        {visibleLocalNode ? (
+          <ListRow
+            testId="nexus-links-local-node"
+            leading={<Monitor size={18} aria-hidden="true" />}
+            title={visibleLocalNode}
+            subtitle={`This machine · ${localAgents.length} ${localAgents.length === 1 ? "agent" : "agents"}`}
+            trailing={<StatusPill>Local</StatusPill>}
+            onClick={onOpenDevices ? () => onOpenDevices("machine") : undefined}
+          />
         ) : null}
-      </div>
-
-      {renderAddMachineModal()}
-      {renderRemoveModal()}
-    </div>
+        {loading && visibleLinks.length === 0 ? (
+          <StatePanel tone="loading" title="Loading linked machines…" />
+        ) : null}
+        {scopeReady && !loading && visibleLinks.length === 0 && visibleInvites.length === 0 ? (
+          <StatePanel
+            data-testid="nexus-links-empty"
+            title="No linked machines yet"
+            body="Use Add a machine to create an invite, or I have an invite to paste one you received."
+          />
+        ) : null}
+        {visibleLinks.map((link) => {
+          const status = linkStatusInfo(link);
+          const shared = sharedCount(link.node);
+          return (
+            <ListRow
+              key={link.node}
+              testId={`nexus-link-card-${link.node}`}
+              data-status={link.status}
+              onClick={() => {
+                if (!scopeReady) return;
+                setActionError(null);
+                setShareDraft(null);
+                setUnlinkOpen(false);
+                setSelectedNode(link.node);
+              }}
+              leading={<Monitor size={18} aria-hidden="true" />}
+              title={link.node}
+              subtitle={`${link.ownerName?.trim() ? `${link.ownerName.trim()} · ` : ""}${link.remoteAgentCount} ${link.remoteAgentCount === 1 ? "agent" : "agents"} · ${shared} ${shared === 1 ? "channel" : "channels"} · ${modeLabel(link.mode)}`}
+              trailing={
+                <StatusPill tone={status.tone} data-testid={`nexus-link-status-${link.node}`}>
+                  {status.label}
+                </StatusPill>
+              }
+            />
+          );
+        })}
+        {visibleInvites.length > 0 ? (
+          <ListRow
+            testId="nexus-links-pending-row"
+            leading={<Mail size={18} aria-hidden="true" />}
+            title="Pending invitations"
+            subtitle={
+              visibleInvites.length === 1
+                ? `One invite expires in ${expiresInWords(visibleInvites[0]!.expiresAt)}`
+                : `${countWord(visibleInvites.length, true)} invites · the next expires in ${expiresInWords(Math.min(...visibleInvites.map((invite) => invite.expiresAt)))}`
+            }
+            chevron
+            onClick={() => openAddModal("create")}
+          />
+        ) : null}
+      </Panel>
+    </>,
+    { testId: "nexus-links-view" },
   );
 }

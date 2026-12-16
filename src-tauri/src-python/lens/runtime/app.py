@@ -63,6 +63,7 @@ def construct_services() -> None:
     Domains plug in here, phase by phase. Phase 0: just the boot probe.
     """
     from lens.domains.agents import AgentsService
+    from lens.domains.analytics import AnalyticsService
     from lens.domains.board.service import BoardService
     from lens.domains.comments import CommentsService
     from lens.domains.context_explorer import ContextExplorerService
@@ -118,6 +119,7 @@ def construct_services() -> None:
     BusService()  # app bus-listen endpoint: bus.subscribe / bus.unsubscribe
     UsageService()  # get_subscription_usage: consumes provider_catalog OAuth extensions
     LogsService()  # logs.*: file-backed Lens logs indexed in SQLite, with optional vector support
+    AnalyticsService()  # analytics.*: body-free proxy usage, PACT/Board attribution, pricing & budgets
     # Phase 6 seam: the runtime-coupled commands (send/stop/continue/init/inject/invoke/apply/...) on egregore_adapter.
 
 

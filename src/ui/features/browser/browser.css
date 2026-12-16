@@ -13,11 +13,53 @@
 }
 .browser-surface {
   display: grid;
-  grid-template-rows: auto auto auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
   height: 100%;
   background: var(--lens-bg-primary);
+}
+
+.browser-head {
+  position: relative;
+  min-width: 0;
+  z-index: 6;
+}
+
+.browser-address {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: 100%;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: var(--lens-plate-lift);
+  transition: opacity var(--lens-duration-fast) ease;
+}
+
+@media (hover: hover) {
+  .browser-head:not([data-dismissed="true"]):hover .browser-address:where(:not([data-fixed="true"], :focus-within)) {
+    opacity: 1;
+    pointer-events: auto;
+    transition-delay: var(--lens-duration-slow);
+  }
+}
+
+.browser-head .browser-address:focus-within,
+.browser-address[data-fixed="true"] {
+  opacity: 1;
+  pointer-events: auto;
+  transition-delay: 0ms;
+}
+
+.browser-address[data-fixed="true"] {
+  position: static;
+  box-shadow: none;
+}
+
+.browser-address .file-path-bar {
+  gap: var(--lens-space-1);
+  padding-block: var(--lens-space-1);
+  background: var(--lens-bg-secondary);
 }
 
 .browser-content {
@@ -81,11 +123,6 @@
 .browser-webview-state[aria-hidden="true"] {
   visibility: hidden;
   pointer-events: none;
-}
-
-.browser-tab-empty {
-  color: var(--lens-text-faint);
-  font-size: var(--lens-text-xs);
 }
 
 .browser-web-tab-shell {

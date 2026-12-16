@@ -11,17 +11,40 @@ import {
   readJobRoles,
   type RoleAgentDriver,
 } from "@/ui/extensions/host";
-import type { ProjectSkillFile } from "@/ui/extensions/host";
+import type { ProjectSkillFile, RoleAgentConfigReadResult, TeamRulesFile } from "@/ui/extensions/host";
 import { RolesView } from "./RolesView";
 import type { RolesAgent } from "./RolesAgents";
 
 const files = new Map<string, ProjectSkillFile>();
 const bodies = new Map<string, string>();
+let teamRulesFile: TeamRulesFile = {
+  path: "/lens-home/team-rules.md",
+  exists: false,
+  body: "",
+  sha256: "",
+  mtime_ms: null,
+  size: 0,
+};
 
-// Skill files reach the tab through the extension host (the Projects runtime
-// port); only those three reads and writes are replaced here.
+// Skill files & team rules reach the tab through the extension host (the Projects runtime
+// port); only those reads and writes are replaced here.
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
+  readTeamRulesFile: vi.fn(async () => teamRulesFile),
+  saveTeamRulesFile: vi.fn(async (body: string, baseSha?: string | null) => {
+    if (baseSha !== undefined && baseSha !== null && baseSha !== teamRulesFile.sha256) {
+      throw new Error("team-rules.md changed on disk");
+    }
+    teamRulesFile = {
+      path: "/lens-home/team-rules.md",
+      exists: true,
+      body,
+      sha256: `sha-${body.length}`,
+      mtime_ms: Date.now(),
+      size: body.length,
+    };
+    return teamRulesFile;
+  }),
   readProjectSkillFile: vi.fn(async (project_id: string, name: string) =>
     files.get(name) ?? { project_id, name, path: `/p/${name}/SKILL.md`, exists: false, body: "", versions: [] }),
   readProjectSkillFileVersion: vi.fn(async (project_id: string, name: string, version_id: string) =>
@@ -81,6 +104,14 @@ describe("Roles tab", () => {
     resetProjectRolesStoreForTest();
     files.clear();
     bodies.clear();
+    teamRulesFile = {
+      path: "/lens-home/team-rules.md",
+      exists: false,
+      body: "",
+      sha256: "",
+      mtime_ms: null,
+      size: 0,
+    };
   });
   afterEach(() => {
     cleanup();
@@ -350,5 +381,99 @@ describe("Roles tab", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/Pliny's project link names no Gateway/)).toBeTruthy();
     expect((within(dialog).getByRole("button", { name: "Switch role" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("edits global single-copy team-rules.md with explicit next-boot notice (D-115)", async () => {
+    renderView();
+    fireEvent.click(within(nav()).getByRole("button", { name: /Team rules/ }));
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("Team rules");
+    expect((await screen.findByTestId("team-rules-disk-path")).textContent).toContain("/lens-home/team-rules.md");
+    expect(screen.getByText(/Changes load on the agent's next boot/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
+    const editor = screen.getByLabelText("Edit team-rules.md") as HTMLTextAreaElement;
+    fireEvent.change(editor, { target: { value: "# Team Rules\nAlways run RCA first.\n" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(teamRulesFile.exists).toBe(true));
+    expect(teamRulesFile.body).toBe("# Team Rules\nAlways run RCA first.\n");
+  });
+
+  it("manages loose role MCP/Hub grants and per-agent overrides without leaving the role (D-116)", async () => {
+    const scopes: Record<string, { hubGrants?: Record<string, "allow" | "deny">; instructions?: string }> = {
+      "role:pm": { hubGrants: { memory: "allow" } },
+    };
+    const driver: RoleAgentDriver = {
+      ...makeDriver(),
+      readAgentConfig: vi.fn(async ({ role, agentId }): Promise<RoleAgentConfigReadResult> => {
+        const merged: Record<string, { source: string; effect: "allow" | "deny"; overridden: boolean }> = {};
+        if (role && scopes[`role:${role}`]?.hubGrants) {
+          for (const [k, v] of Object.entries(scopes[`role:${role}`].hubGrants ?? {})) {
+            merged[k] = { source: `role:${role}`, effect: v, overridden: false };
+          }
+        }
+        if (agentId && scopes[`agent:${agentId}`]?.hubGrants) {
+          for (const [k, v] of Object.entries(scopes[`agent:${agentId}`].hubGrants ?? {})) {
+            merged[k] = { source: `agent:${agentId}`, effect: v, overridden: true };
+          }
+        }
+        return {
+          version: 1,
+          multiGroupMode: false,
+          groups: {},
+          agentGroups: {},
+          scopes,
+          effective: {
+            harness: "claude",
+            cascade: ["defaults", `project:${P}`, ...(role ? [`role:${role}`] : []), ...(agentId ? [`agent:${agentId}`] : [])],
+            roleId: role ?? null,
+            projectId: P,
+            launchConfig: null,
+            provenance: {
+              hubGrants: merged,
+              instructions: {
+                sources: [
+                  { tier: "team_rules", bytes: 42, sha256: "aaa" },
+                  ...(role ? [{ tier: "role", bytes: 20, sha256: "bbb" }] : []),
+                ],
+              },
+            },
+          },
+        };
+      }),
+      setAgentConfigScope: vi.fn(async ({ scope, hubGrants, instructions, clearInstructions }) => {
+        const cur = scopes[scope] ?? {};
+        const nextGrants = { ...(cur.hubGrants ?? {}) };
+        for (const [k, v] of Object.entries(hubGrants ?? {}) as Array<[string, "allow" | "deny" | null]>) {
+          if (v === null || v === undefined) delete nextGrants[k];
+          else nextGrants[k] = v;
+        }
+        scopes[scope] = {
+          ...cur,
+          hubGrants: nextGrants,
+          ...(clearInstructions ? { instructions: undefined } : instructions !== undefined ? { instructions: instructions ?? undefined } : {}),
+        };
+        return { ok: true };
+      }),
+    };
+
+    renderView(driver);
+    fireEvent.click(within(nav()).getByRole("button", { name: /^PM/ }));
+    expect(await screen.findByText(/Bundled loosely for convenience, not shackles/i)).toBeTruthy();
+    const roleGrants = await screen.findByRole("list", { name: "Default MCP & Hub tools grants" });
+    expect(within(roleGrants).getByText("memory")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("MCP tool or provider for role:pm"), { target: { value: "playwright" } });
+    fireEvent.click(screen.getByRole("button", { name: /Add grant/i }));
+    await waitFor(() => expect(scopes["role:pm"]?.hubGrants?.playwright).toBe("allow"));
+
+    // Per-agent override on triage without leaving PM role.
+    fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Overrides for triage" }));
+    const panel = await screen.findByTestId("roles-agent-overrides-a-triage");
+    expect((await within(panel).findAllByText(/inherited from role:pm/i)).length).toBe(2);
+    fireEvent.change(within(panel).getByLabelText("Standing instructions addendum for agent:a-triage"), {
+      target: { value: "Extra PM checklist for triage." },
+    });
+    fireEvent.click(within(panel).getByRole("button", { name: "Save addendum" }));
+    await waitFor(() => expect(scopes["agent:a-triage"]?.instructions).toBe("Extra PM checklist for triage."));
   });
 });

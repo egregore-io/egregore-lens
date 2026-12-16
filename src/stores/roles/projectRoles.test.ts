@@ -2,17 +2,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_BASE_SKILLS,
+  PROJECT_ROLES_MIGRATED_KEY,
   PROJECT_ROLES_STORAGE_KEY,
   addBaseSkill,
   addRoleJob,
   addRoleSkill,
   createRoleJob,
+  flushProjectRolesSavesForTest,
+  hydrateProjectRoles,
+  readGlobalRoleDefaultsCache,
   readProjectRoles,
+  registerProjectRolesPersistence,
   removeBaseSkill,
+  removeRoleHubGrant,
   removeRoleJob,
+  removeRoleMcpServer,
   removeRoleSkill,
   resetProjectRolesStoreForTest,
+  setRoleHubGrant,
   setRoleJobRun,
+  setRoleMcpServer,
 } from "./projectRoles";
 import { BASE_SKILL, bootLine, planRoleSwitch, roleSkillFile, skillsLoadedFor } from "./roleLoads";
 import {
@@ -72,6 +81,88 @@ describe("project roles store", () => {
     expect(readProjectRoles(P).roles.pm.jobs).toEqual([]);
     expect(readProjectRoles(P).jobs.map((j) => j.name)).toEqual(["check-reviews"]);
     expect(() => createRoleJob(P, "pm", { name: "x", kind: "notice", when: " " })).toThrow(/trigger/);
+  });
+
+  it("supports MCP servers and Hub grants on role bundles while refusing reserved nexus-bus", () => {
+    setRoleMcpServer(P, "builder-backend", "docs", {
+      enabled: true,
+      spec: { type: "http", url: "http://127.0.0.1:4199" },
+    });
+    setRoleHubGrant(P, "builder-backend", "playwright", "allow");
+    expect(readProjectRoles(P).roles["builder-backend"].mcpServers?.docs?.enabled).toBe(true);
+    expect(readProjectRoles(P).roles["builder-backend"].hubGrants?.playwright).toBe("allow");
+
+    expect(() =>
+      setRoleMcpServer(P, "builder-backend", "nexus-bus", {
+        enabled: true,
+        spec: { type: "stdio", command: "/bin/false" },
+      }),
+    ).toThrow(/nexus-bus/);
+
+    removeRoleMcpServer(P, "builder-backend", "docs");
+    removeRoleHubGrant(P, "builder-backend", "playwright");
+    expect(readProjectRoles(P).roles["builder-backend"].mcpServers).toBeUndefined();
+    expect(readProjectRoles(P).roles["builder-backend"].hubGrants).toBeUndefined();
+  });
+
+  it("imports legacy localStorage once on hydrate and persists mutations durably", async () => {
+    window.localStorage.setItem(
+      PROJECT_ROLES_STORAGE_KEY,
+      JSON.stringify({
+        [P]: {
+          baseSkills: ["nexus-bus", "lens-commands", "legacy"],
+          roles: { pm: { skills: ["board-pm"], jobs: [] } },
+          jobs: [],
+          changes: [],
+        },
+      }),
+    );
+
+    const readMock = vi.fn().mockResolvedValue({
+      exists: false,
+      revision: 0,
+      baseSkills: [...DEFAULT_BASE_SKILLS],
+      roles: {},
+      jobs: [],
+      changes: [],
+      globalDefaults: {
+        pm: { skills: ["global-pm"], jobs: [], hubGrants: { memory: "allow" } },
+      },
+    });
+    const importMock = vi.fn().mockImplementation(async (_pid, state) => ({
+      exists: true,
+      revision: 1,
+      baseSkills: state.baseSkills,
+      roles: state.roles,
+      jobs: state.jobs,
+      changes: state.changes,
+      globalDefaults: {
+        pm: { skills: ["global-pm"], jobs: [], hubGrants: { memory: "allow" } },
+      },
+    }));
+    const saveMock = vi.fn().mockImplementation(async (_pid, state, expectedRev) => ({
+      exists: true,
+      revision: (expectedRev ?? 0) + 1,
+      baseSkills: state.baseSkills,
+      roles: state.roles,
+      jobs: state.jobs,
+      changes: state.changes,
+    }));
+
+    registerProjectRolesPersistence({ read: readMock, save: saveMock, importLegacy: importMock });
+    const hydrated = await hydrateProjectRoles(P);
+    expect(importMock).toHaveBeenCalledTimes(1);
+    expect(hydrated.baseSkills).toEqual(["nexus-bus", "lens-commands", "legacy"]);
+    expect(hydrated.roles.pm.skills).toEqual(["board-pm"]);
+    expect(readGlobalRoleDefaultsCache().pm?.hubGrants?.memory).toBe("allow");
+    expect(JSON.parse(window.localStorage.getItem(PROJECT_ROLES_MIGRATED_KEY)!)).toContain(P);
+
+    // Subsequent mutations flush durably with tracked revision.
+    setRoleHubGrant(P, "pm", "playwright", "allow");
+    await flushProjectRolesSavesForTest(P);
+    expect(saveMock).toHaveBeenCalledTimes(1);
+    expect(saveMock.mock.calls[0][2]).toBe(1);
+    expect(saveMock.mock.calls[0][1].roles.pm.hubGrants).toEqual({ playwright: "allow" });
   });
 });
 

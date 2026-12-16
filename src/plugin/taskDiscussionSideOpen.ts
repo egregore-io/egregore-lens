@@ -51,6 +51,51 @@ export function useOpenTaskTabOptional(): ((taskRef: string) => void) | null {
   return layout ? open : null;
 }
 
+function isExclusiveActionBoardDetail(
+  surface: { extensionId?: string; extensionSurfaceId?: string; regionClaim?: string } | undefined,
+): boolean {
+  return Boolean(
+    surface &&
+    surface.extensionId === ACTION_BOARD_EXTENSION_ID &&
+    surface.extensionSurfaceId === "action-board-detail" &&
+    surface.regionClaim === "exclusive",
+  );
+}
+
+/**
+ * Release the legacy exclusive `action-board-detail` companion from the right
+ * rail whether it is currently open in `right.tree` or parked in
+ * `right.previousTree`, so rail ticket opens never bounce into a floating window.
+ */
+function releaseActionBoardDetailFromRightRail(
+  layout: LayoutPort,
+  targetSurfaceId: string | undefined,
+): void {
+  if (!isSlotStateAllowed("right", true)) return;
+  const { regions: { right }, surfaces } = layout.state;
+  const openDetails = surfaceIdsInTree(right.tree).filter((id) =>
+    isExclusiveActionBoardDetail(surfaces[id]),
+  );
+  if (openDetails.length > 0) {
+    for (const detailId of openDetails) layout.closeSurface(detailId);
+    return;
+  }
+  if (right.mode === "closed") {
+    const parkedIds = surfaceIdsInTree(right.previousTree ?? null);
+    const parkedDetails = parkedIds.filter((id) =>
+      isExclusiveActionBoardDetail(surfaces[id]),
+    );
+    const targetLivesInParkedRight = Boolean(targetSurfaceId && parkedIds.includes(targetSurfaceId));
+    if (
+      parkedDetails.length > 0 &&
+      (!targetSurfaceId || !surfaces[targetSurfaceId] || targetLivesInParkedRight)
+    ) {
+      layout.restoreRegion("right");
+      for (const detailId of parkedDetails) layout.closeSurface(detailId);
+    }
+  }
+}
+
 /** The same door without a hook (a reference opened from any surface that has the layout). */
 export function openTaskTab(layout: LayoutPort, taskRef: string, target?: "rail"): void {
   // Board selections name the rail even before there is a tab to replace.
@@ -72,19 +117,7 @@ export function openTaskTab(layout: LayoutPort, taskRef: string, target?: "rail"
   if (input && layout.openTab && !regionHasExclusiveOccupant(layout.state, "main")) {
     if (layout.state.maximized) layout.restoreMaximizedSurface();
     if (target) {
-      // Board startup parks its exclusive detail companion in previousTree.
-      // Release only that hidden placeholder or the rail will float the ticket.
-      const { regions: { right }, surfaces } = layout.state;
-      if (right.mode === "closed" && input.surfaceId && !surfaces[input.surfaceId]) {
-        const parked = surfaceIdsInTree(right.previousTree ?? null);
-        const detail = parked.length === 1 ? surfaces[parked[0]!] : undefined;
-        if (detail?.extensionId === ACTION_BOARD_EXTENSION_ID &&
-            detail.extensionSurfaceId === "action-board-detail" && detail.regionClaim === "exclusive" &&
-            isSlotStateAllowed("right", true)) {
-          layout.restoreRegion("right");
-          layout.closeSurface(detail.id);
-        }
-      }
+      releaseActionBoardDetailFromRightRail(layout, input.surfaceId);
       layout.openTab(input, { target });
     } else layout.openTab(input);
     notifyTicketRailOpened();

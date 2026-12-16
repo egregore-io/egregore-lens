@@ -122,6 +122,14 @@
     --lens-project-indigo: #6366f1;
     --lens-project-purple: #a855f7;
     --lens-project-pink: #ec4899;
+    /* Chart series (T-1632 analytics): fixed order, never cycled. Built from
+       existing colours so every theme carries them; in Obsidian Prism they
+       land on the kit lanes (accent, doc, tool, screenshot, skill). */
+    --lens-chart-1: var(--lens-accent);
+    --lens-chart-2: var(--lens-syntax-function);
+    --lens-chart-3: color-mix(in srgb, var(--lens-syntax-property) 66%, var(--lens-surface-panel));
+    --lens-chart-4: var(--lens-syntax-number);
+    --lens-chart-5: var(--lens-syntax-escape);
     --lens-font-weight-regular: 400;
     /* Syntax roles — the wire's 12-token map (dcCode "Token map", Prism
        finalist as the base look: warm spectrum composed on pure black).

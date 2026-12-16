@@ -992,7 +992,10 @@ export function ProjectsRail({
             }
             launcher={
               <>
-                <nav className={phone ? "lens-ws-destinations" : "lens-rl-nav"} aria-label="Primary">
+                <nav
+                  className={phone ? "lens-ws-destinations" : "lens-rl-nav"}
+                  aria-label="Primary"
+                >
                   <ProjectsNeedsBadge
                     homePaneId={
                       rail.projectsHomeActive ? activeMainSurfaceId : null
@@ -1127,63 +1130,65 @@ export function ProjectsRail({
                   className="lens-rl-row"
                   onClick={rail.handleOpenCreateProject}
                 >
-                  {phone && <Plus className="lens-rail-icon-sm" aria-hidden="true" />}
+                  {phone && (
+                    <Plus className="lens-rail-icon-sm" aria-hidden="true" />
+                  )}
                   New project…
                 </button>
               </>
             }
+            bottomAction={
+              !leftDrawer && (
+                <div className="lens-rl-foot-row">
+                  <button
+                    type="button"
+                    className="lens-rl-row lens-rl-nav-row"
+                    aria-label="Settings"
+                    title="Settings (Ctrl+,)"
+                    onClick={() => {
+                      finishNarrowNav();
+                      rail.openSettingsPage();
+                    }}
+                  >
+                    <Settings
+                      className="lens-rail-icon-sm"
+                      aria-hidden="true"
+                    />
+                    <span className="lens-rl-row-txt">Settings</span>
+                    <kbd className="lens-rl-kbd" aria-hidden="true">
+                      Ctrl+,
+                    </kbd>
+                  </button>
+                </div>
+              )
+            }
             footer={
-              (!leftDrawer || footerRailSections.length > 0) && (
+              footerRailSections.length > 0 && (
                 <div className="lens-rl-foot" data-rail-band="footer">
-                  {footerRailSections.length > 0 ? (
-                    <div
-                      className="lens-rl-footer-plugins"
-                      data-rail-footer-seat="true"
-                    >
-                      {footerRailSections.map(
-                        ({ extension, rail: contribution }) => {
-                          const FooterRender = contribution.Render;
-                          return (
-                            <div
-                              key={`footer:${extension.id}:${contribution.id}`}
-                              data-rail-footer-plugin={extension.id}
-                              data-rail-footer-id={contribution.id}
-                            >
-                              <FooterRender
-                                activePane={null as never}
-                                contribution={contribution}
-                                contract={null as never}
-                                extension={extension}
-                              />
-                            </div>
-                          );
-                        },
-                      )}
-                    </div>
-                  ) : null}
-                  {!leftDrawer && (
-                    <div className="lens-rl-foot-row">
-                      <button
-                        type="button"
-                        className="lens-rl-row lens-rl-nav-row"
-                        aria-label="Settings"
-                        title="Settings (Ctrl+,)"
-                        onClick={() => {
-                          finishNarrowNav();
-                          rail.openSettingsPage();
-                        }}
-                      >
-                        <Settings
-                          className="lens-rail-icon-sm"
-                          aria-hidden="true"
-                        />
-                        <span className="lens-rl-row-txt">Settings</span>
-                        <kbd className="lens-rl-kbd" aria-hidden="true">
-                          Ctrl+,
-                        </kbd>
-                      </button>
-                    </div>
-                  )}
+                  <div
+                    className="lens-rl-footer-plugins"
+                    data-rail-footer-seat="true"
+                  >
+                    {footerRailSections.map(
+                      ({ extension, rail: contribution }) => {
+                        const FooterRender = contribution.Render;
+                        return (
+                          <div
+                            key={`footer:${extension.id}:${contribution.id}`}
+                            data-rail-footer-plugin={extension.id}
+                            data-rail-footer-id={contribution.id}
+                          >
+                            <FooterRender
+                              activePane={null as never}
+                              contribution={contribution}
+                              contract={null as never}
+                              extension={extension}
+                            />
+                          </div>
+                        );
+                      },
+                    )}
+                  </div>
                 </div>
               )
             }

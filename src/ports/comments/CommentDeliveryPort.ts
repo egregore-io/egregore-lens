@@ -66,10 +66,14 @@ export function matchOwnerTarget(
   rawId: string | null | undefined,
 ): CommentDeliveryTarget | null {
   if (typeof rawId !== "string" || !rawId || rawId !== rawId.trim()) return null;
-  const byId = matchExactTargetId(targets, rawId) ?? matchExactTargetId(rosterTargets, rawId);
+  // Implicit agent-owner resolution never binds to a human Nexus roster member
+  // (humans stay selectable/mentionable in `rosterTargets`, never auto-DM'd as owner).
+  const agentTargets = targets.filter((target) => target.memberKind !== "human");
+  const agentRoster = rosterTargets.filter((target) => target.memberKind !== "human");
+  const byId = matchExactTargetId(agentTargets, rawId) ?? matchExactTargetId(agentRoster, rawId);
   if (byId) return byId;
   if (isExplicitAgentId(rawId)) return null;
-  return matchUniqueLiveByName(targets, rawId) ?? matchUniqueLiveByName(rosterTargets, rawId);
+  return matchUniqueLiveByName(agentTargets, rawId) ?? matchUniqueLiveByName(agentRoster, rawId);
 }
 
 /** One linked agent a comment can be sent to: one project runtime link. */
@@ -84,6 +88,8 @@ export type CommentDeliveryTarget = {
   direct?: CommentFileOwnerEndpoint;
   /** True when this target comes from the live connected roster without a project link (T-1073 / T-1055). */
   unlinked?: boolean;
+  /** Whether a Nexus roster target is a human or an agent (defaults to agent when omitted). */
+  memberKind?: "agent" | "human";
   /** Keep an old linked selection resolvable, but do not offer a duplicate owner choice. */
   shadowedByRoster?: boolean;
   /** Presence as the provider projects it. Shown; never a reason to send or not. */
@@ -116,6 +122,8 @@ export type CommentDelivery = {
   storedRecipientLabel?(recipient: CommentRecipientInput): string | null;
   /** The project's designated manager, while its exact runtime link is a current target (marked in the @ list; no default). */
   projectManagerLinkId: string | null;
+  /** Display-only project manager link id preserved for picker/mention ordering even when file ownership clears `projectManagerLinkId` (never an implicit owner). */
+  displayProjectManagerLinkId?: string | null;
   /**
    * The subject's OWNER, while it is a target here, else `null` (Owner 2026-12-10): every
    * comment goes to the owner plus the agents it @mentions, and the owner's chip leads.

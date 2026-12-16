@@ -1,4 +1,5 @@
 import { BUS_CHANNEL_PREFIX } from "@/lib/protocol";
+import { reportRendererFailure } from "@/lib/rendererLog";
 import { invokeBackend } from "./transports/nativeBackend";
 import { nativeListen } from "./transports/nativeEvents";
 import type {
@@ -62,8 +63,14 @@ function isRuntimeBusFrame(value: unknown): value is RuntimeBusFrame {
 async function subscribeRuntimeBusChannel(channelId: string): Promise<void> {
   try {
     await invokeBackend("bus.subscribe", { channel_id: channelId });
-  } catch {
+  } catch (error) {
     // Backend-less renderers (tests/previews) do not expose the app bus endpoint.
+    reportRendererFailure(
+      "runtime.lane.subscribe_failed",
+      "lens.runtime.bus",
+      `bus channel subscribe failed (${channelId})`,
+      { level: "error", error, details: { channelId } },
+    );
   }
 }
 

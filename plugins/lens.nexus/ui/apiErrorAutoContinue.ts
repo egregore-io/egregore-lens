@@ -1,4 +1,5 @@
 import type { NexusStreamRow } from "./sessionStreamStore";
+import { emitChatStreamLog } from "./chatStreamLog";
 
 export const AUTO_CONTINUE_PROMPT = "Continue where you left off.";
 export const AUTO_CONTINUE_MAX_RETRIES = 3;
@@ -357,12 +358,30 @@ export class ApiErrorAutoContinueController<TAuthority = unknown> {
           clientMessageId,
         });
         if (result && typeof (result as Promise<void>).catch === "function") {
-          void (result as Promise<void>).catch(() => {
+          void (result as Promise<void>).catch((error: unknown) => {
             // Swallow transient dispatch errors; never crash the renderer.
+            emitChatStreamLog({
+              event: "chat.auto_continue.dispatch_failed",
+              level: "warn",
+              outcome: "fail",
+              agent: obs.target,
+              sessionId: obs.laneKey,
+              summary: `auto-continue async dispatch failed (attempt ${nextAttempt}/${this.maxRetries}): ${error instanceof Error ? error.message : String(error)}`,
+              data: { attempt: nextAttempt, reason: detected.reason },
+            });
           });
         }
-      } catch {
+      } catch (error) {
         // Swallow synchronous dispatch errors.
+        emitChatStreamLog({
+          event: "chat.auto_continue.dispatch_failed",
+          level: "warn",
+          outcome: "fail",
+          agent: obs.target,
+          sessionId: obs.laneKey,
+          summary: `auto-continue sync dispatch failed (attempt ${nextAttempt}/${this.maxRetries}): ${error instanceof Error ? error.message : String(error)}`,
+          data: { attempt: nextAttempt, reason: detected.reason },
+        });
       }
     }, delayMs);
     state.timer = timer;

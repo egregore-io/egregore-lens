@@ -1,6 +1,7 @@
 """Lens watch lifetime over the portable canonical runtime reader."""
 import asyncio
 from concurrent.futures import Future
+import logging
 import threading
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -10,6 +11,7 @@ from lens_nexus.transport.runtime_snapshots import RuntimeSnapshotStream
 from lens_nexus.models.runtime_telemetry import Identity, Source, TelemetryWire
 
 RUNTIME_EVENT = "lens:runtime-snapshot"
+logger = logging.getLogger(__name__)
 
 class RuntimeWatchArgs(TelemetryWire):
     watch_id: Source
@@ -93,9 +95,31 @@ class RuntimeWatchRegistry:
                         if watch.stopped:
                             return
                     await watch.stream.run(publish)
-                except (Exception, asyncio.CancelledError):
-                    # Public stream state contains no exception text/authentication details.
+                except asyncio.CancelledError:
                     pass
+                except Exception as exc:
+                    # Public stream state contains no exception text/authentication details.
+                    err_kind = type(exc).__name__
+                    logger.error(
+                        "[stream.runtime_watch.crashed] watch=%s agent=%s error_type=%s",
+                        watch_id,
+                        agent_id,
+                        err_kind,
+                    )
+                    try:
+                        from lens.trace_context import emit_lens_nexus_event
+
+                        emit_lens_nexus_event(
+                            event="stream.runtime_watch.crashed",
+                            level="error",
+                            component="lens.nexus.stream",
+                            outcome="fail",
+                            agent=agent_id,
+                            summary=f"runtime snapshot watch crashed ({err_kind})",
+                            data={"watch_id": watch_id, "error_type": err_kind},
+                        )
+                    except Exception:
+                        pass
                 finally:
                     with self._lock:
                         if self._watches.get(watch_id) is watch:

@@ -771,16 +771,17 @@ describe("a sent bubble shows delivered only once the harness accepts it", () =>
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
     });
 
-    let bubble: HTMLElement;
     try {
-      bubble = screen.getByText("there?", { selector: ".lens-chat-user-text" });
+      // T-1513: while pending ("sending"), the fresh send lives in the composer aux bar
+      // (never as a transcript bubble) and dispatches immediately without waiting on the retry.
       expect(sentPrompts.map(({ message }) => message)).toEqual(["laright checking", "there?"]);
+      expect(screen.getByTestId("durable-command-queue").textContent).toContain("there?");
+      expect(screen.queryByText("there?", { selector: ".lens-chat-user-text" })).toBeNull();
       expect((textbox as HTMLTextAreaElement).value).toBe("");
     } finally {
       await act(async () => release());
     }
     expect(sentPrompts.map(({ message }) => message)).toEqual(["laright checking", "there?"]);
-    expect(screen.getByText("there?", { selector: ".lens-chat-user-text" })).toBe(bubble);
     expect((textbox as HTMLTextAreaElement).value).toBe("");
     if (refused) {
       const original = ui.sessionConversationRows("triage", ui.identityName(), AUTHORITY)

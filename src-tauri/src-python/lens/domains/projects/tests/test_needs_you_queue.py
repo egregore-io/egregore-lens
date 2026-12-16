@@ -1,0 +1,720 @@
+"""T-1638 Needs-you backend tests: cross-project oldest-first list, dedupe, supersede,
+rate limits, auto-clear (decision/conversation/action), notification hooks, MCP Hub tools,
+Unix socket ingress, and pure-stdlib CLI (`lens attention ...`)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lens.bus import LaneBus
+from lens.bus.registry import CORE_PLUGIN_ID
+from lens.domains.projects.action_decisions import (
+    action_decision_answer_impl,
+    action_decision_create_impl,
+    action_decision_reopen_impl,
+    action_decision_withdraw_impl,
+)
+from lens.domains.projects.crud import create_project_impl
+from lens.domains.projects.needs_you import (
+    MAX_NEW_PER_WINDOW,
+    MAX_OPEN_PER_AGENT,
+    NEEDS_YOU_LANE,
+    RATE_WINDOW_SEC,
+    NeedsYouRateLimitError,
+    needs_you_clear_for_reply_sync,
+    needs_you_list_sync,
+    needs_you_request_sync,
+    needs_you_resolve_sync,
+    register_needs_you_notifier,
+)
+from lens.schemas import (
+    ActionDecisionAnswerArgs,
+    ActionDecisionCreateArgs,
+    ActionDecisionOptionInput,
+    ActionDecisionReopenArgs,
+    ActionDecisionWithdrawArgs,
+    CreateProjectArgs,
+    NeedsYouClearForReplyArgs,
+    NeedsYouListArgs,
+    NeedsYouRequestArgs,
+    NeedsYouResolveArgs,
+)
+
+
+class _FakeHandle:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, Any]] = []
+
+    def emit(self, name: str, payload: Any) -> None:
+        self.events.append((name, payload))
+
+
+class _FakeClock:
+    def __init__(self, start: float = 1_700_000_000.0) -> None:
+        self.t = start
+
+    def __call__(self) -> float:
+        return self.t
+
+    def advance(self, seconds: float) -> float:
+        self.t += seconds
+        return self.t
+
+
+def _run(coro: Any) -> Any:
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    os.chmod(tmp_path, 0o700)
+    db_path = tmp_path / "cache" / "ui-cache.sqlite3"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    import lens.appspace as appspace_mod
+    import lens.domains.comments.authority as authority_mod
+    import lens.domains.projects._helpers as helpers_mod
+    import lens.stores.scaffold_cache as sc_mod
+
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(sc_mod, "UI_CACHE_DB_PATH", db_path)
+    monkeypatch.setattr(appspace_mod, "LENS_DATA_HOME", tmp_path)
+    monkeypatch.setattr(appspace_mod, "CACHE_ROOT", tmp_path / "cache")
+    monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
+    monkeypatch.setattr(authority_mod, "_data_home", lambda: str(tmp_path))
+    monkeypatch.setattr("lens.domains.projects.crud.emit_change", lambda *a, **k: None, raising=False)
+
+    import lens.bus as bus_mod
+
+    bus = LaneBus(tmp_path, deliver="sync")
+    monkeypatch.setattr(bus_mod, "default_bus", lambda: bus)
+    bus_events: list[tuple[str, dict[str, Any]]] = []
+    sub = bus.subscribe(CORE_PLUGIN_ID, NEEDS_YOU_LANE, lambda ev: bus_events.append((ev.type, dict(ev.payload))))
+
+    handle = _FakeHandle()
+    try:
+        yield {
+            "home": tmp_path,
+            "db_path": db_path,
+            "bus": bus,
+            "bus_events": bus_events,
+            "handle": handle,
+        }
+    finally:
+        if hasattr(sub, "close"):
+            sub.close()
+        bus.close()
+
+
+def _make_project(name: str, handle: Any) -> Any:
+    return _run(create_project_impl(CreateProjectArgs(name=name), handle))
+
+
+def test_cross_project_oldest_first_list_merges_decisions_conversations_and_actions(env: dict[str, Any]) -> None:
+    handle = env["handle"]
+    p1 = _make_project("Alpha", handle)
+    p2 = _make_project("Beta", handle)
+
+    clock = _FakeClock(1_000.0)
+    # 1. Oldest: machine-wide pending install action (t=1000)
+    act = needs_you_request_sync(
+        NeedsYouRequestArgs(
+            type="action",
+            reason="Install pact-memory-mcp 27dff355",
+            command="bash ~/Builds/install-pact-memory-mcp-27dff355.sh",
+            cwd="/home/developer/Builds",
+            dedupe_key="pending_install:pact-memory-mcp",
+            version_key="27dff355",
+            project_id=None,
+            agent_id="job:pending-installs",
+            metadata={"component": "pact-memory-mcp"},
+        ),
+        app_handle=handle,
+        now_fn=clock,
+    )
+    assert act.created is True
+    assert act.notified is True
+    assert act.item.action is not None
+    assert act.item.action.action_kind == "command"
+    assert act.item.project_id is None
+
+    # 2. Conversation ask on project Alpha (t=1010)
+    clock.advance(10.0)
+    conv = needs_you_request_sync(
+        NeedsYouRequestArgs(
+            type="conversation",
+            reason="Triage asked whether to cut RC 8.3.38 now",
+            link="nexus://dm/triage/m_abc123",
+            project_id=p1.id,
+            agent_id="a_triage",
+            agent_name="triage",
+            session_id="s_triage_1",
+            message_id="m_abc123",
+        ),
+        app_handle=handle,
+        now_fn=clock,
+    )
+    assert conv.created is True
+    assert conv.item.conversation is not None
+    assert conv.item.conversation.message_id == "m_abc123"
+    assert conv.item.project_name == "Alpha"
+
+    # 3. Real action_decision on project Beta (created with wall time > 1010)
+    dec = _run(
+        action_decision_create_impl(
+            ActionDecisionCreateArgs(
+                project_id=p2.id,
+                title="Ship Nexus 8.3.38 tonight?",
+                options=[
+                    ActionDecisionOptionInput(label="Ship tonight"),
+                    ActionDecisionOptionInput(label="Hold until tomorrow"),
+                ],
+                recommended_key="a",
+                recommendation="Tests are green",
+            ),
+            handle,
+        )
+    )
+
+    # Calling request_attention(type="decision", link=dec.ref) MUST NOT double-count!
+    dedup_dec = needs_you_request_sync(
+        NeedsYouRequestArgs(
+            type="decision",
+            reason="Please answer D-1",
+            link=dec.ref,
+            project_id=p2.id,
+            agent_id="a_triage",
+        ),
+        app_handle=handle,
+        now_fn=clock,
+    )
+    assert dedup_dec.created is False
+    assert dedup_dec.deduplicated is True
+    assert dedup_dec.notified is False
+    assert dedup_dec.item.id == f"decision:{dec.id}"
+
+    # Verify one unified cross-project oldest-first list
+    listed = needs_you_list_sync(NeedsYouListArgs())
+    assert [item.type for item in listed.items] == ["action", "conversation", "decision"]
+    assert [item.id for item in listed.items] == [act.item.id, conv.item.id, f"decision:{dec.id}"]
+    assert listed.counts.total == 3
+    assert listed.counts.action == 1
+    assert listed.counts.conversation == 1
+    assert listed.counts.decision == 1
+    assert listed.items[2].decision is not None
+    assert listed.items[2].decision.ref == dec.ref
+    assert listed.items[2].project_name == "Beta"
+
+    # Type filter keeps true open counts intact
+    only_actions = needs_you_list_sync(NeedsYouListArgs(types=["action"]))
+    assert [i.id for i in only_actions.items] == [act.item.id]
+    assert only_actions.counts.total == 3
+
+    # Project filter scopes to Alpha
+    alpha_only = needs_you_list_sync(NeedsYouListArgs(project_id=p1.id))
+    assert [i.id for i in alpha_only.items] == [conv.item.id]
+    assert alpha_only.counts.total == 1
+
+
+def test_dedupe_idempotent_refresh_and_version_supersede_renotify(env: dict[str, Any]) -> None:
+    handle = env["handle"]
+    clock = _FakeClock(5_000.0)
+    notifications: list[dict[str, Any]] = []
+    unsub = register_needs_you_notifier(notifications.append)
+    try:
+        # First raise -> created + notified
+        r1 = needs_you_request_sync(
+            NeedsYouRequestArgs(
+                type="action",
+                reason="Install Nexus 0.2.5",
+                command="bash ~/Builds/install-nexus-0.2.5.sh",
+                dedupe_key="pending_install:nexus",
+                version_key="0.2.5",
+                agent_id="job:pending-installs",
+            ),
+            app_handle=handle,
+            now_fn=clock,
+        )
+        assert r1.created is True
+        assert r1.notified is True
+        assert len(notifications) == 1
+        orig_created_at = r1.item.created_at
+
+        # Repeat 10 times with identical version & command -> NO duplicate, NO re-notify, NO new-item rate limit burn!
+        for _ in range(10):
+            clock.advance(5.0)
+            r_dup = needs_you_request_sync(
+                NeedsYouRequestArgs(
+                    type="action",
+                    reason="Install Nexus 0.2.5",
+                    command="bash ~/Builds/install-nexus-0.2.5.sh",
+                    dedupe_key="pending_install:nexus",
+                    version_key="0.2.5",
+                    agent_id="job:pending-installs",
+                ),
+                app_handle=handle,
+                now_fn=clock,
+            )
+            assert r_dup.item.id == r1.item.id
+            assert r_dup.created is False
+            assert r_dup.updated is False
+            assert r_dup.deduplicated is True
+            assert r_dup.superseded is False
+            assert r_dup.notified is False
+            assert r_dup.item.created_at == orig_created_at
+        assert len(notifications) == 1
+        assert r_dup.item.request_count == 11
+
+        # New release supersedes -> updates in place, preserves created_at, RE-NOTIFIES!
+        clock.advance(10.0)
+        r_sup = needs_you_request_sync(
+            NeedsYouRequestArgs(
+                type="action",
+                reason="Install Nexus 0.2.6",
+                command="bash ~/Builds/install-nexus-0.2.6.sh",
+                dedupe_key="pending_install:nexus",
+                version_key="0.2.6",
+                agent_id="job:pending-installs",
+            ),
+            app_handle=handle,
+            now_fn=clock,
+        )
+        assert r_sup.item.id == r1.item.id
+        assert r_sup.created is False
+        assert r_sup.updated is True
+        assert r_sup.deduplicated is True
+        assert r_sup.superseded is True
+        assert r_sup.notified is True
+        assert r_sup.item.version_key == "0.2.6"
+        assert r_sup.item.created_at == orig_created_at
+        assert r_sup.item.revision == 2
+        assert len(notifications) == 2
+        assert notifications[1]["superseded"] is True
+        assert notifications[1]["versionKey"] == "0.2.6"
+    finally:
+        unsub()
+
+
+def test_rate_limits_window_and_max_open_per_agent(env: dict[str, Any]) -> None:
+    handle = env["handle"]
+    clock = _FakeClock(10_000.0)
+
+    # Create MAX_NEW_PER_WINDOW items -> all succeed
+    for i in range(MAX_NEW_PER_WINDOW):
+        res = needs_you_request_sync(
+            NeedsYouRequestArgs(
+                type="action",
+                reason=f"Action {i}",
+                dedupe_key=f"act:{i}",
+                agent_id="noisy-agent",
+            ),
+            app_handle=handle,
+            now_fn=clock,
+        )
+        assert res.created is True
+
+    # Next new item inside window -> rate limited
+    with pytest.raises(NeedsYouRateLimitError) as exc_info:
+        needs_you_request_sync(
+            NeedsYouRequestArgs(
+                type="action",
+                reason="One too many",
+                dedupe_key="act:overflow",
+                agent_id="noisy-agent",
+            ),
+            app_handle=handle,
+            now_fn=clock,
+        )
+    assert exc_info.value.code == "rate_limited"
+    assert exc_info.value.retry_after_sec > 0
+
+    # A different agent is unaffected
+    other = needs_you_request_sync(
+        NeedsYouRequestArgs(
+            type="action",
+            reason="Other agent ok",
+            dedupe_key="other:1",
+            agent_id="quiet-agent",
+        ),
+        app_handle=handle,
+        now_fn=clock,
+    )
+    assert other.created is True
+
+    # Advance past rate window; fill up to MAX_OPEN_PER_AGENT
+    clock.advance(RATE_WINDOW_SEC + 5.0)
+    for i in range(MAX_NEW_PER_WINDOW, MAX_OPEN_PER_AGENT):
+        res = needs_you_request_sync(
+            NeedsYouRequestArgs(
+                type="action",
+                reason=f"Action {i}",
+                dedupe_key=f"act:{i}",
+                agent_id="noisy-agent",
+            ),
+            app_handle=handle,
+            now_fn=clock,
+        )
+        assert res.created is True
+
+    # One more open item hits max_open_reached
+    with pytest.raises(NeedsYouRateLimitError) as cap_exc:
+        needs_you_request_sync(
+            NeedsYouRequestArgs(
+                type="action",
+                reason="Over open cap",
+                dedupe_key="act:over-cap",
+                agent_id="noisy-agent",
+            ),
+            app_handle=handle,
+            now_fn=clock,
+        )
+    assert cap_exc.value.code == "max_open_reached"
+
+    # Resolving one opens a slot
+    cleared = needs_you_resolve_sync(
+        NeedsYouResolveArgs(dedupe_key="act:0", resolved_by="user"),
+        app_handle=handle,
+        now_fn=clock,
+    )
+    assert cleared.cleared is True
+    ok_again = needs_you_request_sync(
+        NeedsYouRequestArgs(
+            type="action",
+            reason="Now fits",
+            dedupe_key="act:fits",
+            agent_id="noisy-agent",
+        ),
+        app_handle=handle,
+        now_fn=clock,
+    )
+    assert ok_again.created is True
+
+
+def test_auto_clear_decision_conversation_and_action_plus_notifier_isolation(env: dict[str, Any]) -> None:
+    handle = env["handle"]
+    bus_events = env["bus_events"]
+    p1 = _make_project("Gamma", handle)
+    clock = _FakeClock(20_000.0)
+
+    # Register one broken notifier and one good notifier -> broken one must NEVER fail writes
+    seen_good: list[dict[str, Any]] = []
+
+    def _broken(_payload: dict[str, Any]) -> None:
+        raise RuntimeError("desktop notifier exploded")
+
+    unsub_bad = register_needs_you_notifier(_broken)
+    unsub_good = register_needs_you_notifier(seen_good.append)
+    try:
+        # 1. Decision auto-clears on answer, re-enters on reopen, clears on withdraw
+        dec = _run(
+            action_decision_create_impl(
+                ActionDecisionCreateArgs(
+                    project_id=p1.id,
+                    title="Approve rollout?",
+                    options=[ActionDecisionOptionInput(label="Yes"), ActionDecisionOptionInput(label="No")],
+                    recommended_key="a",
+                ),
+                handle,
+            )
+        )
+        assert needs_you_list_sync(NeedsYouListArgs()).counts.decision == 1
+        assert any(ev["id"] == f"decision:{dec.id}" for ev in seen_good)
+
+        ans = _run(
+            action_decision_answer_impl(
+                ActionDecisionAnswerArgs(id=dec.id, expected_revision=dec.revision, via="approve"),
+                handle,
+            )
+        )
+        assert ans.status == "ok"
+        assert needs_you_list_sync(NeedsYouListArgs()).counts.decision == 0
+        assert any(t == "needs_you.resolved" and p["id"] == f"decision:{dec.id}" for t, p in bus_events)
+
+        # Requesting attention on an already-decided decision refuses cleanly
+        with pytest.raises(ValueError, match="already decided"):
+            needs_you_request_sync(
+                NeedsYouRequestArgs(type="decision", reason="Re-ping", link=dec.ref, agent_id="a_vector"),
+                app_handle=handle,
+                now_fn=clock,
+            )
+
+        reopened = _run(
+            action_decision_reopen_impl(
+                ActionDecisionReopenArgs(id=dec.id, expected_revision=ans.decision.revision),
+                handle,
+            )
+        )
+        assert needs_you_list_sync(NeedsYouListArgs()).counts.decision == 1
+        _run(
+            action_decision_withdraw_impl(
+                ActionDecisionWithdrawArgs(id=dec.id, expected_revision=reopened.decision.revision),
+                handle,
+            )
+        )
+        assert needs_you_list_sync(NeedsYouListArgs()).counts.decision == 0
+
+        # 2. Conversation auto-clears when operator replies AFTER it, leaves newer asks & actions untouched
+        c1 = needs_you_request_sync(
+            NeedsYouRequestArgs(
+                type="conversation",
+                reason="Question 1",
+                agent_id="a_vector",
+                agent_name="vector",
+                session_id="s_vector_1",
+                message_id="m_1",
+            ),
+            app_handle=handle,
+            now_fn=clock,
+        )
+        a1 = needs_you_request_sync(
+            NeedsYouRequestArgs(
+                type="action",
+                reason="Run migration script",
+                command="python3 migrate.py",
+                agent_id="a_vector",
+                agent_name="vector",
+            ),
+            app_handle=handle,
+            now_fn=clock,
+        )
+        reply_ts_ms = int(clock.advance(10.0) * 1000)
+        clock.advance(10.0)
+        c2_newer = needs_you_request_sync(
+            NeedsYouRequestArgs(
+                type="conversation",
+                reason="Follow-up after reply",
+                dedupe_key="conv:vector:followup",
+                agent_id="a_vector",
+                agent_name="vector",
+                session_id="s_vector_1",
+                message_id="m_2",
+            ),
+            app_handle=handle,
+            now_fn=clock,
+        )
+
+        cleared = needs_you_clear_for_reply_sync(
+            NeedsYouClearForReplyArgs(agent_name="vector@desktop", replied_at_ms=reply_ts_ms),
+            app_handle=handle,
+            now_fn=clock,
+        )
+        assert cleared.cleared_ids == [c1.item.id]
+        remaining_ids = {i.id for i in needs_you_list_sync(NeedsYouListArgs()).items}
+        assert remaining_ids == {a1.item.id, c2_newer.item.id}
+
+        # 3. Action resolve is idempotent (second call returns cleared=False)
+        res1 = needs_you_resolve_sync(
+            NeedsYouResolveArgs(id=a1.item.id, resolution_reason="done"),
+            app_handle=handle,
+            now_fn=clock,
+        )
+        assert res1.cleared is True
+        assert res1.item is not None and res1.item.status == "resolved"
+        res2 = needs_you_resolve_sync(
+            NeedsYouResolveArgs(id=a1.item.id, resolution_reason="done"),
+            app_handle=handle,
+            now_fn=clock,
+        )
+        assert res2.cleared is False
+        res3 = needs_you_resolve_sync(
+            NeedsYouResolveArgs(dedupe_key="pending_install:nonexistent"),
+            app_handle=handle,
+            now_fn=clock,
+        )
+        assert res3.cleared is False
+        assert res3.item is None
+
+        # Core lane and registered notifier hook both fired for new/reopened items
+        assert any(t == "needs_you.created" for t, _ in bus_events)
+        assert len(seen_good) == 5
+    finally:
+        unsub_bad()
+        unsub_good()
+
+
+@pytest.mark.asyncio
+async def test_mcp_hub_plugin_tools_request_and_resolve_attention(env: dict[str, Any]) -> None:
+    from lens.plugin.loader import load_bundled_plugins
+    from lens.plugin.tool_permissions import PluginToolCaller, PluginToolPermissionStore
+    from lens.plugin.tools import PluginToolError, PluginToolRegistry, ToolPermissionDeniedError
+
+    registry = PluginToolRegistry(PluginToolPermissionStore(env["home"] / "tool-perms.sqlite3"))
+    load_bundled_plugins(tool_registry=registry)
+    handle = env["handle"]
+    local = PluginToolCaller(agent_id="a_kernel", name="kernel", session_id="s_k1", origin="local")
+    remote = PluginToolCaller(agent_id="a_remote", name="remote", origin="remote")
+
+    # Remote caller refused
+    with pytest.raises(ToolPermissionDeniedError):
+        await registry.call_tool(
+            "action_board__request_attention",
+            {"type": "action", "reason": "No remote"},
+            remote,
+            app_handle=handle,
+        )
+
+    # Local caller raises action via MCP tool
+    res = await registry.call_tool(
+        "action_board__request_attention",
+        {
+            "type": "action",
+            "reason": "Install Lens build",
+            "command": "bash ~/Builds/install-lens.sh",
+            "dedupeKey": "pending_install:lens",
+            "versionKey": "fccf1b5b0",
+            "metadata": {"component": "lens"},
+        },
+        local,
+        app_handle=handle,
+    )
+    assert res["ok"] is True
+    sc = res["structuredContent"]
+    assert sc["created"] is True
+    assert sc["notified"] is True
+    assert sc["item"]["agentId"] == "a_kernel"
+    assert sc["item"]["dedupeKey"] == "pending_install:lens"
+
+    # Idempotent resolve via MCP tool
+    cleared = await registry.call_tool(
+        "action_board__resolve_attention",
+        {"dedupeKey": "pending_install:lens", "resolutionReason": "installed"},
+        local,
+        app_handle=handle,
+    )
+    assert cleared["structuredContent"]["cleared"] is True
+    cleared_again = await registry.call_tool(
+        "action_board__resolve_attention",
+        {"dedupeKey": "pending_install:lens"},
+        local,
+        app_handle=handle,
+    )
+    assert cleared_again["structuredContent"]["cleared"] is False
+
+    # Sign-in URL validation rejects non-http(s)
+    with pytest.raises(PluginToolError):
+        await registry.call_tool(
+            "action_board__request_attention",
+            {"type": "action", "reason": "Sign in", "signInUrl": "javascript:alert(1)"},
+            local,
+            app_handle=handle,
+        )
+
+
+def test_unix_socket_and_cli_attention_roundtrip(
+    env: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import lens.cli as cli_mod
+    from lens.domains.comments.reply_ingress import ReplyIngress
+
+    home: Path = env["home"]
+    handle = env["handle"]
+
+    # Ensure ui-cache.sqlite3 exists so profile_binding succeeds
+    conn = sqlite3.connect(env["db_path"])
+    conn.close()
+    monkeypatch.setattr("lens.domains.comments.authority.profile_binding", lambda: "test-binding")
+    monkeypatch.setattr("lens.domains.comments.authority.profile_binding_or_unavailable", lambda: "test-binding")
+
+    async def _run_cli_flow() -> None:
+        door = ReplyIngress(handle)
+        status = await door.start()
+        assert status.state == "listening", status.reason
+        try:
+            # 1. CLI request matching T-1639 exact flags
+            rc1 = await asyncio.to_thread(
+                cli_mod.main,
+                [
+                    "--home",
+                    str(home),
+                    "attention",
+                    "request",
+                    "--type",
+                    "action",
+                    "--dedupe-key",
+                    "pending_install:pact-memory-mcp",
+                    "--version-key",
+                    "27dff355",
+                    "--reason",
+                    "Install pact-memory-mcp build 27dff355",
+                    "--detail",
+                    "Installed 3741134f, pending 27dff355",
+                    "--command",
+                    "bash ~/Builds/install-pact-memory-mcp-27dff355.sh",
+                    "--cwd",
+                    "/home/developer/Builds",
+                    "--metadata",
+                    '{"component":"pact-memory-mcp"}',
+                    "--who",
+                    "job:pending-installs",
+                ],
+            )
+            assert rc1 == 0
+            out1 = json.loads(capsys.readouterr().out)
+            assert out1["ok"] is True
+            assert out1["created"] is True
+            assert out1["item"]["projectId"] is None
+            assert out1["item"]["dedupeKey"] == "pending_install:pact-memory-mcp"
+            assert out1["item"]["action"]["command"] == "bash ~/Builds/install-pact-memory-mcp-27dff355.sh"
+
+            # 2. CLI list
+            rc2 = await asyncio.to_thread(cli_mod.main, ["--home", str(home), "attention", "list"])
+            assert rc2 == 0
+            out2 = json.loads(capsys.readouterr().out)
+            assert out2["ok"] is True
+            assert out2["counts"]["action"] == 1
+            assert len(out2["items"]) == 1
+
+            # 3. CLI resolve by dedupe-key (then idempotent second resolve)
+            rc3 = await asyncio.to_thread(
+                cli_mod.main,
+                [
+                    "--home",
+                    str(home),
+                    "attention",
+                    "resolve",
+                    "--dedupe-key",
+                    "pending_install:pact-memory-mcp",
+                    "--reason",
+                    "Installed matches pending",
+                    "--who",
+                    "job:pending-installs",
+                ],
+            )
+            assert rc3 == 0
+            out3 = json.loads(capsys.readouterr().out)
+            assert out3["ok"] is True
+            assert out3["cleared"] is True
+
+            rc4 = await asyncio.to_thread(
+                cli_mod.main,
+                [
+                    "--home",
+                    str(home),
+                    "attention",
+                    "resolve",
+                    "--dedupe-key",
+                    "pending_install:pact-memory-mcp",
+                    "--who",
+                    "job:pending-installs",
+                ],
+            )
+            assert rc4 == 0
+            out4 = json.loads(capsys.readouterr().out)
+            assert out4["ok"] is True
+            assert out4["cleared"] is False
+            assert out4["item"] is None
+        finally:
+            await door.stop()
+
+    _run(_run_cli_flow())

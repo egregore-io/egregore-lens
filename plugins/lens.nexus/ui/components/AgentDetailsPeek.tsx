@@ -2,9 +2,22 @@
 // left-rail project agent lists). Shows identity, harness/model, state + last
 // seen, current task, project, and subagents/usage at a glance — never the
 // mention chat peek (no transcript, no composer, no session observer).
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
-import { Check, ChevronDown } from "lucide-react";
-import { humanAgentStatusLabel, humanAuthRoleLabel } from "@/lib/humanLabels";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
+import {
+  Activity as ActivityIcon,
+  Check,
+  ChevronDown,
+  MessageCircle,
+  MoreHorizontal,
+  Send,
+  UserRound,
+} from "lucide-react";
+import { Button } from "@/ui/design/primitives/controls";
+import type { LaneHookRequest } from "../hookRequestTypes";
+import { classifyRuntimeTransport } from "../sessionRuntimeMode";
+import { HarnessMark } from "./HarnessMark";
+import { ListRow, StatusPill, type StatusPillTone } from "./kit";
+import { humanAgentStatusLabel } from "@/lib/humanLabels";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import {
   DropdownMenu,
@@ -35,21 +48,18 @@ import {
   isWaitingPresence,
   memberShortName,
   remoteNodeOf,
-  resolveAgentLiveSubagents,
   type NexusMember,
   type NexusRuntime,
   type NexusSubagent,
 } from "../model";
 import { isOperatorStoppedRuntime } from "../agentLifecycle";
 import { Identicon } from "../identicon";
-import { HarnessBadge, NodeBadge } from "../shared";
+import { NodeBadge } from "../shared";
 import type { PluginContext } from "../plugin-api";
 import type { NexusCompactionEpisode } from "../sessionStreamStore";
 import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
-import { parseRuntimeModelReport } from "../runtimeTelemetry";
-import { selectObservedModelSlot } from "../briefLiveFacts";
-import { buildTelemetrySummary } from "../telemetryBrief";
 import { isRuntimeCompactionLive } from "./CompactingStrip";
+import { formatRelativeSeen } from "../linksApi";
 
 export interface AgentDetailsPeekProps {
   member: NexusMember;
@@ -69,53 +79,34 @@ export interface AgentDetailsPeekProps {
   suppressOpen?: boolean;
   /** Optional interactive handler to assign or clear metadata.role. */
   onSetJobRole?: (jobRoleId: string | null) => Promise<void> | void;
+  /** v5 peek actions on the exact agent: open the session, the actions
+   * menu, the profile, a message. Absent actions render no button. */
+  actions?: {
+    session?: () => void;
+    menu?: () => void;
+    profile?: () => void;
+    message?: () => void;
+  };
+  /** The pending-question store (all lanes); the peek shows this agent's. */
+  questions?: {
+    subscribe(listener: () => void): () => void;
+    getPendingSnapshot(): readonly LaneHookRequest[];
+  };
   children: ReactElement;
 }
 
 function formatLastSeen(timestamp: number | null | undefined, now = Date.now()): string | null {
-  if (typeof timestamp !== "number" || !Number.isFinite(timestamp) || timestamp <= 0) {
-    return null;
-  }
-  const deltaSec = Math.max(0, Math.floor((now - timestamp) / 1000));
-  if (deltaSec < 60) return "just now";
-  const mins = Math.floor(deltaSec / 60);
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
+  const words = formatRelativeSeen(timestamp, now, "words");
+  if (!words) return null;
+  return words === "Now" ? "just now" : words.charAt(0).toLowerCase() + words.slice(1);
 }
 
-function projectFromCwd(cwd: string | null | undefined): string | null {
-  const trimmed = cwd?.trim();
-  if (!trimmed) return null;
-  const segments = trimmed.split(/[\\/]+/).filter(Boolean);
-  return segments.length > 0 ? segments[segments.length - 1]! : null;
-}
 
 function isExactRuntimeForMember(
   member: NexusMember,
   runtime: NexusRuntime | null | undefined,
 ): runtime is NexusRuntime {
   return exactSessionRuntimeForMember(member, runtime ? [runtime] : null) !== null;
-}
-
-function reportedModelFromRuntime(
-  member: NexusMember,
-  runtime: NexusRuntime | null | undefined,
-): string | null {
-  if (!isExactRuntimeForMember(member, runtime)) return null;
-  if (runtime.modelReport != null) {
-    try {
-      const report = parseRuntimeModelReport(runtime.modelReport);
-      const observed = selectObservedModelSlot(report);
-      if (observed) return observed.modelId;
-    } catch {
-      return null;
-    }
-    return null;
-  }
-  const live = runtime.model?.trim();
-  return live || null;
 }
 
 function deriveState(input: {
@@ -139,21 +130,24 @@ function deriveState(input: {
   if (input.compaction) return { tone: "compacting", label: "Compacting" };
   if (input.stopped || input.presence === "offline") return { tone: "offline", label: "Offline" };
   if (input.presence === "busy") return { tone: "busy", label: "Working" };
-  if (isLivePresence(input.presence)) return { tone: "online", label: "Online" };
+  if (isLivePresence(input.presence)) return { tone: "online", label: "Idle" };
   return { tone: "offline", label: humanAgentStatusLabel(input.presence, "Unknown") };
 }
 
-function formatSubagentsSummary(subagents: readonly NexusSubagent[]): string {
-  if (subagents.length === 0) return "None";
-  const countLabel = `${subagents.length} running`;
-  const names = subagents
-    .map((item) => item.who?.trim() || item.task?.trim() || item.id)
-    .filter(Boolean)
-    .slice(0, 2);
-  if (names.length === 0) return countLabel;
-  const extra = subagents.length > names.length ? ` +${subagents.length - names.length}` : "";
-  return `${countLabel} · ${names.join(", ")}${extra}`;
-}
+const NO_QUESTIONS_SUB = () => () => {};
+const EMPTY_QUESTIONS: readonly LaneHookRequest[] = [];
+const NO_QUESTIONS = () => EMPTY_QUESTIONS;
+
+const PILL: Record<
+  "waiting" | "compacting" | "busy" | "online" | "offline",
+  StatusPillTone
+> = {
+  waiting: "warning",
+  compacting: "warning",
+  busy: "good",
+  online: "default",
+  offline: "default",
+};
 
 function AgentDetailsPeekBody({
   member,
@@ -164,21 +158,18 @@ function AgentDetailsPeekBody({
   waitingOnYou = false,
   waitingRequests = 0,
   compaction = null,
-  subagents,
   isManager = false,
   ctx = null,
   sourceEpoch,
   onSetJobRole,
+  actions,
+  questions,
   onRoleMenuOpenChange,
 }: Omit<AgentDetailsPeekProps, "children" | "suppressOpen"> & {
   onRoleMenuOpenChange?: (open: boolean) => void;
 }) {
   const jobRoles = useJobRoles();
   const resolvedJobRole = resolveJobRole(jobRoles, member.jobRole);
-  const authRole =
-    member.tier?.trim() ||
-    member.kind?.trim() ||
-    (member.agent === "human" ? "human" : "agent");
   const [roleMenuOpen, setRoleMenuOpen] = useState(false);
   const [savingRole, setSavingRole] = useState(false);
   const [roleSaveError, setRoleSaveError] = useState<string | null>(null);
@@ -277,18 +268,6 @@ function AgentDetailsPeekBody({
     isExactRuntimeForMember(member, runtimeSnapshot.runtime)
       ? runtimeSnapshot.runtime
       : null;
-  const modelReport =
-    liveSnapshotReady && liveRuntime ? runtimeSnapshot?.report.report ?? null : null;
-
-  const liveObservedModel = modelReport
-    ? selectObservedModelSlot(modelReport)?.modelId ?? null
-    : null;
-  const model = snapshotDegraded
-    ? null
-    : liveSnapshotObserved
-      ? liveObservedModel
-      : reportedModelFromRuntime(member, exactRuntime);
-
   const harnessRaw = member.agent?.trim() ?? "";
   const harnessText =
     harnessRaw && harnessRaw !== "human" ? harnessLabel(harnessRaw) : harnessRaw || null;
@@ -348,52 +327,28 @@ function AgentDetailsPeekBody({
   const lastSeenLabel = formatLastSeen(lastSeenTs);
 
   const currentTask = !offline ? member.currentWork?.trim() || null : null;
-  const project =
-    member.project?.trim() ||
-    projectFromCwd(liveRuntime?.cwd ?? (!snapshotDegraded ? exactRuntime?.cwd : null)) ||
-    null;
+  // The project is Lens metadata; a runtime folder is not a project.
+  const project = member.project?.trim() || null;
 
-  const effectiveSubagents = (() => {
-    if (offline || snapshotDegraded) return [];
-    if (liveSnapshotObserved) {
-      return resolveAgentLiveSubagents({
-        runtime: liveRuntime,
-        runtimePhase: "ready",
-        runtimeAwaitingRecovery: false,
-        fleetRuntime: exactRuntime,
-        member,
-      });
-    }
-    if (runtimeSnapshot) {
-      return resolveAgentLiveSubagents({
-        runtime: null,
-        runtimePhase: runtimeSnapshot.closed
-          ? "disconnected"
-          : runtimeSnapshot.phase,
-        runtimeAwaitingRecovery: runtimeSnapshot.awaitingRecovery,
-        fleetRuntime: exactRuntime,
-        member,
-      });
-    }
-    if (subagents !== undefined) {
-      return isLivePresence(effectivePresence) ? [...subagents] : [];
-    }
-    return isLivePresence(effectivePresence)
-      ? resolveAgentLiveSubagents({
-          runtime: exactRuntime,
-          member,
-        })
-      : [];
-  })();
-
-  const telemetry =
-    !offline && liveSnapshotReady && modelReport?.telemetry
-      ? buildTelemetrySummary(modelReport.telemetry)
-      : null;
-  const usageHighlights = (telemetry?.rows ?? [])
-    .filter((row) => row.status === "observed" && row.summary)
-    .map((row) => ({ id: row.id, label: row.label, summary: row.summary! }));
-
+  const mode = classifyRuntimeTransport(
+    (liveRuntime ?? (!snapshotDegraded ? exactRuntime : null))?.transport,
+  );
+  const status = PILL[state.tone];
+  const roleLabel = resolvedJobRole?.label ?? (member.role?.trim() || null);
+  const pending = useSyncExternalStore(
+    questions?.subscribe ?? NO_QUESTIONS_SUB,
+    questions?.getPendingSnapshot ?? NO_QUESTIONS,
+    NO_QUESTIONS,
+  );
+  const questionRows = pending.filter(
+    (row) =>
+      row.state === "pending" &&
+      row.agentId === member.agentId &&
+      row.sessionId === member.sessionId &&
+      (row.node ?? undefined) === (remoteNodeOf(member) ?? undefined),
+  );
+  const questionCount = Math.max(waitingRequests, questionRows.length);
+  const firstQuestion = questionRows[0];
   return (
     <div
       className="nx-adp"
@@ -413,48 +368,58 @@ function AgentDetailsPeekBody({
             <NodeBadge node={remoteNodeOf(member)} />
             {isManager ? <span className="nx-adp-tag">PM</span> : null}
           </div>
-          {(harnessText || model) ? (
+          {roleLabel || project ? (
             <div className="nx-adp-subrow">
-              {harnessRaw && harnessRaw !== "human" ? (
-                <HarnessBadge kind={harnessRaw} />
-              ) : null}
-              {harnessText ? (
-                <span className="nx-adp-harness">{harnessText}</span>
-              ) : null}
-              {model ? (
-                <>
-                  {harnessText ? <span className="nx-adp-sep" aria-hidden="true">·</span> : null}
-                  <span className="nx-adp-model" title={model}>{model}</span>
-                </>
-              ) : null}
+              {[roleLabel, project].filter(Boolean).join(" · ")}
             </div>
           ) : null}
         </div>
+        <StatusPill tone={status} data-state={state.tone} className="nx-adp-state">
+          {state.label}
+        </StatusPill>
       </div>
 
-      <div className="nx-adp-state-row">
-        <span className="nx-adp-dot" data-state={state.tone} aria-hidden="true" />
-        <span className="nx-adp-state-label">{state.label}</span>
-        {lastSeenLabel ? (
-          <>
-            <span className="nx-adp-sep" aria-hidden="true">·</span>
-            <span className="nx-adp-last-seen">Last seen {lastSeenLabel}</span>
-          </>
+      <div className="nx-adp-rows">
+        <ListRow
+          chevron={Boolean(actions?.session)}
+          onClick={actions?.session}
+          leading={<ActivityIcon size={17} aria-hidden="true" />}
+          title={currentTask ?? (offline ? "Saved session" : state.label)}
+          subtitle={
+            <>
+              {harnessRaw && harnessRaw !== "human" ? <HarnessMark harness={harnessRaw} /> : null}
+              {[
+                mode === "headed" ? "Headed" : mode === "headless" ? "Headless" : harnessText,
+                lastSeenLabel ? `Updated ${lastSeenLabel}` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </>
+          }
+        />
+        {questionCount > 0 ? (
+          <ListRow
+            chevron={Boolean(actions?.session)}
+            onClick={actions?.session}
+            leading={<MessageCircle size={17} aria-hidden="true" />}
+            title={questionCount === 1 ? "One question" : `${questionCount} questions`}
+            subtitle={
+              firstQuestion
+                ? firstQuestion.method === "elicitation/create"
+                  ? firstQuestion.message
+                  : `Allow ${firstQuestion.toolCall.title}?`
+                : "Waiting on you"
+            }
+          />
         ) : null}
       </div>
 
-      {currentTask ? (
-        <div className="nx-adp-task">
-          <span className="nx-adp-label">Current task</span>
-          <span className="nx-adp-task-text">{currentTask}</span>
-        </div>
-      ) : null}
-
-      <dl className="nx-adp-meta">
-        <div className="nx-adp-meta-row nx-adp-meta-row--role">
-          <dt className="nx-adp-label">Job role</dt>
-          <dd className="nx-adp-value">
-            {onSetJobRole && !offline ? (
+      {onSetJobRole ? (
+        <dl className="nx-adp-meta">
+          <div className="nx-adp-meta-row nx-adp-meta-row--role">
+            <dt className="nx-adp-label">Job role</dt>
+            <dd className="nx-adp-value">
+            {!offline ? (
               <DropdownMenu modal={false} open={roleMenuOpen} onOpenChange={setRoleMenu}>
                 <DropdownMenuTrigger asChild>
                   <button
@@ -540,48 +505,38 @@ function AgentDetailsPeekBody({
             ) : (
               <span className="nx-adp-muted">Unassigned</span>
             )}
-            {roleSaveError ? (
-              <div className="nx-adp-role-error" role="alert">
-                {roleSaveError}
-              </div>
-            ) : null}
-          </dd>
-        </div>
-        <div className="nx-adp-meta-row">
-          <dt className="nx-adp-label">Auth role</dt>
-          <dd className="nx-adp-value nx-adp-auth-readonly" title={authRole}>
-            <span>{humanAuthRoleLabel(authRole)}</span>
-          </dd>
-        </div>
-        {project ? (
-          <div className="nx-adp-meta-row">
-            <dt className="nx-adp-label">Project</dt>
-            <dd className="nx-adp-value">{project}</dd>
-          </div>
-        ) : null}
-        <div className="nx-adp-meta-row">
-          <dt className="nx-adp-label">Subagents</dt>
-          <dd className="nx-adp-value">{formatSubagentsSummary(effectiveSubagents)}</dd>
-        </div>
-        {usageHighlights.length > 0 ? (
-          usageHighlights.map((item) => (
-            <div className="nx-adp-meta-row" key={item.id}>
-              <dt className="nx-adp-label">{item.label}</dt>
-              <dd className="nx-adp-value">{item.summary}</dd>
-            </div>
-          ))
-        ) : (
-          <div className="nx-adp-meta-row">
-            <dt className="nx-adp-label">Usage</dt>
-            <dd
-              className="nx-adp-value nx-adp-muted"
-              data-telemetry-status={snapshotDegraded ? "unavailable" : "not-reported"}
-            >
-              {snapshotDegraded ? "Live telemetry unavailable" : "Not reported"}
+              {roleSaveError ? (
+                <div className="nx-adp-role-error" role="alert">
+                  {roleSaveError}
+                </div>
+              ) : null}
             </dd>
           </div>
-        )}
-      </dl>
+        </dl>
+      ) : null}
+
+      {actions ? (
+        <div className="nx-adp-actions">
+          {actions.menu ? (
+            <Button variant="outline" onClick={actions.menu}>
+              <MoreHorizontal size={15} aria-hidden="true" />
+              Actions
+            </Button>
+          ) : null}
+          {actions.profile ? (
+            <Button variant="outline" onClick={actions.profile}>
+              <UserRound size={15} aria-hidden="true" />
+              View profile
+            </Button>
+          ) : null}
+          {actions.message ? (
+            <Button variant="primary" onClick={actions.message}>
+              <Send size={15} aria-hidden="true" />
+              Message
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

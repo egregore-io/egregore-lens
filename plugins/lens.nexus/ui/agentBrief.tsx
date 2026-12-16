@@ -18,24 +18,21 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
-  SessionBrief,
   buildDrilldown,
   useSessionArtifacts,
   type EgregoreBriefArtifacts,
   type SessionBriefArtifact,
   type SessionBriefContract,
 } from "@/ui/features/sessionBrief";
-import { humanAgentStatusLabel, humanizeEnumToken } from "@/lib/humanLabels";
-import { ReferenceScope, ReferenceText } from "@/ui/features/references/ReferenceLink";
+import { humanAgentStatusLabel } from "@/lib/humanLabels";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { SessionArtifactGroup } from "@/runtime/implementations/tauriCommands";
 import { isOperatorStoppedRuntime } from "./agentLifecycle";
-import { AgentAutoApprove } from "./components/AgentAutoApprove";
 import type { NexusUi, NexusSessionLaneAuthority } from "./runtime";
-import { avatarForMember, isThreadsCurrentForAuthority, type NexusAvatar } from "./store";
-import type { NexusMember, NexusRuntime, NexusSubagent, NexusThread } from "./model";
+import { avatarForMember, type NexusAvatar } from "./store";
+import type { NexusMember, NexusRuntime, NexusSubagent } from "./model";
 import {
   exactSessionRuntimeForMember,
   harnessKind,
@@ -70,7 +67,11 @@ import { parseRuntimeModelReport } from "./runtimeTelemetry";
 import {
   resolveBriefLiveFacts,
   selectObservedModelSlot,
+  type BriefLiveFacts,
 } from "./briefLiveFacts";
+import type { AutoApproveScope } from "./components/AgentAutoApprove";
+import { AgentBriefView } from "./components/AgentBriefView";
+import { useDmPreview } from "./dmPreview";
 import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
@@ -80,6 +81,29 @@ import { EMPTY_SESSION_MODEL_SNAPSHOT } from "./sessionModelState";
 import type { LaneHookRequest } from "./hookRequests";
 
 export type AgentBriefLifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
+
+/** What the brief knows beyond the shared contract: connection, turn and
+ * supervision kept apart, the lifecycle actions this binding allows, and the
+ * session scope for permission requests. */
+export type AgentBriefFacts = {
+  live: BriefLiveFacts;
+  harness: string;
+  harnessName: string;
+  runtime: NexusRuntime | null;
+  runtimeCount: number | null;
+  lastSeen: number | null;
+  presence: string;
+  /** Why live readings are unavailable (disconnected, awaiting snapshot…), or null when connected. */
+  connection: string | null;
+  operatorStopped: boolean;
+  runtimeStopped: boolean;
+  isPinned: boolean;
+  attach: (() => void) | null;
+  lifecycle: readonly { label: string; tone: "warn" | "danger"; run: () => Promise<void> | void }[];
+  permissionScope: AutoApproveScope | null;
+  noCompactionSignal: boolean;
+  capabilities: readonly string[];
+};
 type LifecycleVerb = AgentBriefLifecycleVerb;
 const LIFECYCLE_SETTLE_TIMEOUT_MS = 1000;
 const EMPTY_HOOK_REQUESTS: readonly LaneHookRequest[] = [];
@@ -112,17 +136,41 @@ export function agentModel(
 
 /** The gateway marks the authoritative row with active===true; stale
  * sibling rows can carry live presence with wrong model/cwd/transport/
- * timestamps. Legacy gateways without `active` fall back to live
- * presence, then first row. */
+ * timestamps. When no row is explicitly active, prefer live/non-stopped rows
+ * and newest ACP rows over dead legacy runtimes (T-1659). */
 export function selectRuntime(
   runtimes: readonly NexusRuntime[] | null | undefined,
 ): NexusRuntime | null {
-  return (
-    runtimes?.find((candidate) => candidate.active === true) ??
-    runtimes?.find((candidate) => isLivePresence(candidate.presence)) ??
-    runtimes?.[0] ??
-    null
+  if (!runtimes?.length) return null;
+  const active = runtimes.find((candidate) => candidate.active === true);
+  if (active) return active;
+  const liveNotStopped = runtimes.find(
+    (candidate) => candidate.stoppedAt == null && isLivePresence(candidate.presence),
   );
+  if (liveNotStopped) return liveNotStopped;
+  const live = runtimes.find((candidate) => isLivePresence(candidate.presence));
+  if (live) return live;
+  const nonStopped = runtimes.find((candidate) => candidate.stoppedAt == null);
+  if (nonStopped) return nonStopped;
+  // All rows are stopped: prefer ACP over legacy non-ACP rows, then most recent timestamp.
+  let best = runtimes[0]!;
+  for (let i = 1; i < runtimes.length; i += 1) {
+    const candidate = runtimes[i]!;
+    const bestIsAcp = (best.transport ?? "").trim().toLowerCase() === "acp";
+    const candIsAcp = (candidate.transport ?? "").trim().toLowerCase() === "acp";
+    const bestTs = Math.max(
+      typeof best.startedAt === "number" ? best.startedAt : 0,
+      typeof best.lastHeartbeat === "number" ? best.lastHeartbeat : 0,
+    );
+    const candTs = Math.max(
+      typeof candidate.startedAt === "number" ? candidate.startedAt : 0,
+      typeof candidate.lastHeartbeat === "number" ? candidate.lastHeartbeat : 0,
+    );
+    if ((candIsAcp && !bestIsAcp) || (candIsAcp === bestIsAcp && candTs > bestTs)) {
+      best = candidate;
+    }
+  }
+  return best;
 }
 
 export function AgentBrief({
@@ -512,7 +560,7 @@ export function AgentBrief({
   const terminalGateway = snapshot.status?.connected && sourceCurrent ? snapshot.status.gatewayUrl : null;
   const terminalAgentId = member?.agentId;
   const terminalSessionId = member?.sessionId;
-  const contract = useMemo(
+  const { contract, facts } = useMemo(
     () =>
       buildAgentBriefContract({
         ui,
@@ -535,7 +583,6 @@ export function AgentBrief({
         liveLane,
         queueMessages: queueProjection?.messages ?? [],
         hookRequests,
-        threads: snapshot.threads,
         artifacts,
         liveArtifacts: liveArtifactProjection.artifacts,
         refreshAfterLifecycle,
@@ -582,20 +629,34 @@ export function AgentBrief({
       runtimeSnapshot?.report.invalid,
       effectiveRuntimes,
       liveSubagents,
-      snapshot.threads,
       snapshot.status?.gatewayUrl,
       snapshot.status?.connected,
       ui,
     ],
   );
 
+  const dmPreview = useDmPreview(ui, {
+    name: displayName,
+    enabled: liveSource && Boolean(member) && !isRemoteBrief,
+    gatewayUrl: snapshot.status?.connected ? (snapshot.status.gatewayUrl ?? null) : null,
+  });
+
   return (
-    <SessionBrief
+    <AgentBriefView
+      // Retargeting the right-rail brief (A → B) must not carry A's tab,
+      // filters, picker, compact or next-start state into B (as AgentProfile).
+      key={member?.agentId || authority?.agentId || authority?.sessionId || displayName}
+      ui={ui}
+      snapshot={snapshot}
+      name={displayName}
       contract={contract}
+      facts={facts}
+      member={member}
+      authority={authority}
+      dmPreview={dmPreview}
+      initialTab={initialTab}
       backLabel={backLabel}
       onBack={onBack}
-      initialTab={initialTab}
-      testId="nexus-agent-brief"
     />
   );
 }
@@ -735,7 +796,6 @@ function buildAgentBriefContract({
   liveLane,
   queueMessages,
   hookRequests,
-  threads,
   artifacts,
   liveArtifacts,
   refreshAfterLifecycle,
@@ -763,14 +823,13 @@ function buildAgentBriefContract({
   liveLane: string | null;
   queueMessages: ReturnType<NexusUi["queueProjection"]>["messages"];
   hookRequests: readonly LaneHookRequest[];
-  threads: readonly NexusThread[];
   artifacts: EgregoreBriefArtifacts | null;
   liveArtifacts: readonly SessionBriefArtifact[];
   refreshAfterLifecycle: (verb: LifecycleVerb) => Promise<void>;
   compactAbortRef?: { current: AbortController | null };
   compactReservation?: ReturnType<NexusUi["unresolvedCompactReservation"]>;
   onAttach?: () => void;
-}): SessionBriefContract {
+}): { contract: SessionBriefContract; facts: AgentBriefFacts } {
   const isPinnedBrief = Boolean(authority?.sessionId?.trim() || authority);
   const capturedGateway = ui.store.getSnapshot().status?.gatewayUrl;
   const requireCurrentBinding = () => {
@@ -833,10 +892,6 @@ function buildAgentBriefContract({
     hookRequests,
   });
   const lastSeen = factRuntime?.lastHeartbeat ?? factRuntime?.startedAt ?? null;
-  const joinedThreads =
-    liveSource && isThreadsCurrentForAuthority(ui.store.getSnapshot())
-      ? threads.filter((thread) => thread.members.includes(name))
-      : [];
   const capabilities = factRuntime?.capabilities ?? [];
   const runLifecycle = (verb: LifecycleVerb) =>
     dispatchAgentBriefLifecycle({
@@ -878,8 +933,50 @@ function buildAgentBriefContract({
   );
   const heroActivity = runtimeStopped ? "stopped"
     : liveFacts.compactionActive || liveFacts.turnActive ? "active" : undefined;
+  const gatewayOfflineNow = Boolean(ui.store.getSnapshot().gatewayOffline);
+  const lifecycleActions = gatewayOfflineNow || isPinnedBrief || !allowRemoteBriefActions
+    ? []
+    : [
+        { label: "Stop", tone: "warn" as const, run: () => runLifecycle("kill_agent") },
+        { label: "Evict", tone: "danger" as const, run: () => runLifecycle("evict_agent") },
+      ];
+  const permissionScope = (() => {
+    const snap = ui.store.getSnapshot();
+    const gw = capturedGateway ?? snap.status?.gatewayUrl ?? null;
+    const writeAuth =
+      liveSource &&
+      !snap.gatewayOffline &&
+      snap.status?.connected === true &&
+      snap.status.writeAuthenticated === true;
+    if (!writeAuth || !gw || !member?.agentId || !member?.sessionId) return null;
+    const node = remoteBriefNode ?? authority?.node;
+    return {
+      gatewayUrl: gw,
+      agentId: member.agentId,
+      sessionId: member.sessionId,
+      ...(node ? { node } : {}),
+    };
+  })();
+  const facts: AgentBriefFacts = {
+    live: liveFacts,
+    harness,
+    harnessName: descriptor?.name ?? member?.agent ?? harness,
+    runtime: factRuntime,
+    runtimeCount: runtimes ? runtimes.length : null,
+    lastSeen,
+    presence,
+    connection: unavailable ?? null,
+    operatorStopped,
+    runtimeStopped,
+    isPinned: isPinnedBrief,
+    attach: gatewayOfflineNow ? null : (attachAction?.run ?? null),
+    lifecycle: lifecycleActions,
+    permissionScope,
+    noCompactionSignal: NO_COMPACTION_SIGNAL_HARNESSES.has(harness),
+    capabilities,
+  };
 
-  return {
+  const contract: SessionBriefContract = {
     hero: {
       name,
       avatar: {
@@ -888,7 +985,6 @@ function buildAgentBriefContract({
         node: <Identicon name={avatar.seed} />,
       },
       status: agentBriefHeroStatus(presence, unavailable, effectiveMember, lastSeen, heroActivity),
-      ...(member?.role ? { role: member.role } : {}),
       // v23 A-163 / A-166 (One home per fact): current model/effort and
       // project/folder live in the composer, not duplicated in the Brief hero.
       provenance: {
@@ -1003,84 +1099,26 @@ function buildAgentBriefContract({
     ],
     details: [
       {
-        id: "profile",
-        title: "Profile",
-        rows: [
-          { label: "Role", value: member?.role ? humanizeEnumToken(member.role) : "Unassigned" },
-          {
-            label: "Identity",
-            value: member ? memberIdentity(member) : name,
-            mono: true,
-          },
-          ...(joinedThreads.length > 0
-            ? [
-                {
-                  label: "Channels",
-                  value: joinedThreads.map((thread) => `#${thread.name}`).join(", "),
-                  node: (
-                    <ReferenceScope
-                      value={{
-                        gateway:
-                          capturedGateway ??
-                          ui.store.getSnapshot().status?.gatewayUrl ??
-                          undefined,
-                      }}
-                    >
-                      <ReferenceText
-                        text={joinedThreads.map((thread) => `#${thread.name}`).join(" ")}
-                      />
-                    </ReferenceScope>
-                  ),
-                },
-              ]
-            : []),
-        ],
-      },
-      {
         id: "live-status",
         title: "Live status",
         tag: liveFacts.liveTag,
         tone: liveFacts.waitingRequestsCount > 0 ? "warn" : "normal",
         rows: liveFacts.liveStatusRows,
       },
-      ...(() => {
-        const snap = ui.store.getSnapshot();
-        const gw = capturedGateway ?? snap.status?.gatewayUrl ?? null;
-        const writeAuth =
-          liveSource &&
-          !snap.gatewayOffline &&
-          snap.status?.connected === true &&
-          snap.status.writeAuthenticated === true;
-        if (!writeAuth || !gw || !member?.agentId || !member?.sessionId) return [];
-        const node = remoteBriefNode ?? authority?.node;
-        const scope = {
-          gatewayUrl: gw,
-          agentId: member.agentId,
-          sessionId: member.sessionId,
-          ...(node ? { node } : {}),
-        };
-        const scopeKey = JSON.stringify([
-          snap.sourceEpoch,
-          snap.status?.sourceGeneration,
-          scope.gatewayUrl,
-          scope.agentId,
-          scope.sessionId,
-          scope.node,
-        ]);
-        return [
-          {
-            id: "permissions",
-            title: "Permissions",
-            rows: [
-              {
-                label: "Requests",
-                value: "Auto-approve permission requests",
-                node: <AgentAutoApprove key={scopeKey} ctx={ui.ctx} scope={scope} />,
-              },
-            ],
-          },
-        ];
-      })(),
+      ...(permissionScope
+        ? [
+            {
+              id: "permissions",
+              title: "Permissions",
+              rows: [
+                {
+                  label: "Requests",
+                  value: "Auto-approve permission requests",
+                },
+              ],
+            },
+          ]
+        : []),
       {
         id: "runtime",
         title: "Runtime",
@@ -1115,30 +1153,16 @@ function buildAgentBriefContract({
             value: isPinnedBrief
               ? "Session-pinned view — agent-wide Stop and Evict are unavailable here"
               : "Session is persistent — Stop ends the process, Evict also releases the agent's slot",
-            actions: ui.store.getSnapshot().gatewayOffline
-              ? []
-              : [
-                  ...(attachAction ? [attachAction] : []),
-                  ...(isPinnedBrief || !allowRemoteBriefActions
-                    ? []
-                    : [
-                        {
-                          label: "Kill",
-                          tone: "warn" as const,
-                          run: () => runLifecycle("kill_agent"),
-                        },
-                        {
-                          label: "Evict",
-                          tone: "danger" as const,
-                          run: () => runLifecycle("evict_agent"),
-                        },
-                      ]),
-                ],
+            actions: [
+              ...(attachAction && !gatewayOfflineNow ? [attachAction] : []),
+              ...lifecycleActions,
+            ],
           },
         ],
       },
     ],
   };
+  return { contract, facts };
 }
 
 async function pollLifecycleProjection({

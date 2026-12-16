@@ -5,6 +5,9 @@
 // role never touches permissions or Gateway auth roles.
 import type {
   ProjectJobRow,
+  RoleAgentAccessSummaryResult,
+  RoleAgentConfigLibraryResult,
+  RoleAgentConfigReadResult,
   RoleAgentDriver,
   RoleAgentRef,
   RoleNoteOutcome,
@@ -100,7 +103,17 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
       for (const skill of Array.isArray(result?.skills) ? result.skills : []) {
         if (!skill?.name || seen.has(skill.name)) continue;
         seen.add(skill.name);
-        out.push({ name: skill.name, description: skill.description ?? "" });
+        out.push({
+          name: skill.name,
+          description: skill.description ?? "",
+          ...(skill.source !== undefined ? { source: skill.source } : {}),
+          ...(Array.isArray(skill.allowedTools) && skill.allowedTools.length > 0
+            ? { allowedTools: skill.allowedTools }
+            : {}),
+          ...(Array.isArray(skill.requiredMcpServers) && skill.requiredMcpServers.length > 0
+            ? { requiredMcpServers: skill.requiredMcpServers }
+            : {}),
+        });
       }
       return out.sort((a, b) => a.name.localeCompare(b.name));
     },
@@ -118,6 +131,79 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
         summary: "",
         target: loop.target,
       }));
+    },
+    async readAgentConfig(args): Promise<RoleAgentConfigReadResult> {
+      return ui.ctx.backend.invoke<RoleAgentConfigReadResult>("agent_config_read", {
+        harness: args.harness ?? "claude",
+        ...(args.project ? { project: args.project } : {}),
+        ...(args.role ? { role: args.role } : {}),
+        ...(args.agentId ? { agentId: args.agentId } : {}),
+        ...(args.cwd ? { cwd: args.cwd } : {}),
+        ...(args.expectedGatewayUrl ? { expectedGatewayUrl: args.expectedGatewayUrl } : {}),
+      });
+    },
+    async readAgentConfigLibrary(args = {}): Promise<RoleAgentConfigLibraryResult> {
+      return ui.ctx.backend.invoke<RoleAgentConfigLibraryResult>("agent_config_library", {
+        harness: args.harness ?? "claude",
+        ...(args.cwd ? { cwd: args.cwd } : {}),
+        ...(args.project ? { project: args.project } : {}),
+        ...(args.agentId ? { agentId: args.agentId } : {}),
+        ...(args.expectedGatewayUrl ? { expectedGatewayUrl: args.expectedGatewayUrl } : {}),
+      });
+    },
+    async readAgentAccessSummary(args): Promise<RoleAgentAccessSummaryResult> {
+      return ui.ctx.backend.invoke<RoleAgentAccessSummaryResult>("agent_access_summary", {
+        agentId: args.agentId,
+        ...(args.harness ? { harness: args.harness } : {}),
+        ...(args.cwd ? { cwd: args.cwd } : {}),
+        ...(args.project ? { project: args.project } : {}),
+        ...(args.expectedGatewayUrl ? { expectedGatewayUrl: args.expectedGatewayUrl } : {}),
+      });
+    },
+    async setAgentConfigScope(args): Promise<unknown> {
+      return ui.ctx.backend.invoke("agent_config_set_scope", {
+        scope: args.scope,
+        ...(args.hubGrants !== undefined ? { hubGrants: args.hubGrants } : {}),
+        ...(args.mcpServers !== undefined ? { mcpServers: args.mcpServers } : {}),
+        ...(args.skills !== undefined ? { skills: args.skills } : {}),
+        ...(args.instructions !== undefined ? { instructions: args.instructions } : {}),
+        ...(args.clearInstructions ? { clearInstructions: true } : {}),
+        ...(args.instructionsAuthor !== undefined
+          ? { instructionsAuthor: args.instructionsAuthor }
+          : {}),
+        ...(args.expectedInstructionsVersion !== undefined
+          ? { expectedInstructionsVersion: args.expectedInstructionsVersion }
+          : {}),
+        ...(args.reset ? { reset: true } : {}),
+      });
+    },
+    async setProjectMember(args): Promise<unknown> {
+      return ui.ctx.backend.invoke("agent_config_set_project_member", {
+        projectId: args.projectId,
+        agentId: args.agentId,
+        ...(args.roleId !== undefined ? { roleId: args.roleId } : {}),
+        ...(args.setDefaultProject ? { setDefaultProject: true } : {}),
+        ...(args.remove ? { remove: true } : {}),
+        ...(args.clearOverrides ? { clearOverrides: true } : {}),
+      });
+    },
+    supportsAgentAvatar(gatewayUrl?: string | null): boolean {
+      const st = ui.store.getSnapshot().status;
+      if (!st || st.connected !== true || st.agentAvatarAvailable !== true) return false;
+      const target = gatewayUrl?.trim().replace(/\/+$/, "");
+      if (target && st.gatewayUrl?.trim().replace(/\/+$/, "") !== target) return false;
+      return true;
+    },
+    async setAgentAvatar(agent, avatar): Promise<unknown> {
+      const found = pinned(ui.store.getSnapshot(), agent);
+      if ("refused" in found) throw new Error(found.refused);
+      const res = await ui.ctx.backend.invoke("set_agent_avatar", {
+        agentRef: agent.agentId,
+        avatar,
+        expectedGatewayUrl: agent.gatewayUrl,
+      });
+      await ui.store.refresh();
+      return res;
     },
   };
 }

@@ -39,7 +39,9 @@ const history: InteractionEntry[] = [];
 let persistQueue: PersistedInteractionEntry[] = [];
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistInFlight = false;
+let persistConsecutiveFailures = 0;
 let persistDisabledAfterFailures = false;
+const MAX_PERSIST_FAILURES = 3;
 
 export function interactionLoggingBuildEnabled(
   env: DevLogEnv = import.meta.env,
@@ -115,9 +117,22 @@ function flushPersistQueue(): void {
   const batch = persistQueue.splice(0, PERSIST_BATCH_LIMIT);
   persistInFlight = true;
   void appendRuntimeLogInteractions(batch)
-    .catch(() => {
-      persistDisabledAfterFailures = true;
-      persistQueue = [];
+    .then(() => {
+      persistConsecutiveFailures = 0;
+    })
+    .catch((error: unknown) => {
+      persistConsecutiveFailures += 1;
+      const errMsg = error instanceof Error ? error.message : String(error);
+      console.warn(
+        `[renderer.log_persist.failed] stream=interactions attempt=${persistConsecutiveFailures}/${MAX_PERSIST_FAILURES}: ${errMsg}`,
+      );
+      if (persistConsecutiveFailures >= MAX_PERSIST_FAILURES) {
+        persistDisabledAfterFailures = true;
+        persistQueue = [];
+        console.warn(
+          `[renderer.log_persist.disabled] stream=interactions disabled after ${MAX_PERSIST_FAILURES} consecutive failures`,
+        );
+      }
     })
     .finally(() => {
       persistInFlight = false;

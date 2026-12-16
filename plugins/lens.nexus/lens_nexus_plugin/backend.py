@@ -189,11 +189,21 @@ from lens_nexus_plugin.agent_config import (
     AgentConfigStore,
     LAUNCH_CONFIG_VERSION,
     SHIPPED_HARNESS_DEFAULTS,
+    select_member_account,
+)
+from lens_nexus_plugin.agent_access import build_agent_access_summary
+from lens_nexus_plugin.agent_avatar import (
+    parse_agent_avatar_safe,
+    validate_agent_avatar,
 )
 from lens_nexus_plugin.agent_skills import (
     discover_agent_skills,
     is_local_gateway_url,
     normalize_harness,
+)
+from lens_nexus_plugin.custom_mcp_tools import (
+    CustomMcpToolCache,
+    discover_custom_mcp_tools,
 )
 from lens_nexus_plugin.terminal.local_agent import read_local_terminal_agent
 from lens_nexus_plugin.terminal import (
@@ -215,10 +225,16 @@ from lens_nexus_plugin.bridge_models import (
     NexusTerminalResizeArgs,
     NexusLoginResult,
     NexusAgent,
+    NexusAgentAccessSummaryArgs,
+    NexusAgentAccessSummaryResult,
+    NexusAgentAvatar,
+    NexusAgentConfigLibraryArgs,
+    NexusAgentConfigLibraryResult,
     NexusAgentConfigMutationResult,
     NexusAgentConfigReadArgs,
     NexusAgentConfigReadResult,
     NexusAgentConfigSetGroupsArgs,
+    NexusAgentConfigSetProjectMemberArgs,
     NexusAgentConfigSetScopeArgs,
     NexusAgentArgs,
     NexusAgentRuntimesArgs,
@@ -277,6 +293,8 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentMemorySettingsResult,
     NexusAgentMemorySettingsSetArgs,
     NexusExpectedViewer,
+    NexusSetAgentAvatarArgs,
+    NexusSetAgentAvatarResult,
     NexusSetAgentJobRoleArgs,
     NexusSetAgentJobRoleResult,
     NexusEmptyArgs,
@@ -1483,6 +1501,15 @@ class AgentAutoApproveState(HookWire):
     revision: int
 
 
+def gateway_auto_approve_enabled(result: object) -> bool | None:
+    """The flag from GET/PUT /api/v1/agents/{id}/permissions/auto-approve.
+
+    The Gateway answers ``{"ok": true, "agentId": ..., "autoApprovePermissions": bool}``.
+    """
+    value = result.get("autoApprovePermissions") if isinstance(result, dict) else None
+    return value if isinstance(value, bool) else None
+
+
 class NexusBackend:
     def __init__(self, host: BackendHost):
         self._host = host
@@ -1675,6 +1702,33 @@ class NexusBackend:
             with self._control_auth_refresh_lock:
                 self._control_auth_refresh_inflight = False
 
+    @staticmethod
+    def _emit_bearer_refresh_log(
+        *,
+        trigger: str,
+        outcome: str,
+        summary: str,
+        gateway: str | None = None,
+        error: str | None = None,
+    ) -> None:
+        try:
+            from lens.trace_context import LENS_NEXUS_CHAT_COMPONENT, emit_lens_nexus_event
+            data: dict[str, Any] = {"trigger": trigger}
+            if gateway:
+                data["gateway"] = gateway
+            if error:
+                data["error"] = error
+            emit_lens_nexus_event(
+                event="chat.auth.bearer_refresh",
+                summary=summary,
+                level="info" if outcome == "ok" else "warn",
+                component=LENS_NEXUS_CHAT_COMPONENT,
+                outcome=outcome,
+                data=data,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
     async def _refresh_local_operator_auth_after_reject(
         self,
         base_url: str,
@@ -1710,7 +1764,20 @@ class NexusBackend:
             await self._ensure_local_operator_auth(
                 (scope.gateway, scope.source), force_refresh=True
             )
-        except Exception:  # noqa: BLE001 — background observer recovery must not crash loop
+            self._emit_bearer_refresh_log(
+                trigger="auth_error",
+                outcome="ok",
+                summary="local-operator bearer refreshed (after_auth_error)",
+                gateway=scope.gateway,
+            )
+        except Exception as err:  # noqa: BLE001 — background observer recovery must not crash loop
+            self._emit_bearer_refresh_log(
+                trigger="auth_error",
+                outcome="fail",
+                summary="local-operator bearer refresh failed (after_auth_error)",
+                gateway=scope.gateway if "scope" in locals() and scope is not None else None,
+                error=str(err),
+            )
             logger.debug("background local-operator auth refresh failed", exc_info=True)
         finally:
             with self._control_auth_refresh_lock:
@@ -1742,10 +1809,10 @@ class NexusBackend:
         self,
         scope: RecordingAuthScope,
         *,
-        lead_ms: int = 60_000,
+        lead_ms: int = 120_000,
     ) -> None:
         """Schedule a single proactive bearer rotation before expiry so active
-        ObserveReaders refresh in-band instead of dropping with 401 (T-1342)."""
+        ObserveReaders refresh in-band instead of dropping with 401 (T-1342, T-1518)."""
         self._cancel_proactive_control_auth_refresh()
         if (
             self._has_explicit_credentials()
@@ -1762,15 +1829,37 @@ class NexusBackend:
         remaining_ms = expires_at - self._control_auth._now_ms() - lead_ms
         delay_s = max(1.0, remaining_ms / 1000.0)
         generation = self._session_source_generation
+
+        def _arm() -> None:
+            self._cancel_proactive_control_auth_refresh()
+            if (
+                generation != self._session_source_generation
+                or self._has_explicit_credentials()
+                or self._control_auth_stopped
+                or self._control_scope != scope
+            ):
+                return
+            try:
+                self._control_auth_proactive_timer = loop.call_later(
+                    delay_s,
+                    self._on_proactive_control_auth_timer,
+                    scope,
+                    generation,
+                )
+            except RuntimeError:
+                self._control_auth_proactive_timer = None
+
         try:
-            self._control_auth_proactive_timer = loop.call_later(
-                delay_s,
-                self._on_proactive_control_auth_timer,
-                scope,
-                generation,
-            )
+            running = asyncio.get_running_loop()
         except RuntimeError:
-            self._control_auth_proactive_timer = None
+            running = None
+        if running is loop:
+            _arm()
+        else:
+            try:
+                loop.call_soon_threadsafe(_arm)
+            except RuntimeError:
+                self._control_auth_proactive_timer = None
 
     def _on_proactive_control_auth_timer(
         self,
@@ -1822,7 +1911,20 @@ class NexusBackend:
             await self._ensure_local_operator_auth(
                 (scope.gateway, scope.source), force_refresh=True
             )
-        except Exception:  # noqa: BLE001 — background refresh must not crash loop
+            self._emit_bearer_refresh_log(
+                trigger="proactive",
+                outcome="ok",
+                summary="local-operator bearer refreshed (proactive)",
+                gateway=scope.gateway,
+            )
+        except Exception as err:  # noqa: BLE001 — background refresh must not crash loop
+            self._emit_bearer_refresh_log(
+                trigger="proactive",
+                outcome="fail",
+                summary="local-operator bearer refresh failed (proactive)",
+                gateway=scope.gateway,
+                error=str(err),
+            )
             logger.debug("proactive local-operator auth refresh failed", exc_info=True)
         finally:
             with self._control_auth_refresh_lock:
@@ -2013,23 +2115,44 @@ class NexusBackend:
             self._fleet is not None
             and self._fleet.base_url == url
             and self._fleet.topics == desired_topics
-            and self._fleet_headers == headers
             and getattr(self, "_fleet_reader_source_generation", None) == self._session_source_generation
         ):
-            if getattr(self._fleet, "push_unsupported", False):
-                self._route_fleet(
-                    url,
-                    {
-                        "kind": "gateway_push_capability",
-                        "gatewayUrl": url,
-                        "topic": AGENT_LIFECYCLE_TOPIC,
-                        "supported": False,
-                        "error": getattr(self._fleet, "push_unsupported_error", None)
-                        or "sys.agent.lifecycle unsupported",
-                    },
-                )
-            return
+            if self._fleet_headers != headers:
+                # T-1519: rotate credentials in place on the live TopicEventReader
+                # instead of tearing it down (which resets afterSeq to 0, replays
+                # full message history, and aborts /api/v1/members/events).
+                update_headers = getattr(self._fleet, "update_headers", None)
+                if callable(update_headers):
+                    update_headers(dict(headers))
+                    self._fleet_headers = dict(headers)
+                else:
+                    # Fallback for test doubles without update_headers.
+                    self._fleet.stop()
+                    self._fleet = None
+            if self._fleet is not None:
+                if getattr(self._fleet, "push_unsupported", False):
+                    self._route_fleet(
+                        url,
+                        {
+                            "kind": "gateway_push_capability",
+                            "gatewayUrl": url,
+                            "topic": AGENT_LIFECYCLE_TOPIC,
+                            "supported": False,
+                            "error": getattr(self._fleet, "push_unsupported_error", None)
+                            or "sys.agent.lifecycle unsupported",
+                        },
+                    )
+                return
+        prev_after_seq: dict[str, int] | None = None
+        prev_stream_epoch: str | None = None
         if self._fleet is not None:
+            if (
+                self._fleet.base_url == url
+                and getattr(self, "_fleet_reader_source_generation", None) == self._session_source_generation
+            ):
+                snapshot_cursors = getattr(self._fleet, "snapshot_cursors", None)
+                if callable(snapshot_cursors):
+                    prev_after_seq, prev_stream_epoch = snapshot_cursors()
             self._fleet.stop()
 
         reader_token = object()
@@ -2048,7 +2171,17 @@ class NexusBackend:
             # T-1170 B1: into the plugin's own lanes on the Lens bus.
             self._route_fleet(url, event)
 
-        self._fleet = TopicEventReader(url, dict(headers), desired_topics, emit)
+        if prev_after_seq or prev_stream_epoch:
+            self._fleet = TopicEventReader(
+                url,
+                dict(headers),
+                desired_topics,
+                emit,
+                initial_after_seq=prev_after_seq,
+                initial_stream_epoch=prev_stream_epoch,
+            )
+        else:
+            self._fleet = TopicEventReader(url, dict(headers), desired_topics, emit)
         set_fleet_auth_error = getattr(self._fleet, "set_on_auth_error", None)
         if callable(set_fleet_auth_error):
             def on_fleet_auth_error(rejected_bearer: str | None) -> None:
@@ -2434,10 +2567,40 @@ class NexusBackend:
         self._control_auth_error = f"Gateway control authentication unavailable: HTTP {status}"
         logger.warning("local-operator control auth rejected: HTTP %s", status)
 
+    def _emit_backend_log(
+        self,
+        *,
+        event: str,
+        summary: str,
+        level: str = "warn",
+        outcome: str = "fail",
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        try:
+            from lens.trace_context import emit_lens_nexus_event
+
+            emit_lens_nexus_event(
+                event=event,
+                level=level,
+                component="lens.nexus.backend",
+                outcome=outcome,
+                summary=summary,
+                data=data,
+            )
+        except Exception:
+            pass
+
     def _reject_link_auth(self, status: int) -> None:
         self._link_auth.invalidate()
         self._link_auth_stopped = True
         self._link_auth_error = f"Gateway link admin authentication unavailable: HTTP {status}"
+        logger.error("[auth.link_admin.stopped] local-operator link auth rejected: HTTP %s", status)
+        self._emit_backend_log(
+            event="auth.link_admin.stopped",
+            level="error",
+            summary=f"link admin auth stopped after HTTP {status}",
+            data={"status": status},
+        )
 
     def _check_link_login_in_progress(self) -> None:
         if getattr(self, "_login_in_progress", 0) > 0:
@@ -2524,19 +2687,40 @@ class NexusBackend:
                     if await is_current():
                         self._link_auth_stopped = True
                         self._link_auth_error = "Gateway link authentication cancelled; sign in again"
+                        logger.error("[auth.link_admin.stopped] link admin auth cancelled")
+                        self._emit_backend_log(
+                            event="auth.link_admin.stopped",
+                            level="error",
+                            summary="link admin auth cancelled",
+                            data={"reason": "cancelled"},
+                        )
                     raise
-                except LocalOperatorUnavailable:
+                except LocalOperatorUnavailable as error:
                     self._check_link_login_in_progress()
                     if self._session_source_generation != generation:
                         raise PluginCommandError("Gateway link scope changed before authentication", kind="user") from None
                     self._link_auth_stopped = True
                     self._link_auth_error = None
+                    logger.warning("[auth.link_admin.stopped] local operator unavailable: %s", error)
+                    self._emit_backend_log(
+                        event="auth.link_admin.stopped",
+                        level="error",
+                        summary=f"link admin auth stopped: local operator unavailable ({error})",
+                        data={"reason": "local_operator_unavailable"},
+                    )
                 except RecordingAuthError as error:
                     self._check_link_login_in_progress()
                     if not await is_current():
                         raise PluginCommandError("Gateway link scope changed before authentication", kind="user") from None
                     self._link_auth_stopped = True
                     self._link_auth_error = str(error).replace("recording", "link admin")
+                    logger.error("[auth.link_admin.stopped] link admin auth failed: %s", self._link_auth_error)
+                    self._emit_backend_log(
+                        event="auth.link_admin.stopped",
+                        level="error",
+                        summary=f"link admin auth stopped: {self._link_auth_error}",
+                        data={"reason": "auth_error"},
+                    )
 
             self._check_link_login_in_progress()
             if self._session_source_generation != generation:
@@ -3048,6 +3232,7 @@ class NexusBackend:
                 ("headless", spawn_request.get("headless")),
                 ("initialPrompt", spawn_request.get("initialPrompt")),
                 ("node", spawn_request.get("node")),
+                ("launchConfig", spawn_request.get("launchConfig")),
             )
             if value is not None
         }
@@ -3196,7 +3381,18 @@ class NexusBackend:
                 "/api/v1/whoami",
                 captured_scope=probe_scope,
             )
-        except Exception:  # noqa: BLE001 — fail closed when principal cannot be proved
+        except Exception as exc:  # noqa: BLE001 — fail closed when principal cannot be proved
+            logger.warning(
+                "[auth.lifecycle_authority.denied] whoami probe failed closed (%s): %s",
+                type(exc).__name__,
+                exc,
+            )
+            self._emit_backend_log(
+                event="auth.lifecycle_authority.denied",
+                level="warn",
+                summary=f"operator lifecycle authority whoami probe failed ({type(exc).__name__})",
+                data={"error_type": type(exc).__name__},
+            )
             return False
         if (
             getattr(self, "_login_in_progress", 0) > 0
@@ -3595,7 +3791,37 @@ class NexusBackend:
                 mismatch="dm gateway no longer matches the captured gateway",
             )
         await client.messages.dm(body.name, body.message, **body.voice_options())
+        self._clear_conversation_needs_you(app_handle, agent_name=body.name)
         return NexusOkResult()
+
+    def _clear_conversation_needs_you(
+        self,
+        app_handle: Any,
+        *,
+        agent_id: str | None = None,
+        agent_name: str | None = None,
+        session_id: str | None = None,
+        gateway_url: str | None = None,
+    ) -> None:
+        """Best-effort auto-clear of open conversation Needs-you items after operator reply (T-1638/T-1648)."""
+        try:
+            from lens.domains.projects.needs_you import needs_you_clear_for_reply_sync
+            from lens.schemas import NeedsYouClearForReplyArgs
+
+            eff_gateway = gateway_url or self._configured_gateway()
+            needs_you_clear_for_reply_sync(
+                NeedsYouClearForReplyArgs(
+                    agent_id=agent_id,
+                    agent_name=agent_name,
+                    session_id=session_id,
+                    gateway_url=eff_gateway,
+                    resolved_by="user",
+                    resolution_reason="operator replied",
+                ),
+                app_handle=app_handle,
+            )
+        except Exception:
+            logger.debug("needs_you conversation auto-clear skipped after reply", exc_info=True)
 
     async def notify_quota(
         self, body: NexusQuotaNotificationArgs, app_handle: "AppHandle",
@@ -3738,6 +3964,9 @@ class NexusBackend:
                     "it may have been sent. Check before resending."
                 ),
             )
+        self._clear_conversation_needs_you(
+            app_handle, agent_id=body.agent_id, agent_name=body.name
+        )
         return NexusDmAgentResult(status="accepted", messageId=sent.message_id)
 
     async def notify_board_agent(
@@ -3849,7 +4078,7 @@ class NexusBackend:
         page = await client.members.list()
         return NexusMembersResult.model_validate(page.model_dump(by_alias=True))
 
-    async def _lens_agent_affordances(self, agent_ref: str, captured=None) -> dict[str, str]:
+    async def _lens_agent_affordances(self, agent_ref: str, captured=None) -> dict[str, Any]:
         payload = await self._get(
             f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata",
             **({"captured_scope": captured} if captured else {}),
@@ -3857,7 +4086,7 @@ class NexusBackend:
         metadata = payload.get("metadata", {}) if isinstance(payload, dict) else {}
         if not isinstance(metadata, dict):
             return {}
-        out: dict[str, str] = {}
+        out: dict[str, Any] = {}
         lens = metadata.get("lens")
         if isinstance(lens, dict):
             for key in ("project", "role"):
@@ -3868,6 +4097,10 @@ class NexusBackend:
         top_role = metadata.get("role")
         if isinstance(top_role, str) and top_role.strip():
             out["jobRole"] = top_role.strip()
+        # Optional static Nexus identity avatar metadata (D-118a, T-1615).
+        parsed_avatar = parse_agent_avatar_safe(metadata.get("avatar"))
+        if parsed_avatar is not None:
+            out["avatar"] = parsed_avatar
         return out
 
     async def _patch_lens_agent_affordances(
@@ -3901,6 +4134,12 @@ class NexusBackend:
         member.project = affordances.get("project")
         member.role = affordances.get("role")
         member.job_role = affordances.get("jobRole")
+        raw_avatar = affordances.get("avatar")
+        member.avatar = (
+            NexusAgentAvatar.model_validate(raw_avatar)
+            if isinstance(raw_avatar, dict)
+            else None
+        )
 
     async def agent_show(
         self, body: NexusAgentArgs, app_handle: "AppHandle"
@@ -3914,6 +4153,11 @@ class NexusBackend:
             "project": lens_metadata.get("project"),
             "role": lens_metadata.get("role"),
             "jobRole": lens_metadata.get("jobRole"),
+            **(
+                {"avatar": lens_metadata["avatar"]}
+                if isinstance(lens_metadata.get("avatar"), dict)
+                else {}
+            ),
         }
         runtimes = payload["runtimes"]
         return NexusAgentShowResult(
@@ -4088,13 +4332,13 @@ class NexusBackend:
             if response.status_code != 200 or len(response.content) > 65536:
                 raise ValueError
             result = response.json()
-            if (not isinstance(result, dict) or not isinstance(result.get("enabled"), bool)
-                    or result.get("ok", True) is not True
+            enabled = gateway_auto_approve_enabled(result)
+            if (enabled is None or result.get("ok", True) is not True
                     or result.get("agentId", body.agent_id) != body.agent_id):
                 raise ValueError
         except (httpx.HTTPError, ValueError, RecursionError):
             raise PluginCommandError("Gateway auto-approve policy unavailable", kind="upstream") from None
-        return AgentAutoApproveState(enabled=result["enabled"], revision=revision)
+        return AgentAutoApproveState(enabled=enabled, revision=revision)
 
     async def hook_requests_snapshot(self, body: HookScope, app_handle: "AppHandle") -> HookSnapshot:
         return await self._hook_http(body)
@@ -4190,6 +4434,33 @@ class NexusBackend:
             "backend": "pty",
         }
         validated_group_ids: list[str] | None = None
+        store = self._agent_config_store()
+        prelaunch_agent_id: str | None = None
+        if body.agent_id and body.agent_id.strip():
+            prelaunch_agent_id = body.agent_id.strip()
+        elif body.name and body.name.strip() and store is not None:
+            candidate_id = body.name.strip()
+            snap = store.snapshot()
+            if (
+                f"agent:{candidate_id}" in snap.get("scopes", {})
+                or candidate_id in snap.get("agentRoles", {})
+                or candidate_id in snap.get("agentProjects", {})
+                or candidate_id in snap.get("agentDefaultProject", {})
+                or any(
+                    candidate_id in members
+                    for members in (snap.get("projectMembers") or {}).values()
+                    if isinstance(members, dict)
+                )
+            ):
+                prelaunch_agent_id = candidate_id
+        resolved_launch_project = body.project
+        if not resolved_launch_project and prelaunch_agent_id and store is not None:
+            snap = store.snapshot()
+            resolved_launch_project = snap.get("agentDefaultProject", {}).get(
+                prelaunch_agent_id
+            ) or snap.get("agentProjects", {}).get(prelaunch_agent_id)
+        if not resolved_launch_project:
+            resolved_launch_project = self._host.storage.get("project")
         try:
             if body.group_ids:
                 validated_group_ids = self._require_agent_config_store().validate_group_ids(
@@ -4197,8 +4468,10 @@ class NexusBackend:
                 )
             launch_config = self.resolve_agent_launch_config(
                 harness=body.kind,
-                project=body.project or self._host.storage.get("project"),
+                project=resolved_launch_project,
+                role=body.role,
                 group_ids=validated_group_ids,
+                agent_id=prelaunch_agent_id,
             )
         except ValueError as error:
             raise PluginCommandError(str(error), kind="user") from error
@@ -4227,15 +4500,39 @@ class NexusBackend:
         # addressable handle — the gateway prompt route and daemon AgentRef
         # both resolve a_* — never the bare session id.
         name = payload.get("name") or body.name or f"a_{session_id}"
-        if validated_group_ids:
-            store = self._agent_config_store()
-            minted_agent_id = payload.get("agentId") or f"a_{session_id}"
-            if store is not None and isinstance(minted_agent_id, str) and minted_agent_id:
+        store = self._agent_config_store()
+        minted_agent_id = payload.get("agentId") or f"a_{session_id}"
+        if store is not None and isinstance(minted_agent_id, str) and minted_agent_id:
+            if validated_group_ids:
                 try:
                     store.assign_agent_groups(minted_agent_id, validated_group_ids)
-                except ValueError:
+                except (ValueError, AttributeError):
                     logger.exception(
                         "agent config group assignment failed for %s (launch OK)",
+                        minted_agent_id,
+                    )
+            if body.project:
+                try:
+                    store.set_project_member(
+                        body.project,
+                        minted_agent_id,
+                        role_id=body.role,
+                        set_default_project=True,
+                    )
+                except (ValueError, AttributeError):
+                    logger.debug(
+                        "agent config project member persistence skipped for %s (launch OK)",
+                        minted_agent_id,
+                    )
+            elif body.role:
+                try:
+                    store.assign_agent_role(
+                        minted_agent_id,
+                        body.role,
+                    )
+                except (ValueError, AttributeError):
+                    logger.debug(
+                        "agent config role assignment skipped for %s (launch OK)",
                         minted_agent_id,
                     )
         lens_tags = {
@@ -4857,6 +5154,182 @@ class NexusBackend:
             except lane_history.IpcPayloadTooLargeError as exc:
                 raise PluginCommandError(str(exc), kind="user") from exc
         store, lane, current, check_source = source
+        # T-1605: PACT is the single authoritative transcript store.
+        # Cold opens/refreshes (without a held `after` anchor) read Gateway PACT
+        # directly with zero SQLite reads and never splice stale lane_copy rows
+        # into the response; SQLite is mirrored best-effort as a disposable cache.
+        is_held_after = (
+            body.direction == "after"
+            and bool(body.anchor_row_id)
+            and body.anchor_seq is not None
+        )
+        if not is_held_after:
+            try:
+                page = await lane_history.read_page_adaptive(read, None, body.limit)
+                result = lane_history.fit_ipc_window(page, "replace")
+            except RecordingPageTooLargeError as exc:
+                raise PluginCommandError(str(exc), kind="unavailable") from exc
+            except lane_history.IpcPayloadTooLargeError as exc:
+                raise PluginCommandError(str(exc), kind="user") from exc
+            await check_source()
+            if not current():
+                raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")
+            try:
+                kept_ids = {row["id"] for row in result["events"]}
+                kept_cuts = {
+                    row_id: cut
+                    for row_id, cut in (page.get("_cuts") or {}).items()
+                    if row_id in kept_ids
+                }
+                kept = await asyncio.to_thread(
+                    lane_history.join_pages,
+                    None,
+                    {**result, **({"_cuts": kept_cuts} if kept_cuts else {})},
+                    False,
+                )
+                kept_header = lane_history.page_header(kept)
+                await asyncio.to_thread(
+                    store.write,
+                    lane,
+                    "saved",
+                    None,
+                    kept_header,
+                    kept,
+                    current,
+                    replace=True,
+                )
+            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                logger.exception("lane copy mirror failed (non-authoritative)")
+            return result
+
+        # Warm incremental sync: when the renderer provides its in-memory PACT
+        # head (`anchor_root_id`), catch up directly against Gateway PACT with
+        # zero SQLite reads on the hot path.
+        if body.anchor_root_id:
+            caller_header = {
+                "head": {"root_id": body.anchor_root_id, "revision": body.anchor_seq},
+                "after": body.anchor_row_id,
+                "last": None,
+                "digest": None,
+            }
+            try:
+                page, append = await lane_history.latest_window(
+                    read,
+                    caller_header,
+                    body.limit,
+                    max_catchup=lane_history.MAX_CATCHUP_RECORDS,
+                )
+            except RecordingPageTooLargeError as exc:
+                raise PluginCommandError(str(exc), kind="unavailable") from exc
+            await check_source()
+            if not current():
+                raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")
+            if (
+                append
+                and not page["events"]
+                and page["head"] == caller_header["head"]
+                and lane_history.token(page, "after") == body.anchor_row_id
+            ):
+                return {**{k: v for k, v in page.items() if k != "_cuts"}, "mode": "append"}
+            try:
+                if append:
+                    delta_events = [
+                        row
+                        for row in page["events"]
+                        if lane_history.position(row)[0] > body.anchor_seq
+                    ]
+                    result = lane_history.fit_ipc_window(
+                        {**page, "events": delta_events},
+                        "append",
+                    )
+                else:
+                    result = lane_history.fit_ipc_window(page, "replace")
+            except lane_history.IpcPayloadTooLargeError as exc:
+                raise PluginCommandError(str(exc), kind="user") from exc
+            try:
+                kept_ids = {row["id"] for row in result["events"]}
+                kept_cuts = {
+                    row_id: cut
+                    for row_id, cut in (page.get("_cuts") or {}).items()
+                    if row_id in kept_ids
+                }
+                if result.get("mode") == "append":
+                    old_header = await asyncio.to_thread(store.read, lane, "saved", header=True)
+                    old_matches = (
+                        old_header is not None
+                        and old_header.get("head") == caller_header["head"]
+                        and old_header.get("after") == body.anchor_row_id
+                    )
+                    old_copy = (
+                        await asyncio.to_thread(store.read, lane, "saved")
+                        if old_matches
+                        else None
+                    )
+                    if old_copy is not None and lane_history.page_header(old_copy) == old_header:
+                        kept = await asyncio.to_thread(
+                            lane_history.join_pages, old_copy, page, True
+                        )
+                        kept_header = lane_history.page_header(kept)
+                        await asyncio.to_thread(
+                            store.write, lane, "saved", old_header, kept_header, kept, current
+                        )
+                    elif old_matches:
+                        kept_header = {
+                            **old_header,
+                            "head": page["head"],
+                            "after": lane_history.token(page, "after"),
+                        }
+                        await asyncio.to_thread(
+                            store.write,
+                            lane,
+                            "saved",
+                            old_header,
+                            kept_header,
+                            {"anchorOnly": True},
+                            current,
+                        )
+                    elif result["events"]:
+                        kept = await asyncio.to_thread(
+                            lane_history.join_pages,
+                            None,
+                            {**result, **({"_cuts": kept_cuts} if kept_cuts else {})},
+                            False,
+                        )
+                        kept_header = lane_history.page_header(kept)
+                        await asyncio.to_thread(
+                            store.write,
+                            lane,
+                            "saved",
+                            None,
+                            kept_header,
+                            kept,
+                            current,
+                            replace=True,
+                        )
+                else:
+                    kept = await asyncio.to_thread(
+                        lane_history.join_pages,
+                        None,
+                        {**result, **({"_cuts": kept_cuts} if kept_cuts else {})},
+                        False,
+                    )
+                    kept_header = lane_history.page_header(kept)
+                    await asyncio.to_thread(
+                        store.write,
+                        lane,
+                        "saved",
+                        None,
+                        kept_header,
+                        kept,
+                        current,
+                        replace=True,
+                    )
+            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                logger.exception("lane copy mirror failed (non-authoritative)")
+            return result
+
+        # Legacy incremental callers (without anchorRootId) fall back to resolving
+        # the held head from SQLite metadata while keeping PACT authoritative.
         try:
             header = await asyncio.to_thread(store.read, lane, "saved", header=True)
         except (OSError, sqlite3.Error, ValueError):
@@ -4871,7 +5344,7 @@ class NexusBackend:
         await check_source()
         if not current():
             raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")
-        held = header is not None and body.direction == "after" and body.anchor_row_id and (
+        held = header is not None and (
             body.anchor_row_id == header["after"] and body.anchor_seq == (header["head"] or {}).get("revision"))
         if (append and not page["events"] and held and page["head"] == header["head"]
                 and lane_history.token(page, "after") == header["after"]):
@@ -4927,10 +5400,7 @@ class NexusBackend:
                     )
                     kept_header = lane_history.page_header(kept)
             else:
-                result = lane_history.fit_ipc_window(
-                    {**page, **kept},
-                    "replace",
-                )
+                result = lane_history.fit_ipc_window(page, "replace")
                 if len(result["events"]) < len(kept.get("events") or ()):
                     kept_ids = {row["id"] for row in result["events"]}
                     kept_cuts = {
@@ -5647,6 +6117,12 @@ class NexusBackend:
             outcome = NexusPromptOutcome.model_validate(payload)
             if source_generation != self._session_source_generation:
                 raise ValueError("session source changed")
+            self._clear_conversation_needs_you(
+                app_handle,
+                agent_id=body.agent_id,
+                agent_name=body.name,
+                session_id=body.session_id,
+            )
             return outcome.model_copy(update={"source_generation": source_generation})
         except Exception:  # noqa: BLE001 — admission may already have happened
             return NexusPromptOutcome(
@@ -6210,6 +6686,12 @@ class NexusBackend:
             )
             if generation != self._session_source_generation or scope != self._submission_scope(gateway):
                 raise RuntimeError("redirect source changed")
+            self._clear_conversation_needs_you(
+                app_handle,
+                agent_id=body.agent_id,
+                agent_name=body.name,
+                session_id=body.session_id,
+            )
             return result
         except Exception:
             # After the dispatch boundary even an error response is not proof
@@ -8091,10 +8573,63 @@ class NexusBackend:
             {"metadata": {"role": clean_role}},
             **({"captured_scope": captured} if captured is not None else {}),
         )
+        store = self._agent_config_store()
+        if store is not None:
+            try:
+                if body.project and body.project.strip():
+                    store.set_project_member(
+                        body.project.strip(),
+                        target_ref,
+                        role_id=clean_role,
+                    )
+                else:
+                    store.assign_agent_role(target_ref, clean_role)
+            except (ValueError, AttributeError):
+                logger.debug(
+                    "agent config role persistence skipped for %s",
+                    target_ref,
+                )
         return NexusSetAgentJobRoleResult(
             ok=True,
             agentRef=target_ref,
             jobRole=clean_role,
+        )
+
+    async def set_agent_avatar(
+        self, body: NexusSetAgentAvatarArgs, app_handle: "AppHandle"
+    ) -> NexusSetAgentAvatarResult:
+        """Persist or clear optional custom avatar metadata on static Nexus agent identity (D-118a, T-1615)."""
+        target_ref = body.agent_ref.strip()
+        if not target_ref:
+            raise PluginCommandError("agentRef must not be empty", kind="user")
+        raw_avatar = (
+            body.avatar.model_dump(by_alias=True, exclude_none=True)
+            if body.avatar is not None
+            else None
+        )
+        try:
+            clean_avatar = validate_agent_avatar(raw_avatar)
+        except ValueError as error:
+            raise PluginCommandError(str(error), kind="user") from error
+        client = await self._source_client(body.expected_gateway_url)
+        captured = (
+            (client.configured_gateway, client.auth)
+            if client.configured_gateway
+            else None
+        )
+        await self._patch_json(
+            f"/api/v1/agents/{quote(target_ref, safe='')}/metadata",
+            {"metadata": {"avatar": clean_avatar}},
+            **({"captured_scope": captured} if captured is not None else {}),
+        )
+        return NexusSetAgentAvatarResult(
+            ok=True,
+            agentRef=target_ref,
+            avatar=(
+                NexusAgentAvatar.model_validate(clean_avatar)
+                if clean_avatar is not None
+                else None
+            ),
         )
 
     async def kill_agent(
@@ -8307,6 +8842,28 @@ class NexusBackend:
             submit_kwargs: dict[str, Any] = {"idempotency_key": body.idempotency_key}
             if body.node is not None:
                 submit_kwargs["node"] = body.node
+            if body.action in ("resume", "restart"):
+                try:
+                    resolved_project = body.project
+                    if not resolved_project:
+                        store = self._agent_config_store()
+                        if store is not None:
+                            snap = store.snapshot()
+                            resolved_project = snap.get("agentDefaultProject", {}).get(
+                                body.agent_id
+                            ) or snap.get("agentProjects", {}).get(body.agent_id)
+                    if not resolved_project:
+                        resolved_project = self._host.storage.get("project")
+                    launch_config = self.resolve_agent_launch_config(
+                        harness=normalize_harness(body.harness),
+                        project=resolved_project,
+                        role=body.role,
+                        agent_id=body.agent_id,
+                    )
+                except ValueError as error:
+                    raise PluginCommandError(str(error), kind="user") from error
+                if launch_config is not None:
+                    submit_kwargs["launch_config"] = launch_config
             receipt = await client.agents.submit_lifecycle(
                 body.agent_id,
                 body.session_id,
@@ -8345,11 +8902,22 @@ class NexusBackend:
             status.model_dump(by_alias=True)
         )
 
+    @staticmethod
+    def _standing_instructions_data_home() -> Path | None:
+        try:
+            from lens.domains.projects import _helpers
+
+            return Path(_helpers.LENS_DATA_HOME)
+        except Exception:
+            return None
+
     def _agent_config_store(self) -> AgentConfigStore | None:
         storage = getattr(getattr(self, "_host", None), "storage", None)
         if storage is None:
             return None
-        return AgentConfigStore(storage)
+        return AgentConfigStore(
+            storage, data_home=self._standing_instructions_data_home()
+        )
 
     def _require_agent_config_store(self) -> AgentConfigStore:
         store = self._agent_config_store()
@@ -8363,21 +8931,23 @@ class NexusBackend:
     def resolve_agent_launch_config(
         self,
         *,
-        harness: str,
+        harness: str | None,
         project: str | None = None,
+        role: str | None = None,
         group_ids: list[str] | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any] | None:
-        """Resolve bounded per-agent `launchConfig` v1 from plugin storage (T-1103)."""
+        """Resolve bounded per-agent `launchConfig` v1 from plugin storage (T-1103 + Roles D-115/D-116)."""
         store = self._agent_config_store()
         if store is not None:
             return store.resolve_launch_config(
                 harness=harness,
                 project=project,
+                role=role,
                 group_ids=group_ids,
                 agent_id=agent_id,
             )
-        shipped = SHIPPED_HARNESS_DEFAULTS.get(harness)
+        shipped = SHIPPED_HARNESS_DEFAULTS.get(harness) if harness else None
         if shipped:
             return {
                 "version": LAUNCH_CONFIG_VERSION,
@@ -8385,18 +8955,251 @@ class NexusBackend:
             }
         return None
 
+    def _effective_local_skills_gateway(
+        self, expected_gateway_url: str | None
+    ) -> str | None:
+        configured_gateway = self._configured_gateway()
+        if expected_gateway_url and not is_local_gateway_url(expected_gateway_url):
+            return expected_gateway_url
+        if configured_gateway and not is_local_gateway_url(configured_gateway):
+            return configured_gateway
+        return expected_gateway_url or configured_gateway
+
+    async def _discover_live_hub_providers(
+        self,
+        *,
+        agent_id: str | None = None,
+        expected_gateway_url: str | None = None,
+    ) -> tuple[dict[str, dict[str, Any]], bool]:
+        """Best-effort read-only discovery of live MCP Hub providers & tool descriptions
+        from the connected Nexus Gateway (`POST /api/mcp` `tools/list` + optional
+        `GET /api/mcp/grants/effective`). Fails closed on Gateway mismatch and open to empty
+        when the Gateway or Hub is offline."""
+        configured = self._configured_gateway()
+        if expected_gateway_url and configured:
+            if expected_gateway_url.rstrip("/") != configured.rstrip("/"):
+                return {}, False
+        providers: dict[str, dict[str, Any]] = {}
+        tool_descriptions: dict[tuple[str, str], str] = {}
+        gateway_reachable = False
+
+        try:
+            client, url = await self._client()
+        except Exception:
+            return {}, False
+        if expected_gateway_url and expected_gateway_url.rstrip("/") != url.rstrip("/"):
+            try:
+                await client.aclose()
+            except Exception:
+                pass
+            return {}, False
+
+        def _ensure_provider(pid: str, *, label: str | None = None, connected: bool = False) -> dict[str, Any]:
+            key = "nexus-bus" if pid.lower() in ("nexus-bus", "nexus_bus") else pid
+            entry = providers.get(key)
+            if entry is None:
+                entry = {
+                    "id": key,
+                    "label": label or ("Nexus Bus" if key == "nexus-bus" else key),
+                    "connected": connected,
+                    "locked": key == "nexus-bus",
+                    "tools": {},
+                }
+                providers[key] = entry
+            else:
+                if label and (entry["label"] == key or not entry["label"]):
+                    entry["label"] = label
+                if connected:
+                    entry["connected"] = True
+            return entry
+
+        try:
+            async with client:
+                # 1. JSON-RPC tools/list gives tool names + descriptions for hover text
+                try:
+                    resp = await client.post(
+                        f"{url}/api/mcp",
+                        json={
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "tools/list",
+                            "params": {},
+                        },
+                        timeout=3.0,
+                    )
+                    if resp.status_code == 200:
+                        gateway_reachable = True
+                        body = resp.json()
+                        tools_list = (
+                            (body.get("result") or {}).get("tools")
+                            if isinstance(body, dict)
+                            else None
+                        )
+                        if isinstance(tools_list, list):
+                            for tool in tools_list:
+                                if not isinstance(tool, dict):
+                                    continue
+                                wire_name = tool.get("name")
+                                if not isinstance(wire_name, str) or not wire_name.strip():
+                                    continue
+                                wire_name = wire_name.strip()
+                                raw_desc = tool.get("description")
+                                desc = (
+                                    " ".join(raw_desc.split())[:200]
+                                    if isinstance(raw_desc, str) and raw_desc.strip()
+                                    else None
+                                )
+                                if "__" in wire_name:
+                                    pid, tool_name = wire_name.split("__", 1)
+                                    pid = pid.strip()
+                                    tool_name = tool_name.strip()
+                                    if not pid or not tool_name:
+                                        continue
+                                    entry = _ensure_provider(pid, connected=True)
+                                    entry["tools"][tool_name] = desc
+                                    if desc:
+                                        tool_descriptions[(entry["id"], tool_name)] = desc
+                                else:
+                                    entry = _ensure_provider(
+                                        "nexus-bus", label="Nexus Bus", connected=True
+                                    )
+                                    entry["tools"][wire_name] = desc
+                                    if desc:
+                                        tool_descriptions[("nexus-bus", wire_name)] = desc
+                except Exception:
+                    pass
+
+                # 2. Effective Hub grant summary (when agentId given) adds displayName + online status
+                if isinstance(agent_id, str) and agent_id.strip():
+                    try:
+                        eff_resp = await client.get(
+                            f"{url}/api/mcp/grants/effective",
+                            params={"agent": agent_id.strip()},
+                            timeout=3.0,
+                        )
+                        if eff_resp.status_code == 200:
+                            gateway_reachable = True
+                            eff_body = eff_resp.json()
+                            eff_providers = (
+                                eff_body.get("providers")
+                                if isinstance(eff_body, dict)
+                                else None
+                            )
+                            if isinstance(eff_providers, list):
+                                for prov in eff_providers:
+                                    if not isinstance(prov, dict):
+                                        continue
+                                    pid = prov.get("providerId")
+                                    if not isinstance(pid, str) or not pid.strip():
+                                        continue
+                                    raw_label = prov.get("displayName")
+                                    label = (
+                                        raw_label.strip()
+                                        if isinstance(raw_label, str) and raw_label.strip()
+                                        else None
+                                    )
+                                    online = bool(prov.get("online", False))
+                                    entry = _ensure_provider(
+                                        pid.strip(), label=label, connected=online
+                                    )
+                                    for t in prov.get("tools") or []:
+                                        if not isinstance(t, dict):
+                                            continue
+                                        tname = t.get("toolId")
+                                        if not (isinstance(tname, str) and tname.strip()):
+                                            raw_wire = t.get("wireName")
+                                            if isinstance(raw_wire, str) and raw_wire.strip():
+                                                wire_clean = raw_wire.strip()
+                                                prefix_dunder = f"{entry['id']}__"
+                                                raw_prefix_dunder = f"{pid.strip()}__"
+                                                if wire_clean.startswith(prefix_dunder):
+                                                    tname = wire_clean[len(prefix_dunder) :]
+                                                elif wire_clean.startswith(raw_prefix_dunder):
+                                                    tname = wire_clean[len(raw_prefix_dunder) :]
+                                                else:
+                                                    tname = wire_clean
+                                        if isinstance(tname, str) and tname.strip():
+                                            clean_t = tname.strip()
+                                            entry["tools"].setdefault(
+                                                clean_t,
+                                                tool_descriptions.get((entry["id"], clean_t)),
+                                            )
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+        return providers, gateway_reachable
+
+    async def _resolve_member_account_metadata(
+        self,
+        *,
+        agent_id: str | None,
+        harness: str | None,
+        expected_gateway_url: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Best-effort, source-fenced read of one agent's attached account metadata (T-1644).
+
+        Routes through the narrow control client (`accounts:read`, never `admin:*`) and
+        returns strictly projected metadata (never secrets/tokens/files), or `None` when
+        unavailable, unattached, or mismatched against `expected_gateway_url`.
+        """
+        if not isinstance(agent_id, str) or not agent_id.strip():
+            return None
+        configured = self._configured_gateway()
+        if expected_gateway_url and configured:
+            if expected_gateway_url.rstrip("/") != configured.rstrip("/"):
+                return None
+        try:
+            if expected_gateway_url:
+                nexus_client = await self._source_client(expected_gateway_url)
+            else:
+                nexus_client = await self._nexus()
+            transport = await nexus_client._transport()
+            data = await asyncio.wait_for(transport.get("/api/v1/accounts"), timeout=2.5)
+        except Exception:
+            return None
+        if not isinstance(data, dict):
+            return None
+        accounts = data.get("accounts")
+        if not isinstance(accounts, list):
+            return None
+        return select_member_account(accounts, agent_id=agent_id, harness=harness)
+
     async def agent_config_read(
         self, body: NexusAgentConfigReadArgs, app_handle: "AppHandle"
     ) -> NexusAgentConfigReadResult:
-        """Read plugin-owned hierarchical agent config store and resolved effective view (T-1103)."""
+        """Read plugin-owned hierarchical agent config store (v2) and resolved effective view (T-1103 + T-1610 + T-1612 + T-1644)."""
         store = self._require_agent_config_store()
+        effective_gateway_url = self._effective_local_skills_gateway(
+            body.expected_gateway_url
+        )
+        discovered_skills: list[dict[str, Any]] = []
+        if is_local_gateway_url(effective_gateway_url):
+            try:
+                discovered_skills = await asyncio.to_thread(
+                    discover_agent_skills,
+                    body.harness,
+                    body.cwd,
+                    effective_gateway_url,
+                )
+            except Exception:
+                discovered_skills = []
+        member_account = await self._resolve_member_account_metadata(
+            agent_id=body.agent_id,
+            harness=body.harness,
+            expected_gateway_url=body.expected_gateway_url,
+        )
         try:
             snap = store.snapshot()
             effective = store.resolve_effective_view(
                 harness=body.harness,
                 project=body.project,
+                role=body.role,
                 group_ids=body.group_ids,
                 agent_id=body.agent_id,
+                discovered_skills=discovered_skills,
+                member_account=member_account,
             )
         except ValueError as error:
             raise PluginCommandError(str(error), kind="user") from error
@@ -8406,15 +9209,332 @@ class NexusBackend:
                 "multiGroupMode": snap["multiGroupMode"],
                 "groups": snap["groups"],
                 "agentGroups": snap["agentGroups"],
+                "agentRoles": snap.get("agentRoles", {}),
+                "agentProjects": snap.get("agentProjects", {}),
+                "projectMembers": snap.get("projectMembers", {}),
+                "agentDefaultProject": snap.get("agentDefaultProject", {}),
+                "migrations": snap.get("migrations", {}),
                 "scopes": snap["scopes"],
                 "effective": effective,
             }
         )
 
+    def _get_custom_mcp_tool_cache(self) -> CustomMcpToolCache:
+        cache = getattr(self, "_custom_mcp_tool_cache", None)
+        if cache is None:
+            cache = CustomMcpToolCache()
+            self._custom_mcp_tool_cache = cache
+        return cache
+
+    async def agent_config_library(
+        self, body: NexusAgentConfigLibraryArgs, app_handle: "AppHandle"
+    ) -> NexusAgentConfigLibraryResult:
+        """Return the full available library of skills, Hub MCP providers, and custom MCP
+        servers (with secret-free summaries, probed tool lists on local Gateways, and
+        `locked: true` on `nexus-bus`) for the Project Team and Nexus Profile UIs (T-1612 + T-1646)."""
+        store = self._require_agent_config_store()
+        effective_gateway_url = self._effective_local_skills_gateway(
+            body.expected_gateway_url
+        )
+        local_gateway = is_local_gateway_url(effective_gateway_url)
+        configured_gateway = self._configured_gateway()
+        gateway_matches = not (
+            body.expected_gateway_url
+            and configured_gateway
+            and body.expected_gateway_url.rstrip("/") != configured_gateway.rstrip("/")
+        )
+        probe_local_custom_mcp = local_gateway and gateway_matches
+        discovered_skills: list[dict[str, Any]] = []
+        if local_gateway:
+            try:
+                discovered_skills = await asyncio.to_thread(
+                    discover_agent_skills,
+                    body.harness,
+                    body.cwd,
+                    effective_gateway_url,
+                )
+            except Exception:
+                discovered_skills = []
+
+        stored_library = store.collect_library_items(
+            project=body.project,
+            include_specs=probe_local_custom_mcp,
+        )
+        custom_specs_to_probe: dict[str, dict[str, Any]] = {}
+        if probe_local_custom_mcp:
+            raw_specs = stored_library.get("customMcpSpecs")
+            if isinstance(raw_specs, dict):
+                custom_specs_to_probe = dict(raw_specs)
+            if custom_specs_to_probe and (body.agent_id or body.project):
+                try:
+                    eff_view = store.resolve_effective_view(
+                        harness=body.harness,
+                        project=body.project,
+                        agent_id=body.agent_id,
+                    )
+                    eff_lc = eff_view.get("launchConfig")
+                    eff_mcp = eff_lc.get("mcpServers") if isinstance(eff_lc, dict) else None
+                    if isinstance(eff_mcp, dict):
+                        for sname, sspec in eff_mcp.items():
+                            if isinstance(sname, str) and isinstance(sspec, dict):
+                                custom_specs_to_probe[sname] = sspec
+                except Exception:
+                    pass
+
+        (live_hub, gateway_reachable), custom_tools_by_server = await asyncio.gather(
+            self._discover_live_hub_providers(
+                agent_id=body.agent_id,
+                expected_gateway_url=body.expected_gateway_url,
+            ),
+            discover_custom_mcp_tools(
+                custom_specs_to_probe,
+                cache=self._get_custom_mcp_tool_cache(),
+            )
+            if custom_specs_to_probe
+            else asyncio.sleep(0, result={}),
+        )
+
+        # 1. Merge skills (local discovered skills first, then scope/role skills)
+        merged_skills: dict[str, dict[str, Any]] = {}
+        for item in discovered_skills:
+            name = item.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            key = name.strip().lower()
+            merged_skills[key] = {
+                "name": name.strip(),
+                "description": str(item.get("description") or ""),
+                "source": item.get("source") or "user",
+                **(
+                    {"argument": item["argument"]}
+                    if isinstance(item.get("argument"), str) and item["argument"]
+                    else {}
+                ),
+                "locked": key == "nexus-bus",
+                "allowedTools": list(item.get("allowedTools") or []),
+                "requiredMcpServers": list(item.get("requiredMcpServers") or []),
+            }
+        for item in stored_library["scopeSkills"]:
+            name = item["name"]
+            key = name.lower()
+            if key not in merged_skills:
+                merged_skills[key] = dict(item)
+            else:
+                # Merge any requiredMcpServers / allowedTools from inline scope skill if disk had none
+                existing = merged_skills[key]
+                if not existing["allowedTools"] and item.get("allowedTools"):
+                    existing["allowedTools"] = list(item["allowedTools"])
+                if not existing["requiredMcpServers"] and item.get("requiredMcpServers"):
+                    existing["requiredMcpServers"] = list(item["requiredMcpServers"])
+                if item.get("locked"):
+                    existing["locked"] = True
+
+        skills_out = sorted(merged_skills.values(), key=lambda s: s["name"].lower())
+
+        # 2. Merge Hub providers (always include locked `nexus-bus`, plus live + configured providers)
+        if "nexus-bus" not in live_hub:
+            live_hub["nexus-bus"] = {
+                "id": "nexus-bus",
+                "label": "Nexus Bus",
+                "connected": gateway_reachable,
+                "locked": True,
+                "tools": {},
+            }
+        for pid in stored_library["knownHubProviders"]:
+            canon = "nexus-bus" if pid.lower() in ("nexus-bus", "nexus_bus") else pid
+            if canon not in live_hub:
+                live_hub[canon] = {
+                    "id": canon,
+                    "label": "Nexus Bus" if canon == "nexus-bus" else canon,
+                    "connected": False,
+                    "locked": canon == "nexus-bus",
+                    "tools": {},
+                }
+
+        hub_out: list[dict[str, Any]] = []
+        for pid in sorted(live_hub, key=lambda k: (0 if k == "nexus-bus" else 1, k.lower())):
+            entry = live_hub[pid]
+            tools_map = entry.get("tools") or {}
+            tools_list = [
+                (
+                    {"name": tname, "description": tdesc}
+                    if isinstance(tdesc, str) and tdesc
+                    else {"name": tname}
+                )
+                for tname, tdesc in sorted(tools_map.items(), key=lambda kv: kv[0].lower())
+            ]
+            hub_out.append(
+                {
+                    "id": entry["id"],
+                    "label": entry.get("label") or entry["id"],
+                    "connected": bool(entry.get("connected", False)),
+                    "locked": bool(entry.get("locked", False)),
+                    "tools": tools_list,
+                }
+            )
+
+        custom_out = [
+            {
+                **item,
+                "tools": list(custom_tools_by_server.get(item["name"], [])),
+            }
+            for item in stored_library["customMcpServers"]
+        ]
+
+        return NexusAgentConfigLibraryResult.model_validate(
+            {
+                "harness": normalize_harness(body.harness) or body.harness,
+                "skills": skills_out,
+                "hubProviders": hub_out,
+                "customMcpServers": custom_out,
+            }
+        )
+
+    async def agent_access_summary(
+        self, body: NexusAgentAccessSummaryArgs, app_handle: "AppHandle"
+    ) -> NexusAgentAccessSummaryResult:
+        """Return honest, read-only folder access, permission flags, and Nexus bridge hooks
+        actually enforced for one agent's harness (D-119a, T-1613)."""
+        configured = self._configured_gateway()
+        gateway_matches = not (
+            body.expected_gateway_url
+            and configured
+            and body.expected_gateway_url.rstrip("/") != configured.rstrip("/")
+        )
+
+        live_harness: str | None = None
+        live_cwd: str | None = None
+        live_session_id: str | None = None
+        is_remote = False
+        auto_approve: bool | None = None
+
+        if gateway_matches:
+            # 1. Best-effort agent + active runtime inspection
+            try:
+                if body.expected_gateway_url:
+                    nexus_client = await self._source_client(body.expected_gateway_url)
+                else:
+                    nexus_client = await self._nexus()
+                portable = await nexus_client.agents.show(body.agent_id)
+                payload = portable.model_dump(by_alias=True)
+                agent_info = payload.get("agent") or {}
+                is_remote = agent_info.get("remote") is True
+                default_harness = agent_info.get("defaultHarness") or agent_info.get("harness")
+                runtimes = payload.get("runtimes") or []
+                dict_runtimes = [rt for rt in runtimes if isinstance(rt, dict)]
+                chosen_runtime = None
+                for rt in dict_runtimes:
+                    if rt.get("active") is True:
+                        chosen_runtime = rt
+                        break
+                if chosen_runtime is None:
+                    for rt in dict_runtimes:
+                        if (
+                            rt.get("active") is not False
+                            and rt.get("stoppedAt") is None
+                            and str(rt.get("presence") or "").lower() != "offline"
+                        ):
+                            chosen_runtime = rt
+                            break
+                if chosen_runtime is None:
+                    for rt in dict_runtimes:
+                        if rt.get("stoppedAt") is None:
+                            chosen_runtime = rt
+                            break
+                if chosen_runtime is None and dict_runtimes:
+                    # Prefer ACP transport and newest timestamp over older stopped legacy rows (T-1659).
+                    chosen_runtime = max(
+                        dict_runtimes,
+                        key=lambda rt: (
+                            1 if str(rt.get("transport") or "").strip().lower() == "acp" else 0,
+                            int(rt.get("startedAt") or 0) if isinstance(rt.get("startedAt"), (int, float)) else 0,
+                            int(rt.get("lastHeartbeat") or 0) if isinstance(rt.get("lastHeartbeat"), (int, float)) else 0,
+                        ),
+                    )
+                if isinstance(chosen_runtime, dict):
+                    live_harness = chosen_runtime.get("harness") or chosen_runtime.get("kind") or default_harness
+                    raw_cwd = chosen_runtime.get("cwd")
+                    if isinstance(raw_cwd, str) and raw_cwd.strip():
+                        live_cwd = raw_cwd.strip()
+                    raw_sid = chosen_runtime.get("runtimeId") or chosen_runtime.get("sessionId")
+                    if isinstance(raw_sid, str) and raw_sid.strip():
+                        live_session_id = raw_sid.strip()
+                elif isinstance(default_harness, str) and default_harness.strip():
+                    live_harness = default_harness.strip()
+            except Exception:
+                pass
+
+            # 2. Best-effort live auto-approve state (local agents only)
+            if (
+                not is_remote
+                and body.agent_id not in (".", "..")
+                and "/" not in body.agent_id
+            ):
+                try:
+                    client, url = await self._client()
+                    if not body.expected_gateway_url or body.expected_gateway_url.rstrip("/") == url.rstrip("/"):
+                        async with client:
+                            resp = await client.get(
+                                f"{url}/api/v1/agents/{quote(body.agent_id, safe='')}/permissions/auto-approve",
+                                follow_redirects=False,
+                                timeout=2.5,
+                            )
+                            if resp.status_code == 200 and len(resp.content) <= 65536:
+                                auto_approve = gateway_auto_approve_enabled(resp.json())
+                    else:
+                        await client.aclose()
+                except Exception:
+                    pass
+
+        effective_harness = normalize_harness(body.harness or live_harness) or "claude"
+        effective_cwd = body.cwd or live_cwd
+
+        launch_settings: dict[str, Any] | None = None
+        store = self._agent_config_store()
+        if gateway_matches and store is not None:
+            try:
+                eff = store.resolve_effective_view(
+                    harness=effective_harness,
+                    project=body.project,
+                    agent_id=body.agent_id,
+                )
+                lc = eff.get("launchConfig")
+                if isinstance(lc, dict) and isinstance(lc.get("settings"), dict):
+                    launch_settings = lc["settings"]
+            except Exception:
+                launch_settings = None
+
+        summary = build_agent_access_summary(
+            agent_id=body.agent_id,
+            harness=effective_harness,
+            cwd=effective_cwd,
+            session_id=live_session_id,
+            auto_approve=auto_approve,
+            is_remote=is_remote,
+            launch_settings=launch_settings,
+        )
+        return NexusAgentAccessSummaryResult.model_validate(summary)
+
+    @staticmethod
+    def _agent_config_mutation_payload(snap: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "version": snap["version"],
+            "multiGroupMode": snap["multiGroupMode"],
+            "groups": snap["groups"],
+            "agentGroups": snap["agentGroups"],
+            "agentRoles": snap.get("agentRoles", {}),
+            "agentProjects": snap.get("agentProjects", {}),
+            "projectMembers": snap.get("projectMembers", {}),
+            "agentDefaultProject": snap.get("agentDefaultProject", {}),
+            "migrations": snap.get("migrations", {}),
+            "scopes": snap["scopes"],
+        }
+
     async def agent_config_set_scope(
         self, body: NexusAgentConfigSetScopeArgs, app_handle: "AppHandle"
     ) -> NexusAgentConfigMutationResult:
-        """Update or reset one scope layer (`defaults|project:*|group:*|agent:*`) (T-1103)."""
+        """Update or reset one scope layer (`defaults|role:*|project:*/role:*|group:*|agent:*|project:*|project:*/agent:*`)."""
         store = self._require_agent_config_store()
         try:
             store.set_scope(
@@ -8423,19 +9543,17 @@ class NexusBackend:
                 mcp_servers=body.mcp_servers,
                 hub_grants=body.hub_grants,
                 skills=body.skills,
+                instructions=body.instructions,
+                clear_instructions=body.clear_instructions,
+                instructions_author=body.instructions_author,
+                expected_instructions_version=body.expected_instructions_version,
                 reset=body.reset,
             )
             snap = store.snapshot()
         except ValueError as error:
             raise PluginCommandError(str(error), kind="user") from error
         return NexusAgentConfigMutationResult.model_validate(
-            {
-                "ok": True,
-                "multiGroupMode": snap["multiGroupMode"],
-                "groups": snap["groups"],
-                "agentGroups": snap["agentGroups"],
-                "scopes": snap["scopes"],
-            }
+            self._agent_config_mutation_payload(snap)
         )
 
     async def agent_config_set_groups(
@@ -8461,13 +9579,33 @@ class NexusBackend:
         except ValueError as error:
             raise PluginCommandError(str(error), kind="user") from error
         return NexusAgentConfigMutationResult.model_validate(
-            {
-                "ok": True,
-                "multiGroupMode": snap["multiGroupMode"],
-                "groups": snap["groups"],
-                "agentGroups": snap["agentGroups"],
-                "scopes": snap["scopes"],
-            }
+            self._agent_config_mutation_payload(snap)
+        )
+
+    async def agent_config_set_project_member(
+        self, body: NexusAgentConfigSetProjectMemberArgs, app_handle: "AppHandle"
+    ) -> NexusAgentConfigMutationResult:
+        """Assign, update, or remove one agent's per-project role membership (T-1610)."""
+        store = self._require_agent_config_store()
+        try:
+            if body.remove:
+                store.remove_project_member(
+                    body.project_id,
+                    body.agent_id,
+                    clear_overrides=body.clear_overrides,
+                )
+            else:
+                store.set_project_member(
+                    body.project_id,
+                    body.agent_id,
+                    role_id=body.role_id,
+                    set_default_project=body.set_default_project,
+                )
+            snap = store.snapshot()
+        except ValueError as error:
+            raise PluginCommandError(str(error), kind="user") from error
+        return NexusAgentConfigMutationResult.model_validate(
+            self._agent_config_mutation_payload(snap)
         )
 
     def _check_lifecycle_source_fence(
@@ -9828,8 +10966,53 @@ def _gateway_error_words(text: str) -> str:
     return " ".join(str(text or "").split())[:160]
 
 
+async def _fetch_known_loop_agent_ids(backend: Any) -> set[str] | None:
+    try:
+        client = await backend._nexus()
+        portable = await client.members.list()
+        payload = portable.model_dump(by_alias=True) if hasattr(portable, "model_dump") else {}
+        members = payload.get("members") if isinstance(payload, dict) else None
+        if not isinstance(members, list):
+            return None
+        return {
+            str(m.get("agentId") or "").strip()
+            for m in members
+            if isinstance(m, dict)
+            and m.get("kind") != "human"
+            and isinstance(m.get("agentId"), str)
+            and m.get("agentId").strip()
+        }
+    except Exception as exc:
+        logger.warning("loops_adopt known-agent lookup failed: %s", exc)
+        return None
+
+
+def _verify_needs_you_pending_install(item: Any) -> Any:
+    """Read-only Needs-you Done verifier for pending-install action items (T-1639/T-1649)."""
+    import time as _time
+
+    from lens.schemas import NeedsYouVerificationResult
+    from lens_nexus_plugin.pending_installs import verify_pending_install_item
+
+    verdict = verify_pending_install_item(item)
+    if verdict is None:
+        return None
+    return NeedsYouVerificationResult(
+        status=verdict["status"],
+        detail=str(verdict.get("detail") or ""),
+        checker=str(verdict.get("checker") or "pending-installs"),
+        checked_at=int(_time.time() * 1000),
+    )
+
+
 def register(host: BackendHost) -> None:
     _install_transport_observability()
+    try:
+        from lens.domains.projects.needs_you import register_needs_you_action_verifier
+
+        register_needs_you_action_verifier(_verify_needs_you_pending_install)
+    except Exception:
+        logger.debug("needs_you pending-installs verifier registration skipped", exc_info=True)
     backend = NexusBackend(host)
     # T-1170 B2: bind lens.nexus/asks to its table's file now, before a window
     # can subscribe (a subscriber would otherwise bind it to the bus default).
@@ -9844,6 +11027,8 @@ def register(host: BackendHost) -> None:
         lambda: _gateway_discovery().get("url"),
         on_changed=lambda loop_id: route_fleet_event(
             getattr(host, "lanes", None), "", {"kind": "loops_changed", "loopId": loop_id}),
+        known_agent_ids=lambda: _fetch_known_loop_agent_ids(backend),
+        seed_builtin_jobs=True,
     )
     host.command(loops.loops_list)
     host.command(loops.loops_save)
@@ -9861,6 +11046,7 @@ def register(host: BackendHost) -> None:
         host.command(command)
     host.command(voice.voice_models)
     host.command(voice.voice_configure)
+    host.command(voice.voice_model_set_enabled)
     host.command(voice.voice_binding)
     host.command(voice.voice_transcribe)
     host.command(voice.voice_speak)
@@ -9930,6 +11116,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.agent_launch)
     host.command(backend.rename_agent)
     host.command(backend.set_agent_job_role)
+    host.command(backend.set_agent_avatar)
     host.command(backend.kill_agent)
     host.command(backend.evict_agent)
     host.command(backend.delete_agent)
@@ -9938,8 +11125,11 @@ def register(host: BackendHost) -> None:
     host.command(backend.agent_memory_settings_get)
     host.command(backend.agent_memory_settings_set)
     host.command(backend.agent_config_read)
+    host.command(backend.agent_config_library)
+    host.command(backend.agent_access_summary)
     host.command(backend.agent_config_set_scope)
     host.command(backend.agent_config_set_groups)
+    host.command(backend.agent_config_set_project_member)
     host.command(backend.observe_tail)
     host.command(backend.session_artifacts)
     host.command(backend.session_transcript)
@@ -9986,6 +11176,9 @@ def register(host: BackendHost) -> None:
     host.command(backend.terminal_input)
     host.command(backend.terminal_resize)
     host.command(backend.terminal_detach)
+    from lens_nexus_plugin.gateway_probe import GatewayProbeCommands
+    gateway_probe_cmds = GatewayProbeCommands()
+    host.command(gateway_probe_cmds.gateway_probe)
     from lens_nexus_plugin.accounts_commands import AccountsManagerCommands
     accounts_mgr = AccountsManagerCommands(
         backend._nexus,
@@ -9999,6 +11192,22 @@ def register(host: BackendHost) -> None:
     host.command(accounts_mgr.accounts_refresh_usage)
     host.command(accounts_mgr.identity_attach_account)
     host.command(accounts_mgr.identity_detach_account)
+    from lens_nexus_plugin.activity_commands import AgentActivityCommands
+    activity = AgentActivityCommands(backend._nexus)
+    host.command(activity.agent_activity_history)
+    host.command(activity.session_subagents)
+    from lens_nexus_plugin.admin_reads_commands import AdminReadCommands
+    admin_reads = AdminReadCommands(backend._nexus)
+    host.command(admin_reads.admin_memory_usage)
+    host.command(admin_reads.admin_secrets_list)
+    host.command(admin_reads.admin_proxy_activity)
+    host.command(admin_reads.admin_proxy_policy)
+    from lens_nexus_plugin.system_identity_commands import SystemIdentityCommands
+    system_identities = SystemIdentityCommands(backend._nexus)
+    host.command(system_identities.system_identities_list)
+    host.command(system_identities.system_identity_show)
+    host.command(system_identities.system_identity_revoke)
+    host.command(system_identities.system_identity_restore)
     register_inventory = getattr(host, "register_active_agent_inventory", None)
     if callable(register_inventory):
         register_inventory(backend.active_agents_inventory)

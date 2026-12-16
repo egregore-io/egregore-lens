@@ -1,0 +1,120 @@
+@layer components {
+  /* T-1619: the gallery uses the shared overlay band and its scrim token,
+     dimmer and edge to edge so the image gets the whole viewport. */
+  .lens-dialog-frame-overlay.lens-chat-gallery-band {
+    padding: 0;
+    background: color-mix(in srgb, var(--lens-chrome-bg) 88%, transparent);
+  }
+
+  .lens-chat-gallery {
+    position: relative;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    inline-size: 100%;
+    block-size: 100%;
+    outline: none;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-chat-gallery-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-3);
+    min-inline-size: 0;
+    padding: var(--lens-space-2) var(--lens-space-3);
+  }
+
+  .lens-chat-gallery-meta {
+    display: flex;
+    align-items: baseline;
+    gap: var(--lens-space-2);
+    min-inline-size: 0;
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-chat-gallery-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-gallery-count {
+    flex-shrink: 0;
+    color: var(--lens-text-faint);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-chat-gallery-actions {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-chat-gallery-stage {
+    --gallery-gutter-x: var(--lens-space-8);
+    --gallery-gutter-b: var(--lens-space-6);
+    position: relative;
+    min-block-size: 0;
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+  }
+
+  /* Absolutely centred so max sizes resolve against the stage: fit to viewport. */
+  .lens-chat-gallery-image {
+    position: absolute;
+    inset: 0 var(--gallery-gutter-x) var(--gallery-gutter-b);
+    max-inline-size: calc(100% - 2 * var(--gallery-gutter-x));
+    max-block-size: calc(100% - var(--gallery-gutter-b));
+    margin: auto;
+    border-radius: var(--lens-radius-sm);
+    box-shadow: var(--lens-shadow-elevated);
+    transform-origin: center;
+    cursor: zoom-in;
+  }
+
+  .lens-chat-gallery[data-zoomed] .lens-chat-gallery-image {
+    cursor: grab;
+  }
+
+  .lens-chat-gallery-loading {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline: 0;
+    text-align: center;
+    color: var(--lens-text-faint);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-chat-gallery-nav.lens-button {
+    position: absolute;
+    inset-block-start: 50%;
+    translate: 0 -50%;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-gallery-nav[data-side="prev"] {
+    inset-inline-start: var(--lens-space-2);
+  }
+
+  .lens-chat-gallery-nav[data-side="next"] {
+    inset-inline-end: var(--lens-space-2);
+  }
+
+  @media (max-width: 759px) {
+    .lens-chat-gallery-stage {
+      --gallery-gutter-x: 0px;
+      --gallery-gutter-b: calc(var(--lens-space-8) * 2);
+    }
+
+    .lens-chat-gallery-nav.lens-button {
+      inset-block-start: auto;
+      inset-block-end: var(--lens-space-3);
+      translate: none;
+      background: var(--lens-bg-secondary);
+    }
+  }
+}

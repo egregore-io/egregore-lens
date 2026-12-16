@@ -69,7 +69,16 @@ IMAGE_MIME_BY_EXT: dict[str, str] = {
     ".svg": "image/svg+xml",
 }
 
-CANONICAL_LINK_KINDS = ("relates_to", "blocks", "duplicates", "causes")
+LEGACY_LINK_KINDS = frozenset(("relates_to", "blocks", "duplicates", "causes"))
+EXTENDED_LINK_KINDS = frozenset(("supersedes", "regression_of"))
+CANONICAL_LINK_KINDS = (
+    "relates_to",
+    "blocks",
+    "duplicates",
+    "causes",
+    "supersedes",
+    "regression_of",
+)
 
 INVERSE_LINK_KIND: dict[str, str] = {
     "relates_to": "relates_to",
@@ -79,6 +88,10 @@ INVERSE_LINK_KIND: dict[str, str] = {
     "duplicated_by": "duplicates",
     "causes": "caused_by",
     "caused_by": "causes",
+    "supersedes": "superseded_by",
+    "superseded_by": "supersedes",
+    "regression_of": "regressed_by",
+    "regressed_by": "regression_of",
 }
 
 ALL_LINK_KINDS = frozenset(INVERSE_LINK_KIND.keys())
@@ -89,9 +102,13 @@ _KIND_SORT_ORDER: dict[str, int] = {
     "blocks": 2,
     "causes": 3,
     "caused_by": 4,
-    "duplicates": 5,
-    "duplicated_by": 6,
-    "relates_to": 7,
+    "regression_of": 5,
+    "regressed_by": 6,
+    "duplicates": 7,
+    "duplicated_by": 8,
+    "supersedes": 9,
+    "superseded_by": 10,
+    "relates_to": 11,
 }
 
 
@@ -223,7 +240,148 @@ def _link_pair_exists(conn: Any, a: str, b: str, exclude_id: str | None = None) 
             """,
             (exclude_id, lo, hi, hi, lo),
         ).fetchone()
-    return row is not None
+    if row is not None:
+        return True
+    if _board_links_table_exists(conn):
+        ext_kinds = tuple(sorted(EXTENDED_LINK_KINDS))
+        placeholders = ",".join("?" for _ in ext_kinds)
+        if exclude_id is None:
+            erow = conn.execute(
+                f"""
+                SELECT 1 FROM board_links
+                WHERE to_type = 'item' AND state = 'active' AND kind IN ({placeholders})
+                  AND ((from_id = ? AND to_ref = ?) OR (from_id = ? AND to_ref = ?))
+                LIMIT 1
+                """,
+                (*ext_kinds, lo, hi, hi, lo),
+            ).fetchone()
+        else:
+            erow = conn.execute(
+                f"""
+                SELECT 1 FROM board_links
+                WHERE id <> ? AND to_type = 'item' AND state = 'active' AND kind IN ({placeholders})
+                  AND ((from_id = ? AND to_ref = ?) OR (from_id = ? AND to_ref = ?))
+                LIMIT 1
+                """,
+                (exclude_id, *ext_kinds, lo, hi, hi, lo),
+            ).fetchone()
+        if erow is not None:
+            return True
+    return False
+
+
+def _extended_link_rows(conn: Any, item_id: str | None = None) -> list[tuple[Any, ...]]:
+    """Read active extended item-to-item links (supersedes, regression_of) from ``board_links``."""
+    if not _board_links_table_exists(conn):
+        return []
+    ext_kinds = tuple(sorted(EXTENDED_LINK_KINDS))
+    placeholders = ",".join("?" for _ in ext_kinds)
+    if item_id is None:
+        rows = conn.execute(
+            f"""
+            SELECT id, from_id, to_ref, kind, created_at, metadata_json
+            FROM board_links
+            WHERE to_type = 'item' AND state = 'active' AND kind IN ({placeholders})
+            ORDER BY created_at ASC, id ASC
+            """,
+            ext_kinds,
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            f"""
+            SELECT id, from_id, to_ref, kind, created_at, metadata_json
+            FROM board_links
+            WHERE to_type = 'item' AND state = 'active' AND kind IN ({placeholders})
+              AND (from_id = ? OR to_ref = ?)
+            ORDER BY created_at ASC, id ASC
+            """,
+            (*ext_kinds, item_id, item_id),
+        ).fetchall()
+    out: list[tuple[Any, ...]] = []
+    for link_id, src_id, tgt_id, kind, created_at, meta_raw in rows:
+        created_by = ""
+        try:
+            meta = json.loads(str(meta_raw or "{}"))
+            if isinstance(meta, dict):
+                created_by = str(meta.get("createdBy") or "")
+        except Exception:
+            created_by = ""
+        out.append((link_id, src_id, tgt_id, kind, created_at, created_by))
+    return out
+
+
+def add_item_link_in_tx(
+    conn: Any,
+    source_item_id: str,
+    target_item_id: str,
+    kind: str,
+    created_by: str = "",
+    *,
+    allow_existing: bool = False,
+) -> ActionItemLink | None:
+    """Insert a canonical item-to-item link inside the caller's open write transaction.
+
+    Legacy kinds (relates_to, blocks, duplicates, causes) store in ``action_item_links``;
+    extended kinds (supersedes, regression_of) store additively in ``board_links`` so
+    existing databases never violate the legacy CHECK constraint.
+    """
+    perspective_id = str(source_item_id or "").strip()
+    stored_src, stored_tgt, stored_kind = canonicalize_link(source_item_id, target_item_id, kind)
+    actor = _clean_actor(created_by)
+    _require_item_exists(conn, stored_src)
+    _require_item_exists(conn, stored_tgt)
+    if _link_pair_exists(conn, stored_src, stored_tgt):
+        if allow_existing:
+            return None
+        raise RuntimeError("These tickets are already linked.")
+    link_id = f"lnk_{uuid.uuid4().hex[:12]}"
+    now = time.time()
+    if stored_kind in LEGACY_LINK_KINDS:
+        conn.execute(
+            """
+            INSERT INTO action_item_links (id, source_item_id, target_item_id, kind, created_at, created_by)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (link_id, stored_src, stored_tgt, stored_kind, now, actor),
+        )
+    else:
+        if not _board_links_table_exists(conn):
+            raise RuntimeError(f"board_links table required for link kind {stored_kind!r}")
+        meta = {"origin": "manual"}
+        if actor:
+            meta["createdBy"] = actor
+        conn.execute(
+            """
+            INSERT INTO board_links
+            (id, from_id, to_type, to_ref, to_version, kind, state, metadata_json,
+             revision, created_at, updated_at)
+            VALUES (?, ?, 'item', ?, NULL, ?, 'active', ?, 1, ?, ?)
+            """,
+            (
+                link_id,
+                stored_src,
+                stored_tgt,
+                stored_kind,
+                json.dumps(meta, ensure_ascii=False),
+                now,
+                now,
+            ),
+        )
+    columns = ColumnsCache(conn)
+    projected = _project_link_for_item(
+        conn,
+        columns,
+        (link_id, stored_src, stored_tgt, stored_kind, now, actor),
+        perspective_id,
+    )
+    board_lane.stage(conn, "link", link_id, {
+        "kind": "association",
+        "change": "link_added",
+        "itemId": perspective_id,
+        "targetItemId": projected.target_item_id,
+        "linkId": link_id,
+    })
+    return projected
 
 
 def _item_summary_row(
@@ -379,6 +537,18 @@ def delete_item_associations(conn: Any, item_id: str) -> None:
             """,
             (now, item_id, item_id),
         )
+    if _board_links_table_exists(conn):
+        ext_kinds = tuple(sorted(EXTENDED_LINK_KINDS))
+        placeholders = ",".join("?" for _ in ext_kinds)
+        conn.execute(
+            f"""
+            UPDATE board_links
+            SET state = 'pruned', revision = revision + 1, updated_at = ?
+            WHERE to_type = 'item' AND state = 'active' AND kind IN ({placeholders})
+              AND (from_id = ? OR to_ref = ?)
+            """,
+            (time.time(), *ext_kinds, item_id, item_id),
+        )
     conn.execute("DELETE FROM action_item_documents WHERE item_id = ?", (item_id,))
     conn.execute(
         "DELETE FROM action_item_links WHERE source_item_id = ? OR target_item_id = ?",
@@ -413,9 +583,13 @@ def attach_item_association_summaries(
         item_kind_by_id[it.id] = scope.kind_of(it.status)
         item_ref_by_id[it.id] = it.ref
 
-    link_rows = conn.execute(
-        "SELECT source_item_id, target_item_id, kind FROM action_item_links"
-    ).fetchall()
+    link_rows = list(
+        conn.execute(
+            "SELECT source_item_id, target_item_id, kind FROM action_item_links"
+        ).fetchall()
+    )
+    for _lid, src_id, tgt_id, kind, _ts, _by in _extended_link_rows(conn):
+        link_rows.append((src_id, tgt_id, kind))
 
     # If called for a single item (e.g. update), hydrate any blocker items not in `items`.
     missing_blockers = {
@@ -490,15 +664,18 @@ def _action_item_associations_list_sync(item_id: str) -> ActionItemAssociationsR
         ).fetchall()
         documents = [_document_model(row) for row in doc_rows]
 
-        link_rows = conn.execute(
-            """
-            SELECT id, source_item_id, target_item_id, kind, created_at, created_by
-            FROM action_item_links
-            WHERE source_item_id = ? OR target_item_id = ?
-            ORDER BY created_at ASC, id ASC
-            """,
-            (item_id, item_id),
-        ).fetchall()
+        link_rows = list(
+            conn.execute(
+                """
+                SELECT id, source_item_id, target_item_id, kind, created_at, created_by
+                FROM action_item_links
+                WHERE source_item_id = ? OR target_item_id = ?
+                ORDER BY created_at ASC, id ASC
+                """,
+                (item_id, item_id),
+            ).fetchall()
+        )
+        link_rows.extend(_extended_link_rows(conn, item_id))
         links: list[ActionItemLink] = []
         for row in link_rows:
             try:
@@ -790,16 +967,7 @@ async def action_item_link_add_impl(
     body: ActionItemLinkAddArgs,
     app_handle: "AppHandle",
 ) -> ActionItemLink:
-    perspective_id = str(body.source_item_id or "").strip()
-    stored_src, stored_tgt, stored_kind = canonicalize_link(
-        body.source_item_id, body.target_item_id, body.kind
-    )
-    created_by = _clean_actor(body.created_by)
-    link_id = f"lnk_{uuid.uuid4().hex[:12]}"
-    now = time.time()
     with _write_transaction() as conn:
-        _require_item_exists(conn, stored_src)
-        _require_item_exists(conn, stored_tgt)
         if body.expected_source_project_id is not None:
             src_row = conn.execute(
                 "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
@@ -814,29 +982,14 @@ async def action_item_link_add_impl(
             ).fetchone()
             if tgt_row is None or str(tgt_row[0] or "") != body.expected_target_project_id:
                 raise ActionItemProjectMismatchError(str(body.target_item_id).strip())
-        if _link_pair_exists(conn, stored_src, stored_tgt):
-            raise RuntimeError("These tickets are already linked.")
-        conn.execute(
-            """
-            INSERT INTO action_item_links (id, source_item_id, target_item_id, kind, created_at, created_by)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (link_id, stored_src, stored_tgt, stored_kind, now, created_by),
-        )
-        columns = ColumnsCache(conn)
-        projected = _project_link_for_item(
+        projected = add_item_link_in_tx(
             conn,
-            columns,
-            (link_id, stored_src, stored_tgt, stored_kind, now, created_by),
-            perspective_id,
+            body.source_item_id,
+            body.target_item_id,
+            body.kind,
+            body.created_by,
         )
-        board_lane.stage(conn, "link", link_id, {
-            "kind": "association",
-            "change": "link_added",
-            "itemId": perspective_id,
-            "targetItemId": projected.target_item_id,
-            "linkId": link_id,
-        })
+        assert projected is not None
     return projected
 
 
@@ -850,6 +1003,7 @@ async def action_item_link_update_impl(
     if body.kind not in ALL_LINK_KINDS:
         raise RuntimeError(f"invalid link kind: {body.kind!r}")
     with _write_transaction() as conn:
+        in_legacy = True
         row = conn.execute(
             """
             SELECT id, source_item_id, target_item_id, kind, created_at, created_by
@@ -858,6 +1012,27 @@ async def action_item_link_update_impl(
             """,
             (link_id,),
         ).fetchone()
+        if row is None and _board_links_table_exists(conn):
+            ext_kinds = tuple(sorted(EXTENDED_LINK_KINDS))
+            placeholders = ",".join("?" for _ in ext_kinds)
+            erow = conn.execute(
+                f"""
+                SELECT id, from_id, to_ref, kind, created_at, metadata_json
+                FROM board_links
+                WHERE id = ? AND to_type = 'item' AND state = 'active' AND kind IN ({placeholders})
+                """,
+                (link_id, *ext_kinds),
+            ).fetchone()
+            if erow is not None:
+                in_legacy = False
+                created_by_val = ""
+                try:
+                    meta = json.loads(str(erow[5] or "{}"))
+                    if isinstance(meta, dict):
+                        created_by_val = str(meta.get("createdBy") or "")
+                except Exception:
+                    created_by_val = ""
+                row = (erow[0], erow[1], erow[2], erow[3], erow[4], created_by_val)
         if row is None:
             raise RuntimeError(f"ticket link not found: {link_id}")
         _, old_src, old_tgt, _old_kind, created_at, created_by = row
@@ -871,14 +1046,62 @@ async def action_item_link_update_impl(
             raise RuntimeError(f"link {link_id} does not belong to action item {perspective_id}")
 
         new_src, new_tgt, new_kind = canonicalize_link(perspective_id, other_id, body.kind)
-        conn.execute(
-            """
-            UPDATE action_item_links
-            SET source_item_id = ?, target_item_id = ?, kind = ?
-            WHERE id = ?
-            """,
-            (new_src, new_tgt, new_kind, link_id),
-        )
+        target_legacy = new_kind in LEGACY_LINK_KINDS
+        now = time.time()
+        if in_legacy and target_legacy:
+            conn.execute(
+                """
+                UPDATE action_item_links
+                SET source_item_id = ?, target_item_id = ?, kind = ?
+                WHERE id = ?
+                """,
+                (new_src, new_tgt, new_kind, link_id),
+            )
+        elif not in_legacy and not target_legacy:
+            conn.execute(
+                """
+                UPDATE board_links
+                SET from_id = ?, to_ref = ?, kind = ?, revision = revision + 1, updated_at = ?
+                WHERE id = ?
+                """,
+                (new_src, new_tgt, new_kind, now, link_id),
+            )
+        elif in_legacy and not target_legacy:
+            if not _board_links_table_exists(conn):
+                raise RuntimeError(f"board_links table required for link kind {new_kind!r}")
+            conn.execute("DELETE FROM action_item_links WHERE id = ?", (link_id,))
+            meta = {"origin": "manual"}
+            if created_by:
+                meta["createdBy"] = str(created_by)
+            conn.execute(
+                """
+                INSERT INTO board_links
+                (id, from_id, to_type, to_ref, to_version, kind, state, metadata_json,
+                 revision, created_at, updated_at)
+                VALUES (?, ?, 'item', ?, NULL, ?, 'active', ?, 1, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    from_id = excluded.from_id,
+                    to_ref = excluded.to_ref,
+                    kind = excluded.kind,
+                    state = 'active',
+                    metadata_json = excluded.metadata_json,
+                    revision = board_links.revision + 1,
+                    updated_at = excluded.updated_at
+                """,
+                (link_id, new_src, new_tgt, new_kind, json.dumps(meta, ensure_ascii=False), created_at, now),
+            )
+        else:
+            conn.execute(
+                "UPDATE board_links SET state = 'pruned', revision = revision + 1, updated_at = ? WHERE id = ?",
+                (now, link_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO action_item_links (id, source_item_id, target_item_id, kind, created_at, created_by)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (link_id, new_src, new_tgt, new_kind, created_at, str(created_by or "")),
+            )
         columns = ColumnsCache(conn)
         projected = _project_link_for_item(
             conn,
@@ -908,10 +1131,28 @@ async def action_item_link_remove_impl(
             "SELECT source_item_id, target_item_id FROM action_item_links WHERE id = ?",
             (link_id,),
         ).fetchone()
-        if row is None:
+        if row is not None:
+            src_id, tgt_id = str(row[0]), str(row[1])
+            conn.execute("DELETE FROM action_item_links WHERE id = ?", (link_id,))
+        elif _board_links_table_exists(conn):
+            ext_kinds = tuple(sorted(EXTENDED_LINK_KINDS))
+            placeholders = ",".join("?" for _ in ext_kinds)
+            erow = conn.execute(
+                f"""
+                SELECT from_id, to_ref FROM board_links
+                WHERE id = ? AND to_type = 'item' AND state = 'active' AND kind IN ({placeholders})
+                """,
+                (link_id, *ext_kinds),
+            ).fetchone()
+            if erow is None:
+                raise RuntimeError(f"ticket link not found: {link_id}")
+            src_id, tgt_id = str(erow[0]), str(erow[1])
+            conn.execute(
+                "UPDATE board_links SET state = 'pruned', revision = revision + 1, updated_at = ? WHERE id = ?",
+                (time.time(), link_id),
+            )
+        else:
             raise RuntimeError(f"ticket link not found: {link_id}")
-        src_id, tgt_id = str(row[0]), str(row[1])
-        conn.execute("DELETE FROM action_item_links WHERE id = ?", (link_id,))
         board_lane.stage(conn, "link", link_id, {
             "kind": "association",
             "change": "link_removed",

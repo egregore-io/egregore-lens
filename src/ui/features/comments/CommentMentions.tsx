@@ -35,7 +35,7 @@ import { Button, Identicon, Popover, PopoverAnchor, PopoverContent } from "@/ui/
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import "./comment-threads.css";
 
-/** One agent that can be mentioned: one linked project agent. */
+/** One person or agent that can be mentioned. */
 export type MentionCandidate = {
   /** The runtime link id (the panel's pick key). */
   key: string;
@@ -46,6 +46,10 @@ export type MentionCandidate = {
   pm: boolean;
   /** The project whose agents know this name (for the chip's peek). */
   projectId: string | null;
+  /** Which picker section this target belongs to ("In this project" vs "Everyone on Nexus"). */
+  section?: "project" | "nexus";
+  /** Whether this Nexus member is a human or an agent. */
+  memberKind?: "agent" | "human";
   /** Why picking this agent does not add them to Send to, if it does not (shown in the list). */
   note?: string | null;
 };
@@ -293,8 +297,23 @@ function MentionInk({ fieldRef, value, candidates, owner, ownerTitle }: {
 }
 
 export function mentionMatches(candidates: readonly MentionCandidate[], query: string): MentionCandidate[] {
-  const q = query.toLowerCase();
-  return candidates.filter((candidate) => candidate.label.toLowerCase().startsWith(q));
+  const q = query.trim().toLowerCase();
+  if (!q) return [...candidates];
+  const scoreAndFilter = (items: readonly MentionCandidate[]) => {
+    const prefix: MentionCandidate[] = [];
+    const contains: MentionCandidate[] = [];
+    for (const candidate of items) {
+      const lower = candidate.label.toLowerCase();
+      if (lower.startsWith(q)) prefix.push(candidate);
+      else if (lower.includes(q)) contains.push(candidate);
+    }
+    return [...prefix, ...contains];
+  };
+  const hasSections = candidates.some((candidate) => candidate.section !== undefined);
+  if (!hasSections) return scoreAndFilter(candidates);
+  const project = candidates.filter((candidate) => candidate.section === "project");
+  const nexus = candidates.filter((candidate) => candidate.section !== "project");
+  return [...scoreAndFilter(project), ...scoreAndFilter(nexus)];
 }
 
 type AtState = { start: number; query: string; active: number };
@@ -478,30 +497,53 @@ export function useCommentMentions({
           {at?.query ? `Mention · “${at.query}”` : "Mention"}
         </div>
         <div id={listId} role="listbox" aria-label="Mention an agent" className="lens-comments-mention-list">
-          {hits.length ? hits.map((candidate) => {
-            const selected = candidate === activeHit;
+          {hits.length ? (() => {
+            const renderOption = (candidate: MentionCandidate) => {
+              const selected = candidate === activeHit;
+              const sub = candidate.note ?? (candidate.memberKind === "human" ? "Human" : null);
+              return (
+                <div
+                  key={candidate.key}
+                  id={optionId(candidate.key)}
+                  role="option"
+                  aria-selected={selected}
+                  className="lens-comments-mention-option"
+                  data-selected={selected || undefined}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => pick(candidate)}
+                >
+                  <Identicon seed={candidate.seed} className="lens-comments-avatar" />
+                  <span className="lens-comments-mention-name">{candidate.label}</span>
+                  {candidate.pm ? (
+                    <span role="img" aria-label="Project manager" title="Project manager" className="lens-comments-target-pm">
+                      <Crown aria-hidden="true" className="lens-comments-mark-icon" />
+                    </span>
+                  ) : null}
+                  {sub ? <span className="lens-comments-mention-sub">{sub}</span> : null}
+                </div>
+              );
+            };
+            const hasSections = candidates.some((candidate) => candidate.section !== undefined);
+            if (!hasSections) return hits.map(renderOption);
+            const projectHits = hits.filter((candidate) => candidate.section === "project");
+            const nexusHits = hits.filter((candidate) => candidate.section !== "project");
             return (
-              <div
-                key={candidate.key}
-                id={optionId(candidate.key)}
-                role="option"
-                aria-selected={selected}
-                className="lens-comments-mention-option"
-                data-selected={selected || undefined}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => pick(candidate)}
-              >
-                <Identicon seed={candidate.seed} className="lens-comments-avatar" />
-                <span className="lens-comments-mention-name">{candidate.label}</span>
-                {candidate.pm ? (
-                  <span role="img" aria-label="Project manager" title="Project manager" className="lens-comments-target-pm">
-                    <Crown aria-hidden="true" className="lens-comments-mark-icon" />
-                  </span>
+              <>
+                {projectHits.length ? (
+                  <div role="group" aria-label="In this project">
+                    <div className="lens-comments-mention-section" role="presentation">In this project</div>
+                    {projectHits.map(renderOption)}
+                  </div>
                 ) : null}
-                {candidate.note ? <span className="lens-comments-mention-sub">{candidate.note}</span> : null}
-              </div>
+                {nexusHits.length ? (
+                  <div role="group" aria-label="Everyone on Nexus">
+                    <div className="lens-comments-mention-section" role="presentation">Everyone on Nexus</div>
+                    {nexusHits.map(renderOption)}
+                  </div>
+                ) : null}
+              </>
             );
-          }) : <p className="lens-comments-mention-empty">No linked agent matches</p>}
+          })() : <p className="lens-comments-mention-empty">No matching people or agents on Nexus</p>}
         </div>
       </PopoverContent>
     </Popover>

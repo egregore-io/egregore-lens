@@ -77,6 +77,8 @@ export interface NexusManagerPreferences {
   schemaVersion: 1;
   /** Opaque `account_ref` IDs pinned in the rail footer usage strip (order preserved). */
   pinnedAccountRefs: string[];
+  /** Distinguish an intentionally empty strip from the default active accounts. */
+  stripCustomized?: boolean;
   /** Local UI warning threshold (% remaining). */
   warnThreshold: number;
   /** Local UI critical alert threshold (% remaining). */
@@ -139,6 +141,7 @@ export function loadNexusManagerPreferences(
     return {
       schemaVersion: 1,
       pinnedAccountRefs,
+      ...(parsed.stripCustomized === true ? { stripCustomized: true } : {}),
       warnThreshold: warn,
       alertThreshold: alert,
       dismissedAlerts,
@@ -147,6 +150,9 @@ export function loadNexusManagerPreferences(
     return { ...DEFAULT_NEXUS_MANAGER_PREFS };
   }
 }
+
+export const MANAGER_PREFS_CHANGED = "lens:nexus-manager-preferences";
+export const ACCOUNTS_CHANGED = "lens:nexus-accounts-changed";
 
 export function saveNexusManagerPreferences(
   prefs: NexusManagerPreferences,
@@ -157,9 +163,23 @@ export function saveNexusManagerPreferences(
   if (!storage) return;
   try {
     storage.setItem(NEXUS_MANAGER_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    if (typeof window !== "undefined" && storage === window.localStorage) {
+      window.dispatchEvent(new Event(MANAGER_PREFS_CHANGED));
+    }
   } catch {
     // ignore storage quota / private mode failures
   }
+}
+
+/** The accounts on the usage strip, in order: the pins, or every active
+ * account until the strip is customised. */
+export function stripAccountRefs(
+  accounts: Pick<AccountView, "id" | "status">[],
+  prefs: Pick<NexusManagerPreferences, "pinnedAccountRefs" | "stripCustomized">,
+): string[] {
+  return prefs.stripCustomized || prefs.pinnedAccountRefs.length
+    ? prefs.pinnedAccountRefs
+    : accounts.filter((a) => a.status === "active").map((a) => a.id);
 }
 
 export function lowestWindowPercentLeft(account: AccountView): number | null {

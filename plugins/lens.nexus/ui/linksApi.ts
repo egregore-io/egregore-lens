@@ -372,8 +372,15 @@ export function classifyAcceptError(error: unknown): { kind: AcceptErrorKind; me
   return { kind: "other", message };
 }
 
-export function formatRelativeSeen(timestamp: number | null | undefined, now = Date.now()): string | null {
+/** `words` reads like the v5 lists: "Now", "4 min ago", "3 h ago",
+ * "Yesterday", a weekday within the week, then the date. */
+export function formatRelativeSeen(
+  timestamp: number | null | undefined,
+  now = Date.now(),
+  style: "short" | "words" = "short",
+): string | null {
   if (typeof timestamp !== "number" || !Number.isFinite(timestamp) || timestamp <= 0) return null;
+  if (style === "words") return relativeWords(timestamp < 1e11 ? timestamp * 1000 : timestamp, now);
   const deltaSec = Math.max(0, Math.floor((now - timestamp) / 1000));
   if (deltaSec < 45) return "now";
   const mins = Math.floor(deltaSec / 60);
@@ -387,6 +394,21 @@ export function formatRelativeSeen(timestamp: number | null | undefined, now = D
   } catch {
     return `${days}d ago`;
   }
+}
+
+function relativeWords(timestamp: number, now: number): string {
+  const deltaSec = Math.max(0, Math.floor((now - timestamp) / 1000));
+  if (deltaSec < 45) return "Now";
+  const mins = Math.max(1, Math.round(deltaSec / 60));
+  if (mins < 60) return `${mins} min ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24 && new Date(timestamp).getDate() === new Date(now).getDate()) return `${hours} h ago`;
+  const startOfToday = new Date(now);
+  startOfToday.setHours(0, 0, 0, 0);
+  const days = Math.ceil((startOfToday.getTime() - timestamp) / 86_400_000);
+  if (days <= 1) return "Yesterday";
+  if (days < 7) return new Date(timestamp).toLocaleDateString(undefined, { weekday: "long" });
+  return new Date(timestamp).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 
 export function formatTimeLeft(expiresAt: number, now = Date.now()): string {

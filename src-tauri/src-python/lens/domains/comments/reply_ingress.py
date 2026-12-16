@@ -70,6 +70,41 @@ _BOARD_INBOX_READ_KEYS = {"v", "kind", "recipient"}
 _BOARD_INBOX_READ_OPTIONAL_KEYS = {"messageIds"}
 _BOARD_MSG_SEND_KEYS = {"v", "kind", "to", "topic", "body"}
 _BOARD_MSG_SEND_OPTIONAL_KEYS = {"priority", "sender"}
+_NEEDS_YOU_REQUEST_KEYS = {"v", "kind", "type", "reason"}
+_NEEDS_YOU_REQUEST_OPTIONAL_KEYS = {
+    "link",
+    "detail",
+    "projectId",
+    "dedupeKey",
+    "versionKey",
+    "actionKind",
+    "command",
+    "cwd",
+    "signInUrl",
+    "sessionId",
+    "messageId",
+    "gatewayUrl",
+    "askUser",
+    "askUserSetId",
+    "metadata",
+    "who",
+    "agentId",
+    "agentName",
+}
+_NEEDS_YOU_RESOLVE_KEYS = {"v", "kind"}
+_NEEDS_YOU_RESOLVE_OPTIONAL_KEYS = {
+    "id",
+    "dedupeKey",
+    "dismiss",
+    "resolutionReason",
+    "who",
+    "resolvedBy",
+    "verify",
+    "force",
+    "notifyAgent",
+}
+_NEEDS_YOU_LIST_KEYS = {"v", "kind"}
+_NEEDS_YOU_LIST_OPTIONAL_KEYS = {"projectId", "types", "includeResolved", "limit"}
 
 
 @dataclass(frozen=True)
@@ -354,6 +389,8 @@ class ReplyIngress:
             return await self._admit_thread_reply(request)
         if request.get("kind") in ("board_inbox_list", "board_inbox_read", "board_msg_send"):
             return await self._admit_board_inbox(request)
+        if request.get("kind") in ("needs_you_request", "needs_you_resolve", "needs_you_list"):
+            return await self._admit_needs_you(request)
         keys = set(request)
         if not _REQUEST_KEYS <= keys or keys - _REQUEST_KEYS - _OPTIONAL_KEYS:
             return _refusal("invalid")
@@ -512,6 +549,179 @@ class ReplyIngress:
         except Exception as exc:  # noqa: BLE001 - one connection never takes the door down
             logger.warning("[board] %s could not be admitted (%s)", kind, type(exc).__name__)
             return {"v": PROTOCOL_VERSION, "ok": False, "code": "failed", "message": "Board inbox operation failed."}
+        return _refusal("invalid")
+
+    async def _admit_needs_you(self, request: dict[str, Any]) -> dict[str, Any]:
+        from lens.domains.projects.needs_you import (
+            NeedsYouRateLimitError,
+            needs_you_item_to_camel,
+            needs_you_list_sync,
+            needs_you_request_sync,
+            needs_you_resolve_impl,
+            needs_you_verification_to_camel,
+        )
+        from lens.schemas import (
+            NeedsYouListArgs,
+            NeedsYouRequestArgs,
+            NeedsYouResolveArgs,
+        )
+
+        kind = request.get("kind")
+        keys = set(request)
+        try:
+            if kind == "needs_you_request":
+                if (
+                    not _NEEDS_YOU_REQUEST_KEYS <= keys
+                    or keys - _NEEDS_YOU_REQUEST_KEYS - _NEEDS_YOU_REQUEST_OPTIONAL_KEYS
+                ):
+                    return _refusal("invalid")
+                item_type = request["type"]
+                reason = request["reason"]
+                who = request.get("who")
+                agent_id = request.get("agentId") or who
+                agent_name = request.get("agentName") or who or agent_id or ""
+                if (
+                    not isinstance(item_type, str)
+                    or not isinstance(reason, str)
+                    or not isinstance(agent_id, str)
+                    or not agent_id.strip()
+                    or not isinstance(agent_name, str)
+                ):
+                    return _refusal("invalid")
+                project_id = request.get("projectId")
+                if project_id is not None and not isinstance(project_id, str):
+                    return _refusal("invalid")
+                if isinstance(project_id, str) and not project_id.strip():
+                    project_id = None
+                metadata = request.get("metadata")
+                if metadata is not None and not isinstance(metadata, dict):
+                    return _refusal("invalid")
+                ask_user = request.get("askUser")
+                if ask_user is not None and not isinstance(ask_user, dict):
+                    return _refusal("invalid")
+                args = NeedsYouRequestArgs(
+                    type=item_type,  # type: ignore[arg-type]
+                    reason=reason,
+                    link=str(request.get("link") or ""),
+                    detail=str(request.get("detail") or ""),
+                    project_id=project_id,
+                    agent_id=agent_id.strip(),
+                    agent_name=agent_name.strip() or agent_id.strip(),
+                    dedupe_key=request.get("dedupeKey"),
+                    version_key=str(request.get("versionKey") or ""),
+                    action_kind=request.get("actionKind"),
+                    command=request.get("command"),
+                    cwd=request.get("cwd"),
+                    sign_in_url=request.get("signInUrl"),
+                    session_id=request.get("sessionId"),
+                    message_id=request.get("messageId"),
+                    gateway_url=request.get("gatewayUrl"),
+                    ask_user=ask_user,
+                    ask_user_set_id=request.get("askUserSetId"),
+                    metadata=metadata,
+                )
+                result = await asyncio.to_thread(needs_you_request_sync, args, self._app_handle)
+                return {
+                    "v": PROTOCOL_VERSION,
+                    "ok": True,
+                    "item": needs_you_item_to_camel(result.item),
+                    "created": result.created,
+                    "updated": result.updated,
+                    "deduplicated": result.deduplicated,
+                    "superseded": result.superseded,
+                    "notified": result.notified,
+                }
+
+            if kind == "needs_you_resolve":
+                if (
+                    not _NEEDS_YOU_RESOLVE_KEYS <= keys
+                    or keys - _NEEDS_YOU_RESOLVE_KEYS - _NEEDS_YOU_RESOLVE_OPTIONAL_KEYS
+                ):
+                    return _refusal("invalid")
+                resolved_by = request.get("resolvedBy") or request.get("who") or "user"
+                dismiss = request.get("dismiss", False)
+                verify = request.get("verify")
+                force = request.get("force", False)
+                notify_agent = request.get("notifyAgent")
+                if (
+                    not isinstance(resolved_by, str)
+                    or not isinstance(dismiss, bool)
+                    or not isinstance(force, bool)
+                    or (verify is not None and not isinstance(verify, bool))
+                    or (notify_agent is not None and not isinstance(notify_agent, bool))
+                ):
+                    return _refusal("invalid")
+                args_res = NeedsYouResolveArgs(
+                    id=request.get("id"),
+                    dedupe_key=request.get("dedupeKey"),
+                    dismiss=dismiss,
+                    resolved_by=resolved_by.strip() or "user",
+                    resolution_reason=str(request.get("resolutionReason") or ""),
+                    verify=verify,
+                    force=force,
+                    notify_agent=notify_agent,
+                )
+                result_res = await needs_you_resolve_impl(args_res, self._app_handle)
+                return {
+                    "v": PROTOCOL_VERSION,
+                    "ok": True,
+                    "cleared": result_res.cleared,
+                    "item": needs_you_item_to_camel(result_res.item) if result_res.item is not None else None,
+                    "verification": needs_you_verification_to_camel(result_res.verification),
+                    "agentNotified": result_res.agent_notified,
+                    "agentNotifyError": result_res.agent_notify_error,
+                }
+
+            if kind == "needs_you_list":
+                if (
+                    not _NEEDS_YOU_LIST_KEYS <= keys
+                    or keys - _NEEDS_YOU_LIST_KEYS - _NEEDS_YOU_LIST_OPTIONAL_KEYS
+                ):
+                    return _refusal("invalid")
+                project_id = request.get("projectId")
+                if project_id is not None and not isinstance(project_id, str):
+                    return _refusal("invalid")
+                if isinstance(project_id, str) and not project_id.strip():
+                    project_id = None
+                raw_types = request.get("types")
+                if raw_types is not None and (
+                    not isinstance(raw_types, list) or not all(isinstance(t, str) for t in raw_types)
+                ):
+                    return _refusal("invalid")
+                include_resolved = request.get("includeResolved", False)
+                if not isinstance(include_resolved, bool):
+                    return _refusal("invalid")
+                limit = request.get("limit")
+                if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int)):
+                    return _refusal("invalid")
+                args_list = NeedsYouListArgs(
+                    project_id=project_id,
+                    types=raw_types,
+                    include_resolved=include_resolved,
+                    limit=limit,
+                )
+                result_list = await asyncio.to_thread(needs_you_list_sync, args_list)
+                return {
+                    "v": PROTOCOL_VERSION,
+                    "ok": True,
+                    "items": [needs_you_item_to_camel(item) for item in result_list.items],
+                    "counts": result_list.counts.model_dump(),
+                    "hasMore": result_list.has_more,
+                    "limit": result_list.limit,
+                }
+        except NeedsYouRateLimitError as exc:
+            return {
+                "v": PROTOCOL_VERSION,
+                "ok": False,
+                "code": exc.code,
+                "retryAfterSec": exc.retry_after_sec,
+                "message": str(exc),
+            }
+        except (ValueError, RuntimeError) as exc:
+            return {"v": PROTOCOL_VERSION, "ok": False, "code": "refused", "message": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - one connection never takes the door down
+            logger.warning("[needs_you] %s could not be admitted (%s)", kind, type(exc).__name__)
+            return {"v": PROTOCOL_VERSION, "ok": False, "code": "failed", "message": "Needs-you operation failed."}
         return _refusal("invalid")
 
 

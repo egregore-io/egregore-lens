@@ -90,6 +90,14 @@
     color: var(--lens-danger);
   }
 
+  .lens-status-badge[data-tone="warning"] {
+    color: var(--lens-warning);
+  }
+
+  .lens-status-badge[data-tone="strong"] {
+    color: var(--lens-text-primary);
+  }
+
   .lens-job-role-tone--amber { color: var(--lens-project-amber); }
   .lens-job-role-tone--pink { color: var(--lens-project-pink); }
   .lens-job-role-tone--blue { color: var(--lens-project-blue); }

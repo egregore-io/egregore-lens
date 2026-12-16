@@ -14,7 +14,7 @@ import { Button, Input, Select } from "@/ui/design/primitives";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import "./logs-dock.css";
 
-const DEFAULT_SOURCE = "egregore";
+const DEFAULT_SOURCE = "all";
 const DEFAULT_LIMIT = 200;
 const DEFAULT_MAX_BYTES = 8_000_000;
 
@@ -100,8 +100,13 @@ function createEmptyFilters(): LogFilterDraft {
   };
 }
 
-function isStructuredNexusSource(source: string): boolean {
-  return source === "nexus" || source === "lens_nexus";
+function isUnifiedOrStructuredSource(source: string): boolean {
+  return (
+    source === "all" ||
+    source === "nexus" ||
+    source === "lens_nexus" ||
+    source === "lens_nexus_chat"
+  );
 }
 
 export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
@@ -271,7 +276,7 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
           filters: resetPayload,
           limit: DEFAULT_LIMIT,
           pattern: "",
-          scope: isStructuredNexusSource(source) ? "all" : "current_session",
+          scope: isUnifiedOrStructuredSource(source) ? "all" : "current_session",
           session_id: sessionId,
           source,
         });
@@ -299,22 +304,7 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
     () => sources.filter((entry) => entry.available || entry.live),
     [sources],
   );
-  const sourceOptions = useMemo(() => {
-    if (availableSources.some((entry) => entry.id === DEFAULT_SOURCE)) {
-      return availableSources;
-    }
-    return [
-      {
-        available: false,
-        id: DEFAULT_SOURCE,
-        kind: "file",
-        label: "Egregore debug",
-        live: false,
-        path: null,
-      } satisfies LogSourceInfo,
-      ...availableSources,
-    ];
-  }, [availableSources]);
+  const sourceOptions = availableSources;
   const activeColumnFilterConfig = activeColumnFilter
     ? COLUMNS.find((entry) => entry.key === activeColumnFilter)
     : null;
@@ -347,7 +337,7 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
         filters,
         limit: DEFAULT_LIMIT,
         pattern: query,
-        scope: isStructuredNexusSource(source) ? "all" : "current_session",
+        scope: isUnifiedOrStructuredSource(source) ? "all" : "current_session",
         session_id: sessionId,
         source,
       });
@@ -382,7 +372,7 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
         filters,
         limit: 25,
         query: trimmed,
-        scope: "current_session",
+        scope: isUnifiedOrStructuredSource(source) ? "all" : "current_session",
         session_id: sessionId,
         source,
       });
@@ -499,10 +489,9 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
             onChange={(event) => setSource(event.target.value)}
             className="lens-logs-select"
           >
-            <option value="egregore">Egregore debug</option>
             <option value="all">All sources</option>
             {sourceOptions
-              .filter((entry) => entry.id !== DEFAULT_SOURCE)
+              .filter((entry) => entry.id !== "all")
               .map((entry) => (
               <option key={entry.id} value={entry.id}>
                 {entry.label}
@@ -570,7 +559,7 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
         </Button>
       </div>
 
-      {(isStructuredNexusSource(source) ||
+      {(isUnifiedOrStructuredSource(source) ||
         Boolean(
           filterDraft.agent ||
             filterDraft.event ||
@@ -677,8 +666,13 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
       <div className="lens-logs-statusbar">
         <StatusPill capabilities={capabilities} />
         {semanticUnavailable && (
-          <span className="lens-logs-status-note">
-            Semantic search unavailable
+          <span
+            className="lens-logs-status-note"
+            data-testid="logs-semantic-unavailable"
+            title={semanticUnavailable}
+          >
+            <span>Semantic search unavailable</span>
+            <span className="lens-logs-status-reason"> — {semanticUnavailable}</span>
           </span>
         )}
         {facetUnavailable && (
@@ -783,7 +777,7 @@ async function loadFacets(
 ): Promise<RuntimeLogFacetResult | null> {
   try {
     return await runtime.logs.facets({
-      scope: isStructuredNexusSource(source) ? "all" : "current_session",
+      scope: isUnifiedOrStructuredSource(source) ? "all" : "current_session",
       session_id: sessionId,
       source,
     });

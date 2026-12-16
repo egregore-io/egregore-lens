@@ -3,7 +3,9 @@ import { fileReview } from "./fileReview";
 import { pluginInteropRuntime } from "./pluginInterop";
 import * as ipc from "./tauriCommands";
 import * as domain from "./tauriDomains";
+import * as analytics from "./tauriAnalytics";
 import * as skillFiles from "./projectSkillFiles";
+import { installDurableProjectRolesPersistence } from "./projectRoles";
 import * as projectDocs from "./projectDocs";
 import type { LensRuntimeContract } from "../LensRuntimeContract";
 import {
@@ -33,6 +35,9 @@ import {
 
 export function createTauriPythonRuntime(): LensRuntimeContract {
   const mobile = hasMobileBridge();
+  if (hasBackendBridge()) {
+    installDurableProjectRolesPersistence();
+  }
   return {
     info: {
       kind: mobile ? "remote" : hasElectronBridge() ? "electron-python" : "tauri-python",
@@ -144,7 +149,10 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       decisionBacklinks: projectDocs.readProjectDecisionBacklinks,
       readDashboardLayout: domain.readProjectDashboardLayout,
       writeDashboardLayout: domain.writeProjectDashboardLayout,
+      readTeamRulesFile: skillFiles.readTeamRulesFile,
+      saveTeamRulesFile: skillFiles.saveTeamRulesFile,
       readSkillFile: skillFiles.readProjectSkillFile,
+      readRolePolicy: skillFiles.readProjectRolePolicy,
       readSkillFileVersion: skillFiles.readProjectSkillFileVersion,
       saveSkillFile: skillFiles.saveProjectSkillFile,
       openWorkspaceFolder: domain.openProjectWorkspaceFolder,
@@ -184,6 +192,13 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       reorderTodo: domain.reorderBoardTodo,
       update: domain.updateActionItem,
       delete: domain.deleteActionItem,
+      checkDuplicates: domain.checkActionItemDuplicates,
+      archive: domain.archiveActionItem,
+      restore: domain.restoreActionItem,
+      listArchived: domain.listArchivedActionItems,
+      runDedupeSweep: domain.runActionDedupeSweep,
+      getDedupeSweepSchedule: domain.getActionDedupeSweepSchedule,
+      setDedupeSweepSchedule: domain.setActionDedupeSweepSchedule,
       listAssociations: domain.listActionItemAssociations,
       addDocument: domain.addActionItemDocument,
       removeDocument: domain.removeActionItemDocument,
@@ -233,6 +248,10 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       reopenDecision: domain.reopenActionDecision,
       withdrawDecision: domain.withdrawActionDecision,
       listDecisionEvents: domain.listActionDecisionEvents,
+      listNeedsYou: domain.listNeedsYou,
+      requestNeedsYou: domain.requestNeedsYou,
+      resolveNeedsYou: domain.resolveNeedsYou,
+      clearNeedsYouForReply: domain.clearNeedsYouForReply,
     },
     comments: {
       review: fileReview,
@@ -332,6 +351,14 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       semanticSearch: domain.semanticSearchLogs,
       facets: domain.facetsLogs,
       window: domain.readLogWindow,
+    },
+    analytics: {
+      summary: analytics.getAnalyticsSummary,
+      agentUsage: analytics.getAnalyticsAgentUsage,
+      ticketUsage: analytics.getAnalyticsTicketUsage,
+      requestLog: analytics.getAnalyticsRequestLog,
+      getConfig: analytics.getAnalyticsConfig,
+      setConfig: analytics.setAnalyticsConfig,
     },
     windows: {
       pickFolderPath,

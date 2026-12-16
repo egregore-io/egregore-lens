@@ -1,10 +1,27 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ArrowUpRight, ChevronDown, Circle, Download, Ellipsis, FileText, HardDrive, History, Pencil, Play, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { Check, ChevronDown, Circle, Ellipsis, HardDrive, History, Pencil, Play, Plus, RotateCcw, ShieldOff, Trash2, TriangleAlert } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { Delivery, KindMark, LoopInspector, Target, Toggle } from "./LoopInspector";
-import { LoopDialog, LoopEditor } from "./LoopDialog";
-import { canonicalTargetKey, humanJobName, humanResult, loopSchedule, loopTime, useLoopsList, type LoopCandidate, type LoopKind, type LoopRow, type LoopsBackend } from "./loopsApi";
+import { FormField } from "@/ui/design/patterns/forms";
+import { Button, Select } from "@/ui/design/primitives/controls";
+import { DetailPage, KeyValueRow, ListRow, PageHeader, Panel, SegmentedTabs, StatePanel, StatusPill } from "./components/kit";
+import { KindMark, LoopInspector, Toggle } from "./LoopInspector";
+import { LoopEditor } from "./LoopDialog";
+import { JobFilterBar, JobTable, MachinePanels, filterJobs, filtersActive, jobNeedsAttention, noFilters, type Job, type JobFilters } from "./JobParts";
+import { JobAside } from "./JobAside";
+import { CliLine, CliToggle, ConfirmOverlay, IdentityConfirm } from "./ScriptIdentity";
+import { attachIdentities, identityNeedsAttention, scriptsCli, useSystemIdentities, type SystemIdentity } from "./systemIdentities";
+
+/** Script identities with no job, under the same filters as the jobs (they are scripts with no agent). */
+function filterIdentities(identities: readonly SystemIdentity[], filters: JobFilters): SystemIdentity[] {
+  if ((filters.kind && filters.kind !== "script") || filters.agent) return [];
+  const terms = filters.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return identities.filter(identity => (!filters.attention || identityNeedsAttention(identity))
+    && terms.every(term => identity.name.toLowerCase().includes(term)));
+}
+import { canonicalTargetKey, jobErrorText, humanJobName, humanOwner, humanKind, loopSchedule, loopTime, useLoopsList, type LoopCandidate, type LoopKind, type LoopRow, type LoopsBackend } from "./loopsApi";
 import { AgentFilter, ProjectJobSummary, ScheduleDial } from "./ProjectJobs";
+import { LoopKindStrip } from "./LoopKindStrip";
+import { projectJob } from "./projectJobModel";
 import "./loops.css";
 import "./projectJobs.css";
 import { ProjectJobLibrary } from "./ProjectJobLibrary";
@@ -113,45 +130,22 @@ export type LoopsPageProps = {
   /** Project mode (v23 C-007/C-008): show only this project's jobs, with an
    *  "All jobs" door to the machine-wide list instead of its Global group. */
   onOpenAllJobs?: () => void;
+  /** Open an agent's profile from a job's owner or recipient row. */
+  onOpenAgent?: (target: string) => void;
+  /** Agents on this machine a found job can be adopted for (exact agent ids). */
+  owners?: readonly { agentId: string; name: string }[];
 };
 
 type Inspect = (log?: boolean) => void;
 type ManagedActions = { edit(): void; remove(): void; toggle(): void; run(): void };
 
-function ManagedRow({ row, project, targetLabels, selected, inspect, busy, runUnavailable, actions }: {
-  row: LoopRow; project?: boolean; targetLabels?: ReadonlyMap<string, string>; selected: boolean; inspect: Inspect; busy: boolean; runUnavailable: boolean; actions: ManagedActions;
+function ManagedRow({ row, targetLabels, selected, inspect, busy, runUnavailable, actions }: {
+  row: LoopRow; targetLabels?: ReadonlyMap<string, string>; selected: boolean; inspect: Inspect; busy: boolean; runUnavailable: boolean; actions: ManagedActions;
 }) {
   const canManage = row.can_manage !== false;
   const canRun = !busy && canManage && !runUnavailable && (row.kind !== "watcher" || row.enabled === true);
-  const desc = row.command?.trim() || null;
-  const schedule = loopSchedule(row.schedule);
-  const lastRun = row.last_run ? `Last ran ${loopTime(row.last_run)}` : "Never ran";
-  const nextRun = row.enabled === false ? "Paused" : row.next_run ? `Next ${loopTime(row.next_run)}` : null;
   const title = humanJobName(row);
-  return <li className="nxl-row nxl-row-clean" data-selected={selected} data-attention={!!row.attention} data-off={row.enabled === false}>
-    <button className="nxl-row-main" onClick={() => inspect()} aria-label={`Inspect ${title}`}>
-      {project ? <ProjectJobSummary job={row} targetLabels={targetLabels} /> : <>
-        <KindMark kind={row.kind} />
-        <span className="nxl-row-lines">
-          <span className="nxl-row-line1">
-            <b>{title}</b>
-            {desc && <span className="nxl-row-desc">{desc}</span>}
-          </span>
-          <span className="nxl-row-line2">
-            <Target name={row.target} labels={targetLabels} />
-            <span aria-hidden="true">·</span>
-            <Delivery mode={row.delivery} />
-            <span aria-hidden="true">·</span>
-            <span>{schedule}</span>
-            <span aria-hidden="true">·</span>
-            <span title={row.last_run ?? undefined}>{lastRun}{row.result ? ` (${humanResult(row.result)})` : ""}</span>
-            {nextRun && <><span aria-hidden="true">·</span><span title={row.next_run ?? undefined}>{nextRun}</span></>}
-            {row.scheduler === "in-process" && <><span aria-hidden="true">·</span><span>Runs while Nexus is running</span></>}
-            {row.attention && <><span aria-hidden="true">·</span><span className="nxl-warn">{row.attention}</span></>}
-          </span>
-        </span>
-      </>}
-    </button>
+  const controls = (
     <div className="nxl-row-controls">
       <Toggle row={row} toggle={actions.toggle} busy={busy} />
       <DropdownMenu.Root><DropdownMenu.Trigger asChild>
@@ -159,55 +153,63 @@ function ManagedRow({ row, project, targetLabels, selected, inspect, busy, runUn
       </DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="nxl-menu" align="end" sideOffset={4}>
         <DropdownMenu.Item disabled={!canRun} onSelect={actions.run}><Play />Run now</DropdownMenu.Item>
         <DropdownMenu.Item disabled={!canManage} onSelect={actions.edit}><Pencil />Edit</DropdownMenu.Item>
-        <DropdownMenu.Item onSelect={() => inspect(true)}>{project ? <History /> : <FileText />}Open log</DropdownMenu.Item>
+        <DropdownMenu.Item onSelect={() => inspect(true)}><History />Open log</DropdownMenu.Item>
         <DropdownMenu.Separator className="nxl-menu-sep" />
         <DropdownMenu.Item disabled={!canManage} onSelect={actions.remove}><Trash2 />Delete</DropdownMenu.Item>
       </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
     </div>
+  );
+  return <li className="nxl-row nxl-row-clean" data-selected={selected} data-attention={!!row.attention} data-off={row.enabled === false}>
+    <button className="nxl-row-main" onClick={() => inspect()} aria-label={`Inspect ${title}`}>
+      <ProjectJobSummary job={row} targetLabels={targetLabels} />
+    </button>
+    {controls}
   </li>;
 }
 
-function FoundRow({ row, project, targetLabels, inspect, selected, busy, adopt }: {
-  row: LoopCandidate; project?: boolean; targetLabels?: ReadonlyMap<string, string>; selected?: boolean; busy?: boolean; adopt?: () => void; inspect: Inspect;
+function FoundRow({ row, targetLabels, inspect, selected }: {
+  row: LoopCandidate; targetLabels?: ReadonlyMap<string, string>; selected?: boolean; busy?: boolean; inspect: Inspect;
 }) {
-  const schedule = loopSchedule(row.schedule);
   const title = humanJobName(row);
   return <li className="nxl-row nxl-row-clean nxl-found" data-selected={selected} data-attention={!!row.attention}>
     <button className="nxl-row-main" onClick={() => inspect()} aria-label={`Inspect ${title}`}>
-      {project ? <ProjectJobSummary job={row} targetLabels={targetLabels} /> : <>
-        <HardDrive size={15} className="nxl-found-icon" aria-hidden="true" />
-        <span className="nxl-row-lines">
-          <span className="nxl-row-line1">
-            <b>{title}</b>
-            <span className="nxl-row-desc">{row.unit ? "Background service" : "Scheduled task"} · Found on machine</span>
-          </span>
-          <span className="nxl-row-line2">
-            <Target name={row.target} labels={targetLabels} />
-            <span aria-hidden="true">·</span>
-            <span>{row.enabled === null ? "Unknown" : row.enabled ? "On" : "Off"}</span>
-            {schedule && <><span aria-hidden="true">·</span><span>{schedule}</span></>}
-            {row.last_run && <><span aria-hidden="true">·</span><span>Last ran {loopTime(row.last_run)}</span></>}
-            {row.attention && <><span aria-hidden="true">·</span><span className="nxl-warn">{row.attention}</span></>}
-          </span>
-        </span>
-      </>}
+      <ProjectJobSummary job={row} targetLabels={targetLabels} />
     </button>
     <div className="nxl-row-controls">
-      <button type="button" className="nxl-btn" aria-label="Open log" onClick={() => inspect(true)}>{project && <History size={15} aria-hidden="true" />}<span>Open log</span></button>
-      {!project && adopt && <button type="button" className="nxl-btn" disabled={busy} aria-label={`Adopt ${title}`} onClick={adopt}>
-        <Download size={13} />Adopt</button>}
+      <button type="button" className="nxl-btn" aria-label="Open log" onClick={() => inspect(true)}><History size={15} aria-hidden="true" /><span>Open log</span></button>
     </div>
   </li>;
 }
 
-const kinds: readonly LoopKind[] = ["reminder", "script", "watcher"];
-const kindLabels = { reminder: "Reminders", script: "Scripts", watcher: "Watchers" };
+/** A scheduled job's row switch and ⋯ menu on the machine-wide list (scripts-v6). */
+function RowControls({ row, identity, busy, runUnavailable, actions, openLog, changeIdentity }: {
+  row: LoopRow; identity?: SystemIdentity; busy: boolean; runUnavailable: boolean; actions: ManagedActions;
+  openLog(): void; changeIdentity(identity: SystemIdentity): void;
+}) {
+  const canManage = row.can_manage !== false;
+  const canRun = !busy && canManage && !runUnavailable && (row.kind !== "watcher" || row.enabled === true);
+  return <>
+    <Toggle row={row} toggle={actions.toggle} busy={busy} />
+    <DropdownMenu.Root><DropdownMenu.Trigger asChild>
+      <button type="button" className="nxl-icon" disabled={busy} aria-label={`Actions for ${row.name}`}><Ellipsis size={16} /></button>
+    </DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="nxl-menu" align="end" sideOffset={4}>
+      <DropdownMenu.Item disabled={!canRun} onSelect={actions.run}><Play />Run now</DropdownMenu.Item>
+      <DropdownMenu.Item disabled={!canManage} onSelect={actions.edit}><Pencil />Edit</DropdownMenu.Item>
+      <DropdownMenu.Item onSelect={openLog}><History />Open log</DropdownMenu.Item>
+      <DropdownMenu.Separator className="nxl-menu-sep" />
+      <DropdownMenu.Item className="nxj-menu-danger" disabled={!canManage} onSelect={actions.remove}><Trash2 />Delete</DropdownMenu.Item>
+      {identity && <DropdownMenu.Item className={identity.state === "revoked" ? undefined : "nxj-menu-danger"} onSelect={() => changeIdentity(identity)}>
+        {identity.state === "revoked" ? <RotateCcw /> : <ShieldOff />}{identity.state === "revoked" ? "Restore" : "Revoke"}
+      </DropdownMenu.Item>}
+    </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
+  </>;
+}
 
 export function LoopsPage(props: LoopsPageProps) {
   return <LoopsView key={props.projectId ? JSON.stringify([props.projectId, props.gatewayUrl]) : "global"} {...props} />;
 }
 
-function LoopsView({ backend, projectId, projectName, targets = [], targetLabels, wakeTargets = targets, gatewayUrl, onDashboard, onOpenAllJobs }: LoopsPageProps) {
+function LoopsView({ backend, projectId, projectName, targets = [], targetLabels, wakeTargets = targets, gatewayUrl, onOpenAllJobs, onOpenAgent, owners = [] }: LoopsPageProps) {
   const { data, globalData: listedGlobal, error, refresh } = useLoopsList(backend, projectId, targets, gatewayUrl, !onOpenAllJobs);
   // With an All jobs door, machine-wide jobs live behind it, not in this list.
   const globalData = projectId && onOpenAllJobs ? null : listedGlobal;
@@ -217,18 +219,37 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
   const [folded, setFolded] = useState<FoldChoices>(() => readScopeFolds(foldScope));
   const [filterFolded, setFilterFolded] = useState<FoldChoices>({});
   const [kind, setKind] = useState<LoopKind | null>(null);
+  const [query, setQuery] = useState("");
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const [agent, setAgent] = useState<string | null | undefined>(undefined);
   const [attentionOnly, setAttentionOnly] = useState(false);
-  const [inspector, setInspector] = useState<{ id: string; logFocus: number } | null>(null);
+  // full: the job's whole page (Run history) instead of the inspector beside the list.
+  const [inspector, setInspector] = useState<{ id: string; logFocus: number; full?: boolean } | null>(null);
   const returnTo = useRef<HTMLElement | null>(null);
   const [editor, setEditor] = useState<LoopRow | "new" | null>(null);
+  const [editorSchedule, setEditorSchedule] = useState(false);
+  const [jobFilters, setJobFilters] = useState<JobFilters>(noFilters);
+  const [adoption, setAdoption] = useState<string | null>(null);
+  const [scope, setScope] = useState<string | null>(null);
   const [deletion, setDeletion] = useState<LoopRow | null>(null);
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
   const [feedback, setFeedback] = useState({ text: "", failed: false });
   const [version, setVersion] = useState(0);
-  const loops = data?.loops ?? [];
-  const found = data?.candidates ?? [];
+  // Script identities belong to the machine-wide Jobs page, not a project's job list.
+  const scripts = useSystemIdentities(backend, !projectId);
+  const [identityChange, setIdentityChange] = useState<SystemIdentity | null>(null);
+  const [listCli, setListCli] = useState(false);
+  const catalog = data?.loops ?? [];
+  const projects = [...new Set(catalog.flatMap(row => row.project ? [row.project] : []))].sort();
+  const currentScope = scope && projects.includes(scope) ? scope : null;
+  const loops = currentScope ? catalog.filter(row => row.project === currentScope) : catalog;
+  const found = currentScope ? [] : data?.candidates ?? [];
+  const candidate = found.find(row => row.id === adoption);
+  useEffect(() => {
+    if (!candidate && adoption) setAdoption(null);
+    if (!currentScope && scope) setScope(null);
+  }, [candidate, adoption, currentScope, scope]);
   const projectLoopIds = new Set(loops.map(row => row.id));
   const projectCandidateIds = new Set(found.map(row => row.id));
   const globalLoops = projectId
@@ -242,6 +263,8 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
     (data.scheduler === "in-process" || [...loops, ...globalLoops].some(row => row.scheduler === "in-process"));
   const all = [...loops, ...found];
   const filterPool = [...all, ...globalAll];
+  const attached = attachIdentities(filterPool, scripts.identities || []);
+  const identityFor = (row: { id: string }) => attached.byJob.get(row.id);
   const agentGroups = new Map<string, { sample: string | null; count: number }>();
   for (const row of filterPool) {
     const key = canonicalTargetKey(row.target, targetLabels);
@@ -253,8 +276,14 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
   const selectedAgentKey = agent === undefined ? undefined : canonicalTargetKey(agent, targetLabels);
   const needsAttention = all.filter(row => row.attention).length;
   const filterNeedsAttention = filterPool.filter(row => row.attention).length;
-  const visible = (row: LoopRow | LoopCandidate) => (!kind || row.kind === kind) &&
-    (selectedAgentKey === undefined || canonicalTargetKey(row.target, targetLabels) === selectedAgentKey) && (!attentionOnly || !!row.attention);
+  const visible = (row: LoopRow | LoopCandidate) => {
+    if (kind && row.kind !== kind) return false;
+    if (selectedAgentKey !== undefined && canonicalTargetKey(row.target, targetLabels) !== selectedAgentKey) return false;
+    if (attentionOnly && !row.attention) return false;
+    if (!terms.length) return true;
+    const search = projectJob(row, targetLabels).search;
+    return terms.every(term => search.includes(term));
+  };
   const shown = loops.filter(visible);
   const foundShown = found.filter(visible);
   const globalLoopsShown = [
@@ -263,7 +292,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
   ];
   const globalFoundShown = globalFound.filter(visible);
   const globalShownCount = globalLoopsShown.length + globalFoundShown.length;
-  const hasActiveFilter = kind !== null || agent !== undefined || attentionOnly;
+  const hasActiveFilter = terms.length > 0 || kind !== null || agent !== undefined || attentionOnly;
   const isFolded = (id: SectionId) => (hasActiveFilter ? filterFolded[id] === true : (folded[id] ?? id === "global"));
   const setSectionFolded = (id: SectionId, next: boolean) => {
     if (hasActiveFilter) {
@@ -322,7 +351,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
       setBusy(false);
     }
   };
-  const adoptJob = async (row: LoopCandidate) => {
+  const adoptJob = async (row: LoopCandidate, ownerId: string | null) => {
     if (writing.current) return;
     writing.current = true;
     setBusy(true);
@@ -332,15 +361,17 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
       const receipt = await backend.invoke<{ id: string }>("loops_adopt", {
         loopId: row.id,
         ...(projectId ? { project: projectId } : {}),
+        ...(ownerId ? { ownerId } : {}),
       });
+      setAdoption(null);
       setFeedback({ text: `Adopted ${title} into Nexus.`, failed: false });
       setVersion(n => n + 1);
       await refresh();
       if (inspector?.id === row.id && receipt?.id) {
         setInspector({ id: receipt.id, logFocus: 0 });
       }
-    } catch {
-      setFeedback({ text: `Could not adopt ${title}.`, failed: true });
+    } catch (err) {
+      setFeedback({ text: jobErrorText(err) ?? `Could not adopt ${title}.`, failed: true });
     } finally {
       writing.current = false;
       setBusy(false);
@@ -363,145 +394,258 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
   const noProjectRows = groups.length + foundShown.length === 0;
   const activeCount = loops.filter(r => r.enabled === true).length;
   const pausedCount = loops.filter(r => r.enabled === false).length;
-  return <div className="nxl-shell">
-    <div className="nxl-split" data-inspecting={!!inspected}>
+  const scopeLabel = (id: string) => /^[0-9a-f]{32}$/i.test(id) ? "Project " + (projects.indexOf(id) + 1) : id;
+  const openEditor = (row: LoopRow | "new", schedule = false) => { setEditorSchedule(schedule); setEditor(row); };
+  const askIdentityChange = (identity: SystemIdentity) => { setFeedback({ text: "", failed: false }); setIdentityChange(identity); };
+  const changeIdentity = async (identity: SystemIdentity) => {
+    if (writing.current) return;
+    writing.current = true;
+    setBusy(true);
+    const action = identity.state === "revoked" ? "restore" : "revoke";
+    try {
+      await scripts.setState(identity.name, action);
+      setIdentityChange(null);
+      setFeedback({ text: action === "revoke" ? `Revoked ${identity.name}.` : `Restored ${identity.name}.`, failed: false });
+    } catch {
+      setFeedback({ text: `Could not ${action} ${identity.name}.`, failed: true });
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+  };
+  const pendingIdentity = identityChange && scripts.identities ? scripts.identities.find(row => row.name === identityChange.name) ?? null : null;
+  // The machine-wide page confirms over the list (scripts-v6); a project's list keeps its Delete page.
+  if (activeDeletion && projectId) return <DeleteJobPage row={activeDeletion} projectName={projectName} busy={busy}
+    error={feedback.failed ? feedback.text : null} keep={() => setDeletion(null)} remove={() => void mutate("delete", activeDeletion)} />;
+  const status = <>
+    {offline && <p role="status" className="nxl-notice">Background job scheduler is offline. Start Nexus to run scheduled jobs.</p>}
+    {error && <StatePanel tone="error" title={error} actions={<Button variant="outline" onClick={() => void refresh()}>Retry</Button>} />}
+    {feedback.text && !activeDeletion && !candidate && !pendingIdentity && <p role={feedback.failed ? "alert" : "status"} className={feedback.failed ? "nxl-error" : "nxl-notice"}>{feedback.text}</p>}
+    {!data && !error && <StatePanel tone="loading" title="Reading jobs…" />}
+  </>;
+  const emptyTable = (hasOthers: boolean) => filtersActive(jobFilters)
+    ? <StatePanel title="No jobs match." actions={<Button variant="outline" onClick={() => setJobFilters(noFilters)}>Clear filters</Button>} />
+    : <StatePanel title={hasOthers ? "No project jobs yet." : "No jobs yet."} body="Use New job to schedule a reminder, run a script or start a watcher." />;
+  let page: ReactNode;
+  if (activeEditor) {
+    page = <LoopEditor key={activeEditor === "new" ? "new" : activeEditor.id} row={activeEditor === "new" ? undefined : activeEditor} backend={backend}
+      projectId={projectId ?? currentScope ?? undefined} projectName={projectName ?? (currentScope ? scopeLabel(currentScope) : undefined)}
+      targets={wakeTargets} targetLabels={targetLabels} startOnSchedule={editorSchedule}
+      scheduler={activeEditor === "new" ? data?.scheduler : activeEditor.scheduler}
+      canSubmit={activeEditor === "new" ? undefined : () => currentManagedIdsRef.current.has(activeEditor.id)}
+      close={() => setEditor(null)} saved={() => { setEditor(null); setVersion(n => n + 1); void refresh(); }} />;
+  } else if (candidate) {
+    page = <AdoptPage candidate={candidate} labels={targetLabels} owners={owners} busy={busy} error={feedback.failed ? feedback.text : ""}
+      cancel={() => setAdoption(null)} adopt={ownerId => void adoptJob(candidate, ownerId)} />;
+  } else if (inspected && (projectId || inspector?.full)) {
+    const managed = inspected.origin === "managed";
+    page = <LoopInspector key={inspected.id} backend={backend} item={inspected} busy={busy} targetLabels={targetLabels}
+      projectLabel={managed ? (inspected.project ? (inspected.project === projectId ? projectName || "This project" : scopeLabel(inspected.project)) : undefined) : undefined}
+      runUnavailable={offline && managed && inspected.scheduler === "in-process"}
+      close={() => (projectId ? closeInspector() : setInspector({ id: inspected.id, logFocus: 0 }))}
+      identity={identityFor(inspected)} changeIdentity={askIdentityChange}
+      logFocus={inspector?.logFocus ?? 0} version={version} openAgent={onOpenAgent}
+      notice={feedback.text && !activeDeletion ? feedback.text : undefined}
+      adopt={!projectId && !managed ? () => { setFeedback({ text: "", failed: false }); setAdoption(inspected.id); } : undefined}
+      edit={() => managed && actions(inspected).edit()}
+      schedule={managed ? () => openEditor(inspected, true) : undefined}
+      run={() => managed && actions(inspected).run()}
+      toggle={() => managed && actions(inspected).toggle()}
+      remove={() => managed && actions(inspected).remove()} />;
+  } else if (!projectId || library) {
+    const tabs = library
+      ? <SegmentedTabs ariaLabel="Job scope" value="project" onChange={() => onOpenAllJobs?.()}
+        items={[{ id: "all", label: "All jobs" }, { id: "project", label: projectName || "This project" }]} />
+      : data ? <SegmentedTabs ariaLabel="Job scope" value={currentScope ?? ""} onChange={id => { setScope(id || null); setJobFilters(noFilters); setInspector(null); }}
+        items={[{ id: "", label: "All jobs" }, ...projects.map(id => ({ id, label: scopeLabel(id) }))]} /> : null;
+    if (library) {
+      page = <DetailPage className="nxj-page" role="main" aria-label="Jobs">
+        <ProjectJobLibrary projectName={projectName} jobs={data ? all : null} targetLabels={targetLabels} tabs={<>{tabs}{status}</>}
+          create={() => openEditor("new")} inspect={id => inspect(id)} />
+      </DetailPage>;
+    } else {
+      const tableJobs = currentScope ? loops : loops.filter(row => row.project);
+      const globalJobs = currentScope ? [] : loops.filter(row => !row.project);
+      const tableShown = filterJobs(tableJobs, jobFilters, targetLabels, attached.byJob);
+      const foundShownAll = filterJobs(found, jobFilters, targetLabels, attached.byJob) as LoopCandidate[];
+      const globalShownAll = filterJobs(globalJobs, jobFilters, targetLabels, attached.byJob);
+      const unattachedShown = currentScope ? [] : filterIdentities(attached.unattached, jobFilters);
+      const everyJob = [...tableJobs, ...found, ...globalJobs];
+      const hasScripts = everyJob.some(row => row.kind === "script");
+      const attentionCount = everyJob.filter(row => jobNeedsAttention(row, attached.byJob)).length
+        + (currentScope ? 0 : attached.unattached.filter(identityNeedsAttention).length);
+      const nothingShown = tableShown.length + foundShownAll.length + globalShownAll.length + unattachedShown.length === 0;
+      const aside = inspected ? <JobAside key={inspected.id} item={inspected} identity={identityFor(inspected)} backend={backend} version={version} busy={busy}
+        logFocus={inspector?.logFocus ?? 0} targetLabels={targetLabels} runUnavailable={offline && inspected.origin === "managed" && inspected.scheduler === "in-process"}
+        close={closeInspector} history={() => setInspector({ id: inspected.id, logFocus: Date.now(), full: true })}
+        run={() => inspected.origin === "managed" && actions(inspected).run()}
+        edit={() => inspected.origin === "managed" && actions(inspected).edit()}
+        remove={() => inspected.origin === "managed" && actions(inspected).remove()}
+        adopt={inspected.origin === "managed" ? undefined : () => { setFeedback({ text: "", failed: false }); setAdoption(inspected.id); }}
+        changeIdentity={askIdentityChange} /> : null;
+      const rowControls = (job: Job) => job.origin === "managed"
+        ? <RowControls row={job} identity={identityFor(job)} busy={busy} runUnavailable={offline && job.scheduler === "in-process"}
+          actions={actions(job)} openLog={() => inspect(job.id, true)} changeIdentity={askIdentityChange} />
+        : null;
+      page = <DetailPage className="nxj-page" role="main" aria-label="Jobs" data-inspecting={!!inspected}>
+        <PageHeader title={currentScope ? "Job library" : "Jobs"} subtitle={currentScope ? `${scopeLabel(currentScope)} · Scheduled work` : "Workspace · Scheduled work"}
+          actions={<>
+            <CliToggle open={listCli} toggle={() => setListCli(!listCli)} />
+            <Button variant="primary" onClick={() => openEditor("new")}><Plus size={16} aria-hidden="true" />New job</Button>
+          </>} />
+        {listCli && <CliLine command={scriptsCli("list")} />}
+        {tabs}
+        {status}
+        {data && <>
+          <JobFilterBar jobs={everyJob} filters={jobFilters} change={setJobFilters} labels={targetLabels} attentionCount={attentionCount} />
+          {scripts.identities === false && hasScripts && <p className="nxj-muted nxj-unavailable" role="status">Script identities: Not available yet on this Nexus.</p>}
+          <div className="nxj-workspace" data-open={!!inspected}>
+            <div className="nxj-list">
+              {nothingShown ? emptyTable(false)
+                : <>
+                  {tableShown.length > 0 && <JobTable label="Scheduled jobs" jobs={tableShown} labels={targetLabels} identities={attached.byJob}
+                    open={job => inspect(job.id)} empty={null} controls={rowControls} selected={inspected?.id} />}
+                  <MachinePanels found={foundShownAll} global={globalShownAll} busy={busy} open={(job, log) => inspect(job.id, log)}
+                    identities={attached.byJob} unattached={unattachedShown} changeIdentity={askIdentityChange} selected={inspected?.id} controls={rowControls}
+                    adopt={job => { setFeedback({ text: "", failed: false }); setAdoption(job.id); }} />
+                </>}
+            </div>
+            {aside}
+          </div>
+        </>}
+        {pendingIdentity && <IdentityConfirm identity={pendingIdentity} busy={busy}
+          scheduled={[...attached.byJob.values()].includes(pendingIdentity)}
+          error={feedback.failed ? feedback.text : ""} keep={() => { setIdentityChange(null); setFeedback({ text: "", failed: false }); }}
+          confirm={() => void changeIdentity(pendingIdentity)} />}
+        {activeDeletion && <ConfirmOverlay title="Delete this job?" busy={busy} close={() => setDeletion(null)} actions={<>
+          <Button variant="outline" disabled={busy} onClick={() => setDeletion(null)}>Keep job</Button>
+          <Button variant="destructive" disabled={busy} onClick={() => void mutate("delete", activeDeletion)}><Trash2 aria-hidden="true" />{busy ? "Deleting…" : "Delete job"}</Button>
+        </>}>
+          <p className="nxj-confirm-copy">{humanJobName(activeDeletion)} · {loopSchedule(activeDeletion.schedule)}. The {humanKind(activeDeletion.kind).toLowerCase()} will stop. This cannot be undone.</p>
+          {feedback.failed && <p className="nxl-error" role="alert">{feedback.text}</p>}
+        </ConfirmOverlay>}
+      </DetailPage>;
+    }
+  } else {
+    page = <div className="nxl-split">
       <main className="nxl-main" aria-label="Jobs">
         <div className="nxl-body">
-          {!projectId && (
-            <>
-              <nav className="nx-crumb nxl-crumb-nav" aria-label="Breadcrumb">
-                {onDashboard && (
-                  <>
-                    <button type="button" className="nx-crumb-btn" onClick={onDashboard}>
-                      <ArrowLeft size={13} aria-hidden="true" />
-                      <span>Nexus</span>
-                    </button>
-                    <span className="nx-crumb-sep" aria-hidden="true">/</span>
-                  </>
-                )}
-                <span className="nx-crumb-cur">Jobs</span>
-              </nav>
-              <header className="nxl-hero">
-                <div className="nxl-hero-copy">
-                  <h1>Jobs</h1>
-                  <p>Every recurring job on this Gateway: what it does, where it posts, when it last ran.</p>
-                </div>
-                <div className="nxl-top-acts">
-                {onOpenAllJobs && <button type="button" className="nxl-btn" onClick={onOpenAllJobs}>All jobs<ArrowUpRight size={14} aria-hidden="true" /></button>}
-                <button type="button" className="nxl-btn nxl-primary" onClick={() => setEditor("new")}><Plus size={15} />New job</button>
-              </div>
-              </header>
-            </>
-          )}
-          {projectId && !library && (
-            <header className="nxl-top">
-              <ScheduleDial />
-              <div className="nxl-project-heading">
-                <h1>Scheduled jobs</h1>
-                {data && <div className="nxl-summary" aria-label="Job totals">
-                  {loops.length ? <>
-                    <span><i className="nxl-dot" /><b>{activeCount}</b> active</span>
-                    <span><Circle size={10} /><b>{pausedCount}</b> paused</span>
-                  </> : <span>No managed jobs</span>}
-                  <span><HardDrive size={15} aria-hidden="true" /><b>{found.length}</b> found</span>
-                  {needsAttention > 0 && <span className="nxl-warn"><TriangleAlert size={14} />{needsAttention} need{needsAttention === 1 ? "s" : ""} attention</span>}
-                  {next && <span className="nxl-next-summary">Next <KindMark project kind={next.kind} /><b>{loopTime(next.next_run)}</b> {next.name}</span>}
-                </div>}
-              </div>
-              <div className="nxl-top-acts">
-                {onOpenAllJobs && <button type="button" className="nxl-btn" onClick={onOpenAllJobs}>All jobs<ArrowUpRight size={14} aria-hidden="true" /></button>}
-                <button type="button" className="nxl-btn nxl-primary" onClick={() => setEditor("new")}><Plus size={15} />New job</button>
-              </div>
-            </header>
-          )}
-          {!projectId && data && (
-            <div className="nx-metrics nx-metrics-3 nxl-metrics" aria-label="Job totals">
-              <div className="nx-metric-tile">
-                <span className="nx-metric-lbl">Jobs</span>
-                <span className="nx-metric-val">{loops.length}</span>
-                <span className="nx-metric-sub">{activeCount} active</span>
-              </div>
-              <div className="nx-metric-tile">
-                <span className="nx-metric-lbl">Paused</span>
-                <span className="nx-metric-val">{pausedCount}</span>
-                <span className="nx-metric-sub">{next ? `next ${loopTime(next.next_run)}` : "paused"}</span>
-              </div>
-              <div className="nx-metric-tile">
-                <span className="nx-metric-lbl">Needs attention</span>
-                <span className={`nx-metric-val${needsAttention > 0 ? " nxl-warn" : ""}`}>{needsAttention}</span>
-                <span className="nx-metric-sub">{found.length} found on machine</span>
-              </div>
-            </div>
-          )}
-          {offline && <p role="status" className="nxl-notice">Background job scheduler is offline. Start Nexus to run scheduled jobs.</p>}
-          {error && <p role="alert" className="nxl-error">{error} <button className="nxl-btn" onClick={() => void refresh()}>Retry</button></p>}
-          {feedback.text && !activeDeletion && <p role={feedback.failed ? "alert" : "status"} className={feedback.failed ? "nxl-error" : "nxl-notice"}>{feedback.text}</p>}
-          {!data && !error && <p role="status">Reading jobs…</p>}
-          {library && onOpenAllJobs && <ProjectJobLibrary
-            jobs={data ? all : null} targetLabels={targetLabels} openAll={onOpenAllJobs} create={() => setEditor("new")}
-            inspect={inspect} selected={inspected?.id} />}
-          {data && !library && <>
-            {filterPool.length > 0 && <div className="nxl-filters">
-              {projectId ? <AgentFilter agents={agentNames} selected={agent} labels={targetLabels} choose={value => { setAgent(value); setFilterFolded({}); }} />
-                : <div role="group" aria-label="Filter by agent"><small>Agent</small>
-                <button aria-pressed={agent === undefined} onClick={() => { setAgent(undefined); setFilterFolded({}); }}>All</button>
-                {agentNames.map(name => {
-                  const key = canonicalTargetKey(name, targetLabels);
-                  const count = agentGroups.get(key)?.count ?? 0;
-                  return <button key={key} aria-pressed={selectedAgentKey === key} onClick={() => { setAgent(name); setFilterFolded({}); }}>
-                    <Target name={name} labels={targetLabels} /> <span>{count}</span></button>;
-                })}
+          <header className="nxl-top">
+            <ScheduleDial />
+            <div className="nxl-project-heading">
+              <h1>Scheduled jobs</h1>
+              {data && <div className="nxl-summary" aria-label="Job totals">
+                {loops.length ? <>
+                  <span><i className="nxl-dot" /><b>{activeCount}</b> active</span>
+                  <span><Circle size={10} /><b>{pausedCount}</b> paused</span>
+                </> : <span>No managed jobs</span>}
+                <span><HardDrive size={15} aria-hidden="true" /><b>{found.length}</b> found</span>
+                {needsAttention > 0 && <span className="nxl-warn"><TriangleAlert size={14} />{needsAttention} need{needsAttention === 1 ? "s" : ""} attention</span>}
+                {next && <span className="nxl-next-summary">Next <KindMark project kind={next.kind} /><b>{loopTime(next.next_run)}</b> {next.name}</span>}
               </div>}
-              <div className="nxl-kinds" role="group" aria-label="Filter by kind"><small>Kind</small><button aria-pressed={!kind} onClick={() => { setKind(null); setFilterFolded({}); }}>All</button>
-                {kinds.map(k => <button key={k} aria-pressed={kind === k} onClick={() => { setKind(k); setFilterFolded({}); }}>
-                  {!projectId && <KindMark kind={k} />}{kindLabels[k]} <span>{filterPool.filter(row => row.kind === k).length}</span></button>)}
-              </div>
-              <button aria-pressed={attentionOnly} className="nxl-attention-filter" onClick={() => { setAttentionOnly(!attentionOnly); setFilterFolded({}); }}>
-                <TriangleAlert size={12} />Needs attention {filterNeedsAttention}</button>
+            </div>
+            <div className="nxl-top-acts">
+              <button type="button" className="nxl-btn nxl-primary" onClick={() => openEditor("new")}><Plus size={15} />New job</button>
+            </div>
+          </header>
+          {status}
+          {data && <>
+            <LoopKindStrip jobs={filterPool} selected={kind} choose={value => { setKind(value); setFilterFolded({}); }} />
+            {(filterPool.length > 0 || hasActiveFilter) && <div className="nxl-filters">
+              <input type="search" className="nxl-search" placeholder="Search jobs" aria-label="Search jobs" value={query}
+                onChange={event => { setQuery(event.target.value); setFilterFolded({}); }} />
+              <AgentFilter agents={agentNames} selected={agent} labels={targetLabels} choose={value => { setAgent(value); setFilterFolded({}); }} />
+              {(filterNeedsAttention > 0 || attentionOnly) && <button aria-pressed={attentionOnly} className="nxl-attention-filter" onClick={() => { setAttentionOnly(!attentionOnly); setFilterFolded({}); }}>
+                <TriangleAlert size={12} />Needs attention {filterNeedsAttention}</button>}
             </div>}
             {groups.map(({ id, title, rows }) => <LoopGroup key={id} id={`${sectionBaseId}-${id}`} title={title} count={rows.length}
               expanded={!isFolded(id)} onSetFolded={next => setSectionFolded(id, next)} showLabels={firstExpandedSection === id}>
-              <ul>{rows.map(row => <ManagedRow project={!!projectId} targetLabels={targetLabels} key={row.id} row={row} busy={busy} runUnavailable={offline && row.scheduler === "in-process"} selected={inspected?.id === row.id}
+              <ul>{rows.map(row => <ManagedRow targetLabels={targetLabels} key={row.id} row={row} busy={busy} runUnavailable={offline && row.scheduler === "in-process"} selected={false}
                 inspect={log => inspect(row.id, log)} actions={actions(row)} />)}</ul>
             </LoopGroup>)}
             {foundShown.length > 0 && <LoopGroup id={`${sectionBaseId}-found`} title="Found on this machine" count={foundShown.length} meta="Ready to adopt"
               expanded={!isFolded("found")} onSetFolded={next => setSectionFolded("found", next)} showLabels={firstExpandedSection === "found"}>
-              <ul>{foundShown.map(row => <FoundRow project={!!projectId} targetLabels={targetLabels} selected={projectId ? inspected?.id === row.id : undefined} key={row.id} row={row} busy={busy} adopt={!projectId ? () => { void adoptJob(row); } : undefined} inspect={log => inspect(row.id, log)} />)}</ul>
+              <ul>{foundShown.map(row => <FoundRow targetLabels={targetLabels} selected={false} key={row.id} row={row} busy={busy} inspect={log => inspect(row.id, log)} />)}</ul>
             </LoopGroup>}
-            {projectId && noProjectRows && !hasActiveFilter && <div className="nxl-empty"><strong>No jobs for this project.</strong><p>Use New job to schedule a reminder, run a script or start a watcher.</p></div>}
+            {noProjectRows && !hasActiveFilter && <div className="nxl-empty"><strong>No jobs for this project.</strong><p>Use New job to schedule a reminder, run a script or start a watcher.</p></div>}
             {globalShownCount > 0 && <LoopGroup id={`${sectionBaseId}-global`} title="Global" count={globalShownCount} meta="Machine-wide"
               expanded={!isFolded("global")} onSetFolded={next => setSectionFolded("global", next)} showLabels={firstExpandedSection === "global"}>
               <ul>
-                {globalLoopsShown.map(row => <ManagedRow project={!!projectId} targetLabels={targetLabels} key={row.id} row={row} busy={busy} runUnavailable={offline && row.scheduler === "in-process"} selected={inspected?.id === row.id}
+                {globalLoopsShown.map(row => <ManagedRow targetLabels={targetLabels} key={row.id} row={row} busy={busy} runUnavailable={offline && row.scheduler === "in-process"} selected={false}
                   inspect={log => inspect(row.id, log)} actions={actions(row)} />)}
-                {globalFoundShown.map(row => <FoundRow project={!!projectId} targetLabels={targetLabels} selected={projectId ? inspected?.id === row.id : undefined} key={row.id} row={row} busy={busy} adopt={!projectId ? () => { void adoptJob(row); } : undefined} inspect={log => inspect(row.id, log)} />)}
+                {globalFoundShown.map(row => <FoundRow targetLabels={targetLabels} selected={false} key={row.id} row={row} busy={busy} inspect={log => inspect(row.id, log)} />)}
               </ul>
             </LoopGroup>}
-            {noProjectRows && globalShownCount === 0 && (hasActiveFilter || !projectId) && <div className="nxl-empty"><p>{filterPool.length
+            {noProjectRows && globalShownCount === 0 && hasActiveFilter && <div className="nxl-empty"><p>{filterPool.length
               ? "No jobs match these filters." : "No jobs found on this machine."}</p>
-              {projectId && hasActiveFilter && <button className="nxl-btn" type="button" onClick={() => {
-                setKind(null); setAgent(undefined); setAttentionOnly(false); setFilterFolded({});
-              }}>Clear filters</button>}
+              <button className="nxl-btn" type="button" onClick={() => {
+                setQuery(""); setKind(null); setAgent(undefined); setAttentionOnly(false); setFilterFolded({});
+              }}>Clear filters</button>
             </div>}
           </>}
         </div>
       </main>
-      {inspected && <LoopInspector project={!!projectId} targetLabels={targetLabels} key={inspected.id} backend={backend} item={inspected} busy={busy} runUnavailable={offline && inspected.origin === "managed" && inspected.scheduler === "in-process"} close={closeInspector}
-        logFocus={inspector?.logFocus ?? 0} version={version}
-        adopt={!projectId && inspected.origin !== "managed" ? () => { void adoptJob(inspected); } : undefined}
-        edit={() => inspected.origin === "managed" && actions(inspected).edit()}
-        run={() => inspected.origin === "managed" && actions(inspected).run()}
-        toggle={() => inspected.origin === "managed" && actions(inspected).toggle()}
-        remove={() => inspected.origin === "managed" && actions(inspected).remove()} />}
-    </div>
-    {activeEditor && <LoopEditor row={activeEditor === "new" ? undefined : activeEditor} backend={backend} projectId={projectId} projectName={projectName} targets={wakeTargets} targetLabels={targetLabels}
-      scheduler={activeEditor === "new" ? data?.scheduler : activeEditor.scheduler}
-      canSubmit={activeEditor === "new" ? undefined : () => currentManagedIdsRef.current.has(activeEditor.id)}
-      close={() => setEditor(null)} saved={() => { setEditor(null); setVersion(n => n + 1); void refresh(); }} />}
-    {activeDeletion && <LoopDialog title="Delete job" busy={busy} close={() => setDeletion(null)} submit={event => { event.preventDefault(); void mutate("delete", activeDeletion); }}
-      footer={<><button className="nxl-btn" type="button" disabled={busy} onClick={() => setDeletion(null)}>Cancel</button>
-        <button className="nxl-btn nxl-primary" disabled={busy}>{busy ? "Deleting…" : "Delete job"}</button></>}>
-      <div className="nxl-confirm"><p>Delete {activeDeletion.name} and stop its scheduled work?</p>{feedback.failed && <p className="nxl-error" role="alert">{feedback.text}</p>}</div>
-    </LoopDialog>}
+    </div>;
+  }
+  return <div className="nxl-shell">
+    {page}
   </div>;
+}
+
+/** v5 Delete job: the job's name and consequence, its row, Keep or Delete. */
+function DeleteJobPage({ row, projectName, busy, error, keep, remove }: {
+  row: LoopRow; projectName?: string; busy: boolean; error: string | null; keep(): void; remove(): void;
+}) {
+  const kind = humanKind(row.kind).toLowerCase();
+  const schedule = loopSchedule(row.schedule);
+  const cadence = /^every day\b/i.test(schedule) ? "daily " : "";
+  const status = row.enabled === null ? "Unknown" : row.enabled ? "On" : "Paused";
+  return <DetailPage width="narrow" data-testid="nexus-delete-job" role="region" aria-label="Delete job">
+    <PageHeader title={`Delete ${humanJobName(row)}?`} subtitle={`The ${cadence}${kind} will stop. This cannot be undone.`} />
+    <Panel title={`Scheduled ${kind}`}>
+      <ListRow leading={<KindMark kind={row.kind} />} title={humanJobName(row)}
+        subtitle={[projectName, schedule].filter(Boolean).join(" · ")}
+        trailing={<StatusPill tone={row.enabled ? "good" : "default"}>{status}</StatusPill>} />
+    </Panel>
+    {error && <p className="nx-page-error" role="alert">{error}</p>}
+    <div className="nx-page-actions">
+      <Button variant="outline" disabled={busy} onClick={keep}>Keep job</Button>
+      <Button variant="destructive" disabled={busy} onClick={remove}><Trash2 aria-hidden="true" />{busy ? "Deleting…" : "Delete job"}</Button>
+    </div>
+  </DetailPage>;
+}
+
+/** v5 Adopt into Nexus: the found job's existing schedule, its owner, and the adopt step. */
+function AdoptPage({ candidate, labels, owners, busy, error, cancel, adopt }: {
+  candidate: LoopCandidate; labels?: ReadonlyMap<string, string>; owners: readonly { agentId: string; name: string }[];
+  busy: boolean; error: string; cancel(): void; adopt(ownerId: string | null): void;
+}) {
+  const owner = humanOwner(candidate, labels);
+  // "" keeps the job's current owner; any other value is an exact agent id.
+  const current = candidate.owner_kind === "agent" && candidate.owner_id && owners.some(o => o.agentId === candidate.owner_id)
+    ? candidate.owner_id : "";
+  const [ownerId, setOwnerId] = useState(current);
+  return <DetailPage width="narrow" className="nxj-page nxj-adopt" role="region" aria-label="Adopt into Nexus">
+    <PageHeader title="Adopt into Nexus" subtitle={`${humanJobName(candidate)} · Found on this machine`} />
+    <Panel title="Existing schedule">
+      <KeyValueRow label="Type">{humanKind(candidate.kind)}</KeyValueRow>
+      <KeyValueRow label="When">{loopSchedule(candidate.schedule)}</KeyValueRow>
+      <KeyValueRow label="Source">This machine</KeyValueRow>
+      <div className="nxj-form">
+        <FormField label="Owner">
+          <Select value={ownerId} disabled={busy} aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "nxj-adopt-owner-error" : undefined} onChange={e => setOwnerId(e.currentTarget.value)}>
+            {!current && <option value="">{owner}</option>}
+            {owners.map(o => <option key={o.agentId} value={o.agentId}>{o.name}</option>)}
+          </Select>
+        </FormField>
+        <small className="nxj-muted">Adopting this job makes its schedule editable from Nexus.</small>
+        {error && <p id="nxj-adopt-owner-error" className="nxl-error" role="alert">{error}</p>}
+      </div>
+    </Panel>
+    <div className="nxj-buttons">
+      <Button variant="outline" disabled={busy} onClick={cancel}>Cancel</Button>
+      <Button variant="primary" disabled={busy} onClick={() => adopt(ownerId || null)}><Check size={15} aria-hidden="true" />{busy ? "Adopting…" : "Adopt job"}</Button>
+    </div>
+  </DetailPage>;
 }

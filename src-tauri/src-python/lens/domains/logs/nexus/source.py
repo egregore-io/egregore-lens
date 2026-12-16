@@ -20,7 +20,7 @@ from lens.schemas import (
     LogSearchResult,
     LogSourceInfo,
 )
-from lens.trace_context import LENS_NEXUS_LOG_FILE
+from lens.trace_context import LENS_NEXUS_CHAT_LOG_FILE, LENS_NEXUS_LOG_FILE
 
 NEXUS_SOURCE_ID = "nexus"
 LENS_NEXUS_SOURCE_ID = "lens_nexus"
@@ -133,6 +133,19 @@ def lens_nexus_source(logs_root: Path) -> LogSourceDefinition:
         kind="file",
         parser=_parse_lens_nexus_line,
         path_factory=lambda: logs_root / LENS_NEXUS_LOG_FILE,
+    )
+
+
+LENS_NEXUS_CHAT_SOURCE_ID = "lens_nexus_chat"
+
+
+def lens_nexus_chat_source(logs_root: Path) -> LogSourceDefinition:
+    return LogSourceDefinition(
+        id=LENS_NEXUS_CHAT_SOURCE_ID,
+        label="Nexus chat stream",
+        kind="file",
+        parser=_parse_lens_nexus_line,
+        path_factory=lambda: logs_root / LENS_NEXUS_CHAT_LOG_FILE,
     )
 
 

@@ -10,6 +10,7 @@
  */
 import { LENS_ACTION_ITEMS_REFRESH_EVENT, LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { subscribeLane } from "./laneChannel";
+import { reportRendererFailure } from "@/lib/rendererLog";
 
 export const BOARD_LANE = "lens.action-board/items";
 
@@ -62,8 +63,14 @@ export function subscribeBoardLane(): () => void {
       if (stopped) opened.close();
       else subscription = opened;
     })
-    .catch(() => {
+    .catch((error: unknown) => {
       /* a host without the bus (tests, previews): the stores' own reads still work */
+      reportRendererFailure(
+        "runtime.lane.subscribe_failed",
+        "lens.runtime.lanes",
+        `board lane subscription failed (${BOARD_LANE})`,
+        { level: "error", error, details: { lane: BOARD_LANE } },
+      );
     });
   return () => {
     stopped = true;

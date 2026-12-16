@@ -93,6 +93,7 @@ export type PageParseErrorCode =
   | "title-mismatch"
   | "title-invalid"
   | "heading-invalid"
+  | "decision-in-list"
   | "tag-unclosed"
   | "tag-mismatched"
   | "tag-invalid-props";

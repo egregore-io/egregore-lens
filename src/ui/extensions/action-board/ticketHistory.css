@@ -64,3 +64,31 @@
   }
   @media (pointer: coarse) { & button { min-height: 44px; } }
 }
+
+/* T-1665: a status change reads as the header's status chips, from → to.
+ * Self-contained: the ticket can open where the board's stylesheet is not loaded. */
+.lens-ticket-status-change {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-2);
+  color: var(--lens-text-muted);
+  & .lens-board-status-chip[data-static] {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    padding: var(--lens-space-1) var(--lens-space-2);
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-bg-tertiary);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    white-space: nowrap;
+    cursor: default;
+  }
+  & .lens-board-status-ring {
+    display: block;
+    flex: 0 0 auto;
+    inline-size: 14px;
+    block-size: 14px;
+  }
+}

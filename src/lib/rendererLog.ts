@@ -24,12 +24,14 @@ const ACTIVE_SESSION_STORAGE_KEY = "egregore-lens.active-session-id";
 const RING_LIMIT = 500;
 const PERSIST_BATCH_LIMIT = 50;
 const PERSIST_FLUSH_MS = 500;
-const SKIP_PREFIXES = ["[lens:data]", "[lens:ix]", "[lens-workspace]"];
+const MAX_PERSIST_FAILURES = 3;
+const SKIP_PREFIXES = ["[lens:data]", "[lens:ix]", "[lens-workspace]", "[renderer.log_persist."];
 const ring: RendererLogEntry[] = [];
 let installed = false;
 let persistQueue: RendererLogEntry[] = [];
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistInFlight = false;
+let persistConsecutiveFailures = 0;
 let persistDisabledAfterFailures = false;
 
 export function rendererLoggingBuildEnabled(
@@ -91,6 +93,44 @@ export function logRendererEvent(
   schedulePersist(entry);
 }
 
+export function reportRendererFailure(
+  event: string,
+  component: string,
+  summary: string,
+  options?: {
+    level?: "warn" | "error";
+    error?: unknown;
+    details?: Record<string, unknown>;
+    session_id?: string;
+    agent_id?: string;
+    task_id?: string;
+    branch_id?: string;
+  },
+): void {
+  try {
+    const errMsg =
+      options?.error === undefined
+        ? undefined
+        : options.error instanceof Error
+          ? options.error.message
+          : String(options.error);
+    const message = errMsg ? `[${event}] ${summary}: ${errMsg}` : `[${event}] ${summary}`;
+    logRendererEvent(options?.level ?? "warn", component, message, {
+      session_id: options?.session_id,
+      agent_id: options?.agent_id,
+      task_id: options?.task_id,
+      branch_id: options?.branch_id,
+      details: {
+        event,
+        ...(errMsg ? { error: errMsg } : {}),
+        ...(options?.details ?? {}),
+      },
+    });
+  } catch {
+    // Diagnostic reporting must never break application or test execution.
+  }
+}
+
 export function installRendererLogging(): void {
   if (!rendererLoggingBuildEnabled()) return;
   if (installed || typeof window === "undefined") return;
@@ -109,10 +149,18 @@ export function installRendererLogging(): void {
   }
 }
 
+function canPersistRendererLogs(): boolean {
+  try {
+    return runtimeLogPersistenceAvailable();
+  } catch {
+    return false;
+  }
+}
+
 function schedulePersist(entry: RendererLogEntry): void {
   if (
     !rendererLoggingBuildEnabled() ||
-    !runtimeLogPersistenceAvailable() ||
+    !canPersistRendererLogs() ||
     persistDisabledAfterFailures
   ) {
     return;
@@ -134,8 +182,21 @@ function flushPersistQueue(): void {
   const batch = persistQueue.splice(0, PERSIST_BATCH_LIMIT);
   persistInFlight = true;
   void appendRuntimeLogRendererEvents(batch)
-    .catch(() => {
-      persistDisabledAfterFailures = true;
+    .then(() => {
+      persistConsecutiveFailures = 0;
+    })
+    .catch((error: unknown) => {
+      persistConsecutiveFailures += 1;
+      const errMsg = error instanceof Error ? error.message : String(error);
+      console.warn(
+        `[renderer.log_persist.failed] stream=renderer attempt=${persistConsecutiveFailures}/${MAX_PERSIST_FAILURES}: ${errMsg}`,
+      );
+      if (persistConsecutiveFailures >= MAX_PERSIST_FAILURES) {
+        persistDisabledAfterFailures = true;
+        console.warn(
+          `[renderer.log_persist.disabled] stream=renderer disabled after ${MAX_PERSIST_FAILURES} consecutive failures`,
+        );
+      }
     })
     .finally(() => {
       persistInFlight = false;

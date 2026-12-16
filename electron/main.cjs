@@ -379,6 +379,14 @@ async function createWindow() {
   });
   win.webContents.on("did-attach-webview", (_event, guest) => {
     mockups?.guardGuest(guest);
+    if (guest.session === mockups?.partition) return;
+    // A focused website consumes keystrokes outside the React window.
+    guest.on("before-input-event", (event, input) => {
+      if (input.type !== "keyDown" || input.alt || input.shift || !(input.control || input.meta)
+        || input.key?.toLowerCase() !== "l" || win.isDestroyed()) return;
+      event.preventDefault();
+      win.webContents.send("lens:browser-address-shortcut", guest.id);
+    });
   });
 
   try {

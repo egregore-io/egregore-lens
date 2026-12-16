@@ -380,7 +380,6 @@ html[data-lens-phone] .lens-toast-viewport {
   z-index: var(--lens-z-modal);
   &:not(:has(.lens-toast, .lens-phone-request)) { display: none; }
   .lens-phone-controls:empty { display: none; }
-  .lens-waiting-toast { order: -1; }
   .lens-toast, .lens-phone-request {
     flex: none;
     width: 100%;
@@ -395,10 +394,9 @@ html[data-lens-phone] .lens-toast-viewport {
     font-size: 15px;
     overflow-wrap: anywhere;
   }
-  .lens-toast:not(.lens-waiting-toast) { min-height: 50px; }
+  .lens-toast { min-height: 50px; }
   .lens-toast > .u-truncate { white-space: normal; }
-  .lens-phone-compact { padding: 0; }
-  .lens-phone-review, .lens-phone-request summary {
+  .lens-phone-request summary {
     width: 100%;
     display: flex;
     align-items: center;
@@ -419,22 +417,15 @@ html[data-lens-phone] .lens-toast-viewport {
   .lens-phone-request + .lens-phone-request { margin-top: 6px; }
   .lens-phone-request summary { justify-content: space-between; }
   .lens-phone-request[open] summary svg { transform: rotate(90deg); }
-  .lens-waiting-toast-actions { flex-wrap: wrap; }
-  .lens-waiting-toast-header, .lens-waiting-toast-title .lens-waiting-title { font-size: 14px; }
-  .lens-waiting-toast-header { min-height: 32px; }
-  .lens-waiting-switcher-avatar.lens-button { min-width: 32px; min-height: 32px; }
-  .lens-waiting-switcher .lens-icon-button svg { width: 16px; height: 16px; }
   .lens-composer-auxbar-field-label, .lens-composer-auxbar-chip-label { font-size: 14px; }
   .lens-composer-auxbar-choice-mark { border: 0; }
   .lens-composer-auxbar-write-in { border: none; box-shadow: none; }
-  .lens-waiting-toast-title .lens-waiting-title[data-mono="true"] { font-size: 13px; }
-  .lens-waiting-switcher + .lens-waiting-toast-header { margin-top: 0; }
-  .lens-waiting-toast-title, .lens-waiting-title { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .lens-waiting-title { white-space: pre-wrap; overflow-wrap: anywhere; }
   :is(button, input, textarea, .lens-chat-shell-control-card, .lens-composer-auxbar-perm) {
     box-shadow: none;
     border: 0;
   }
-  button:not(.lens-phone-review) {
+  button {
     min-height: 42px;
     min-width: 40px;
     border-radius: calc(2 * var(--lens-radius-lg));
@@ -442,7 +433,7 @@ html[data-lens-phone] .lens-toast-viewport {
     background: transparent;
     &:active, &:focus-visible { background: var(--lens-bg-hover); }
   }
-  .lens-waiting-inline-actions button, .lens-composer-auxbar-control-btn, .lens-waiting-toast-answer {
+  .lens-waiting-inline-actions button, .lens-composer-auxbar-control-btn {
     background: color-mix(in srgb, var(--lens-text-primary) 9%, transparent);
     padding-inline: 14px;
     font-size: 14px;

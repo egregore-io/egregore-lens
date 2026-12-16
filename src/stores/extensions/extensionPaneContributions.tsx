@@ -15,7 +15,7 @@ import type {
 import { Identicon } from "@/plugin/presentation/identicon";
 import { subscribeRegisteredExtensions } from "./extensionHost";
 import { getExtensionSurface } from "./extensionStore";
-import type { SurfaceHeaderRegistration } from "./surfaceHeaderOwners";
+import { useSurfaceHeaderDescriptor, type SurfaceHeaderRegistration } from "./surfaceHeaderOwners";
 import {
   chooseExtensionTitleSeat,
   ExtensionDescriptorTitle,
@@ -87,6 +87,36 @@ function resolveExtensionPaneContribution(
 
   const contribution: PaneContribution = {
     Icon,
+    TabMark: SurfaceHeaderFactory ? function DescriptorTabMark({ pane, fallback }) {
+      const descriptor = useSurfaceHeaderDescriptor(
+        SurfaceHeaderFactory, pane.surfaceId ?? pane.id, pane.params, headerRegistration,
+      );
+      return descriptor?.leading?.kind === "avatar"
+        ? <Identicon seed={descriptor.leading.seed} className="lens-pane-tab-avatar u-shrink-0" />
+        : <>{fallback}</>;
+    } : undefined,
+    TabStatus: SurfaceHeaderFactory ? function DescriptorTabStatus({ pane }) {
+      const descriptor = useSurfaceHeaderDescriptor(
+        SurfaceHeaderFactory, pane.surfaceId ?? pane.id, pane.params, headerRegistration,
+      );
+      const st = descriptor?.tabStatus;
+      if (!st) return null;
+      return (
+        <span
+          className="lens-surface-frame-item"
+          role="img"
+          aria-label={st.label}
+          title={st.label}
+          data-frame-item="state"
+          data-kind="item"
+          data-tone={st.tone}
+        >
+          <span className="lens-surface-frame-item-icon">
+            <span className="lens-tab-status-dot" aria-hidden="true" />
+          </span>
+        </span>
+      );
+    } : undefined,
     id: extensionPaneContributionId(match.extension.id, match.surface.id),
     kind: "extension",
     title: label,

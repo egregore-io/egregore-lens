@@ -1,35 +1,23 @@
-// Agent cards on harbor's real contract: identity (agent.show) + runtime rows
-// (transport, heartbeat presence) + capability tags (attach inferred from
-// pty transport until the declared capabilities[] lands).
-import { useCallback, useRef, useSyncExternalStore } from "react";
-import { Mail } from "lucide-react";
+// v5 agent cards: identity, role, status, current work, activity history
+// (42 hourly bars from the Gateway), harness and project. The whole card opens the profile.
+import { useCallback, useRef, useState, useSyncExternalStore } from "react";
+import { ArrowUpRight, Mail } from "lucide-react";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
 import {
   harnessLabel,
   isLivePresence,
-  isRemoteMember,
   isUnreachablePresence,
   memberShortName,
   remoteNodeOf,
-  resolveAgentLiveSubagents,
-  runtimeCapabilities,
-  runtimeForMember,
-  shortSession,
   visibleMembers,
 } from "../model";
-import {
-  JobRoleIcon,
-  jobRoleColorVar,
-} from "@/ui/design/patterns/badges/jobRoleVisuals";
 import {
   resolveJobRole,
   useJobRoles,
 } from "@/stores/workbench/appChrome/jobRolesSettings";
-import { SubagentListPopover } from "@/ui/features/subagents";
-import { HarnessBadge, NodeBadge, Presence, RemoteMachineMark } from "../shared";
+import { RemoteMachineMark } from "../shared";
 import { Identicon } from "../identicon";
-import { isOwnerPeerLink, peerLinksLookupScopeKey, usePeerLinksMap } from "../linksApi";
 import { avatarForMember } from "../store";
 import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
 import {
@@ -38,6 +26,10 @@ import {
   isRuntimeCompactionLive,
   waitingMessagesTooltip,
 } from "./CompactingStrip";
+import { memberProject, openProfile } from "./NexusDirectory";
+import { HarnessMark } from "./HarnessMark";
+import { AgentActivity } from "./AgentActivityBars";
+import { SearchField, StatePanel, StatusPill, agentStatus } from "./kit";
 
 const NOOP_SUBSCRIBE = () => () => {};
 
@@ -66,27 +58,35 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
         : streamVersionRef.current,
     () => 0,
   );
+  const [query, setQuery] = useState("");
+  const search = query.trim().toLowerCase();
   const members = visibleMembers(snapshot.members);
-  const hasRemoteMembers = members.some(isRemoteMember);
-  const peerLinks = usePeerLinksMap(
-    ui.ctx?.backend,
-    snapshot.status?.connected ? (snapshot.status.gatewayUrl ?? null) : null,
-    peerLinksLookupScopeKey(
-      snapshot.sourceEpoch,
-      snapshot.status?.sourceGeneration,
-      ui.store.cacheAuthority,
-    ),
-    hasRemoteMembers,
-  );
+  const matching = search ? members.filter((member) =>
+    [member.name, member.agent, harnessLabel(member.agent ?? ""), resolveJobRole(jobRoles, member.jobRole)?.label]
+      .some((value) => value?.toLowerCase().includes(search)),
+  ) : members;
   return (
-    <div className="nx-agents-grid">
-      {members.map((member) => {
+    <>
+      <SearchField
+        label="Search agents, roles or harnesses"
+        placeholder="Search agents, roles or harnesses"
+        value={query}
+        onChange={setQuery}
+      />
+      {search && !matching.length && <StatePanel title="No matching agents." />}
+      {!search && !members.length && (
+        snapshot.loading ? (
+          <StatePanel tone="loading" title="Loading agents…" />
+        ) : (
+          <StatePanel
+            title={offline ? "Nexus is offline" : "No agents yet"}
+            body={offline ? "Reconnect to see your agents." : "Launch an agent to see it here."}
+          />
+        )
+      )}
+      <div className="nx-agents-grid">
+      {matching.map((member) => {
         const exactRuntime = findExactRuntimeForMember(snapshot.runtimes, member);
-        const runtime = exactRuntime ?? runtimeForMember(member, snapshot.runtimes);
-        const subagents =
-          offline || !isLivePresence(member.presence)
-            ? []
-            : resolveAgentLiveSubagents({ runtime, member });
         const compactionLive = isRuntimeCompactionLive({
           gatewayOffline: offline,
           connected: snapshot.status?.connected !== false,
@@ -119,10 +119,25 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                 ui.sessionStream.isQueueCommandDismissed(laneKey, id),
               )
             : 0;
-        const unreachable = isUnreachablePresence(member.presence);
         const resolvedJobRole = resolveJobRole(jobRoles, member.jobRole);
+        const status = agentStatus(member.presence, offline);
+        const canOpen = Boolean(member.agentId && snapshot.status?.gatewayUrl && !offline);
+        const work = offline
+          ? null
+          : !isLivePresence(member.presence)
+            ? member.currentWork?.trim() || "Offline"
+            : member.currentWork?.trim() || (member.presence === "busy" ? "Working" : "Available");
+        const project = memberProject(member);
+        const Card = canOpen ? "button" : "div";
         return (
-          <div
+          <Card
+            {...(canOpen
+              ? {
+                  type: "button" as const,
+                  "aria-label": `View profile for ${member.name}`,
+                  onClick: () => openProfile(ui, member),
+                }
+              : {})}
             className="nx-agent-card"
             key={`${remoteNode ? `remote:${remoteNode}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
           >
@@ -133,25 +148,20 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                 />
                 <RemoteMachineMark node={remoteNode} />
               </span>
-              <b title={member.name}>{remoteNode ? memberShortName(member) : member.name}</b>
-              <NodeBadge node={remoteNode} />
-              <HarnessBadge kind={member.agent} />
-              {!offline && (
-                <Presence
-                  on={isLivePresence(member.presence)}
-                  presence={member.presence}
-                />
-              )}
-              {!offline && unreachable ? (
-                <span
-                  className="nx-unreachable-pill"
-                  data-testid={`nexus-agent-card-unreachable-${member.name}`}
-                >
-                  Unreachable
-                </span>
-              ) : null}
+              <span className="nx-agent-card-ident">
+                <b title={member.name}>{remoteNode ? `${memberShortName(member)}@${remoteNode}` : member.name}</b>
+                {resolvedJobRole ? (
+                  <span
+                    className="nx-agent-role"
+                    data-testid={`nexus-agent-card-job-role-${member.name}`}
+                  >
+                    {resolvedJobRole.label}
+                  </span>
+                ) : null}
+              </span>
               {activeCompaction ? (
-                <span
+                <StatusPill
+                  tone="warning"
                   className="nx-agent-card-compacting"
                   data-testid="nexus-agent-card-compacting"
                   title={compactingTooltip(activeCompaction.trigger)}
@@ -171,89 +181,40 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                       <span>{waitingCount}</span>
                     </span>
                   ) : null}
-                </span>
-              ) : null}
+                </StatusPill>
+              ) : (
+                <StatusPill
+                  tone={status.tone}
+                  data-testid={isUnreachablePresence(member.presence) && !offline ? `nexus-agent-card-unreachable-${member.name}` : undefined}
+                >
+                  {status.label}
+                </StatusPill>
+              )}
             </div>
-            {resolvedJobRole ? (
-              <div
-                className="nx-agent-meta-line"
-                data-testid={`nexus-agent-card-job-role-${member.name}`}
-              >
-                <span className="nx-agent-meta-role">
-                  <span
-                    className="nx-job-role-dot"
-                    style={{ backgroundColor: jobRoleColorVar(resolvedJobRole.color) }}
-                    aria-hidden="true"
-                  />
-                  <JobRoleIcon
-                    icon={resolvedJobRole.icon}
-                    size={11}
-                    style={{ color: jobRoleColorVar(resolvedJobRole.color) }}
-                  />
-                  <span>{resolvedJobRole.label}</span>
-                </span>
-                {member.agent && member.agent !== "human" ? (
-                  <>
-                    <span className="nx-adp-sep" aria-hidden="true">·</span>
-                    <span>{harnessLabel(member.agent)}</span>
-                  </>
-                ) : null}
-                {runtime?.model ? (
-                  <>
-                    <span className="nx-adp-sep" aria-hidden="true">·</span>
-                    <span className="nx-agent-meta-model">{runtime.model}</span>
-                  </>
-                ) : null}
-              </div>
-            ) : null}
-            {!offline && <div className="nx-agent-work">
-              {member.currentWork ??
-                (member.presence === "busy" ? "Working" : "Idle")}
-            </div>}
-            {subagents.length > 0 ? (
-              <div className="nx-agent-runtime">
-                <SubagentListPopover
-                  items={subagents}
-                  triggerVariant="badge"
-                  testId={`nexus-agent-card-subagents-${member.name}`}
-                />
-              </div>
-            ) : null}
-            <div className="nx-agent-foot">
-              <button
-                type="button"
-                className="nx-ghostbtn"
-                onClick={() =>
-                  ui.openAgentSession(member.name, {
-                    agentId: member.agentId ?? "",
-                    sessionId: member.sessionId,
-                    ...(remoteNode ? { node: remoteNode } : {}),
-                  })
-                }
-              >
-                {!isRemoteMember(member) ||
-                isOwnerPeerLink(remoteNode ? peerLinks?.get(remoteNode) : null)
-                  ? "Open session"
-                  : "Open DM"}
-              </button>
-              <details className="nx-agent-tech">
-                <summary>Details</summary>
-                <div className="nx-agent-runtime">
-                  <code>{shortSession(member.sessionId)}</code>
-                  {runtime ? (
-                    <span className="nx-lane-tag">{runtime.transport}</span>
-                  ) : null}
-                  {!offline && <span className="nx-caps">
-                    {runtime
-                      ? runtimeCapabilities(runtime).join(" · ")
-                      : "prompt · observe"}
-                  </span>}
+            {work ? <div className="nx-agent-work">{work}</div> : null}
+            <AgentActivity
+              ui={ui}
+              agentId={remoteNode ? null : member.agentId}
+              className="nx-agent-spark"
+              testId={`nexus-agent-card-activity-${member.name}`}
+              fallback={
+                <div
+                  className="nx-agent-spark"
+                  data-testid={`nexus-agent-card-activity-${member.name}`}
+                >
+                  Activity history is not available yet
                 </div>
-              </details>
+              }
+            />
+            <div className="nx-agent-foot">
+              <HarnessMark harness={member.agent} size={21} />
+              {project ? <span className="nx-agent-project">{project}</span> : null}
+              {canOpen ? <ArrowUpRight size={15} aria-hidden="true" /> : null}
             </div>
-          </div>
+          </Card>
         );
       })}
-    </div>
+      </div>
+    </>
   );
 }

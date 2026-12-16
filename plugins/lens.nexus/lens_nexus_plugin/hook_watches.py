@@ -218,8 +218,32 @@ class HookWatchRegistry:
                         if watch.stopped:
                             return
                     await watch.stream.run(publish)
-                except (Exception, asyncio.CancelledError):
+                except asyncio.CancelledError:
                     pass
+                except Exception as exc:
+                    err_kind = type(exc).__name__
+                    logger.error(
+                        "[stream.hook_watch.crashed] watch=%s agent=%s session=%s error_type=%s",
+                        body.watch_id,
+                        body.agent_id,
+                        body.session_id,
+                        err_kind,
+                    )
+                    try:
+                        from lens.trace_context import emit_lens_nexus_event
+
+                        emit_lens_nexus_event(
+                            event="stream.hook_watch.crashed",
+                            level="error",
+                            component="lens.nexus.stream",
+                            outcome="fail",
+                            agent=body.agent_id,
+                            session_id=body.session_id,
+                            summary=f"hook watch crashed ({err_kind})",
+                            data={"watch_id": body.watch_id, "error_type": err_kind},
+                        )
+                    except Exception:
+                        pass
                 finally:
                     with self._lock:
                         if self._watches.get(body.watch_id) is watch:

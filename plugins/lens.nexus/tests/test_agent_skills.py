@@ -461,3 +461,77 @@ def test_session_skills_refuses_local_scan_when_configured_gateway_is_remote(
         )
     )
     assert omitted.model_dump() == {"harness": "codex", "skills": []}
+
+
+def test_allowed_tools_frontmatter_parsing_and_required_mcp_servers(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    cwd = tmp_path / "repo"
+    cwd.mkdir()
+
+    # 1. Comma-separated scalar with parentheses inside Bash(...)
+    _write_skill(
+        cwd,
+        ".claude/skills/browser-qa/SKILL.md",
+        "---\n"
+        "name: browser-qa\n"
+        "description: Run browser QA checks\n"
+        "allowed-tools: Bash(git:*, npm:*), mcp__playwright__browser_click, mcp__playwright__browser_snapshot, mcp__pact_memory__search\n"
+        "---\n",
+    )
+    # 2. Inline YAML flow array
+    _write_skill(
+        cwd,
+        ".claude/skills/linear-triage/SKILL.md",
+        "---\n"
+        "name: linear-triage\n"
+        "description: Triage Linear issues\n"
+        'allowedTools: ["mcp__linear__list_issues", "mcp__github__*", "Read"]\n'
+        "---\n",
+    )
+    # 3. Multi-line YAML bullet list
+    _write_skill(
+        cwd,
+        ".claude/skills/release-bot/SKILL.md",
+        "---\n"
+        "name: release-bot\n"
+        "description: Publish release\n"
+        "allowed-tools:\n"
+        "  - Bash(git tag:*)\n"
+        "  - mcp__nexus-bus__dm\n"
+        "  - mcp__github__create_release\n"
+        "---\n",
+    )
+    # 4. Plain skill with no allowed-tools (must omit optional fields)
+    _write_skill(
+        cwd,
+        ".claude/skills/plain-notes/SKILL.md",
+        "---\nname: plain-notes\ndescription: Take notes\n---\n",
+    )
+
+    skills = discover_agent_skills("claude", str(cwd), "http://127.0.0.1:7777", home=home)
+    by_name = {s["name"]: s for s in skills}
+
+    assert by_name["browser-qa"]["allowedTools"] == [
+        "Bash(git:*, npm:*)",
+        "mcp__playwright__browser_click",
+        "mcp__playwright__browser_snapshot",
+        "mcp__pact_memory__search",
+    ]
+    assert by_name["browser-qa"]["requiredMcpServers"] == ["pact_memory", "playwright"]
+
+    assert by_name["linear-triage"]["allowedTools"] == [
+        "mcp__linear__list_issues",
+        "mcp__github__*",
+        "Read",
+    ]
+    assert by_name["linear-triage"]["requiredMcpServers"] == ["github", "linear"]
+
+    assert by_name["release-bot"]["allowedTools"] == [
+        "Bash(git tag:*)",
+        "mcp__nexus-bus__dm",
+        "mcp__github__create_release",
+    ]
+    assert by_name["release-bot"]["requiredMcpServers"] == ["github", "nexus-bus"]
+
+    assert "allowedTools" not in by_name["plain-notes"]
+    assert "requiredMcpServers" not in by_name["plain-notes"]

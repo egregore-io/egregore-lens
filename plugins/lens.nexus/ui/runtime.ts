@@ -2,6 +2,7 @@
 // conversation data. Everything reaches the kernel exclusively through the
 // frozen ctx.
 import { routeNexusLaneGap, routeRosterChanged, subscribeNexusLanes } from "./nexusLanes";
+import { emitChatStreamLog } from "./chatStreamLog";
 import { phoneCacheActive, phoneRead, phoneWrite, subscribePhoneCacheReset } from "@/lib/phoneCache";
 import type { ChatPaneBinding, PluginContext } from "./plugin-api";
 import { startRegistry } from "./modelRegistry";
@@ -642,6 +643,8 @@ export class NexusUi {
   private lastAcceptedKeptRead = 0;
   private readonly retiredColdViewers = new Set<string>();
   private readonly keptSessionLoads = new Map<string, { viewer: string | null | undefined; promise: Promise<void> }>();
+  private readonly pactAuthoritativeLanes = new Set<string>();
+  private readonly cachedOnlyLanes = new Set<string>();
   private readonly phoneSessionWrites = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly observedTailRevisions = new Map<string, string>();
   private readonly laneLiveSourceSeqs = new Map<
@@ -739,6 +742,8 @@ export class NexusUi {
       mountEpoch: number;
       historyFailureCurrent?: () => boolean;
       transientHistoryRetryAfter?: number;
+      transientHistoryRetryTimer?: ReturnType<typeof setTimeout>;
+      transientHistoryRetryCount?: number;
     }
   >();
   private warmSessionObservers = new Map<
@@ -1034,17 +1039,30 @@ export class NexusUi {
     // T-967: while a generation awaits its viewer proof, no pushed mutation is admitted (at
     // ingress or at the delayed flush, which both come through here); a fenced (superseded,
     // never proved) generation is never admitted at all.
-    if (this.awaitingGenerationProof !== null) return null;
+    const fenceDrop = (reason: string): null => {
+      emitChatStreamLog({
+        event: "chat.stream.mutation_fenced",
+        level: "warn",
+        outcome: "skip",
+        sessionId: mutation.session,
+        summary: `fenced session-stream mutation (${mutation.op}: ${reason})`,
+        data: { op: mutation.op, reason },
+      });
+      return null;
+    };
+    if (this.awaitingGenerationProof !== null) return fenceDrop("awaiting_generation_proof");
     // A pending sign-in has retired the active generation and blocks reads; it blocks pushes too,
     // so a tagged push cannot slip through while no generation is admitted.
-    if (this.sessionLoginPending) return null;
-    if (mutation.sourceGeneration && this.fencedGenerations.has(mutation.sourceGeneration)) return null;
+    if (this.sessionLoginPending) return fenceDrop("login_pending");
+    if (mutation.sourceGeneration && this.fencedGenerations.has(mutation.sourceGeneration)) {
+      return fenceDrop("fenced_generation");
+    }
     if (
       mutation.sourceGeneration &&
       this.sessionSourceGeneration &&
       mutation.sourceGeneration !== this.sessionSourceGeneration
     )
-      return null;
+      return fenceDrop("generation_mismatch");
     if (
       mutation.sourceGeneration &&
       !this.sessionSourceGeneration &&
@@ -1064,7 +1082,7 @@ export class NexusUi {
         "agent_lifecycle",
       ].includes(mutation.op)
     )
-      return null;
+      return fenceDrop("no_active_generation");
     const {
       terminalReceiptOnly,
       terminalReceiptProvesDelivered,
@@ -1090,8 +1108,34 @@ export class NexusUi {
     this.hookRequests = new HookRequestStore(ctx, () => this.store.refresh(), this.asks);
     this.agentLifecycle = new AgentLifecycleTracker(
       {
-        submit: (args) =>
-          this.ctx.backend.invoke("agent_lifecycle_submit", args),
+        submit: (args) => {
+          let payload: Record<string, unknown> = args;
+          if (args.action === "resume" || args.action === "restart") {
+            const runtimes = this.store.getSnapshot().runtimes;
+            const matched =
+              runtimes.find(
+                (rt) =>
+                  rt.runtimeId === args.sessionId &&
+                  (!args.node ? !rt.node : rt.node === args.node),
+              ) ??
+              runtimes.find(
+                (rt) =>
+                  rt.agentId === args.agentId &&
+                  rt.active === true &&
+                  (!args.node ? !rt.node : rt.node === args.node),
+              ) ??
+              runtimes.find(
+                (rt) =>
+                  rt.agentId === args.agentId &&
+                  (!args.node ? !rt.node : rt.node === args.node),
+              );
+            const harness = matched?.harness?.trim();
+            if (harness) {
+              payload = { ...args, harness };
+            }
+          }
+          return this.ctx.backend.invoke("agent_lifecycle_submit", payload);
+        },
         readStatus: (args) =>
           this.ctx.backend.invoke("agent_lifecycle_status", args),
       },
@@ -1598,6 +1642,8 @@ export class NexusUi {
     for (const unsubscribe of this.eventUnsubscribers.splice(0)) unsubscribe();
     this.keptViewer = null;
     this.keptSessionLoads.clear();
+    this.pactAuthoritativeLanes.clear();
+    this.cachedOnlyLanes.clear();
     this.observedTailRevisions.clear();
     this.laneLiveSourceSeqs.clear();
     this.observedLiveAnchors.clear();
@@ -1620,6 +1666,12 @@ export class NexusUi {
     this.pendingClosedEvictions.clear();
     this.evictedClosedTranscriptLanes.clear();
     const hadObservedLanes = this.sessionObserverRefs.size > 0;
+    for (const ref of this.sessionObserverRefs.values()) {
+      if (ref.transientHistoryRetryTimer !== undefined) {
+        clearTimeout(ref.transientHistoryRetryTimer);
+        delete ref.transientHistoryRetryTimer;
+      }
+    }
     this.sessionObserverRefs.clear();
     this.observedBaselineActivityRevisions.clear();
     if (hadObservedLanes) {
@@ -2536,6 +2588,8 @@ export class NexusUi {
       return;
     }
     const canonicalKey = this.sessionLaneKey(entry.target, entry.authority);
+    const shownSeq = this.sessionStream.getSnapshot(canonicalKey).pactRevision;
+    const behindServer = latestSeq > 0 && (shownSeq === null || latestSeq > shownSeq);
     if (
       this.sessionBootstraps.has(canonicalKey) ||
       this.sessionPageLoads.has(canonicalKey)
@@ -2547,13 +2601,46 @@ export class NexusUi {
       return;
     }
     if (entry.historyFailureCurrent?.()) {
+      if (behindServer) {
+        emitChatStreamLog({
+          event: "chat.behind_server",
+          level: "warn",
+          outcome: "held",
+          agent: entry.target,
+          sessionId: entry.authority?.sessionId ?? entry.sessionId ?? undefined,
+          summary: `chat behind server while lane frozen for ${entry.target}: shown seq=${shownSeq ?? "none"}, server seq=${latestSeq}`,
+          data: { laneKey, shownSeq, serverSeq: latestSeq, reason: "lane_frozen" },
+        });
+      }
       return;
     }
     if (
       entry.transientHistoryRetryAfter !== undefined &&
       Date.now() < entry.transientHistoryRetryAfter
     ) {
+      if (behindServer) {
+        emitChatStreamLog({
+          event: "chat.behind_server",
+          level: "warn",
+          outcome: "held",
+          agent: entry.target,
+          sessionId: entry.authority?.sessionId ?? entry.sessionId ?? undefined,
+          summary: `chat behind server during transient retry cooldown for ${entry.target}: shown seq=${shownSeq ?? "none"}, server seq=${latestSeq}`,
+          data: { laneKey, shownSeq, serverSeq: latestSeq, reason: "transient_cooldown" },
+        });
+      }
+      // T-1518: keep the push queued and ensure the bounded retry fires once the
+      // cooldown ends so cursor_reset / transcript_updated pushes are never lost.
+      this.pendingTranscriptPushSeq.set(
+        canonicalKey,
+        Math.max(this.pendingTranscriptPushSeq.get(canonicalKey) ?? 0, latestSeq),
+      );
+      this.scheduleTransientHistoryRetry(laneKey, entry);
       return;
+    }
+    if (entry.transientHistoryRetryTimer !== undefined) {
+      clearTimeout(entry.transientHistoryRetryTimer);
+      delete entry.transientHistoryRetryTimer;
     }
     this.pendingTranscriptPushSeq.delete(canonicalKey);
     const historyReadCurrent = this.captureHistoryRead(entry.target, entry.authority);
@@ -2568,19 +2655,139 @@ export class NexusUi {
         return;
       }
       if (isTransientHistoryReadError(error)) {
-        // Bounded backoff on transient errors: never wedge future pushes permanently.
-        entry.transientHistoryRetryAfter = Date.now() + 2_000;
+        // Bounded exponential backoff on transient errors: never wedge future pushes
+        // permanently and never hot-loop indefinitely if the backend stays down.
+        // Avoid double-counting when hydrateLatestSessionPage already recorded this failure.
+        if (
+          entry.transientHistoryRetryTimer === undefined &&
+          !(
+            entry.transientHistoryRetryAfter !== undefined &&
+            entry.transientHistoryRetryAfter > Date.now()
+          )
+        ) {
+          this.recordTransientHistoryFailure(laneKey, entry, error, "push");
+        }
         return;
       }
       // One visible incident per mounted lane/source for permanent failures.
       // Live observation and other lanes remain independent; explicit verified Retry can resume.
       entry.historyFailureCurrent = historyReadCurrent;
+      emitChatStreamLog({
+        event: "chat.lane.frozen",
+        level: "error",
+        outcome: "fail",
+        agent: entry.target,
+        sessionId: entry.authority?.sessionId ?? entry.sessionId ?? undefined,
+        summary: `chat lane frozen (historyFailureCurrent latched) for ${entry.target}`,
+        data: { laneKey, error: error instanceof Error ? error.message : String(error) },
+      });
       // A later explicit caller may share this read. Its rejection remains
       // intact; that caller owns the visible failure.
       if (!this.callerOwnedHistoryFailures.has(pending)) {
         this.ctx.fail(`nexus.session_transcript(${entry.target})`, error);
       }
     });
+  }
+
+  private static readonly TRANSIENT_HISTORY_RETRY_BASE_MS = 2_000;
+  private static readonly TRANSIENT_HISTORY_RETRY_MAX_ATTEMPTS = 4;
+
+  private recordTransientHistoryFailure(
+    laneKey: string,
+    entry: {
+      target: string;
+      sessionId: string | null;
+      authority?: NexusSessionLaneAuthority;
+      count: number;
+      mountEpoch: number;
+      transientHistoryRetryAfter?: number;
+      transientHistoryRetryTimer?: ReturnType<typeof setTimeout>;
+      transientHistoryRetryCount?: number;
+    },
+    error: unknown,
+    phase: "push" | "bootstrap",
+  ): void {
+    const attempt = (entry.transientHistoryRetryCount ?? 0) + 1;
+    entry.transientHistoryRetryCount = attempt;
+    const delayMs =
+      NexusUi.TRANSIENT_HISTORY_RETRY_BASE_MS *
+      2 ** Math.min(attempt - 1, 3);
+    entry.transientHistoryRetryAfter = Date.now() + delayMs;
+    const willAutoRetry =
+      attempt <= NexusUi.TRANSIENT_HISTORY_RETRY_MAX_ATTEMPTS;
+    emitChatStreamLog({
+      event: "chat.lane.transient_retry",
+      level: "warn",
+      outcome: "held",
+      agent: entry.target,
+      sessionId: entry.authority?.sessionId ?? entry.sessionId ?? undefined,
+      summary: willAutoRetry
+        ? `chat history ${phase} hit transient error for ${entry.target}; auto-retry ${attempt}/${NexusUi.TRANSIENT_HISTORY_RETRY_MAX_ATTEMPTS} in ${Math.round(delayMs / 1000)}s`
+        : `chat history ${phase} exhausted ${NexusUi.TRANSIENT_HISTORY_RETRY_MAX_ATTEMPTS} auto-retries for ${entry.target}; waiting for next push or reveal`,
+      data: {
+        laneKey,
+        phase,
+        attempt,
+        maxAttempts: NexusUi.TRANSIENT_HISTORY_RETRY_MAX_ATTEMPTS,
+        delayMs,
+        autoRetry: willAutoRetry,
+        error: error instanceof Error ? error.message : String(error),
+      },
+    });
+    if (willAutoRetry) {
+      this.scheduleTransientHistoryRetry(laneKey, entry);
+    }
+  }
+
+  /**
+   * T-1518: schedule a single bounded retry for a mounted lane whose durable
+   * history hydration hit a transient failure (e.g. SQLite `database is locked`
+   * or `invalid bearer token` during rotation) so back-navigated evicted chats
+   * and cursor_reset recoveries re-hydrate older history without manual reload.
+   */
+  private scheduleTransientHistoryRetry(
+    laneKey: string,
+    entry: {
+      target: string;
+      authority?: NexusSessionLaneAuthority;
+      count: number;
+      mountEpoch: number;
+      transientHistoryRetryAfter?: number;
+      transientHistoryRetryTimer?: ReturnType<typeof setTimeout>;
+      transientHistoryRetryCount?: number;
+    },
+  ): void {
+    if (
+      this.disposed ||
+      entry.count <= 0 ||
+      this.sessionObserverRefs.get(laneKey) !== entry ||
+      entry.transientHistoryRetryTimer !== undefined ||
+      (entry.transientHistoryRetryCount ?? 0) >
+        NexusUi.TRANSIENT_HISTORY_RETRY_MAX_ATTEMPTS
+    ) {
+      return;
+    }
+    const delayMs = Math.max(
+      50,
+      (entry.transientHistoryRetryAfter ?? Date.now() + 2_000) - Date.now(),
+    );
+    const capturedMountEpoch = entry.mountEpoch;
+    const historyReadCurrent = this.captureHistoryRead(entry.target, entry.authority);
+    entry.transientHistoryRetryTimer = globalThis.setTimeout(() => {
+      delete entry.transientHistoryRetryTimer;
+      if (
+        this.disposed ||
+        entry.count <= 0 ||
+        this.sessionObserverRefs.get(laneKey) !== entry ||
+        entry.mountEpoch !== capturedMountEpoch ||
+        !historyReadCurrent()
+      ) {
+        return;
+      }
+      const canonicalKey = this.sessionLaneKey(entry.target, entry.authority);
+      const queuedSeq = this.pendingTranscriptPushSeq.get(canonicalKey) ?? 0;
+      this.handleTranscriptUpdatedPush(laneKey, queuedSeq);
+    }, delayMs);
   }
 
   /**
@@ -2660,6 +2867,11 @@ export class NexusUi {
       return;
     }
     delete entry.transientHistoryRetryAfter;
+    delete entry.transientHistoryRetryCount;
+    if (entry.transientHistoryRetryTimer !== undefined) {
+      clearTimeout(entry.transientHistoryRetryTimer);
+      delete entry.transientHistoryRetryTimer;
+    }
     if (this.sessionBootstraps.has(key) || this.sessionPageLoads.has(key)) {
       this.pendingTranscriptPushSeq.set(
         key,
@@ -2667,9 +2879,17 @@ export class NexusUi {
       );
       return;
     }
-    void this.hydrateLatestSessionPage(target, authority).catch(() => {
+    void this.hydrateLatestSessionPage(target, authority).catch((error: unknown) => {
       // Background reveal refresh: hydrateLatestSessionPage already records
       // transient backoff vs permanent failure without flashing an unsolicited toast.
+      emitChatStreamLog({
+        event: "chat.lane.reveal_refresh_failed",
+        level: "warn",
+        outcome: "fail",
+        agent: target,
+        sessionId: authority?.sessionId ?? undefined,
+        summary: `reveal refresh failed for ${target}: ${error instanceof Error ? error.message : String(error)}`,
+      });
     });
   }
 
@@ -2832,6 +3052,8 @@ export class NexusUi {
     this.pendingClosedEvictions.delete(laneKey);
     this.sessionStream.evictTranscriptCache(laneKey);
     this.keptSessionLoads.delete(laneKey);
+    this.pactAuthoritativeLanes.delete(laneKey);
+    this.cachedOnlyLanes.delete(laneKey);
     this.observedTailRevisions.delete(laneKey);
     this.laneLiveSourceSeqs.delete(laneKey);
     this.observedLiveAnchors.delete(laneKey);
@@ -3055,6 +3277,10 @@ export class NexusUi {
         Boolean(releaseGateway) &&
         retained.gateway !== releaseGateway;
       if (gatewayMoved) {
+        if (retained.transientHistoryRetryTimer !== undefined) {
+          clearTimeout(retained.transientHistoryRetryTimer);
+          delete retained.transientHistoryRetryTimer;
+        }
         this.sessionObserverRefs.delete(key);
         this.pendingTranscriptPushSeq.delete(releasedLaneKey);
         if (!this.isSessionLaneObserved(releasedLaneKey)) {
@@ -3074,6 +3300,10 @@ export class NexusUi {
       queueMicrotask(() => {
         const pending = this.sessionObserverRefs.get(key);
         if (!pending || pending.count > 0) return;
+        if (pending.transientHistoryRetryTimer !== undefined) {
+          clearTimeout(pending.transientHistoryRetryTimer);
+          delete pending.transientHistoryRetryTimer;
+        }
         this.sessionObserverRefs.delete(key);
         const microtaskLaneKey = this.sessionLaneKey(
           pending.target,
@@ -3862,7 +4092,7 @@ export class NexusUi {
     const needsStatusForLinked =
       Boolean(exact?.gatewayUrl) && this.store.getSnapshot().status === null;
     if (exact && (!this.memberForAgent(target, exact) || needsStatusForLinked)) {
-      this.restoreKeptSession(target, exact);
+      if (phoneCacheActive()) this.restoreKeptSession(target, exact);
       return this.store.refresh().then(async () => {
         if (exact.gatewayUrl && !this.laneSourceCurrent(exact)) {
           const currentStatus = this.store.getSnapshot().status;
@@ -3926,7 +4156,7 @@ export class NexusUi {
           this.sessionStream.captureActivityRead(key);
         const historyReadCurrent = this.captureHistoryRead(target, authority);
         const observer = this.sessionObserverRefs.get(key);
-        this.restoreKeptSession(target, authority);
+        if (phoneCacheActive()) this.restoreKeptSession(target, authority);
         let queueAppliedAfterHydrate = false;
         let hydrateDone = false;
         let sessionNotRetained = false;
@@ -4014,9 +4244,9 @@ export class NexusUi {
       // rejecting history from a cached capability. Timer refreshes do not
       // take this path and continue reading only bounded session data.
       const verified = this.store.refresh();
-      // The cache route checks the captured operator and exact lane locally.
-      // Its first paint need not wait for the network roster or queue.
-      this.restoreKeptSession(target, authority);
+      // On phone, paint the encrypted local IndexedDB cache while status resolves.
+      // Desktop loads directly from Gateway PACT without pre-seeding SQLite.
+      if (phoneCacheActive()) this.restoreKeptSession(target, authority);
       return verified.then(async () => {
         if (this.currentObserverMountEpoch(key) !== initialMountEpoch) {
           return;
@@ -4120,7 +4350,7 @@ export class NexusUi {
       });
     }
     this.startSubmissionRecovery(target, authority);
-    this.restoreKeptSession(target, authority);
+    if (phoneCacheActive()) this.restoreKeptSession(target, authority);
     return this.refreshSessionDelta(target, authority);
   }
 
@@ -4183,6 +4413,8 @@ export class NexusUi {
     this.warmModelCatalogFetches.clear();
     this.keptViewer = null;
     this.keptSessionLoads.clear();
+    this.pactAuthoritativeLanes.clear();
+    this.cachedOnlyLanes.clear();
     this.observedTailRevisions.clear();
     this.laneLiveSourceSeqs.clear();
     this.observedLiveAnchors.clear();
@@ -4241,6 +4473,9 @@ export class NexusUi {
         (status && (!this.laneSourceCurrent(authority) || status.recordingMode !== "gateway")))
       return Promise.resolve();
     const key = this.sessionLaneKey(target, authority);
+    // T-1605: once Gateway PACT has answered authoritatively for this lane, a
+    // cached copy can never seed or overwrite it (even for an empty session).
+    if (this.pactAuthoritativeLanes.has(key)) return Promise.resolve();
     const requestedFor = this.store.cacheAuthority;
     // The phone replica cannot furnish cold viewer proof. Wait for the
     // connected status; the mounted pane asks again when it is published.
@@ -4306,10 +4541,11 @@ export class NexusUi {
         }
         this.sessionStream.bindRuntimeSession(key, sessionId);
         const snapshot = this.sessionStream.getSnapshot(key);
-        if (snapshot.pactRootId || (!page.events.length && !page.liveEvents?.length)) return;
+        if (this.pactAuthoritativeLanes.has(key) || snapshot.pactRootId || (!page.events.length && !page.liveEvents?.length)) return;
         const live = page.liveEvents ?? [];
         this.sessionStream.seed(key, reconcilePactAndLiveRows(page.events, live), snapshot.turnActive, start,
           { ...transcriptPageMeta(page), liveRowIds: live.map(rowIdentity), markLiveRowsParked: true });
+        this.cachedOnlyLanes.add(key);
         if (page.tailRevision) this.observedTailRevisions.set(key, page.tailRevision);
         if (
           this.warmTranscriptLanes.has(key) &&
@@ -4357,7 +4593,7 @@ export class NexusUi {
       return existing.promise;
     }
     if (this.store.replacingPublishedAuthority || this.store.getSnapshot().gatewayOffline) return Promise.resolve();
-    if (gatewayHistory) this.restoreKeptSession(target, authority);
+    if (gatewayHistory && phoneCacheActive()) this.restoreKeptSession(target, authority);
     const recordingRequest = ++this.sessionRecordingRequest;
     const startRevision = this.sessionStream.getSnapshot(key).revision;
     const activityReadCurrent = this.sessionStream.captureActivityRead(key);
@@ -4392,25 +4628,32 @@ export class NexusUi {
           new Error("Live session read requires the exact selected agent and runtime session"),
         );
     let anchor: NexusStreamCursor | null = null;
+    let wasCachedOnlyDesktop = false;
     const sync = async () => {
       if (!historyReadCurrent()) throw new Error("Session history source changed");
       const held = this.sessionStream.getSnapshot(key);
-      anchor = held.hasAfter ? null : held.afterCursor;
+      // T-1605: desktop never trusts a non-authoritative SQLite fallback's
+      // afterCursor; always perform a direct PACT replace so PACT wins.
+      wasCachedOnlyDesktop = !phoneCacheActive() && this.cachedOnlyLanes.has(key);
+      anchor = wasCachedOnlyDesktop || held.hasAfter ? null : held.afterCursor;
       return this.readSessionHistory(target, authority, {
         syncLatest: true, limit: 80,
         ...(anchor && held.pactRevision !== null
-          ? { direction: "after", anchorRowId: anchor.rowId, anchorSeq: held.pactRevision }
+          ? {
+              direction: "after",
+              anchorRowId: anchor.rowId,
+              anchorSeq: held.pactRevision,
+              ...(held.pactRootId ? { anchorRootId: held.pactRootId } : {}),
+            }
           : { direction: "before" }),
       });
     };
-    const local = isRemoteLane ? undefined : this.keptSessionLoads.get(key);
-    // When rows are already hydrated in memory, do not wait for the SQLite cache
-    // lookup before issuing the incremental tail sync.
-    const alreadySeeded = this.sessionStream.getSnapshot(key).rows.size > 0;
     const isRemoteRecordingUnavailable = (error: unknown): boolean => {
       const msg = error instanceof Error ? error.message : String(error ?? "");
       return /recording_unavailable|recording service is unavailable|\b503\b/i.test(msg);
     };
+    // T-1605: always read directly from Gateway PACT without serializing behind
+    // any local SQLite cache read.
     const pact: Promise<NexusTranscriptPageWire> = skipRemoteHistory
       ? Promise.resolve({ events: [] } as NexusTranscriptPageWire)
       : isOwnerRemoteLane
@@ -4420,9 +4663,7 @@ export class NexusUi {
             }
             throw error;
           })
-        : local && !alreadySeeded
-          ? local.promise.then(sync)
-          : sync();
+        : sync();
     const isDisjointSavedTail = (
       cur: ReturnType<NexusSessionStreamStore["getSnapshot"]>,
       pageMeta: NexusTranscriptPageMeta | undefined,
@@ -4517,10 +4758,15 @@ export class NexusUi {
       }
     }).catch(() => undefined);
     void pact.then((page) => {
-      if (bothSettled || !isCurrentHydration() || !page.events.length) return;
+      if (bothSettled || !isCurrentHydration()) return;
       // An early paint must not replace a saved immutable record; the settled
       // reconciliation below rejects the conflicting page.
       try { this.validateEvidenceOverlap(key, page.events); } catch { return; }
+      if (!skipRemoteHistory) {
+        this.pactAuthoritativeLanes.add(key);
+        this.cachedOnlyLanes.delete(key);
+      }
+      if (!page.events.length) return;
       const cur = this.sessionStream.getSnapshot(key);
       const pageMeta = transcriptPageMeta(page);
       const isAppend = page.mode === "append";
@@ -4532,16 +4778,22 @@ export class NexusUi {
       ) {
         return;
       }
+      const replaceCachedWithPact =
+        wasCachedOnlyDesktop &&
+        (page.events.length > 0 || Boolean(pageMeta.headRootId));
       const overlaps =
+        !replaceCachedWithPact &&
         cur.pactRootId === pageMeta.headRootId &&
         (isAppend || page.events.some((row) => cur.rows.has(rowIdentity(row))));
-      const tailReset = isDisjointSavedTail(
-        cur,
-        pageMeta,
-        page.events,
-        isAppend,
-        page.mode,
-      );
+      const tailReset =
+        replaceCachedWithPact ||
+        isDisjointSavedTail(
+          cur,
+          pageMeta,
+          page.events,
+          isAppend,
+          page.mode,
+        );
       if (
         gatewayHistory &&
         overlaps &&
@@ -4586,10 +4838,26 @@ export class NexusUi {
         const durableRows =
           pactResult.status === "fulfilled" ? pactResult.value.events : [];
         this.validateEvidenceOverlap(key, durableRows);
+        if (pactResult.status === "fulfilled" && !skipRemoteHistory) {
+          this.pactAuthoritativeLanes.add(key);
+          this.cachedOnlyLanes.delete(key);
+        }
         const tailRows =
           observeResult.status === "fulfilled"
             ? observeResult.value.events
             : [];
+        // Non-authoritative desktop fallback: only if Gateway PACT failed AND
+        // the pane has no rows yet, paint the local SQLite cache until PACT recovers.
+        if (
+          pactResult.status === "rejected" &&
+          gatewayHistory &&
+          !isRemoteLane &&
+          !phoneCacheActive() &&
+          tailRows.length === 0 &&
+          this.sessionStream.getSnapshot(key).rows.size === 0
+        ) {
+          void this.restoreKeptSession(target, authority);
+        }
         const rows = reconcilePactAndLiveRows(durableRows, tailRows);
         const current = this.sessionStream.getSnapshot(key);
         const meta = pactResult.status === "fulfilled" ? transcriptPageMeta(pactResult.value) : undefined;
@@ -4608,19 +4876,25 @@ export class NexusUi {
           throw new Error(superseded ? SUPERSEDED_HISTORY_DELTA
             : "Gateway history delta does not continue the selected lane");
         }
+        const replaceCachedWithPact =
+          wasCachedOnlyDesktop &&
+          pactResult.status === "fulfilled" &&
+          (durableRows.length > 0 || Boolean(meta?.headRootId));
         const overlapsCurrent =
+          !replaceCachedWithPact &&
           Boolean(meta) &&
           current.pactRootId === meta?.headRootId &&
           (append || durableRows.some((row) => current.rows.has(rowIdentity(row))));
         const tailReset =
           pactResult.status === "fulfilled" &&
-          isDisjointSavedTail(
-            current,
-            meta,
-            durableRows,
-            append,
-            pactResult.value.mode,
-          );
+          (replaceCachedWithPact ||
+            isDisjointSavedTail(
+              current,
+              meta,
+              durableRows,
+              append,
+              pactResult.value.mode,
+            ));
         if (gatewayHistory && meta && overlapsCurrent &&
             new Set([...current.rows.keys(), ...rows.map(rowIdentity)]).size <= SESSION_STREAM_ROW_LIMIT) {
           meta.beforeCursor = current.beforeCursor;
@@ -4847,8 +5121,29 @@ export class NexusUi {
           observer.count > 0 &&
           this.sessionObserverRefs.get(key) === observer
         ) {
+          const wasDegraded = Boolean(
+            observer.historyFailureCurrent ||
+            observer.transientHistoryRetryAfter !== undefined ||
+            observer.transientHistoryRetryTimer !== undefined,
+          );
           delete observer.historyFailureCurrent;
           delete observer.transientHistoryRetryAfter;
+          delete observer.transientHistoryRetryCount;
+          if (observer.transientHistoryRetryTimer !== undefined) {
+            clearTimeout(observer.transientHistoryRetryTimer);
+            delete observer.transientHistoryRetryTimer;
+          }
+          if (wasDegraded) {
+            emitChatStreamLog({
+              event: "chat.lane.recovered",
+              level: "info",
+              outcome: "ok",
+              agent: observer.target,
+              sessionId: observer.authority?.sessionId ?? observer.sessionId ?? undefined,
+              summary: `chat lane recovered durable history for ${observer.target}`,
+              data: { laneKey: key },
+            });
+          }
         }
         this.staleSourceRetriedLanes.delete(key);
         this.publishSessionHistory(key, null);
@@ -4885,9 +5180,18 @@ export class NexusUi {
         if ((this.sessionPactGenerations.get(key) ?? 0) === generation) {
           if (observer) {
             if (isTransientHistoryReadError(error)) {
-              observer.transientHistoryRetryAfter = Date.now() + 2_000;
+              this.recordTransientHistoryFailure(key, observer, error, "bootstrap");
             } else {
               observer.historyFailureCurrent = historyReadCurrent;
+              emitChatStreamLog({
+                event: "chat.lane.frozen",
+                level: "error",
+                outcome: "fail",
+                agent: observer.target,
+                sessionId: observer.authority?.sessionId ?? observer.sessionId ?? undefined,
+                summary: `chat lane frozen on bootstrap (historyFailureCurrent latched) for ${observer.target}`,
+                data: { laneKey: key, error: error instanceof Error ? error.message : String(error) },
+              });
             }
           }
           this.publishSessionHistory(
@@ -7245,11 +7549,31 @@ export class NexusUi {
     const isCurrent = () => !this.disposed && !this.sessionLoginPending &&
       !this.store.getSnapshot().gatewayOffline &&
       this.store.getSnapshot().status?.writeAuthenticated === true && source.isCurrent();
+    const activityState = (): "idle" | "busy" | "compacting" => {
+      if (!isCurrent()) return "idle";
+      const presence = this.memberForAgent(target, authority)?.presence;
+      if (presence === "offline" || presence === "not_responding" || presence === "needs_setup") {
+        return "idle";
+      }
+      const streamSnap = this.sessionStream.getSnapshot(lane);
+      const compactReq = this.composerCompactRequest(lane);
+      if (
+        streamSnap.compaction.active !== null ||
+        (compactReq?.outcome.kind === "requested" && !compactReq.settled)
+      ) {
+        return "compacting";
+      }
+      if (streamSnap.turnActive || presence === "busy") {
+        return "busy";
+      }
+      return "idle";
+    };
     this.sessionOutgoing.begin(lane, {
       clientMessageId, text, sessionId: source.args.sessionId,
       gateway: source.args.expectedGatewayUrl, agentId: source.args.agentId,
       canonical: this.sessionConversationRows(target, this.identityName(), authority),
       isCurrent,
+      activityState,
       ...(retryable ? {
         retry: (id: string) => operation === "steer"
           ? this.steerSession(target, text, id, authority)
@@ -7263,6 +7587,10 @@ export class NexusUi {
       this.sessionLaneKey(target, authority), rowId,
       () => this.createSessionMessageId(target),
     );
+  }
+
+  dismissSessionOutgoing(target: string, rowId: string, authority?: NexusSessionLaneAuthority): boolean {
+    return this.sessionOutgoing.dismiss(this.sessionLaneKey(target, authority), rowId);
   }
 
   markQueueFailed(
@@ -8168,7 +8496,7 @@ export class NexusUi {
         }
         if (lane.isCurrent())
           this.sessionStream.apply({
-            session: target,
+            session: laneKey,
             laneKey,
             runtimeSessionId: lane.args.sessionId,
             op: "turn_active",
@@ -9590,6 +9918,8 @@ export class NexusUi {
           this.stopFollowingSavedHistory(observerLaneKey);
           this.sessionStream.clearCompaction(observerLaneKey);
           this.keptSessionLoads.delete(observerLaneKey);
+          this.pactAuthoritativeLanes.delete(observerLaneKey);
+          this.cachedOnlyLanes.delete(observerLaneKey);
           this.observedTailRevisions.delete(observerLaneKey);
           this.observedLiveAnchors.delete(observerLaneKey);
         }
@@ -12259,8 +12589,7 @@ export class NexusUi {
 
   /** Resolve an unambiguous live successor on the same (agentId, locality/node, gateway)
    * when an explicit authority's exact sessionId is absent or stopped/offline.
-   * For intentional open/navigation surfaces ONLY — exact session lanes, bootstrap,
-   * queue reads, mutations, and pinned briefs must stay on strict `memberForAgent`. */
+   * Exact session queue reads, mutations, and pinned briefs stay on strict `memberForAgent`. */
   liveSuccessorMemberForAgent(
     name: string,
     authority?: NexusSessionLaneAuthority,
@@ -12298,7 +12627,65 @@ export class NexusUi {
         isLivePresence(member.presence) &&
         !isExactMemberRuntimeStopped(member, runtimes),
     );
-    return liveSuccessors.length === 1 ? liveSuccessors[0]! : null;
+    if (liveSuccessors.length === 1) {
+      return liveSuccessors[0]!;
+    }
+    // T-1659: if multiple live members exist for the same agent (e.g. lingering
+    // legacy row alongside the canonical active ACP runtime), prefer the unique
+    // member backed by an `active === true` runtime.
+    if (liveSuccessors.length > 1 && runtimes?.length) {
+      const activeMemberSuccessors = liveSuccessors.filter((member) =>
+        runtimes.some(
+          (row) =>
+            row.active === true &&
+            row.stoppedAt == null &&
+            row.agentId === member.agentId &&
+            row.runtimeId === member.sessionId &&
+            isLocalityCompatibleRuntime(member, row),
+        ),
+      );
+      if (activeMemberSuccessors.length === 1) {
+        return activeMemberSuccessors[0]!;
+      }
+      return null;
+    }
+    // T-1651 / T-1659: if `snapshot.runtimes` already carries the unambiguous
+    // canonical active live runtime on the same (agentId, locality) before
+    // `snapshot.members` catches up, resolve it directly so open panes rebind
+    // immediately instead of staying pinned to a dead legacy runtime.
+    if (liveSuccessors.length === 0 && runtimes?.length) {
+      const activeRuntimes = runtimes.filter((row) => {
+        const rowNode = row.node?.trim().toLowerCase() || null;
+        return (
+          row.active === true &&
+          row.stoppedAt == null &&
+          row.agentId === exact.agentId &&
+          Boolean(row.runtimeId) &&
+          row.runtimeId !== exact.sessionId &&
+          isLivePresence(row.presence) &&
+          rowNode === expectedNode &&
+          Boolean(row.remote) === (expectedNode !== null)
+        );
+      });
+      if (activeRuntimes.length === 1) {
+        const rt = activeRuntimes[0]!;
+        const runtimeId = rt.runtimeId?.trim() ?? "";
+        if (runtimeId) {
+          return {
+            name: exactMatch?.name?.trim() || name,
+            agentId: rt.agentId,
+            sessionId: runtimeId,
+            agent: rt.harness ?? exactMatch?.agent ?? "agent",
+            role: exactMatch?.role ?? null,
+            currentWork: exactMatch?.currentWork ?? null,
+            presence: rt.presence ?? "online",
+            ...(rt.remote ? { remote: true } : {}),
+            ...(rt.node ? { node: rt.node } : {}),
+          };
+        }
+      }
+    }
+    return null;
   }
 
   sessionForAgent(
@@ -12511,6 +12898,8 @@ export class NexusUi {
       this.sessionBootstraps.delete(key);
       this.sessionPageLoads.delete(key);
       this.sessionDeltaLoads.delete(key);
+      this.pactAuthoritativeLanes.delete(key);
+      this.cachedOnlyLanes.delete(key);
       this.blockedSessionBeforeCursors.delete(key);
       this.sessionStream.bindRuntimeSession(key, runtimeSessionId);
       return true;
@@ -12528,6 +12917,8 @@ export class NexusUi {
     const oldSession = this.sessionStream.getSnapshot(target).runtimeSessionId;
     if (oldSession && oldSession !== runtimeSessionId) this.sessionStream.discard(target);
     this.keptSessionLoads.delete(target);
+    this.pactAuthoritativeLanes.delete(target);
+    this.cachedOnlyLanes.delete(target);
     this.observedTailRevisions.delete(target);
     this.observedLiveAnchors.delete(target);
     this.sessionBindings.set(target, runtimeSessionId);
@@ -13742,6 +14133,11 @@ const TRANSIENT_HISTORY_READ_MARKERS = [
   "mobile bridge is busy",
   "temporarily unavailable",
   "recording_locked",
+  "database is locked",
+  "sqlite_busy",
+  "invalid bearer token",
+  "http 401",
+  "401 unauthorized",
   "backpressure",
   "http 502",
   "http 503",

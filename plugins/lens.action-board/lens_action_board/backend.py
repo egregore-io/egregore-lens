@@ -848,6 +848,111 @@ async def _delete_item(
     }
 
 
+async def _request_attention(
+    arguments: dict[str, Any],
+    caller: PluginToolCaller,
+    app_handle: Any,
+) -> dict[str, Any]:
+    from lens.domains.projects.needs_you import (
+        NeedsYouRateLimitError,
+        needs_you_item_to_camel,
+        needs_you_request_impl,
+    )
+    from lens.schemas import NeedsYouRequestArgs
+
+    raw_project_id = arguments.get("projectId")
+    project_id: str | None
+    if "projectId" in arguments:
+        project_id = raw_project_id.strip() if isinstance(raw_project_id, str) and raw_project_id.strip() else None
+    else:
+        caller_proj = (caller.project_id or "").strip()
+        project_id = caller_proj or None
+
+    raw_session_id = arguments.get("sessionId")
+    session_id = (
+        raw_session_id.strip()
+        if isinstance(raw_session_id, str) and raw_session_id.strip()
+        else (caller.session_id or None)
+    )
+
+    raw_gateway_url = arguments.get("gatewayUrl")
+    gateway_url = (
+        raw_gateway_url.strip()
+        if isinstance(raw_gateway_url, str) and raw_gateway_url.strip()
+        else (caller.gateway_url or None)
+    )
+
+    try:
+        res = await needs_you_request_impl(
+            NeedsYouRequestArgs(
+                type=arguments["type"],
+                reason=str(arguments["reason"]),
+                link=str(arguments.get("link") or ""),
+                detail=str(arguments.get("detail") or ""),
+                project_id=project_id,
+                agent_id=caller.agent_id,
+                agent_name=caller.name,
+                dedupe_key=arguments.get("dedupeKey"),
+                version_key=str(arguments.get("versionKey") or ""),
+                action_kind=arguments.get("actionKind"),
+                command=arguments.get("command"),
+                cwd=arguments.get("cwd"),
+                sign_in_url=arguments.get("signInUrl"),
+                session_id=session_id,
+                message_id=arguments.get("messageId"),
+                gateway_url=gateway_url,
+                ask_user=arguments.get("askUser"),
+                ask_user_set_id=arguments.get("askUserSetId"),
+                metadata=arguments.get("metadata"),
+            ),
+            app_handle,
+        )
+    except NeedsYouRateLimitError as err:
+        raise PluginToolError(-32029, err.code, str(err)) from err
+    except (ValueError, RuntimeError) as err:
+        raise ToolInvalidInputError(str(err)) from err
+
+    return {
+        "item": needs_you_item_to_camel(res.item),
+        "created": res.created,
+        "updated": res.updated,
+        "deduplicated": res.deduplicated,
+        "superseded": res.superseded,
+        "notified": res.notified,
+    }
+
+
+async def _resolve_attention(
+    arguments: dict[str, Any],
+    caller: PluginToolCaller,
+    app_handle: Any,
+) -> dict[str, Any]:
+    from lens.domains.projects.needs_you import (
+        needs_you_item_to_camel,
+        needs_you_resolve_impl,
+    )
+    from lens.schemas import NeedsYouResolveArgs
+
+    try:
+        res = await needs_you_resolve_impl(
+            NeedsYouResolveArgs(
+                id=arguments.get("id"),
+                dedupe_key=arguments.get("dedupeKey"),
+                dismiss=bool(arguments.get("dismiss", False)),
+                resolved_by=caller.name or caller.agent_id,
+                resolution_reason=str(arguments.get("resolutionReason") or ""),
+            ),
+            app_handle,
+        )
+    except (ValueError, RuntimeError) as err:
+        raise ToolInvalidInputError(str(err)) from err
+
+    out: dict[str, Any] = {"cleared": res.cleared}
+    if res.item is not None:
+        out["item"] = needs_you_item_to_camel(res.item)
+    return out
+
+
 def _on_board_bus_event(envelope: Any) -> None:
     """Required-subscriber hook on lens.action-board/items (T-1297)."""
     ev_type = getattr(envelope, "type", "")
@@ -894,3 +999,5 @@ def register(host: BackendHost) -> None:
     host.tool("add_update", _add_update, scope_resolver=_ticket_write_scope_resolver)
     host.tool("link_item", _link_item, scope_resolver=_link_write_scope_resolver)
     host.tool("delete_item", _delete_item, scope_resolver=_ticket_delete_scope_resolver)
+    host.tool("request_attention", _request_attention)
+    host.tool("resolve_attention", _resolve_attention)

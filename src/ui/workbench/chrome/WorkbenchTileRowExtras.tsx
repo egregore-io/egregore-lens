@@ -8,7 +8,7 @@
  * - the chat's Brief button, on the tab the Brief follows today (main's
  *   active chat). The Brief itself is unchanged (story 5).
  */
-import { useCallback, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { Info } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
 import { useProfilePort } from "@/stores/ai/profiles";
@@ -24,41 +24,8 @@ import { TileRowExtrasContext, type TileRowExtras } from "@/ui/workbench/frame/t
 import { appPageFromContributionId, type AppPage } from "./header/appPage";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
 
-// --- The Brief button seat ----------------------------------------------------
-// AppHeader owns the Brief's inspect logic (unchanged); it tells this seat
-// which tab carries the button and what pressing it does.
-
-export type BriefButtonSeat = {
-  surfaceId: string;
-  active: boolean;
-  onPress: () => void;
-} | null;
-
-let briefSeat: BriefButtonSeat = null;
-const briefListeners = new Set<() => void>();
-
-export function setBriefButtonSeat(next: BriefButtonSeat): void {
-  const same =
-    briefSeat?.surfaceId === next?.surfaceId &&
-    briefSeat?.active === next?.active &&
-    briefSeat?.onPress === next?.onPress;
-  if (same) return;
-  briefSeat = next;
-  for (const listener of [...briefListeners]) listener();
-}
-
-function subscribeBriefSeat(listener: () => void): () => void {
-  briefListeners.add(listener);
-  return () => void briefListeners.delete(listener);
-}
-
-function readBriefSeat(): BriefButtonSeat {
-  return briefSeat;
-}
-
-export function useBriefButtonSeat() {
-  return useSyncExternalStore(subscribeBriefSeat, readBriefSeat, readBriefSeat);
-}
+import { useBriefButtonSeat } from "../frame/briefSeat";
+export { useBriefButtonSeat, setBriefButtonSeat, type BriefButtonSeat } from "../frame/briefSeat";
 
 function PaneBriefButton({ surfaceId }: { surfaceId: string }) {
   const seat = useBriefButtonSeat();

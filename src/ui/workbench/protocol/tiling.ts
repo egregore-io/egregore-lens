@@ -176,6 +176,7 @@ export type RegionLayout = {
   capabilities: RegionCapabilities;
   tree: TileNode | null;
   previousTree?: TileNode | null;
+  previousActiveSurfaceId?: string | null;
   activeSurfaceId: string | null;
   size: number;
   /** Left-region rail panes folded from legacy WindowStore (T-639 Step 5). */

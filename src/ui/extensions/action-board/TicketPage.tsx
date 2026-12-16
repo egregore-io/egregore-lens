@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { ProjectCoverageDoor, PersonChip, DecisionChip, FileChip, MarkdownPathLink, ReferenceText, TicketChip } from "@/ui/extensions/host";
+import { ProjectCoverageDoor, PersonChip, DecisionChip, FileChip, MarkdownPathLink, ReferenceText, TicketChip, TicketUsageFold } from "@/ui/extensions/host";
 import { ReportAction } from "../ReportAction";
 import { TicketLinks, documentKind, linkName } from "./BoardLinkPicker";
 import { readActionBoardItems } from "./actionBoardStore";
@@ -255,7 +255,7 @@ export function TicketPage({item, hasChildren, ownerName, project, track, manage
   }, [tab]);
   const current = editing || (tab === "Builds" ? !hasBuilds : !tabs.includes(tab)) ? "Brief" : tab;
   const review = item.activeReview;
-  const latest = updateLine(item);
+  const latest = updateLine(item, { keepLinks: true });
   const person = (name: string) => <PersonChip name={name} projectId={item.egregoreProjectId || null} />;
   const type = taskType(item) ?? item.labels.find(label => /^(bug|feature|improvement|chore)$/i.test(label));
   const owner = ownerName || assigneeLabel(item.assignee);
@@ -297,7 +297,7 @@ export function TicketPage({item, hasChildren, ownerName, project, track, manage
         <section><h3>Ticket details</h3>
           <TicketStage item={item}/>
           <dl>{fields.map(([key,val]) => val ? <div key={String(key)}><dt>{key}</dt><dd>{val}</dd></div> : null)}</dl>
-          {latest && item.latestUpdate && <small>Latest update · {latest} · {formatRelativeTime(item.latestUpdate.createdAt)}</small>}
+          {latest && item.latestUpdate && <small>Latest update · <ReferenceText text={latest} projectId={item.egregoreProjectId || null} /> · {formatRelativeTime(item.latestUpdate.createdAt)}</small>}
           <div className="ticket-full-title"><small>Full title</small><p>{item.title}</p></div>
           {!editing && item.assignee.type === "profile" && item.assignee.id &&
             <AgentNudges key={item.assignee.id} agentId={item.assignee.id} />}
@@ -307,6 +307,8 @@ export function TicketPage({item, hasChildren, ownerName, project, track, manage
               onClick={onLinkProject}>Link to project</button>}
           </p>}
         </section>
+        {/* T-1632: tokens, cost, active turn time and review rounds per agent. */}
+        {item.ref && <TicketUsageFold key={item.ref} ticketRef={item.ref} ticketTitle={item.title} />}
         <LinkedWork key={item.id} item={item} related={related} buildsLink={
           builds && !editing && current !== "Builds" &&
             <TicketBuildLink builds={builds} open={() => select("Builds")} />

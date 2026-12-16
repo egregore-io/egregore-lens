@@ -1042,6 +1042,12 @@ class ActionItem(BaseModel):
     # Output only: projected from action_item_updates in batch (never stored in item_json).
     latestUpdate: ActionItemLatestUpdate | None = None
     updateCount: int = 0
+    # T-1335 (D-112a): first-class non-destructive archive metadata.
+    archivedAt: int | None = None
+    archivedBy: str = ""
+    archiveReason: str = ""
+    canonicalItemId: str | None = None
+    canonicalItemRef: str | None = None
 
 
 ActionItemDocumentKind = Literal["file", "url"]
@@ -1053,6 +1059,10 @@ ActionItemLinkKind = Literal[
     "duplicated_by",
     "causes",
     "caused_by",
+    "supersedes",
+    "superseded_by",
+    "regression_of",
+    "regressed_by",
 ]
 
 
@@ -1169,9 +1179,134 @@ class ActionBoardChangesSinceResult(BaseModel):
     tombstones: list[ActionBoardTombstone] = []
 
 
+class ActionItemDedupeResolution(BaseModel):
+    """Explicit caller resolution when create-time dedupe surfaces a strong match (D-111a)."""
+
+    action: Literal["add_update", "link_and_create", "create_distinct"]
+    target_item_id: str | None = None
+    link_kind: ActionItemLinkKind | None = None
+    reason: str = ""
+
+
+class ActionItemDuplicateMatch(BaseModel):
+    item_id: str
+    ref: str | None = None
+    title: str
+    status: str = ""
+    status_kind: str = "not_started"
+    project_id: str = ""
+    score: float
+    dense_score: float = 0.0
+    lexical_score: float = 0.0
+    anchor_bonus: float = 0.0
+    classification: Literal["strong_duplicate", "possible_duplicate", "possible_regression"]
+    shared_anchors: list[str] = []
+    snippet: str = ""
+    archived: bool = False
+    via_archived_id: str | None = None
+    via_archived_ref: str | None = None
+
+
+class ActionItemCheckDuplicatesArgs(BaseModel):
+    title: str
+    description: str = ""
+    labels: list[str] = []
+    project_id: str = ""
+    exclude_item_id: str | None = None
+    include_cross_project: bool = False
+    limit: int = 5
+
+
+class ActionItemCheckDuplicatesResult(BaseModel):
+    mode: Literal["hybrid", "lexical_fallback"] = "lexical_fallback"
+    model_id: str = ""
+    verdict: Literal["clear", "warn", "block"] = "clear"
+    blocked: bool = False
+    strong_threshold: float = 0.78
+    medium_threshold: float = 0.60
+    matches: list[ActionItemDuplicateMatch] = []
+
+
+class ActionItemArchiveArgs(BaseModel):
+    id: str
+    reason: str
+    actor: str = ""
+    canonical_item_id: str | None = None
+    link_kind: Literal["duplicates", "supersedes"] = "duplicates"
+    expected_project_id: str | None = None
+
+
+class ActionItemRestoreArgs(BaseModel):
+    id: str
+    actor: str = ""
+    note: str = ""
+    expected_project_id: str | None = None
+
+
+class ActionItemsArchivedListArgs(BaseModel):
+    project_id: str | None = None
+    query: str = ""
+
+
+class ActionDedupeSweepArgs(BaseModel):
+    project_id: str | None = None
+    dry_run: bool = False
+    max_open: int = 5
+    min_score: float = 0.72
+    actor: str = "dedupe-sweep"
+
+
+class ActionDedupeSweepCluster(BaseModel):
+    cluster_hash: str
+    project_id: str = ""
+    action_kind: Literal["duplicate", "superseded", "related"]
+    canonical_item_id: str
+    canonical_ref: str | None = None
+    duplicate_item_ids: list[str] = []
+    duplicate_refs: list[str] = []
+    max_score: float
+    shared_anchors: list[str] = []
+    evidence: str = ""
+    decision_id: str | None = None
+    decision_ref: str | None = None
+    skipped_reason: str | None = None
+
+
+class ActionDedupeSweepResult(BaseModel):
+    mode: Literal["hybrid", "lexical_fallback"] = "lexical_fallback"
+    scanned_count: int = 0
+    clusters_found: int = 0
+    decisions_created: int = 0
+    open_dedupe_decisions: int = 0
+    skipped_decided: int = 0
+    skipped_open: int = 0
+    skipped_cap: int = 0
+    clusters: list[ActionDedupeSweepCluster] = []
+
+
+class ActionDedupeSweepSchedule(BaseModel):
+    """Pausable weekly duplicate sweep schedule (ships PAUSED by default)."""
+
+    paused: bool = True
+    interval_secs: int = 7 * 24 * 3600
+    max_open: int = 5
+    last_run_at_ms: int | None = None
+    next_run_at_ms: int | None = None
+    updated_by: str = "default"
+    updated_at_ms: int | None = None
+
+
+class ActionDedupeSweepScheduleSetArgs(BaseModel):
+    paused: bool
+    interval_secs: int | None = None
+    max_open: int | None = None
+    actor: str = "user"
+
+
 class ActionItemCreateArgs(BaseModel):
     item: ActionItem
     expected_parent_project_id: str | None = None
+    dedupe_resolution: ActionItemDedupeResolution | None = None
 
 
 class ActionItemUpdateArgs(BaseModel):
@@ -2217,3 +2352,213 @@ class ProjectKnowledgeResult(BaseModel):
     links: list[KnowledgeLink]
     candidates: list[KnowledgeLink]
     truncated: bool
+
+
+# ---------------------------------------------------------------------------
+# Needs-you cross-project attention queue (T-1638)
+# ---------------------------------------------------------------------------
+
+NeedsYouItemType = Literal["decision", "conversation", "action"]
+NeedsYouItemStatus = Literal["open", "resolved", "dismissed"]
+NeedsYouActionKind = Literal["command", "sign_in", "general"]
+NeedsYouVerificationStatus = Literal["verified", "failed", "unverified", "skipped"]
+
+
+class NeedsYouDecisionPayload(BaseModel):
+    """Embedded details for an open ``action_decisions`` row."""
+
+    id: str
+    ref: str
+    context: str = ""
+    area: str = ""
+    options: list[ActionDecisionOption] = []
+    recommended_key: str | None = None
+    recommendation: str = ""
+    revision: int = 1
+
+
+class NeedsYouAskUserOption(BaseModel):
+    """One choice inside an AskUser question carried on a Needs-you conversation item (T-1648)."""
+
+    label: str
+    description: str | None = None
+    recommended: bool = False
+
+
+class NeedsYouAskUserQuestion(BaseModel):
+    """One validated question inside an AskUser set (matches askUserModel.ts)."""
+
+    id: str
+    header: str
+    question: str
+    multi_select: bool = False
+    options: list[NeedsYouAskUserOption] = []
+
+
+class NeedsYouAskUserSet(BaseModel):
+    """Validated AskUser question set carried on a Needs-you conversation item (T-1648)."""
+
+    set_id: str
+    mode: Literal["interactive", "sterile"] = "interactive"
+    questions: list[NeedsYouAskUserQuestion] = []
+    expires_at: int | None = None
+
+
+class NeedsYouConversationPayload(BaseModel):
+    """Target pointer for an agent conversation needing the operator."""
+
+    agent_id: str
+    agent_name: str = ""
+    session_id: str | None = None
+    message_id: str | None = None
+    gateway_url: str | None = None
+    link: str = ""
+    ask_user: NeedsYouAskUserSet | None = None
+    ask_user_set_id: str | None = None
+
+
+class NeedsYouVerificationResult(BaseModel):
+    """Result of verifying an operator Done click on a Needs-you action item (T-1649)."""
+
+    status: NeedsYouVerificationStatus
+    detail: str = ""
+    checker: str = ""
+    checked_at: int
+
+
+class NeedsYouActionPayload(BaseModel):
+    """Operator action payload: command to run or sign-in to complete."""
+
+    action_kind: NeedsYouActionKind = "general"
+    command: str | None = None
+    cwd: str | None = None
+    sign_in_url: str | None = None
+    gateway_url: str | None = None
+    link: str = ""
+    verification_status: NeedsYouVerificationStatus | None = None
+    verification_detail: str = ""
+
+
+class NeedsYouItem(BaseModel):
+    """One item in the cross-project, oldest-first Needs-you list."""
+
+    id: str
+    ref: str = ""
+    type: NeedsYouItemType
+    status: NeedsYouItemStatus = "open"
+    project_id: str | None = None
+    project_name: str | None = None
+    agent_id: str
+    agent_name: str = ""
+    reason: str
+    detail: str = ""
+    link: str = ""
+    dedupe_key: str = ""
+    version_key: str = ""
+    created_at: int
+    updated_at: int
+    revision: int = 1
+    request_count: int = 1
+    resolved_at: int | None = None
+    resolved_by: str | None = None
+    resolution_reason: str = ""
+    decision: NeedsYouDecisionPayload | None = None
+    conversation: NeedsYouConversationPayload | None = None
+    action: NeedsYouActionPayload | None = None
+    metadata: dict[str, Any] = {}
+
+
+class NeedsYouCounts(BaseModel):
+    """True open totals across the matched scope (never capped by page limit)."""
+
+    total: int = 0
+    decision: int = 0
+    conversation: int = 0
+    action: int = 0
+
+
+class NeedsYouListArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: StrictStr | None = None
+    types: list[NeedsYouItemType] | None = None
+    include_resolved: StrictBool = False
+    limit: StrictInt | None = None
+
+
+class NeedsYouListResult(BaseModel):
+    items: list[NeedsYouItem] = []
+    counts: NeedsYouCounts = NeedsYouCounts()
+    has_more: bool = False
+    limit: int = 100
+
+
+class NeedsYouRequestArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: NeedsYouItemType
+    reason: StrictStr
+    link: StrictStr = ""
+    detail: StrictStr = ""
+    project_id: StrictStr | None = None
+    agent_id: StrictStr
+    agent_name: StrictStr = ""
+    dedupe_key: StrictStr | None = None
+    version_key: StrictStr = ""
+    action_kind: NeedsYouActionKind | None = None
+    command: StrictStr | None = None
+    cwd: StrictStr | None = None
+    sign_in_url: StrictStr | None = None
+    session_id: StrictStr | None = None
+    message_id: StrictStr | None = None
+    gateway_url: StrictStr | None = None
+    ask_user: dict[str, Any] | None = None
+    ask_user_set_id: StrictStr | None = None
+    metadata: dict[str, Any] | None = None
+
+
+class NeedsYouRequestResult(BaseModel):
+    item: NeedsYouItem
+    created: bool = False
+    updated: bool = False
+    deduplicated: bool = False
+    superseded: bool = False
+    notified: bool = False
+
+
+class NeedsYouResolveArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: StrictStr | None = None
+    dedupe_key: StrictStr | None = None
+    dismiss: StrictBool = False
+    resolved_by: StrictStr = "user"
+    resolution_reason: StrictStr = ""
+    verify: StrictBool | None = None
+    force: StrictBool = False
+    notify_agent: StrictBool | None = None
+
+
+class NeedsYouResolveResult(BaseModel):
+    cleared: bool = False
+    item: NeedsYouItem | None = None
+    verification: NeedsYouVerificationResult | None = None
+    agent_notified: bool = False
+    agent_notify_error: str | None = None
+
+
+class NeedsYouClearForReplyArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: StrictStr | None = None
+    agent_name: StrictStr | None = None
+    session_id: StrictStr | None = None
+    gateway_url: StrictStr | None = None
+    replied_at_ms: StrictInt | None = None
+    resolved_by: StrictStr = "user"
+    resolution_reason: StrictStr = "operator replied"
+
+
+class NeedsYouClearForReplyResult(BaseModel):
+    cleared_count: int = 0
+    cleared_ids: list[str] = []

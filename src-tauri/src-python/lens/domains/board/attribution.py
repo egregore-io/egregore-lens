@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -23,6 +24,8 @@ from lens.domains.board import store as board_store
 from lens.domains.projects import board_lane
 from lens.stores.board_schema import ensure_board_v2_schema
 from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+logger = logging.getLogger(__name__)
 
 # ── Constants ────────────────────────────────────────────────────────────────
 
@@ -2548,8 +2551,8 @@ class NerveCenterWatcher:
         while not self._stop.is_set():
             try:
                 self.poll_once()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("[board.attribution.watcher_poll_failed] nerve center watcher poll failed: %s", exc)
             self._stop.wait(self._poll_interval_sec)
 
 
@@ -2600,8 +2603,13 @@ def drain_attribution_spool(spool_dir: Path | None = None) -> dict[str, Any]:
                     continue
                 try:
                     env = json.loads(raw)
-                except ValueError:
+                except ValueError as exc:
                     # Skip malformed JSON line permanently so it doesn't wedge the spool
+                    logger.warning(
+                        "[board.attribution.spool_ingest_failed] skipping malformed JSON line at offset=%d: %s",
+                        new_offset,
+                        exc,
+                    )
                     errors += 1
                     new_offset = line_end
                     continue
@@ -2612,8 +2620,13 @@ def drain_attribution_spool(spool_dir: Path | None = None) -> dict[str, Any]:
                     ingest_event(env)
                     processed += 1
                     new_offset = line_end
-                except Exception:
+                except Exception as exc:
                     # Keep cursor before failed event so transient DB errors retry next tick
+                    logger.error(
+                        "[board.attribution.spool_ingest_failed] ingest_event failed at offset=%d: %s",
+                        new_offset,
+                        exc,
+                    )
                     errors += 1
                     break
         if new_offset != offset:
@@ -2621,8 +2634,8 @@ def drain_attribution_spool(spool_dir: Path | None = None) -> dict[str, Any]:
             tmp = base / "cursor.offset.tmp"
             tmp.write_text(f"{new_offset}\n", encoding="ascii")
             os.replace(tmp, cursor_file)
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.warning("[board.attribution.spool_ingest_failed] spool I/O error (%s): %s", events_file, exc)
     return {"processed": processed, "errors": errors}
 
 

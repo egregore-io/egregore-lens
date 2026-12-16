@@ -158,11 +158,16 @@ describe("streaming: a code span still open links nothing", () => {
 });
 
 describe("plain text (comments, board cards) does the same", () => {
-  it.each(["", " plus `ordinary`"])("keeps authored links opaque regardless of adjacent code (%s)", (extra) => {
+  // T-1665 r2: an authored web link is chat's web link (its label, its
+  // address, the in-app browser); references inside its label stay its words.
+  it.each(["", " plus `ordinary`"])("draws an authored web link as chat does, regardless of adjacent code (%s)", (extra) => {
     const text = "[see T-242 here](https://example.org/) and T-156" + extra;
     const { container } = render(<ReferenceText text={text} />);
     expect(buttonTexts(container)).toEqual(["T-156"]);
-    expect(container.textContent).toBe(text);
+    const web = screen.getByRole("link", { name: "see T-242 here" });
+    expect(web.getAttribute("href")).toBe("https://example.org/");
+    expect(web.classList.contains("lens-markdown-link-web")).toBe(true);
+    expect(container.textContent).toBe("see T-242 here and T-156" + extra);
   });
 
   it("a backticked span with a reference keeps its code look and links only the reference", () => {

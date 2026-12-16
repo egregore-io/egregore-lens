@@ -1,6 +1,7 @@
 import type { NexusSnapshot } from "./store";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createChangeSignal } from "./changeSignal";
+import { emitNexusPluginLog } from "./chatStreamLog";
 
 export type LoopScheduler = "systemd" | "in-process";
 export type LoopKind = "reminder" | "script" | "watcher";
@@ -19,7 +20,25 @@ export type LoopDraft = {
   allowed_actors?: string[];
   working_dir?: string | null;
   adopted_from?: string | null;
+  /** IANA zone the schedule runs in (T-1528); unset runs in the machine's zone. */
+  timeZone?: string | null;
+  /** mon..sun when the schedule repeats on chosen days (T-1528); null clears them. */
+  weekdays?: string[] | null;
 };
+
+/** The words a job command refuses with, when they are ones the operator can act on. */
+export const JOB_ERROR_TEXTS = [
+  "Owner is not a known agent",
+  "You can't adopt this job for that owner",
+  "Unknown time zone",
+  "Unknown weekday",
+  "Choose at least one day",
+] as const;
+
+export function jobErrorText(err: unknown): string | null {
+  const text = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  return JOB_ERROR_TEXTS.find((known) => text.includes(known)) ?? null;
+}
 
 export type LoopRow = LoopDraft & {
   id: string;
@@ -119,9 +138,27 @@ export function useLoopsList(backend: LoopsBackend, projectId?: string, targets:
         try {
           void Promise.resolve(backend.invoke<LoopsList>("loops_list", {})).then(
             res => finishGlobal(isLoopsList(res) ? res : null),
-            () => finishGlobal(null),
+            (error: unknown) => {
+              emitNexusPluginLog({
+                component: "lens.nexus.loops",
+                event: "loops.list.refresh_failed",
+                level: "warn",
+                outcome: "fail",
+                summary: `global loops list refresh failed: ${error instanceof Error ? error.message : String(error)}`,
+                data: { scope: "global" },
+              });
+              finishGlobal(null);
+            },
           );
-        } catch {
+        } catch (error) {
+          emitNexusPluginLog({
+            component: "lens.nexus.loops",
+            event: "loops.list.refresh_failed",
+            level: "warn",
+            outcome: "fail",
+            summary: `global loops list invoke threw: ${error instanceof Error ? error.message : String(error)}`,
+            data: { scope: "global" },
+          });
           finishGlobal(null);
         }
       }
@@ -138,7 +175,15 @@ export function useLoopsList(backend: LoopsBackend, projectId?: string, targets:
         loopsScopeCache.set(scope, { data, globalData });
         setState({ scope, data, globalData, error: "" });
       }
-    } catch {
+    } catch (error) {
+      emitNexusPluginLog({
+        component: "lens.nexus.loops",
+        event: "loops.list.refresh_failed",
+        level: "warn",
+        outcome: "fail",
+        summary: `loops list refresh failed (scope=${scope}): ${error instanceof Error ? error.message : String(error)}`,
+        data: { scope },
+      });
       if (request === generation.current && epoch === scopeEpoch.current) {
         if (!project) loopsScopeCache.delete(scope);
         setState(old => ({

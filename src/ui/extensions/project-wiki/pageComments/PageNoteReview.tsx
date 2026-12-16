@@ -1,10 +1,18 @@
 // Drafts live with the page editor until a person submits a review. Each submitted
 // note becomes a normal file comment. Each recipient gets the normal C40 receipt.
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CommentFilePlacement } from "@/ports/comments/CommentsPort";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { Button } from "@/ui/design/primitives";
-import { allTargetsOf, resolveCommentRecipients, sendComment } from "./commentsDoor";
+import {
+  allTargetsOf,
+  CommentRecipientPicker,
+  mentionTargetsOf,
+  resolveCommentRecipients,
+  sendComment,
+  useCommentMentions,
+  type CommentMentionControl,
+} from "./commentsDoor";
 import type { PageCommentsController } from "./usePageComments";
 
 type Note = {
@@ -38,6 +46,10 @@ function targets(c:PageCommentsController) {
   return allTargetsOf(c.panelDelivery).filter(t => t.state === "online" || t.state === "offline");
 }
 
+function displayPmLinkId(c: PageCommentsController): string | null {
+  return c.delivery?.projectManagerLinkId ?? c.panelDelivery?.displayProjectManagerLinkId ?? null;
+}
+
 function resolve(c:PageCommentsController, recipient:string, body:string) {
   const selected = targets(c).find(t => keyOf(t) === recipient);
   const delivery = c.panelDelivery;
@@ -53,25 +65,43 @@ function bind(c:PageCommentsController,recipient:string,body:string) {
   return resolved?.addressing.recipients.map(r => keyOf(r.target)) ?? [];
 }
 
-function options(c:PageCommentsController) {
-  return <>
-    <option value="">Choose recipient…</option>
-    {targets(c).map(t => <option value={keyOf(t)} key={keyOf(t)}>@{t.label}</option>)}
-    <option value={HERE}>Save here only</option>
-  </>;
-}
-
 export function NoteComposer({controller:c,placement}: {
   controller:PageCommentsController; placement:CommentFilePlacement;
 }) {
   const {review,get,update} = useReview(c);
   const [source] = useState(c.source);
   const [body,setBody] = useState("");
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
   const defaultRecipient = c.shownOwnerTarget ? keyOf(c.shownOwnerTarget) :
     c.shownOwnership?.owner?.kind === "human" ? HERE : "";
   const [choice, choose] = useState<string>();
   const recipient = choice ?? defaultRecipient;
   const resolved = resolve(c,recipient,body);
+  const availableTargets = targets(c);
+  const pmLinkId = displayPmLinkId(c);
+  const mentionControl = useMemo<CommentMentionControl | null>(() => {
+    const delivery = c.panelDelivery;
+    if (!delivery) return null;
+    const candidates = mentionTargetsOf({
+      ...delivery,
+      ...(pmLinkId ? { displayProjectManagerLinkId: pmLinkId } : {}),
+    }).map((row) => row.candidate);
+    if (!candidates.length) return null;
+    return {
+      candidates,
+      reachOf: () => ({ notified: true, reason: null }),
+    };
+  }, [c.panelDelivery, pmLinkId]);
+  const mentions = useCommentMentions({
+    control: mentionControl,
+    value: body,
+    onChange: (next) => {
+      if (choice === undefined && defaultRecipient) choose(defaultRecipient);
+      setBody(next);
+    },
+    fieldRef,
+    disabled: review.busy,
+  });
   const ready = c.source === source && !!body.trim() && !review.busy &&
     (recipient === HERE || (resolved && !resolved.addressing.unreachable.length));
   function stage() {
@@ -83,12 +113,33 @@ export function NoteComposer({controller:c,placement}: {
   return <aside className="lens-note-review" aria-label="New review note">
     <strong>Comment on lines {placement.startLine}–{placement.endLine}</strong>
     <q>{placement.quote || placement.anchor}</q>
-    <textarea aria-label="Review note" rows={4} placeholder="Add a note…" value={body}
-      onChange={e => {
-        if (choice === undefined && defaultRecipient) choose(defaultRecipient);
-        setBody(e.target.value);
-      }} />
-    <select aria-label="Recipient" value={recipient} onChange={e=>choose(e.target.value)}>{options(c)}</select>
+    {mentions.list(
+      <textarea
+        ref={fieldRef}
+        aria-label="Review note"
+        rows={4}
+        placeholder="Add a note…"
+        value={body}
+        {...mentions.fieldProps}
+        onKeyDown={(e) => {
+          mentions.handleKeyDown(e);
+        }}
+        onChange={e => {
+          if (choice === undefined && defaultRecipient) choose(defaultRecipient);
+          setBody(e.target.value);
+          mentions.handleChange(e);
+        }}
+      />,
+    )}
+    <CommentRecipientPicker
+      ariaLabel="Recipient"
+      value={recipient}
+      localValue={HERE}
+      targets={availableTargets}
+      keyOf={keyOf}
+      pmLinkId={pmLinkId}
+      onChange={choose}
+    />
     {resolved?.addressing.recipients.slice(1).map(({target})=><small key={keyOf(target)}>Also @{target.label}</small>)}
     {resolved?.addressing.unreachable.map(item => <small key={item.name}>{item.reason}</small>)}
     {source !== c.source && <p role="alert">This page changed. Select the passage again.</p>}
@@ -188,8 +239,16 @@ export function ReviewTray({controller:c}:{controller:PageCommentsController}) {
     {notes.map((note,i)=><div key={i}>
       <span>Lines {note.placement.startLine}–{note.placement.endLine}</span>
       <strong>{note.body}</strong>
-      <select aria-label={"Recipient for note "+(i+1)} value={note.recipient} disabled={busy || !!note.entry}
-        onChange={e=>change(i,e.target.value)}>{options(c)}</select>
+      <CommentRecipientPicker
+        ariaLabel={"Recipient for note " + (i + 1)}
+        value={note.recipient}
+        localValue={HERE}
+        disabled={busy || !!note.entry}
+        targets={targets(c)}
+        keyOf={keyOf}
+        pmLinkId={displayPmLinkId(c)}
+        onChange={(next) => change(i, next)}
+      />
       <Button variant="ghost" size="sm" disabled={busy} onClick={()=>change(i)}>{note.entry ? "Dismiss" : "Discard"}</Button>
       {(note.error || drift(note,c.source)) && <p role="alert">{drift(note,c.source) || note.error}</p>}
       {note.recipient !== HERE && !destination(note,c) && <p role="alert">Recipient unavailable or changed.</p>}

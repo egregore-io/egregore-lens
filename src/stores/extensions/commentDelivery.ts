@@ -6,6 +6,7 @@
 // receipt's provider id from its own registry. Core comments reads the
 // result (`CommentDelivery`) and imports none of this.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { reportRendererFailure } from "@/lib/rendererLog";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 import {
   directAgentRecipient,
@@ -94,8 +95,25 @@ export function useProjectCommentDelivery({
               settled: true,
             });
           },
-          () => {
+          (error: unknown) => {
             // Definite failure: release inFlight so a later refresh can retry within the bound.
+            const exhausted = nextState.attempts >= MAX_RELINK_ATTEMPTS;
+            reportRendererFailure(
+              exhausted ? "comments.relink.exhausted" : "comments.relink.failed",
+              "lens.comments.delivery",
+              exhausted
+                ? `stale link relink exhausted after ${nextState.attempts} attempts`
+                : `stale link relink attempt ${nextState.attempts} failed`,
+              {
+                level: exhausted ? "error" : "warn",
+                error,
+                details: {
+                  projectId: item.projectId,
+                  linkId: item.linkId,
+                  attempts: nextState.attempts,
+                },
+              },
+            );
             relinkAttempts.current.set(key, {
               inFlight: false,
               attempts: nextState.attempts,
@@ -106,12 +124,15 @@ export function useProjectCommentDelivery({
     }
   }, [runtime, staleRelinks, epoch]);
 
-  // Live connected-Gateway roster targets (for unlinked @mentions and projectless
-  // tasks, T-1073 / T-1055). Uses each provider's existing `fileOwners` roster seat.
+  // Live connected-Gateway roster targets (for unlinked recipients, @mentions,
+  // and projectless tasks, T-1073 / T-1055 / T-1536). Uses each provider's full
+  // roster seat (agents + humans) when exposed, else falls back to `fileOwners`.
+  const rosterSourceOf = (provider: Provider) =>
+    provider.integration.commentDelivery?.roster ?? provider.integration.commentDelivery?.fileOwners;
   const rosterProviders = useMemo(() => {
     const byId = new Map<string, Provider[]>();
     for (const provider of providers) {
-      if (!provider.integration.commentDelivery?.fileOwners) continue;
+      if (!rosterSourceOf(provider)) continue;
       const id = provider.extension.id;
       byId.set(id, [...(byId.get(id) ?? []), provider]);
     }
@@ -125,7 +146,7 @@ export function useProjectCommentDelivery({
       if (live) setRosterEpoch((value) => value + 1);
     };
     const stops = rosterProviders.map((provider) => {
-      const source = provider.integration.commentDelivery!.fileOwners!;
+      const source = rosterSourceOf(provider)!;
       try {
         const stop = source.subscribe(changed);
         void Promise.resolve()
@@ -151,7 +172,7 @@ export function useProjectCommentDelivery({
   const rosterEntries = useMemo(() => {
     const rows = new Map<string, { provider: Provider; target: CommentDeliveryTarget } | null>();
     for (const provider of rosterProviders) {
-      const source = provider.integration.commentDelivery!.fileOwners!;
+      const source = rosterSourceOf(provider)!;
       let snapshot: ReturnType<typeof source.getSnapshot>;
       try {
         snapshot = source.getSnapshot();
@@ -172,6 +193,7 @@ export function useProjectCommentDelivery({
           recipient,
           direct,
           unlinked: true,
+          ...(row.memberKind ? { memberKind: row.memberKind } : {}),
           label: row.label,
           state: row.state,
         };
@@ -187,11 +209,18 @@ export function useProjectCommentDelivery({
 
   const rosterTargets = useMemo<CommentDeliveryTarget[]>(() => {
     if (!rosterEntries.length) return [];
-    // Exclude agents already represented by a project runtime link (by exact id or same local name+gateway).
+    // Exclude agents already represented by a LIVE project runtime link (by exact
+    // id or same local name+gateway). An unhydrated or unavailable link stays
+    // reachable via the live Nexus roster instead of vanishing from both lists.
+    const liveLinkIds = new Set(
+      targets.filter(isLiveOwnerCandidate).map((target) => target.linkId),
+    );
     const linkedIds = new Set(
-      owned.map(({ link, provider }) =>
-        JSON.stringify([provider.extension.id, link.source ?? "", link.target_id]),
-      ),
+      owned
+        .filter(({ link }) => liveLinkIds.has(link.id))
+        .map(({ link, provider }) =>
+          JSON.stringify([provider.extension.id, link.source ?? "", link.target_id]),
+        ),
     );
     const linkedLocalNames = new Set(
       targets.flatMap((target) => {
@@ -237,7 +266,9 @@ export function useProjectCommentDelivery({
             row.target.direct.node === direct.node &&
             sameDirectRecipient(row.target.recipient, directAgentRecipient(direct)),
         );
-        const source = match?.provider.integration.commentDelivery?.fileOwners;
+        const source =
+          match?.provider.integration.commentDelivery?.roster ??
+          match?.provider.integration.commentDelivery?.fileOwners;
         if (!match || !source) {
           return { status: "refused", reason: "This agent is no longer available on the connected Gateway." };
         }
@@ -254,7 +285,13 @@ export function useProjectCommentDelivery({
           return result.status === "accepted"
             ? { status: "accepted", providerId: match.provider.extension.id, messageId: result.messageId }
             : { status: result.status, reason: result.reason };
-        } catch {
+        } catch (error) {
+          reportRendererFailure(
+            "comments.delivery.send_threw",
+            "lens.comments.delivery",
+            "direct comment delivery send threw",
+            { level: "error", error, details: { providerId: direct.providerId, agentId: direct.agentId } },
+          );
           return { status: "unknown", reason: LOST_REASON };
         }
       }
@@ -270,7 +307,13 @@ export function useProjectCommentDelivery({
           return { status: "accepted", providerId: entry.provider.extension.id, messageId: result.messageId };
         }
         return { status: result.status, reason: result.reason };
-      } catch {
+      } catch (error) {
+        reportRendererFailure(
+          "comments.delivery.send_threw",
+          "lens.comments.delivery",
+          "linked comment delivery send threw",
+          { level: "error", error, details: { linkId: target.linkId } },
+        );
         return { status: "unknown", reason: LOST_REASON };
       }
     },

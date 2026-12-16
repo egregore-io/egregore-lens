@@ -40,12 +40,30 @@ function stubUi(): NexusUi {
 }
 
 describe("Wizard exit paths", () => {
-  it("renders the [x] and dismisses on click", () => {
+  it("shows the v5 Welcome to Nexus panel and dismisses on Cancel", () => {
     const onDismiss = vi.fn();
     render(<Wizard ui={stubUi()} onDismiss={onDismiss} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss sign-in" }));
+    expect(screen.getByRole("heading", { name: "Welcome to Nexus" })).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Your name is how agents and teammates see you. Your first sign-in registers your identity.",
+      ),
+    ).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Workspace identity|change this later in Admin|operator/);
+    expect(screen.getByRole("button", { name: "Continue" }).getAttribute("data-lens-variant")).toBe("primary");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("Set up a passkey opens the passkey page", () => {
+    const onSetUpPasskey = vi.fn();
+    render(<Wizard ui={stubUi()} onDismiss={vi.fn()} onSetUpPasskey={onSetUpPasskey} />);
+    const row = screen.getByTestId("nexus-setup-passkey");
+    expect(row.textContent).toContain("Set up a passkey");
+    expect(row.textContent).toContain("Pair a phone or browser later");
+    fireEvent.click(row);
+    expect(onSetUpPasskey).toHaveBeenCalledTimes(1);
   });
 
   it("dismisses on Escape", () => {
@@ -56,10 +74,10 @@ describe("Wizard exit paths", () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
-  it("shows no [x] when no dismiss handler is provided", () => {
+  it("shows no Cancel when no dismiss handler is provided", () => {
     render(<Wizard ui={stubUi()} />);
 
-    expect(screen.queryByRole("button", { name: "Dismiss sign-in" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 
   it("dismisses only the sign-in dialog on first Escape when opened over a floating chat, then closes the float on second Escape", () => {

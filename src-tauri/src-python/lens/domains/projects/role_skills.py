@@ -27,8 +27,41 @@ from pydantic import BaseModel
 
 SKILL_FILE_NAME_RE = re.compile(r"^(lens-projects|role-[a-z0-9][a-z0-9-]{0,62})$")
 MAX_SKILL_BYTES = 256 * 1024
+MAX_INSTRUCTIONS_BYTES = 64 * 1024
+TEAM_RULES_FILENAME = "team-rules.md"
+DEFAULT_TEAM_RULES = (
+    "# Team Rules\n\n"
+    "Standing instructions shared across every project and role.\n"
+    "Edit here in Lens or directly on disk — there is only one copy.\n"
+    "Changes load on each agent's next boot (launch, resume, or restart).\n\n"
+    "## When blocked on the operator\n\n"
+    "When you need the operator to act or answer (a decision, an install, a sign-in, or a question "
+    "only they can answer), call `action_board__request_attention` (or `lens attention request`) "
+    "with the right `type` (`decision`, `conversation`, or `action`), a short `reason`, and a `link` "
+    "(or `command` / `signInUrl`) instead of only writing it in chat. "
+    "Call `action_board__resolve_attention` (or `lens attention resolve`) once unblocked.\n"
+)
 _VERSIONS = ".versions"
 _LOG = "log.jsonl"
+
+
+class TeamRulesFileArgs(BaseModel):
+    pass
+
+
+class TeamRulesFileSaveArgs(BaseModel):
+    body: str
+    #: SHA-256 of the on-disk bytes the edit started from ("" when the file did not exist).
+    base_sha256: str | None = None
+
+
+class TeamRulesFile(BaseModel):
+    path: str
+    exists: bool
+    body: str
+    sha256: str
+    mtime_ms: int | None = None
+    size: int = 0
 
 
 class ProjectSkillFileArgs(BaseModel):
@@ -48,6 +81,8 @@ class ProjectSkillFileSaveArgs(BaseModel):
     body: str
     #: The version the text was edited from; None when the file had none.
     base_version: str | None = None
+    #: Optional SHA-256 of the on-disk SKILL.md bytes when opened (guards hand edits).
+    base_sha256: str | None = None
     by: str | None = None
 
 
@@ -65,6 +100,7 @@ class ProjectSkillFile(BaseModel):
     path: str
     exists: bool
     body: str
+    sha256: str = ""
     versions: list[ProjectSkillFileVersion] = []
 
 
@@ -138,16 +174,109 @@ def _write_atomic(path: Path, data: bytes) -> None:
         raise
 
 
+def _team_rules_path() -> Path:
+    from lens.domains.projects import _helpers
+
+    home = Path(_helpers.LENS_DATA_HOME)
+    path = home / TEAM_RULES_FILENAME
+    for candidate in (home, path):
+        if candidate.is_symlink():
+            raise RuntimeError("The global team-rules file path could not be verified.")
+    return path
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _team_rules_payload(path: Path) -> TeamRulesFile:
+    if path.is_symlink():
+        raise RuntimeError("The global team-rules file path could not be verified.")
+    exists = path.is_file()
+    raw = path.read_bytes() if exists else b""
+    mtime_ms = int(path.stat().st_mtime * 1000) if exists else None
+    return TeamRulesFile(
+        path=str(path),
+        exists=exists,
+        body=raw.decode("utf-8") if exists else "",
+        sha256=_sha256_bytes(raw) if exists else "",
+        mtime_ms=mtime_ms,
+        size=len(raw),
+    )
+
+
+def read_team_rules_file() -> TeamRulesFile:
+    """Read the single-copy global team rules `.md` file directly from disk (D-115)."""
+    return _team_rules_payload(_team_rules_path())
+
+
+def ensure_default_team_rules() -> bool:
+    """Seed ``LENS_DATA_HOME/team-rules.md`` once if absent; never clobber an existing file.
+
+    Returns ``True`` when the starter file was created, ``False`` if it already existed.
+    """
+    path = _team_rules_path()
+    if path.exists() or path.is_symlink():
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = DEFAULT_TEAM_RULES.encode("utf-8")
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags, 0o600)
+    except FileExistsError:
+        return False
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+    except BaseException:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
+    return True
+
+
+def save_team_rules_file(
+    body: str,
+    *,
+    base_sha256: str | None = None,
+) -> TeamRulesFile:
+    """Save the single-copy global team rules `.md` file directly on disk (D-115).
+
+    Optimistic concurrency uses on-disk SHA-256 so hand edits are never silently clobbered.
+    """
+    if "\x00" in body:
+        raise ValueError("Team rules cannot contain NUL bytes.")
+    data = body.encode("utf-8")
+    if len(data) > MAX_INSTRUCTIONS_BYTES:
+        raise ValueError("Team rules are limited to 64 KB.")
+    path = _team_rules_path()
+    current = _team_rules_payload(path)
+    if base_sha256 is not None and current.sha256 != base_sha256:
+        raise SkillFileConflict(
+            "team-rules.md changed on disk since you opened it. Reload it, then save again."
+        )
+    if current.exists and current.body.encode("utf-8") == data:
+        return current
+    _write_atomic(path, data)
+    return _team_rules_payload(path)
+
+
 def _payload(project_id: str, name: str, folder: Path) -> ProjectSkillFile:
     path = folder / "SKILL.md"
+    if path.is_symlink():
+        raise RuntimeError("The project's skill file could not be verified.")
     exists = path.is_file()
-    body = path.read_text(encoding="utf-8") if exists else ""
+    raw = path.read_bytes() if exists else b""
+    body = raw.decode("utf-8") if exists else ""
     return ProjectSkillFile(
         project_id=project_id,
         name=name,
         path=str(path),
         exists=exists,
         body=body,
+        sha256=_sha256_bytes(raw) if exists else "",
         versions=list(reversed(_read_log(folder))),
     )
 
@@ -175,22 +304,33 @@ def save_skill_file(
     body: str,
     *,
     base_version: str | None,
+    base_sha256: str | None = None,
     by: str | None = None,
     now: float | None = None,
 ) -> ProjectSkillFile:
     name = _validate_name(name)
+    if "\x00" in body:
+        raise ValueError("A skill file cannot contain NUL bytes.")
     data = body.encode("utf-8")
     if len(data) > MAX_SKILL_BYTES:
         raise ValueError("A skill file is limited to 256 KB.")
     folder = _skill_dir(project_id, name)
+    path = folder / "SKILL.md"
+    if path.is_symlink():
+        raise RuntimeError("The project's skill file could not be verified.")
     versions = _read_log(folder)
     latest = versions[-1] if versions else None
     if (latest.id if latest else None) != (base_version or None):
         raise SkillFileConflict(
             f"{name}/SKILL.md changed since you opened it. Reload it, then save again."
         )
-    path = folder / "SKILL.md"
-    if path.is_file() and path.read_bytes() == data and latest is not None:
+    current_raw = path.read_bytes() if path.is_file() else b""
+    current_sha = _sha256_bytes(current_raw) if path.is_file() else ""
+    if base_sha256 is not None and current_sha != base_sha256:
+        raise SkillFileConflict(
+            f"{name}/SKILL.md was edited on disk since you opened it. Reload it, then save again."
+        )
+    if path.is_file() and current_raw == data and latest is not None:
         return _payload(project_id, name, folder)
     seq = (latest.seq + 1) if latest else 1
     version = ProjectSkillFileVersion(
@@ -207,6 +347,14 @@ def save_skill_file(
     return _payload(project_id, name, folder)
 
 
+async def team_rules_file_read_impl(body: TeamRulesFileArgs, app_handle: object) -> TeamRulesFile:
+    return read_team_rules_file()
+
+
+async def team_rules_file_save_impl(body: TeamRulesFileSaveArgs, app_handle: object) -> TeamRulesFile:
+    return save_team_rules_file(body.body, base_sha256=body.base_sha256)
+
+
 async def project_skill_file_read_impl(body: ProjectSkillFileArgs, app_handle: object) -> ProjectSkillFile:
     return read_skill_file(body.project_id, body.name)
 
@@ -219,5 +367,10 @@ async def project_skill_file_version_impl(
 
 async def project_skill_file_save_impl(body: ProjectSkillFileSaveArgs, app_handle: object) -> ProjectSkillFile:
     return save_skill_file(
-        body.project_id, body.name, body.body, base_version=body.base_version, by=body.by
+        body.project_id,
+        body.name,
+        body.body,
+        base_version=body.base_version,
+        base_sha256=body.base_sha256,
+        by=body.by,
     )

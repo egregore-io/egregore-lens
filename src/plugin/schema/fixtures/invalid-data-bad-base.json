@@ -1,0 +1,25 @@
+{
+  "name": "invalid-data-bad-base",
+  "folder": "lens.baddatabase",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.baddatabase",
+    "data.stores[0].collections[0].base",
+    "unknown base datatype"
+  ],
+  "raw": {
+    "id": "lens.baddatabase",
+    "name": "Bad Data Base",
+    "version": "0.1.0",
+    "capabilities": ["storage:data"],
+    "data": {
+      "stores": [
+        {
+          "slug": "main",
+          "durability": "product",
+          "collections": [{ "name": "items", "base": "RawSQLiteTable" }]
+        }
+      ]
+    }
+  }
+}

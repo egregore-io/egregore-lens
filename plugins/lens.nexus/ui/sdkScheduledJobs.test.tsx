@@ -10,7 +10,7 @@ afterEach(() => {
 });
 
 describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D-106 access", () => {
-  it("groups coordinator and agent:coordinator into one owner chip, surfaces failing found unit in Needs attention, and adopts in one click", async () => {
+  it("lists found jobs read only with the failing unit flagged, and reviews on the Adopt page before adoption", async () => {
     let adopted = false;
     const candidates: LoopCandidate[] = [
       {
@@ -107,31 +107,45 @@ describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D
 
     render(<LoopsPage backend={{ invoke } as LoopsBackend} />);
 
-    // One unified Triage chip (count = 2), NOT separate triage + agent:triage chips.
+    // Found jobs list read only, with plain-language schedules and the failing unit flagged.
     await screen.findByText("Nightly build");
-    const agentGroup = screen.getByRole("group", { name: "Filter by agent" });
-    const coordinatorButtons = within(agentGroup).getAllByRole("button", { name: /trisha/i });
-    expect(coordinatorButtons).toHaveLength(1);
-    expect(coordinatorButtons[0]?.textContent).toContain("2");
+    expect(screen.getByText("Every hour at :30 · Read only")).toBeTruthy();
+    expect(screen.getByText("Every 30 min · Read only")).toBeTruthy();
+    expect(screen.getByText("Daily at 03:00 · Read only · Last run failed")).toBeTruthy();
 
-    // Failing discovered nightly build surfaces in Needs attention.
-    expect(screen.getByRole("button", { name: /Needs attention 1/ })).toBeTruthy();
-    expect(screen.getByText("Last run failed")).toBeTruthy();
-
-    // Plain-language schedule labels render cleanly.
-    expect(screen.getByText("Every hour at :30")).toBeTruthy();
-    expect(screen.getByText("Every 30 minutes")).toBeTruthy();
-
-    // One-click Adopt invokes loops_adopt and transitions row into managed list.
+    // Adopt opens the review page first; only Adopt job calls loops_adopt.
     const adoptBtn = screen.getByRole("button", { name: "Adopt Nightly build" });
     expect(adoptBtn.hasAttribute("disabled")).toBe(false);
     fireEvent.click(adoptBtn);
+    expect(invoke.mock.calls.some(([verb]) => verb === "loops_adopt")).toBe(false);
+    const review = within(screen.getByRole("region", { name: "Adopt into Nexus" }));
+    expect(review.getByText("Nightly build · Found on this machine")).toBeTruthy();
+    expect(review.getByText("Script")).toBeTruthy();
+    expect(review.getByText("This machine")).toBeTruthy();
+    const owner = review.getByLabelText("Owner") as HTMLSelectElement;
+    expect(owner.disabled).toBe(false);
+    expect(owner.selectedOptions[0]?.textContent).toBe("System");
+    fireEvent.click(review.getByRole("button", { name: "Adopt job" }));
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("loops_adopt", { loopId: "systemd:nexus-nightly-build.timer" });
     });
     expect(await screen.findByText("Adopted Nightly build into Nexus.")).toBeTruthy();
-    expect(await screen.findByRole("switch", { name: "Enable Nightly build" })).toBeTruthy();
+    const global = (await screen.findByRole("heading", { name: "Global" })).closest("section")!;
+    expect(within(global).getByRole("button", { name: "Inspect Nightly build" })).toBeTruthy();
+  });
+
+  it("lists a bare agent name and its agent: id as one target agent", async () => {
+    const candidates: LoopCandidate[] = ["triage", "agent:triage"].map((target, index) => ({
+      id: `systemd:job-${index}.timer`, name: `job-${index}`, origin: "systemd", kind: "reminder", target,
+      unit: `job-${index}.timer`, schedule: "hourly", enabled: true, last_run: null, next_run: null, result: null, attention: null,
+    }));
+    const invoke = vi.fn(async () => ({ scheduler: "systemd", companion_ready: true, loops: [], candidates }));
+    render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" onOpenAllJobs={vi.fn()} />);
+    const select = await screen.findByRole("combobox", { name: "Target agent" });
+    expect(within(select).getAllByRole("option", { name: /trisha/i })).toHaveLength(1);
+    fireEvent.change(select, { target: { value: (within(select).getByRole("option", { name: "triage" }) as HTMLOptionElement).value } });
+    expect(within(screen.getByRole("list", { name: "Project jobs" })).getAllByRole("listitem")).toHaveLength(2);
   });
 
   it("disables pause/edit/run/delete controls when can_manage is false and supports D-106 access controls in LoopEditor", async () => {
@@ -170,24 +184,24 @@ describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D
 
     render(<LoopsPage backend={{ invoke } as LoopsBackend} />);
 
-    // Locked job switch and inspector buttons are disabled.
-    const toggle = await screen.findByRole("switch", { name: "Enable Locked job" });
-    expect(toggle.hasAttribute("disabled")).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Inspect Locked job" }));
-    const inspector = await screen.findByRole("complementary", { name: "Inspect Locked job" });
+    // Every control on the locked job's page is disabled.
+    fireEvent.click(await screen.findByRole("button", { name: "Inspect Locked job" }));
+    const inspector = await screen.findByRole("region", { name: "Inspect Locked job" });
+    // The machine-wide list switches a job from its row (scripts-v6).
+    expect(screen.getByRole("switch", { name: "Enable Locked job" }).hasAttribute("disabled")).toBe(true);
     expect(within(inspector).getByRole("button", { name: "Edit" }).hasAttribute("disabled")).toBe(true);
     expect(within(inspector).getByRole("button", { name: "Run now" }).hasAttribute("disabled")).toBe(true);
     expect(within(inspector).getByRole("button", { name: "Delete Locked job" }).hasAttribute("disabled")).toBe(true);
 
     // Creating a new job with plain schedule + D-106 privileged/agent access sends allowed_actors.
-    fireEvent.click(screen.getByRole("button", { name: "New job" }));
-    const dialog = screen.getByRole("dialog", { name: "New job" });
-    const form = within(dialog);
+    fireEvent.click(within(inspector).getByRole("button", { name: "Close inspector" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New job" }));
+    const form = within(screen.getByRole("form", { name: "New job" }));
     fireEvent.change(form.getByLabelText("Name"), { target: { value: "Nightly check" } });
     fireEvent.change(form.getByLabelText("Message"), { target: { value: "Verify nightly build." } });
     fireEvent.change(form.getByLabelText("When"), { target: { value: "Daily at 3:00 AM" } });
-    fireEvent.click(form.getByLabelText("Also allow privileged agents"));
-    fireEvent.change(form.getByLabelText("Additional agents with access"), { target: { value: "rover, vector" } });
+    fireEvent.click(form.getByLabelText("Allow privileged agents"));
+    fireEvent.change(form.getByLabelText("Additional agents"), { target: { value: "rover, vector" } });
     fireEvent.click(form.getByRole("button", { name: "Create job" }));
 
     await waitFor(() => {
@@ -248,9 +262,9 @@ describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D
 
     render(<LoopsPage backend={{ invoke } as LoopsBackend} />);
     fireEvent.click(await screen.findByRole("button", { name: "Inspect Editor board" }));
-    const inspector = await screen.findByRole("complementary", { name: "Inspect Editor board" });
+    const inspector = await screen.findByRole("region", { name: "Inspect Editor board" });
     fireEvent.click(within(inspector).getByRole("button", { name: "Edit" }));
-    const form = within(screen.getByRole("dialog", { name: "Edit job" }));
+    const form = within(screen.getByRole("form", { name: "Edit job" }));
     fireEvent.change(form.getByLabelText("Name"), { target: { value: "Editor board updated" } });
     fireEvent.click(form.getByRole("button", { name: "Save changes" }));
 
@@ -268,10 +282,11 @@ describe("SDK scheduled jobs, real Adopt, single owner identity, failures, and D
     });
 
     // Editing a job whose schedule was normalized to "Every hour" selects the preset instead of Custom.
-    fireEvent.click(screen.getByRole("button", { name: "Inspect Hourly check" }));
-    const hourlyInspector = await screen.findByRole("complementary", { name: "Inspect Hourly check" });
+    fireEvent.click(within(await screen.findByRole("region", { name: "Inspect Editor board" })).getByRole("button", { name: "Close inspector" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Inspect Hourly check" }));
+    const hourlyInspector = await screen.findByRole("region", { name: "Inspect Hourly check" });
     fireEvent.click(within(hourlyInspector).getByRole("button", { name: "Edit" }));
-    const hourlyForm = within(screen.getByRole("dialog", { name: "Edit job" }));
+    const hourlyForm = within(screen.getByRole("form", { name: "Edit job" }));
     expect((hourlyForm.getByLabelText("When") as HTMLSelectElement).value).toBe("hourly");
     expect(hourlyForm.queryByLabelText("Schedule")).toBeNull();
   });

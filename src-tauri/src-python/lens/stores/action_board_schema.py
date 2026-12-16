@@ -452,6 +452,68 @@ _ASSOCIATION_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ),
 )
 
+_ARCHIVE_AND_DEDUPE_OBJECTS: tuple[tuple[str, str, str], ...] = (
+    # T-1335 (D-112a): non-destructive archive metadata on action_items (never delete).
+    (
+        "column",
+        "action_items.archived_at",
+        "ALTER TABLE action_items ADD COLUMN archived_at REAL",
+    ),
+    (
+        "column",
+        "action_items.archived_by",
+        "ALTER TABLE action_items ADD COLUMN archived_by TEXT",
+    ),
+    (
+        "column",
+        "action_items.archive_reason",
+        "ALTER TABLE action_items ADD COLUMN archive_reason TEXT",
+    ),
+    (
+        "column",
+        "action_items.canonical_item_id",
+        "ALTER TABLE action_items ADD COLUMN canonical_item_id TEXT",
+    ),
+    (
+        "index",
+        "idx_action_items_archived",
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_items_archived
+        ON action_items (archived_at)
+        """,
+    ),
+    # T-1335 (D-113a): duplicate sweep cluster proposals and decided-pair memory.
+    (
+        "table",
+        "action_dedupe_sweep_decisions",
+        """
+        CREATE TABLE IF NOT EXISTS action_dedupe_sweep_decisions (
+            cluster_hash TEXT PRIMARY KEY,
+            project_id TEXT,
+            decision_id TEXT,
+            action_kind TEXT NOT NULL,
+            canonical_item_id TEXT,
+            duplicate_item_ids_json TEXT NOT NULL DEFAULT '[]',
+            evidence_json TEXT NOT NULL DEFAULT '{}',
+            resolution TEXT,
+            decided_at REAL,
+            executed_at REAL,
+            ticket_hashes_json TEXT NOT NULL DEFAULT '{}',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """,
+    ),
+    (
+        "index",
+        "idx_action_dedupe_sweep_decision_id",
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_dedupe_sweep_decision_id
+        ON action_dedupe_sweep_decisions (decision_id) WHERE decision_id IS NOT NULL
+        """,
+    ),
+)
+
 _ACTION_BOARD_OBJECTS = (
     *_ACTION_BOARD_OBJECTS,
     *_COLUMN_OBJECTS,
@@ -469,6 +531,7 @@ _ACTION_BOARD_OBJECTS = (
             "action_item_updates",
         )
     ),
+    *_ARCHIVE_AND_DEDUPE_OBJECTS,
     # Decision steps stay last: they follow the shared counter table.
     *_DECISION_OBJECTS,
 )

@@ -74,6 +74,7 @@ export function PaneTabStrip({
     [leaf, port.state.surfaces],
   );
   const flashing = useSurfaceRevealFlash();
+  const containerRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
   const widths = useRef(new Map<string, number>());
   const tabRefs = useRef(new Map<string, HTMLElement>());
@@ -96,7 +97,8 @@ export function PaneTabStrip({
   // Measure the strip and the tabs on screen; re-run when either changes.
   const shownKey = shown.map((tab) => `${tab.id}:${tab.title}`).join("|");
   useLayoutEffect(() => {
-    const strip = stripRef.current;
+    // Measure before folding. The overflow button already consumes part of this budget.
+    const strip = containerRef.current;
     if (!strip) return undefined;
     const measure = () => {
       for (const [id, element] of tabRefs.current) {
@@ -144,6 +146,7 @@ export function PaneTabStrip({
 
   return (
     <div
+      ref={containerRef}
       className="lens-pane-tabs"
       data-pane-tabs={leaf.id}
       data-no-drag=""
@@ -184,6 +187,7 @@ export function PaneTabStrip({
                 port={port}
                 isActive={active}
                 onSelect={select}
+                onDoubleClick={active ? () => runSurfaceFrameAction(port, "expand", surface.id) : undefined}
                 onClose={(pane) => close(pane.surfaceId ?? pane.id)}
                 size="xs"
                 className="lens-pane-tab"

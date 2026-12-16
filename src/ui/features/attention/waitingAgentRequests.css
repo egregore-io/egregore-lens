@@ -1,30 +1,9 @@
 @layer lens-features {
-  .lens-toast.lens-waiting-toast {
-    display: block;
-    width: min(25rem, calc(100vw - 2 * var(--lens-space-4)));
-    min-width: 0;
-    max-width: none;
-    padding: var(--lens-space-3);
-    border-radius: var(--lens-radius-xl);
-    background: var(--lens-surface-raised);
-    border-color: var(--lens-border-default);
-    box-shadow: var(--lens-shadow-popover);
-  }
-
-  .lens-waiting-switcher,
-  .lens-waiting-toast-header,
-  .lens-waiting-toast-actions,
   .lens-waiting-inline-actions {
     display: flex;
     align-items: center;
     gap: var(--lens-space-2);
     min-width: 0;
-  }
-
-  .lens-waiting-toast .lens-waiting-inline-actions {
-    flex-wrap: wrap;
-    max-height: 40dvh;
-    overflow-y: auto;
   }
 
   .lens-waiting-inline-actions .lens-composer-auxbar-control-btn {
@@ -39,65 +18,6 @@
     .lens-waiting-inline-actions .lens-composer-auxbar-control-btn { min-height: 44px; }
   }
 
-  .lens-waiting-switcher {
-    gap: .15rem;
-    margin: -.15rem -.2rem var(--lens-space-2) -.15rem;
-  }
-
-  .lens-waiting-switcher-avatars {
-    display: flex;
-    gap: .1rem;
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .lens-waiting-switcher-avatar.lens-button {
-    flex: none;
-    width: var(--lens-space-7);
-    min-width: 0;
-    min-height: var(--lens-space-7);
-    border-radius: var(--lens-radius-md);
-    opacity: .5;
-  }
-
-  .lens-waiting-switcher-avatar:hover,
-  .lens-waiting-switcher-avatar:focus-visible,
-  .lens-waiting-switcher-avatar[aria-pressed="true"] {
-    opacity: 1;
-  }
-
-  .lens-waiting-switcher-avatar:focus-visible { outline: 1px solid var(--lens-border-focus); outline-offset: -1px; }
-
-  .lens-waiting-switcher-avatar[aria-pressed="true"] {
-    background: var(--lens-bg-active);
-    box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-border-default);
-  }
-
-  .lens-waiting-switcher-ring {
-    display: inline-flex;
-    border-radius: var(--lens-radius-full);
-    box-shadow: 0 0 0 var(--lens-border-width) var(--lens-warning);
-  }
-
-  .lens-waiting-switcher-ring > .lens-waiting-avatar {
-    overflow: hidden;
-    border-radius: inherit;
-  }
-
-  .lens-waiting-switcher > .lens-icon-button {
-    flex: none;
-    width: 1.4rem;
-    height: 1.4rem;
-    min-width: 0;
-    min-height: 0;
-    border-radius: var(--lens-radius-md);
-    color: var(--lens-text-muted);
-  }
-
-  .lens-waiting-switcher > .lens-icon-button svg { width: var(--lens-text-xs); height: var(--lens-text-xs); }
-
-  .lens-waiting-position,
   .lens-waiting-age {
     color: var(--lens-text-muted);
     font: var(--lens-text-micro) var(--lens-font-mono);
@@ -106,7 +26,6 @@
     flex: none;
   }
 
-  .lens-waiting-position { font-weight: 600; padding-inline: .1rem; }
   .lens-waiting-age { min-width: 1.6rem; text-align: end; }
 
   .lens-waiting-spacer { flex: 1; }
@@ -123,12 +42,6 @@
   }
 
   .lens-waiting-kind > svg { width: .9rem; height: .9rem; stroke-width: 1.6; }
-
-  .lens-waiting-toast-header .lens-waiting-kind { width: 1.3rem; height: 1.3rem; }
-  .lens-waiting-toast-header .lens-waiting-kind > svg {
-    width: var(--lens-space-3);
-    height: var(--lens-space-3);
-  }
 
   .lens-waiting-avatar {
     flex: none;
@@ -187,25 +100,12 @@
     font: 500 var(--lens-text-micro) var(--lens-font-mono);
   }
 
-  .lens-waiting-toast-title {
-    margin-block: var(--lens-space-2);
-    overflow: hidden;
-    overflow-wrap: anywhere;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-  }
-
-  .lens-waiting-toast-title .lens-waiting-title { white-space: normal; }
-
   .lens-waiting-diff {
     display: inline-flex;
     gap: var(--lens-space-1);
     flex: none;
     font: 600 var(--lens-text-micro) var(--lens-font-mono);
   }
-
-  .lens-waiting-toast-title .lens-waiting-diff { margin-inline-start: var(--lens-space-1); }
 
   .lens-waiting-diff > span:first-child { color: var(--lens-good); }
   .lens-waiting-diff > span:last-child { color: var(--lens-danger); }
@@ -279,8 +179,6 @@
 
   .lens-waiting-peek-steps [data-kind="tool"] { font-family: var(--lens-font-mono); }
   .lens-waiting-peek-steps :is([data-kind="tool"], [data-kind="user"]) { color: var(--lens-text-muted); }
-
-  .lens-waiting-toast .lens-waiting-peek { margin-block: 0 .6rem; }
 
   .lens-waiting-group-heading {
     display: flex;
@@ -476,7 +374,6 @@
     flex: 1;
   }
 
-  .lens-waiting-toast .lens-waiting-toast-answer,
   .lens-waiting-row-detail .lens-waiting-always {
     gap: .375rem;
     min-height: var(--lens-space-7);
@@ -501,20 +398,7 @@
     font: var(--lens-text-micro) var(--lens-font-mono);
   }
 
-  .lens-waiting-toast .lens-waiting-toast-answer {
-    color: var(--lens-bg-primary);
-    background: var(--lens-text-primary);
-    font-weight: 600;
-    border-color: transparent;
-  }
-
-  .lens-waiting-toast .lens-waiting-toast-answer:hover:not(:disabled) {
-    color: var(--lens-bg-primary);
-    background: var(--lens-text-secondary);
-  }
-
-  .lens-waiting-always svg,
-  .lens-waiting-toast-answer svg {
+  .lens-waiting-always svg {
     width: var(--lens-space-3);
     height: var(--lens-space-3);
     flex: none;

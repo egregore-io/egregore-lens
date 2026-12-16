@@ -66,8 +66,19 @@ def _ref_lookup_sync(ref: str, prefix: str, number: int, comment_number: int | N
             raise _not_found(ref)
         task = served_item_from_row(conn, row)
         latest, count = batch_update_summaries(conn, [task.id]).get(task.id, (None, 0))
+        updates: dict[str, object] = {}
         if latest is not None or count:
-            task = task.model_copy(update={"latestUpdate": latest, "updateCount": count})
+            updates["latestUpdate"] = latest
+            updates["updateCount"] = count
+        if task.canonicalItemId:
+            crow = conn.execute(
+                "SELECT ref_number FROM action_items WHERE id = ?",
+                (task.canonicalItemId,),
+            ).fetchone()
+            if crow is not None and crow[0] is not None:
+                updates["canonicalItemRef"] = f"T-{int(crow[0])}"
+        if updates:
+            task = task.model_copy(update=updates)
         return RefLookupResult(ref=ref, kind="task", task=task)
 
 

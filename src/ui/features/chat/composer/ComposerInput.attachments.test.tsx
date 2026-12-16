@@ -2263,7 +2263,7 @@ describe("ComposerInput steer fork", () => {
         expect(state.closest(".lens-composer-queue-row")?.getAttribute("data-state"))
           .toBe("queued");
         expect(screen.queryByText(/message needs attention/)).toBeNull();
-        expect(screen.getByText("1 queued · sent when this turn ends")).toBeTruthy();
+        expect(screen.getByText("1 queued")).toBeTruthy();
         expect(screen.getByLabelText("Waiting 5s")).toBeTruthy();
         expect(screen.queryByText("Unconfirmed")).toBeNull();
         expect(screen.queryByText("Sent")).toBeNull();

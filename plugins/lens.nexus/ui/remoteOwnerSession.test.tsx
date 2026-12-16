@@ -319,10 +319,15 @@ describe("Lens remote session unlock for Owner peer links", () => {
       expect(screen.getByRole("menuitem", { name: "Open DM in rail" })).toBeTruthy();
       cleanup();
 
-      // 2. AgentsGrid: Owner remote uses "Open session", Talk remote uses "Open DM"
+      // 2. AgentsGrid (v5): each card opens the exact profile, remote node included.
       render(<AgentsGrid ui={h.ui} />);
-      await waitFor(() => expect(screen.getAllByRole("button", { name: "Open session" })).toHaveLength(2));
-      expect(screen.getAllByRole("button", { name: "Open DM" })).toHaveLength(1);
+      h.openSurface.mockClear();
+      fireEvent.click(await screen.findByRole("button", { name: "View profile for alice@milan" }));
+      expect(h.openSurface).toHaveBeenLastCalledWith(
+        "nexus",
+        expect.objectContaining({ view: "profile", node: "milan" }),
+        { title: "Nexus" },
+      );
       cleanup();
 
       // 3. NexusContextPane: Owner remote opens session with node; Talk remote opens dm
@@ -371,7 +376,7 @@ describe("Lens remote session unlock for Owner peer links", () => {
         "bravo@laptop",
         expect.objectContaining({ agentId: "a_shared", sessionId: "s_shared", node: "laptop" }),
       );
-      fireEvent.click(screen.getByRole("button", { name: "Nexus / Machines" }));
+      fireEvent.click(screen.getByRole("button", { name: "Machines" }));
       await waitFor(() => expect(screen.getByTestId("nexus-link-card-milan")).toBeTruthy());
       fireEvent.click(screen.getByTestId("nexus-link-card-milan"));
       await waitFor(() => expect(screen.getByTestId("nexus-machine-detail-milan")).toBeTruthy());

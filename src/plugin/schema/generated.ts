@@ -311,6 +311,7 @@ export const RUNTIME_LINK_KIND_PATTERN = new RegExp(RUNTIME_LINK_KIND_PATTERN_SO
 
 export const PLUGIN_CAPABILITIES = [
   "storage",
+  "storage:data",
   "plugins:discover",
   "plugins:invoke",
   "events:session",
@@ -387,6 +388,8 @@ const TOP_LEVEL_FIELDS = [
   "sidecars",
   "activation",
   "dataSpaces",
+  "requires",
+  "data",
   "uses",
   "lanes",
   "laneUses"
@@ -562,6 +565,50 @@ const HEALTH_FIELDS = [
 ] as const;
 const FRONTEND_FIELDS = [
   "entry"
+] as const;
+const DATA_FIELDS = [
+  "stores",
+  "extensions"
+] as const;
+const DATA_STORE_FIELDS = [
+  "slug",
+  "durability",
+  "collections",
+  "exports"
+] as const;
+const DATA_COLLECTION_FIELDS = [
+  "name",
+  "base",
+  "extensible",
+  "indexes",
+  "writableBy",
+  "immutableDeleteKinds"
+] as const;
+const DATA_EXPORT_FIELDS = [
+  "name",
+  "collection",
+  "mode",
+  "allow"
+] as const;
+const DATA_EXTENSION_FIELDS = [
+  "targetPlugin",
+  "targetCollection",
+  "targetStore",
+  "indexPaths"
+] as const;
+const DATA_STORE_SLUG_PATTERN = new RegExp("^[a-z][a-z0-9-]{0,63}$");
+const DATA_COLLECTION_NAME_PATTERN = new RegExp("^[a-z][a-z0-9_]{0,63}$");
+const DATA_FIELD_NAME_PATTERN = new RegExp("^[a-zA-Z_][a-zA-Z0-9_]{0,63}$");
+const DATA_EXPORT_NAME_PATTERN = new RegExp("^[a-z][a-z0-9_.-]{0,63}$");
+export const PLUGIN_DATA_DURABILITIES = [
+  "product",
+  "rebuildable"
+] as const;
+export const PLUGIN_DATA_BASES = [
+  "LensRecord",
+  "LensLink",
+  "LensEvent",
+  "LensKV"
 ] as const;
 
 const GATE_FIXES = {
@@ -1054,6 +1101,138 @@ const GATE_FIXES = {
   "activationArray": {
     "violation": "activation must be an array of strings",
     "fix": "Use activation event strings"
+  },
+  "requiresArray": {
+    "violation": "requires must be an array of plugin ids",
+    "fix": "Use a JSON array of reverse-DNS plugin ids, e.g. [\"lens.action-board\"]"
+  },
+  "requiresInvalid": {
+    "violation": "invalid plugin id in requires",
+    "fix": "Use reverse-DNS plugin ids in requires, e.g. \"lens.action-board\""
+  },
+  "dataObject": {
+    "violation": "data must be a JSON object",
+    "fix": "Use { \"stores\": [...], \"extensions\": [...] }"
+  },
+  "dataCapability": {
+    "violation": "data block declared without \"storage:data\" capability",
+    "fix": "Add \"storage:data\" to capabilities in lens-plugin.json"
+  },
+  "dataStoresArray": {
+    "violation": "data.stores must be a JSON array",
+    "fix": "Provide an array of store declarations under data.stores"
+  },
+  "dataStoreObject": {
+    "violation": "store declaration must be an object",
+    "fix": "Use a JSON object for each store"
+  },
+  "dataStoreSlugInvalid": {
+    "violation": "invalid C24 store slug",
+    "fix": "Use a lowercase slug matching ^[a-z][a-z0-9-]{0,63}$"
+  },
+  "dataStoreSlugDuplicate": {
+    "violation": "duplicate store slug",
+    "fix": "Store slugs must be unique within a plugin"
+  },
+  "dataStoreDurabilityInvalid": {
+    "violation": "invalid durability",
+    "fix": "Set durability to \"product\" or \"rebuildable\""
+  },
+  "dataStoreCollectionsInvalid": {
+    "violation": "store must declare at least one collection",
+    "fix": "Add one or more collection entries to data.stores[].collections"
+  },
+  "dataCollectionObject": {
+    "violation": "collection must be an object",
+    "fix": "Use a JSON object for each collection"
+  },
+  "dataCollectionNameInvalid": {
+    "violation": "invalid collection name",
+    "fix": "Use lowercase snake_case matching ^[a-z][a-z0-9_]{0,63}$"
+  },
+  "dataCollectionNameDuplicate": {
+    "violation": "duplicate collection name in store",
+    "fix": "Collection names must be unique within a store"
+  },
+  "dataCollectionBaseInvalid": {
+    "violation": "unknown base datatype",
+    "fix": "Use one of: \"LensRecord\", \"LensLink\", \"LensEvent\", \"LensKV\""
+  },
+  "dataCollectionExtensibleInvalid": {
+    "violation": "extensible must be a boolean",
+    "fix": "Use true or false"
+  },
+  "dataCollectionKvExtensible": {
+    "violation": "LensKV collections cannot be extensible",
+    "fix": "Set extensible to false or use LensRecord / LensLink / LensEvent"
+  },
+  "dataCollectionIndexesInvalid": {
+    "violation": "invalid indexes declaration",
+    "fix": "Use an array of non-empty arrays of valid field identifier strings"
+  },
+  "dataCollectionWritableByInvalid": {
+    "violation": "writableBy must be an array of plugin ids or \"*\"",
+    "fix": "Use e.g. [\"*\"] or [\"lens.project\"]"
+  },
+  "dataCollectionImmutableDeleteKindsInvalid": {
+    "violation": "immutableDeleteKinds must be an array of non-empty strings",
+    "fix": "List event kind strings that cannot be deleted"
+  },
+  "dataExportsArray": {
+    "violation": "exports must be an array",
+    "fix": "Use an array of export declarations"
+  },
+  "dataExportObject": {
+    "violation": "export must be an object",
+    "fix": "Use a JSON object for each export"
+  },
+  "dataExportNameInvalid": {
+    "violation": "invalid export name",
+    "fix": "Use an export name matching ^[a-z][a-z0-9_.-]{0,63}$"
+  },
+  "dataExportNameDuplicate": {
+    "violation": "duplicate export name",
+    "fix": "Export names must be unique per store"
+  },
+  "dataExportCollectionUnknown": {
+    "violation": "export references undeclared collection",
+    "fix": "Reference a collection declared in the same store"
+  },
+  "dataExportModeInvalid": {
+    "violation": "unsupported export mode",
+    "fix": "Set export mode to \"read\""
+  },
+  "dataExportAllowInvalid": {
+    "violation": "allow must be a non-empty array of plugin ids or \"*\"",
+    "fix": "Use [\"*\"] or list allowed plugin ids"
+  },
+  "dataExtensionsArray": {
+    "violation": "data.extensions must be a JSON array",
+    "fix": "Provide an array of extension declarations under data.extensions"
+  },
+  "dataExtensionObject": {
+    "violation": "extension declaration must be an object",
+    "fix": "Use a JSON object for each extension"
+  },
+  "dataExtensionTargetPluginInvalid": {
+    "violation": "invalid targetPlugin",
+    "fix": "Use a valid reverse-DNS plugin id"
+  },
+  "dataExtensionRequiresMissing": {
+    "violation": "extension targets a plugin not listed in requires",
+    "fix": "Add the target plugin id to requires in lens-plugin.json"
+  },
+  "dataExtensionTargetCollectionInvalid": {
+    "violation": "invalid targetCollection",
+    "fix": "Use a valid collection name matching ^[a-z][a-z0-9_]{0,63}$"
+  },
+  "dataExtensionTargetStoreInvalid": {
+    "violation": "invalid targetStore",
+    "fix": "Use a valid C24 store slug or omit targetStore"
+  },
+  "dataExtensionIndexPathsInvalid": {
+    "violation": "indexPaths must be an array of field identifier strings",
+    "fix": "Use e.g. [\"projectId\", \"trackId\"]"
   }
 } as const;
 
@@ -1303,9 +1482,46 @@ export interface RawPluginManifest {
   }>;
   activation?: string[];
   dataSpaces?: Array<{ slug: string; content?: string }>;
+  requires?: string[];
+  data?: PluginDataDeclaration;
   uses?: string[];
   lanes?: PluginLaneDeclaration[];
   laneUses?: PluginLaneUse[];
+}
+
+export interface PluginDataCollectionDeclaration {
+  readonly name: string;
+  readonly base: "LensRecord" | "LensLink" | "LensEvent" | "LensKV";
+  readonly extensible?: boolean;
+  readonly indexes?: ReadonlyArray<readonly string[]>;
+  readonly writableBy?: readonly string[];
+  readonly immutableDeleteKinds?: readonly string[];
+}
+
+export interface PluginDataExportDeclaration {
+  readonly name: string;
+  readonly collection: string;
+  readonly mode?: "read";
+  readonly allow?: readonly string[];
+}
+
+export interface PluginDataStoreDeclaration {
+  readonly slug: string;
+  readonly durability: "product" | "rebuildable";
+  readonly collections: readonly PluginDataCollectionDeclaration[];
+  readonly exports?: readonly PluginDataExportDeclaration[];
+}
+
+export interface PluginDataExtensionDeclaration {
+  readonly targetPlugin: string;
+  readonly targetCollection: string;
+  readonly targetStore?: string;
+  readonly indexPaths?: readonly string[];
+}
+
+export interface PluginDataDeclaration {
+  readonly stores?: readonly PluginDataStoreDeclaration[];
+  readonly extensions?: readonly PluginDataExtensionDeclaration[];
 }
 
 export interface PluginManifest {
@@ -1323,6 +1539,8 @@ export interface PluginManifest {
   readonly sidecars?: readonly PluginSidecarDeclaration[];
   readonly activation?: readonly ActivationEvent[];
   readonly dataSpaces?: ReadonlyArray<{ readonly slug: string; readonly content?: string }>;
+  readonly requires?: readonly PluginId[];
+  readonly data?: PluginDataDeclaration;
   readonly uses?: readonly string[];
   readonly lanes?: readonly PluginLaneDeclaration[];
   readonly laneUses?: readonly PluginLaneUse[];
@@ -2237,6 +2455,196 @@ export function validateRawPluginManifest(
   }
   if (raw.activation !== undefined && !stringArray(raw.activation)) {
     return fail(folder, "lens-plugin.json#activation", "activationArray");
+  }
+
+  const requiresList: string[] = [];
+  if (raw.requires !== undefined) {
+    if (!Array.isArray(raw.requires)) {
+      return fail(folder, "lens-plugin.json#requires", "requiresArray");
+    }
+    for (const [rIdx, reqId] of (raw.requires as unknown[]).entries()) {
+      if (typeof reqId !== "string" || !PLUGIN_ID_PATTERN.test(reqId)) {
+        return fail(folder, `lens-plugin.json#requires[${rIdx}]`, "requiresInvalid");
+      }
+      requiresList.push(reqId);
+    }
+  }
+
+  if (raw.data !== undefined) {
+    if (!isRecord(raw.data)) {
+      return fail(folder, "lens-plugin.json#data", "dataObject");
+    }
+    if (!(capabilities as unknown[]).includes("storage:data")) {
+      return fail(folder, "lens-plugin.json#data", "dataCapability");
+    }
+    const extraData = firstExtraKey(raw.data, DATA_FIELDS);
+    if (extraData) return fail(folder, `lens-plugin.json#data.${extraData}`, "extraField");
+
+    const stores = raw.data.stores ?? [];
+    if (!Array.isArray(stores)) {
+      return fail(folder, "lens-plugin.json#data.stores", "dataStoresArray");
+    }
+    const seenSlugs = new Set<string>();
+    for (const [sIdx, store] of (stores as unknown[]).entries()) {
+      const sLocus = `lens-plugin.json#data.stores[${sIdx}]`;
+      if (!isRecord(store)) return fail(folder, sLocus, "dataStoreObject");
+      const extraStore = firstExtraKey(store, DATA_STORE_FIELDS);
+      if (extraStore) return fail(folder, `${sLocus}.${extraStore}`, "extraField");
+      if (typeof store.slug !== "string" || !DATA_STORE_SLUG_PATTERN.test(store.slug)) {
+        return fail(folder, `${sLocus}.slug`, "dataStoreSlugInvalid");
+      }
+      if (seenSlugs.has(store.slug)) {
+        return fail(folder, `${sLocus}.slug`, "dataStoreSlugDuplicate");
+      }
+      seenSlugs.add(store.slug);
+      if (
+        typeof store.durability !== "string" ||
+        !(PLUGIN_DATA_DURABILITIES as readonly string[]).includes(store.durability)
+      ) {
+        return fail(folder, `${sLocus}.durability`, "dataStoreDurabilityInvalid");
+      }
+      if (!Array.isArray(store.collections) || store.collections.length === 0) {
+        return fail(folder, `${sLocus}.collections`, "dataStoreCollectionsInvalid");
+      }
+      const seenCols = new Set<string>();
+      for (const [cIdx, col] of (store.collections as unknown[]).entries()) {
+        const cLocus = `${sLocus}.collections[${cIdx}]`;
+        if (!isRecord(col)) return fail(folder, cLocus, "dataCollectionObject");
+        const extraCol = firstExtraKey(col, DATA_COLLECTION_FIELDS);
+        if (extraCol) return fail(folder, `${cLocus}.${extraCol}`, "extraField");
+        if (typeof col.name !== "string" || !DATA_COLLECTION_NAME_PATTERN.test(col.name)) {
+          return fail(folder, `${cLocus}.name`, "dataCollectionNameInvalid");
+        }
+        if (seenCols.has(col.name)) {
+          return fail(folder, `${cLocus}.name`, "dataCollectionNameDuplicate");
+        }
+        seenCols.add(col.name);
+        if (
+          typeof col.base !== "string" ||
+          !(PLUGIN_DATA_BASES as readonly string[]).includes(col.base)
+        ) {
+          return fail(folder, `${cLocus}.base`, "dataCollectionBaseInvalid");
+        }
+        if (col.extensible !== undefined && typeof col.extensible !== "boolean") {
+          return fail(folder, `${cLocus}.extensible`, "dataCollectionExtensibleInvalid");
+        }
+        if (col.extensible === true && col.base === "LensKV") {
+          return fail(folder, `${cLocus}.extensible`, "dataCollectionKvExtensible");
+        }
+        if (col.indexes !== undefined) {
+          if (!Array.isArray(col.indexes)) {
+            return fail(folder, `${cLocus}.indexes`, "dataCollectionIndexesInvalid");
+          }
+          for (const idxSpec of col.indexes as unknown[]) {
+            if (
+              !Array.isArray(idxSpec) ||
+              idxSpec.length === 0 ||
+              !idxSpec.every((f) => typeof f === "string" && DATA_FIELD_NAME_PATTERN.test(f))
+            ) {
+              return fail(folder, `${cLocus}.indexes`, "dataCollectionIndexesInvalid");
+            }
+          }
+        }
+        if (col.writableBy !== undefined) {
+          if (
+            !Array.isArray(col.writableBy) ||
+            !(col.writableBy as unknown[]).every(
+              (v) => typeof v === "string" && (v === "*" || PLUGIN_ID_PATTERN.test(v)),
+            )
+          ) {
+            return fail(folder, `${cLocus}.writableBy`, "dataCollectionWritableByInvalid");
+          }
+        }
+        if (col.immutableDeleteKinds !== undefined) {
+          if (
+            !Array.isArray(col.immutableDeleteKinds) ||
+            !(col.immutableDeleteKinds as unknown[]).every(
+              (v) => typeof v === "string" && v.trim().length > 0,
+            )
+          ) {
+            return fail(
+              folder,
+              `${cLocus}.immutableDeleteKinds`,
+              "dataCollectionImmutableDeleteKindsInvalid",
+            );
+          }
+        }
+      }
+      const exportsList = store.exports ?? [];
+      if (!Array.isArray(exportsList)) {
+        return fail(folder, `${sLocus}.exports`, "dataExportsArray");
+      }
+      const seenExports = new Set<string>();
+      for (const [eIdx, exp] of (exportsList as unknown[]).entries()) {
+        const eLocus = `${sLocus}.exports[${eIdx}]`;
+        if (!isRecord(exp)) return fail(folder, eLocus, "dataExportObject");
+        const extraExp = firstExtraKey(exp, DATA_EXPORT_FIELDS);
+        if (extraExp) return fail(folder, `${eLocus}.${extraExp}`, "extraField");
+        if (typeof exp.name !== "string" || !DATA_EXPORT_NAME_PATTERN.test(exp.name)) {
+          return fail(folder, `${eLocus}.name`, "dataExportNameInvalid");
+        }
+        if (seenExports.has(exp.name)) {
+          return fail(folder, `${eLocus}.name`, "dataExportNameDuplicate");
+        }
+        seenExports.add(exp.name);
+        if (typeof exp.collection !== "string" || !seenCols.has(exp.collection)) {
+          return fail(folder, `${eLocus}.collection`, "dataExportCollectionUnknown");
+        }
+        if (exp.mode !== undefined && exp.mode !== "read") {
+          return fail(folder, `${eLocus}.mode`, "dataExportModeInvalid");
+        }
+        if (exp.allow !== undefined) {
+          if (
+            !Array.isArray(exp.allow) ||
+            exp.allow.length === 0 ||
+            !(exp.allow as unknown[]).every(
+              (v) => typeof v === "string" && (v === "*" || PLUGIN_ID_PATTERN.test(v)),
+            )
+          ) {
+            return fail(folder, `${eLocus}.allow`, "dataExportAllowInvalid");
+          }
+        }
+      }
+    }
+
+    const extensions = raw.data.extensions ?? [];
+    if (!Array.isArray(extensions)) {
+      return fail(folder, "lens-plugin.json#data.extensions", "dataExtensionsArray");
+    }
+    for (const [xIdx, ext] of (extensions as unknown[]).entries()) {
+      const xLocus = `lens-plugin.json#data.extensions[${xIdx}]`;
+      if (!isRecord(ext)) return fail(folder, xLocus, "dataExtensionObject");
+      const extraExt = firstExtraKey(ext, DATA_EXTENSION_FIELDS);
+      if (extraExt) return fail(folder, `${xLocus}.${extraExt}`, "extraField");
+      if (typeof ext.targetPlugin !== "string" || !PLUGIN_ID_PATTERN.test(ext.targetPlugin)) {
+        return fail(folder, `${xLocus}.targetPlugin`, "dataExtensionTargetPluginInvalid");
+      }
+      if (ext.targetPlugin !== id && !requiresList.includes(ext.targetPlugin)) {
+        return fail(folder, `${xLocus}.targetPlugin`, "dataExtensionRequiresMissing");
+      }
+      if (
+        typeof ext.targetCollection !== "string" ||
+        !DATA_COLLECTION_NAME_PATTERN.test(ext.targetCollection)
+      ) {
+        return fail(folder, `${xLocus}.targetCollection`, "dataExtensionTargetCollectionInvalid");
+      }
+      if (
+        ext.targetStore !== undefined &&
+        (typeof ext.targetStore !== "string" || !DATA_STORE_SLUG_PATTERN.test(ext.targetStore))
+      ) {
+        return fail(folder, `${xLocus}.targetStore`, "dataExtensionTargetStoreInvalid");
+      }
+      if (ext.indexPaths !== undefined) {
+        if (
+          !Array.isArray(ext.indexPaths) ||
+          !(ext.indexPaths as unknown[]).every(
+            (p) => typeof p === "string" && DATA_FIELD_NAME_PATTERN.test(p),
+          )
+        ) {
+          return fail(folder, `${xLocus}.indexPaths`, "dataExtensionIndexPathsInvalid");
+        }
+      }
+    }
   }
 
   pluginNamespace(id);

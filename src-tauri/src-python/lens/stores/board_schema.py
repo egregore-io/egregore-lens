@@ -67,6 +67,7 @@ DEFAULT_LINK_KINDS: tuple[tuple[str, str, str, str | None, str], ...] = (
     ("follow_up_of", "association", "has_follow_up", None, '["item","comment_thread"]'),
     ("promoted_from", "association", "promoted_to", None, '["item"]'),
     ("supersedes", "association", "superseded_by", None, '["item","document"]'),
+    ("regression_of", "association", "regressed_by", None, '["item"]'),
     ("decides", "association", "decided_by", None, '["item"]'),
     ("review_round", "association", "review_round_of", "lens.action-board", '["review_round"]'),
     ("reviewed_by", "association", "reviews", "lens.action-board", '["agent","review_round"]'),

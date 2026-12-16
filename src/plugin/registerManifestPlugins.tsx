@@ -595,6 +595,24 @@ function dispatchPluginNavOpenSurface(
   return eventDetail.handled === true;
 }
 
+/**
+ * Ask the mounted PluginNavBridge to open a plugin's surface with these params
+ * (the same open a plugin's own `nav.openSurface` takes). False: no bridge took it.
+ */
+export function requestPluginSurfaceOpen(
+  extensionId: string,
+  surfaceId: string,
+  params: Params,
+  title?: string,
+): boolean {
+  return dispatchPluginNavOpenSurface({
+    extensionId,
+    surfaceId,
+    params,
+    ...(title ? { placement: { title } } : {}),
+  });
+}
+
 function markPluginNavOpenSurfaceHandled(value: unknown): void {
   if (!value || typeof value !== "object") return;
   (value as { handled?: boolean }).handled = true;
@@ -2674,7 +2692,8 @@ function makeLazyCommentDelivery(
   const declared = new Set(kinds);
   const name = manifest.name || manifest.id;
   return Object.freeze({
-    fileOwners: makeLazyFileOwnerDelivery(manifest, integrationId, entries),
+    fileOwners: makeLazyFileOwnerDelivery(manifest, integrationId, entries, "fileOwners"),
+    roster: makeLazyFileOwnerDelivery(manifest, integrationId, entries, "roster"),
     send: async (input: ProjectCommentDeliveryInput): Promise<ProjectCommentDeliveryResult> => {
       let request: ProjectCommentDeliveryInput;
       try {
@@ -2758,25 +2777,27 @@ function readFileOwnerRows(raw: unknown): readonly ProjectFileOwnerAgent[] {
     const endpoint = readFileOwnerEndpoint(row);
     if (!endpoint) continue;
     const key = fileOwnerEndpointKey(endpoint);
-    const { label, state } = row;
+    const { label, state, memberKind } = row;
     if (unique.has(key)) {
       // Two roster rows at one endpoint cannot establish one exact target.
       unique.set(key, null);
     } else {
+      const validKind = memberKind === "human" || memberKind === "agent" ? memberKind : undefined;
       unique.set(key, fileOwnerText(label, 120) &&
         (state === "online" || state === "offline" || state === "unavailable" || state === "unresolved")
-        ? Object.freeze({ ...endpoint, label, state })
+        ? Object.freeze({ ...endpoint, label, state, ...(validKind ? { memberKind: validKind } : {}) })
         : null);
     }
   }
   return Object.freeze(Array.from(unique.values()).filter((row): row is ProjectFileOwnerAgent => row !== null));
 }
 
-/** The file-only roster seat under the same declared Fleet provider as linked comment delivery. */
+/** The roster delivery seat under the same declared Fleet provider as linked comment delivery. */
 function makeLazyFileOwnerDelivery(
   manifest: PluginManifest,
   integrationId: string,
   entries: PluginEntries,
+  seat: "fileOwners" | "roster" = "fileOwners",
 ): ProjectFileOwnerDeliverySource {
   const name = manifest.name || manifest.id;
   const failedSources = new WeakSet<ProjectFileOwnerDeliverySource>();
@@ -2786,7 +2807,8 @@ function makeLazyFileOwnerDelivery(
       if (activation.status !== "ready") return null;
       const bindings = activation.binds.projectIntegrations;
       const binding = bindings.get(integrationId);
-      const source = binding?.commentDelivery?.fileOwners;
+      const delivery = binding?.commentDelivery;
+      const source = seat === "roster" ? (delivery?.roster ?? delivery?.fileOwners) : delivery?.fileOwners;
       const live = () => isCurrentActivation(manifest.id, activation) &&
         bindings.get(integrationId) === binding;
       return source && typeof source === "object" && live() && !failedSources.has(source)

@@ -24,6 +24,7 @@ import {
   addBaseSkill,
   addRoleSkill,
   bootLine,
+  hydrateProjectRoles,
   removeBaseSkill,
   removeRoleSkill,
   roleSetup,
@@ -37,10 +38,12 @@ import { BootLine, RoleSwatch, SectionHead, SkillSection, type SkillLibrary } fr
 import { RoleJobsSection } from "./RoleJobs";
 import { AgentsPane, type RolesAgent } from "./RolesAgents";
 import { SkillFilePanel } from "./SkillFilePanel";
+import { TeamRulesPanel } from "./TeamRulesPanel";
+import { LooseBundlePanel } from "./LooseBundlePanel";
 import { BASE_SKILL_STARTING_TEXT, roleSkillStartingText } from "./rolesFormat";
 import "./roles.css";
 
-type Selection = "base" | "agents" | string;
+type Selection = "team" | "base" | "agents" | string;
 
 function useSkillLibrary(driver: RoleAgentDriver | null): SkillLibrary {
   const [library, setLibrary] = useState<SkillLibrary>({ state: "loading" });
@@ -204,6 +207,9 @@ export function RolesView({
 }) {
   const roles = useJobRoles();
   const state = useProjectRoles(projectId);
+  useEffect(() => {
+    void hydrateProjectRoles(projectId);
+  }, [projectId]);
   const [selection, setSelection] = useState<Selection>("base");
   const [renaming, setRenaming] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -227,11 +233,11 @@ export function RolesView({
   const ownJobsOf = (agent: RolesAgent) =>
     (jobRows ?? []).filter((row) => row.target === agent.name).map((row) => row.name);
 
-  const selectedRole = selection !== "base" && selection !== "agents"
+  const selectedRole = selection !== "team" && selection !== "base" && selection !== "agents"
     ? roles.find((role) => role.id === selection) ?? null
     : null;
   useEffect(() => {
-    if (selection !== "base" && selection !== "agents" && !selectedRole) setSelection("base");
+    if (selection !== "team" && selection !== "base" && selection !== "agents" && !selectedRole) setSelection("base");
   }, [selection, selectedRole]);
   const shownSelection = useRef(selection);
   useEffect(() => {
@@ -265,6 +271,11 @@ export function RolesView({
   const nav = (
     <nav className="lens-roles-nav" aria-label="Roles">
       <div className="lens-roles-nav-head">Every agent</div>
+      <button type="button" className="lens-roles-item" aria-current={selection === "team" ? "page" : undefined} onClick={() => setSelection("team")}>
+        <RoleSwatch kind="base" />
+        <span className="lens-roles-item-label">Team rules</span>
+        <span className="lens-roles-item-count">global</span>
+      </button>
       <button type="button" className="lens-roles-item" aria-current={selection === "base" ? "page" : undefined} onClick={() => setSelection("base")}>
         <RoleSwatch kind="base" />
         <span className="lens-roles-item-label">Base skill</span>
@@ -312,7 +323,22 @@ export function RolesView({
   );
 
   let detail;
-  if (selection === "agents") {
+  if (selection === "team") {
+    detail = (
+      <>
+        <div className="lens-roles-head">
+          <RoleSwatch kind="base" large />
+          <div className="lens-roles-head-mid">
+            <h1 className="lens-roles-title">Team rules</h1>
+            <p className="lens-roles-sub">
+              Standing instructions shared by every agent across every project. Tracked once in a single .md file on disk; changes load on each agent&apos;s next boot.
+            </p>
+          </div>
+        </div>
+        <TeamRulesPanel />
+      </>
+    );
+  } else if (selection === "agents") {
     detail = (
       <AgentsPane
         projectId={projectId}
@@ -375,6 +401,14 @@ export function RolesView({
           projectId={projectId}
           name={roleSkillFile(role.id)}
           defaultBody={roleSkillStartingText(role.id, role.label)}
+        />
+        <LooseBundlePanel
+          scope={`role:${role.id}`}
+          title="Default MCP & Hub tools"
+          subtitle="Bundled loosely for convenience, not shackles — agents inherit these defaults on next boot and can add, override, or deny tools individually without leaving this role."
+          projectId={projectId}
+          roleId={role.id}
+          driver={driver}
         />
         <SectionHead title="Agents with this role" count={held.length}>
           <Button size="sm" variant="outline" onClick={() => setSelection("agents")}>

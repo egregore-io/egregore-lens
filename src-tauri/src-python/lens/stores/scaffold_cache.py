@@ -426,6 +426,68 @@ def _ui_cache_file_key(path: Path) -> tuple[str, int, int] | None:
     return (str(path.resolve()), int(st.st_dev), int(st.st_ino))
 
 
+def _repair_agent_assignee_types(conn: sqlite3.Connection) -> int:
+    """T-1600: repair existing action_items rows where a durable agent id was stored with type != 'profile'.
+
+    Uses an explicit BEGIN IMMEDIATE / commit transaction only when rows need repair so
+    `conn.in_transaction` is guaranteed False on return (required by `ensure_comment_threads_schema`).
+    """
+    rows = conn.execute(
+        """
+        SELECT id, assignee_json, item_json
+        FROM action_items
+        WHERE COALESCE(json_extract(item_json, '$.assignee.type'), '') != 'profile'
+          AND (
+            json_extract(item_json, '$.assignee.id') LIKE 'a_s_%'
+            OR json_extract(item_json, '$.assignee.id') LIKE 'agt_%'
+          )
+        """
+    ).fetchall()
+    if not rows:
+        return 0
+    updates: list[tuple[str, str, str]] = []
+    for row_id, _assignee_json, raw_item_json in rows:
+        try:
+            item = json.loads(raw_item_json)
+        except Exception:
+            continue
+        if not isinstance(item, dict):
+            continue
+        assignee = item.get("assignee")
+        if not isinstance(assignee, dict):
+            continue
+        aid = str(assignee.get("id") or "")
+        if not ((aid.startswith("a_s_") or aid.startswith("agt_")) and len(aid) > 4):
+            continue
+        if assignee.get("type") == "profile":
+            continue
+        assignee["type"] = "profile"
+        updates.append(
+            (
+                json.dumps(assignee, separators=(",", ":"), sort_keys=True),
+                json.dumps(item, separators=(",", ":"), sort_keys=True),
+                row_id,
+            )
+        )
+    if not updates:
+        return 0
+    started_tx = not conn.in_transaction
+    if started_tx:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.executemany(
+            "UPDATE action_items SET assignee_json = ?, item_json = ? WHERE id = ?",
+            updates,
+        )
+        if started_tx:
+            conn.commit()
+    except BaseException:
+        if started_tx and conn.in_transaction:
+            conn.rollback()
+        raise
+    return len(updates)
+
+
 def _connect_ui_cache_db() -> sqlite3.Connection:
     UI_CACHE_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(UI_CACHE_DB_PATH, timeout=10)
@@ -760,6 +822,7 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
     )
     # Product tables: non-rebuildable user data, not cache.
     ensure_action_board_schema(conn)
+    _repair_agent_assignee_types(conn)
     ensure_project_manager_schema(conn)
     ensure_file_comments_schema(conn)
     ensure_comment_lifecycle_schema(conn)

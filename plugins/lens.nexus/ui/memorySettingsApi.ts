@@ -504,3 +504,16 @@ export function useAgentMemorySettings(ui: NexusUi, snapshot: NexusSnapshot) {
     save,
   };
 }
+
+/** A limit as the v5 "· GB" fields show it: "4G" reads "4"; any other
+ * unit (1500MiB, off) is shown as written. */
+export function toGbField(raw: string | null | undefined): string {
+  const match = /^\s*(\d+(?:\.\d+)?)\s*(?:G|GB|GiB)\s*$/i.exec(raw ?? "");
+  return match ? match[1] : (raw ?? "");
+}
+
+/** The stored limit for a "· GB" field: a bare number gains the unit. */
+export function fromGbField(value: string, unit: "G" | "GiB"): string {
+  const trimmed = value.trim();
+  return /^\d+(?:\.\d+)?$/.test(trimmed) ? `${trimmed}${unit}` : value;
+}

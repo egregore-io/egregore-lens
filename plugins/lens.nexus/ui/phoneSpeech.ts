@@ -27,7 +27,7 @@ function errorName(code: string) {
     case "not-allowed": case "service-not-allowed": case "NotAllowedError": case "SecurityError": return "NotAllowedError";
     case "network": case "NetworkError": return "NetworkError";
     case "timeout": case "TimeoutError": return "TimeoutError";
-    case "aborted": case "AbortError": return "AbortError";
+    case "aborted": case "user-aborted": case "AbortError": return "AbortError";
     case "audio-capture": case "busy": case "NotFoundError": return "NotFoundError";
     default: return "NotSupportedError";
   }
@@ -42,7 +42,8 @@ export function recognizePhone(signal: AbortSignal, onRecording: (stop: () => vo
     const lang = navigator.language || "en-US";
     let settled = false, listening = false, stopping = false;
     let waiting = false, started = false, generation = 0;
-    let saved = "", confirmed = "", quiet = 0;
+    let saved = "", confirmed = "", quiet = 0, transientRetries = 0;
+    const MAX_TRANSIENT_RETRIES = 3;
     const betweenAttempts = () => {};
     const join = (words: string) => saved && words ? saved + " " + words : saved || words;
     let timer: ReturnType<typeof setTimeout>;
@@ -61,7 +62,8 @@ export function recognizePhone(signal: AbortSignal, onRecording: (stop: () => vo
       if (error) {
         try { abort(); } catch { /* recognizer already closed */ }
         const words = join(confirmed);
-        if (words && errorName(error) !== "AbortError" && !signal.aborted && !document.hidden) {
+        const userCancelled = error === "user-aborted" || signal.aborted || document.hidden;
+        if (words && !userCancelled && (errorName(error) !== "AbortError" || listening)) {
           onInterrupted?.();
           resolve(words);
         } else {
@@ -71,27 +73,44 @@ export function recognizePhone(signal: AbortSignal, onRecording: (stop: () => vo
         resolve(text.trim());
       }
     }
-    const cancel = () => finish("", "aborted");
+    const cancel = () => finish("", "user-aborted");
     const visibility = () => { if (document.hidden) cancel(); };
-    function complete(words: string) {
+    function complete(words: string, transient = false) {
       if (settled || waiting) return;
       saved = join(words.trim());
       confirmed = "";
       if (stopping || !listening) return finish(saved);
-      // A pause closes a recognizer attempt, not the user's recording.
+      // A pause or transient audio-focus interruption closes one attempt, not the user's recording.
       waiting = true;
       clearTimeout(timer);
       dispose();
+      if (transient && !port) {
+        try { abort(); } catch { /* recognizer already closed */ }
+      }
       if (port) {
         port.onmessage = betweenAttempts;
         dispose = () => { if (port.onmessage === betweenAttempts) port.onmessage = null; };
       }
       abort = () => {};
       onPartial(saved);
-      quiet = words.trim() ? 0 : Math.min(quiet + 1, 5);
-      timer = setTimeout(begin, 100 * 2 ** quiet);
+      if (transient) {
+        timer = setTimeout(begin, 200 * 2 ** Math.max(0, transientRetries - 1));
+      } else {
+        quiet = words.trim() ? 0 : Math.min(quiet + 1, 5);
+        timer = setTimeout(begin, 100 * 2 ** quiet);
+      }
     }
-    const fail = (code: string) => code === "no-speech" ? complete(confirmed) : finish("", code || "unavailable");
+    const isTransientInterruption = (code: string) =>
+      listening && !stopping && !signal.aborted && !document.hidden &&
+      (code === "audio-capture" || code === "busy" || code === "aborted");
+    const fail = (code: string) => {
+      if (code === "no-speech") return complete(confirmed);
+      if (isTransientInterruption(code) && transientRetries < MAX_TRANSIENT_RETRIES) {
+        transientRetries++;
+        return complete(confirmed, true);
+      }
+      return finish("", code || "unavailable");
+    };
     const timeout = () => fail("timeout");
     function requestFinal() {
       if (settled || stopping) return;
@@ -108,6 +127,7 @@ export function recognizePhone(signal: AbortSignal, onRecording: (stop: () => vo
     function ready() {
       if (settled || started || stopping) return;
       started = true;
+      transientRetries = 0;
       clearTimeout(timer);
       if (listening) return;
       listening = true;

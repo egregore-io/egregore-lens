@@ -7,6 +7,7 @@ import { mergeToolEvent } from "./tools";
 import type { ToolEvent } from "@/runtime/implementations/tauriCommands";
 import type { ToolCallChip } from "@/lib/types";
 import type { ComponentDTO } from "@/runtime/agui/types";
+import { reportRendererFailure } from "@/lib/rendererLog";
 
 export interface AguiRowSinkDeps {
   sessionId: string;
@@ -108,12 +109,26 @@ export function buildAguiRowSink(deps: AguiRowSinkDeps): RowSink {
           if (deps.refreshSessionMeta) {
             await Promise.resolve(
               deps.refreshSessionMeta(`agui-run-${terminal}`),
-            ).catch(() => {});
+            ).catch((error: unknown) => {
+              reportRendererFailure(
+                "chat.turn.meta_refresh_failed",
+                "lens.session.agui",
+                `post-turn session metadata refresh failed (${terminal})`,
+                { error, session_id: deps.sessionId, details: { terminal } },
+              );
+            });
           }
           deps.clearStreaming();
           deps.stripLiveRows();
         },
-        () => {},
+        (error: unknown) => {
+          reportRendererFailure(
+            "chat.turn.pact_commit_failed",
+            "lens.session.agui",
+            `post-turn PACT refresh failed (${terminal})`,
+            { level: "error", error, session_id: deps.sessionId, details: { terminal } },
+          );
+        },
       );
     },
     onTextStart: noop,

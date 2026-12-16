@@ -103,7 +103,7 @@ describe("Nexus role driver", () => {
           { name: "pr-opened", kind: "watcher", target: null, schedule: null, command: "when a PR opens" },
         ] });
     const driver = createNexusRoleDriver(ui);
-    expect(await driver.listSkills!()).toEqual([{ name: "crit", description: "Review" }, { name: "run", description: "Run it" }]);
+    expect(await driver.listSkills!()).toEqual([{ name: "crit", description: "Review", source: "plugin" }, { name: "run", description: "Run it", source: "user" }]);
     expect(await driver.listProjectJobs!("lens", ["triage"])).toEqual([
       { name: "disk-check", kind: "routine", when: "Every week", summary: "", target: "triage" },
       { name: "pr-opened", kind: "notice", when: "Continuous watcher", summary: "", target: null },
@@ -120,5 +120,98 @@ describe("Nexus role driver", () => {
   it("the launch's first prompt is the boot line, then the operator's own prompt", () => {
     expect(launchFirstPrompt("Load skills: a", "  ")).toBe("Load skills: a");
     expect(launchFirstPrompt("Load skills: a", "Read the plan.")).toBe("Load skills: a\n\nRead the plan.");
+  });
+
+  it("wires readAgentConfigLibrary, setProjectMember, and cwd/gateway args on readAgentConfig", async () => {
+    const { ui, invoke } = makeUi();
+    invoke.mockResolvedValue({ ok: true });
+    const driver = createNexusRoleDriver(ui);
+
+    await driver.readAgentConfig!({
+      harness: "claude",
+      project: "proj-1",
+      agentId: "a-vector",
+      cwd: "/repo",
+      expectedGatewayUrl: GW,
+    });
+    expect(invoke).toHaveBeenCalledWith("agent_config_read", {
+      harness: "claude",
+      project: "proj-1",
+      agentId: "a-vector",
+      cwd: "/repo",
+      expectedGatewayUrl: GW,
+    });
+
+    await driver.readAgentConfigLibrary!({
+      harness: "claude",
+      cwd: "/repo",
+      project: "proj-1",
+      agentId: "a-vector",
+      expectedGatewayUrl: GW,
+    });
+    expect(invoke).toHaveBeenCalledWith("agent_config_library", {
+      harness: "claude",
+      cwd: "/repo",
+      project: "proj-1",
+      agentId: "a-vector",
+      expectedGatewayUrl: GW,
+    });
+
+    await driver.setProjectMember!({
+      projectId: "proj-1",
+      agentId: "a-vector",
+      roleId: "builder",
+      setDefaultProject: true,
+    });
+    expect(invoke).toHaveBeenCalledWith("agent_config_set_project_member", {
+      projectId: "proj-1",
+      agentId: "a-vector",
+      roleId: "builder",
+      setDefaultProject: true,
+    });
+
+    await driver.readAgentAccessSummary!({
+      agentId: "a-vector",
+      harness: "claude",
+      cwd: "/repo",
+      project: "proj-1",
+      expectedGatewayUrl: GW,
+    });
+    expect(invoke).toHaveBeenCalledWith("agent_access_summary", {
+      agentId: "a-vector",
+      harness: "claude",
+      cwd: "/repo",
+      project: "proj-1",
+      expectedGatewayUrl: GW,
+    });
+
+    await driver.setAgentAvatar!(targetAgent, { kind: "identicon", seed: "triage-v2", palette: "amber" });
+    expect(invoke).toHaveBeenCalledWith("set_agent_avatar", {
+      agentRef: "a-triage",
+      avatar: { kind: "identicon", seed: "triage-v2", palette: "amber" },
+      expectedGatewayUrl: GW,
+    });
+    expect(ui.store.refresh).toHaveBeenCalled();
+  });
+
+  it("supportsAgentAvatar checks live connected Gateway capability and URL pin", () => {
+    const { ui } = makeUi();
+    const driver = createNexusRoleDriver(ui);
+    expect(driver.supportsAgentAvatar!(GW)).toBe(false);
+
+    snapshot = {
+      ...snapshot,
+      status: { ...snapshot.status!, agentAvatarAvailable: true },
+    };
+    expect(driver.supportsAgentAvatar!()).toBe(true);
+    expect(driver.supportsAgentAvatar!(GW)).toBe(true);
+    expect(driver.supportsAgentAvatar!(`${GW}/`)).toBe(true);
+    expect(driver.supportsAgentAvatar!("http://other-gateway:9999")).toBe(false);
+
+    snapshot = {
+      ...snapshot,
+      status: { ...snapshot.status!, connected: false, agentAvatarAvailable: true },
+    };
+    expect(driver.supportsAgentAvatar!(GW)).toBe(false);
   });
 });

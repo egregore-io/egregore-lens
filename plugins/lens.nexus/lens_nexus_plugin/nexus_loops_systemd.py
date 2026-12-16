@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -21,6 +22,7 @@ from .nexus_sdk_jobs import (
 )
 
 UNIT = re.compile(r"[A-Za-z0-9_@.:-]+\.(?:timer|service)\Z")
+logger = logging.getLogger(__name__)
 PROPERTIES = ("Id,LoadState,ActiveState,UnitFileState,ExecMainStartTimestamp,"
               "LastTriggerUSec,NextElapseUSecRealtime,Result,ActiveEnterTimestamp")
 JOURNAL_EVENTS = {
@@ -39,7 +41,24 @@ def run_quietly(argv, *, input=None, env=None):
         return subprocess.run(argv, input=input, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True, errors="replace",
                               env={**(os.environ if env is None else env), "LC_ALL": "C", "TZ": "UTC"}, timeout=15, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        # Log only program basename and error class; never argv arguments or output.
+        prog = os.path.basename(str(argv[0])) if argv else "unknown"
+        err_kind = type(exc).__name__
+        logger.warning("[loops.subprocess.failed] prog=%s error_type=%s", prog, err_kind)
+        try:
+            from lens.trace_context import emit_lens_nexus_event
+
+            emit_lens_nexus_event(
+                event="loops.subprocess.failed",
+                level="warn",
+                component="lens.nexus.loops",
+                outcome="timeout" if isinstance(exc, subprocess.TimeoutExpired) else "fail",
+                summary=f"loops subprocess failed ({prog}: {err_kind})",
+                data={"prog": prog, "error_type": err_kind},
+            )
+        except Exception:
+            pass
         return subprocess.CompletedProcess(argv, 127, stdout="")
 
 

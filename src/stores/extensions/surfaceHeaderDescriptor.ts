@@ -45,7 +45,7 @@ const TONES: ReadonlySet<string> = new Set<SurfaceHeaderStatusTone>([
   "danger",
 ]);
 
-const DESCRIPTOR_FIELDS = new Set(["title", "subtitle", "subtitleMark", "leading", "status"]);
+const DESCRIPTOR_FIELDS = new Set(["title", "subtitle", "subtitleMark", "leading", "status", "tabStatus"]);
 const LEADING_FIELDS = new Set(["kind", "id", "seed"]);
 const GLYPH_FIELDS = new Set(["kind", "id"]);
 const AVATAR_FIELDS = new Set(["kind", "seed"]);
@@ -138,6 +138,7 @@ export function validateSurfaceHeaderDescriptor(raw: unknown): SurfaceHeaderDesc
       subtitleMark?: NonNullable<SurfaceHeaderDescriptor["subtitleMark"]>;
       leading?: NonNullable<SurfaceHeaderDescriptor["leading"]>;
       status?: NonNullable<SurfaceHeaderDescriptor["status"]>;
+      tabStatus?: NonNullable<SurfaceHeaderDescriptor["tabStatus"]>;
     } = {};
     if (record.title !== undefined) out.title = plainText(record.title, SURFACE_HEADER_BOUNDS.title);
     if (record.subtitle !== undefined) {
@@ -151,6 +152,7 @@ export function validateSurfaceHeaderDescriptor(raw: unknown): SurfaceHeaderDesc
     }
     if (record.leading !== undefined) out.leading = readLeading(record.leading);
     if (record.status !== undefined) out.status = readStatus(record.status);
+    if (record.tabStatus !== undefined) out.tabStatus = readStatus(record.tabStatus);
     const bytes = new TextEncoder().encode(JSON.stringify(out)).length;
     if (bytes > SURFACE_HEADER_BOUNDS.aggregateBytes) return null;
     return Object.freeze(out);

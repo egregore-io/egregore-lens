@@ -13,7 +13,7 @@ Nerve Center pages follow two tiers of rules. The checker (`scripts/lens-cli pro
 3. **One title source:** Front matter `title:` and the leading `# ` heading must match (or omit the duplicate `# ` heading).
 4. **Clean headings:** Use sentence case for `##` and `###` headings. Never put inline code spans or raw angle-bracket tags (`<D-88>`) inside a heading.
 5. **Openable references and no inline code soup:** Write body paragraphs in plain words with at most three inline code spans per paragraph. Move file paths, symbols, commands, and fields into clickable references or a closing `## Technical details` section. Never use raw `file://` URLs or local host paths (`/home/...`, `~/.local/...`) in prose — use `lens://project/<id>/<kind>/<slug>` for Nerve Center pages and workspace-relative paths for repository files. Every linked page, ticket, decision, or repository file must resolve in Lens.
-6. **Decisions as live Decision cards:** Questions for Owner inside a plan must use live `<Decision id="D-nnn" />` cards on their own lines (with `plugins: [action-board]`), never plain Markdown A/B question blocks. Every Board decision that cites a plan or document must link to it with `lens://project/<id>/<kind>/<slug>`, never a bare path.
+6. **Decisions as live Decision cards:** Questions for Owner inside a plan must use live `<Decision id="D-nnn" />` cards on their own lines outside lists (with `plugins: [action-board]`), never plain Markdown A/B question blocks or list items. Every Board decision that cites a plan or document must link to it with `lens://project/<id>/<kind>/<slug>`, never a bare path.
 
 ### Advisory guidance (checker hints)
 

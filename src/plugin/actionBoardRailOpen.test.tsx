@@ -1,0 +1,567 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const noopAsync = async () => {};
+const neverResolve = () => new Promise<never>(() => {});
+const unlistenFn = () => {};
+const onEventAsync = async (_handler: unknown) => unlistenFn;
+
+const stubRuntime = {
+  info: { kind: "test" as const },
+  capabilities: {
+    supportsBackendBridge: false,
+    supportsAgentExecution: false,
+    supportsSessionPersistence: false,
+    supportsScaffoldInvocation: false,
+    supportsShellScaffold: false,
+    supportsWorkspaceFiles: false,
+    supportsExternalEditor: false,
+    supportsFloatingWindows: false,
+    supportsNativeWindowControls: false,
+    supportsFolderPicker: false,
+    supportsDisplayShapeIndex: false,
+    supportsMcpServer: false,
+    supportsRuntimeLogs: false,
+  },
+  agents: {
+    list: neverResolve,
+    get: neverResolve,
+    save: neverResolve,
+    delete: neverResolve,
+    resolve: neverResolve,
+    getSettings: neverResolve,
+    updateSettings: neverResolve,
+  },
+  chat: {
+    initAgent: neverResolve,
+    sendMessage: neverResolve,
+    continueSession: neverResolve,
+    stopSend: neverResolve,
+    respondControl: neverResolve,
+    injectMessage: neverResolve,
+    getMessages: neverResolve,
+    getContext: neverResolve,
+    getContextExplorerSnapshot: neverResolve,
+  },
+  sessions: {
+    list: async () => [],
+    getDetails: neverResolve,
+    save: neverResolve,
+    load: neverResolve,
+    clearCurrent: neverResolve,
+    create: neverResolve,
+    reserveBranch: neverResolve,
+    rename: neverResolve,
+    generateTitle: neverResolve,
+    archive: neverResolve,
+    delete: neverResolve,
+    listRewindSnapshots: neverResolve,
+    resolveRewindTargetForMessage: neverResolve,
+    rewind: neverResolve,
+    appendEvent: neverResolve,
+    listEvents: neverResolve,
+    listToolTimelineEvents: neverResolve,
+    getPactStream: neverResolve,
+    getUiHydration: async () => ({ state: null }),
+    upsertUiState: neverResolve,
+    upsertSurfaceState: neverResolve,
+    upsertUiRow: neverResolve,
+    replaceUiRows: neverResolve,
+  },
+  projects: {
+    list: neverResolve,
+    get: neverResolve,
+    create: neverResolve,
+    update: neverResolve,
+    delete: neverResolve,
+    addResource: neverResolve,
+    removeResource: neverResolve,
+    linkRuntime: neverResolve,
+    unlinkRuntime: neverResolve,
+    linkWork: neverResolve,
+    unlinkWork: neverResolve,
+    listTracks: neverResolve,
+    createTrack: neverResolve,
+    updateTrack: neverResolve,
+    deleteTrack: neverResolve,
+    listDocuments: neverResolve,
+    readDocument: neverResolve,
+    writeDocument: neverResolve,
+    deleteDocument: neverResolve,
+    renameDocument: neverResolve,
+    listDecisions: neverResolve,
+    createDecision: neverResolve,
+    decideDecision: neverResolve,
+    listComments: neverResolve,
+    createComment: neverResolve,
+    replyComment: neverResolve,
+    resolveComment: neverResolve,
+    listActivity: neverResolve,
+    listNeeds: neverResolve,
+  },
+  profiles: {
+    list: async () => [],
+    get: neverResolve,
+    getActive: neverResolve,
+    save: neverResolve,
+    resolve: async () => ({
+      matched_profile_id: "stub",
+      bundle: {
+        name: "Stub",
+        call_mode: "plan",
+        scaffolds: [],
+        mcp_servers: [],
+      },
+    }),
+    apply: neverResolve,
+    rename: neverResolve,
+    delete: neverResolve,
+    getInstructions: neverResolve,
+    updateInstructions: neverResolve,
+    listScaffoldProfiles: async () => [],
+    getActiveScaffoldProfile: neverResolve,
+    getScaffoldProfile: neverResolve,
+    saveScaffoldProfileBundle: neverResolve,
+    applyScaffoldProfile: neverResolve,
+    deleteScaffoldProfile: neverResolve,
+  },
+  providers: {
+    list: neverResolve,
+    getSubscriptionUsage: neverResolve,
+  },
+  scaffolds: {
+    list: neverResolve,
+    invoke: neverResolve,
+    getState: neverResolve,
+    listStates: neverResolve,
+    listSessionTools: neverResolve,
+    getSchemas: neverResolve,
+    getConfigs: neverResolve,
+    updateConfigs: neverResolve,
+  },
+  workspace: {
+    readFile: neverResolve,
+    readTree: neverResolve,
+    openDefaultApplication: neverResolve,
+    openExternalEditor: neverResolve,
+    exportConversation: neverResolve,
+  },
+  display: {
+    getToolUiDebugDump: neverResolve,
+    getLensUiProjection: neverResolve,
+    getLensUiProjectionWindow: neverResolve,
+    getPactStream: neverResolve,
+    indexDisplayShape: neverResolve,
+    getWindow: neverResolve,
+    hydratePactViewport: neverResolve,
+    recordLayoutMeasurements: neverResolve,
+  },
+  windows: {
+    pickFolderPath: neverResolve,
+    runNativeWindowCommand: noopAsync,
+  },
+  events: {
+    subscribe: onEventAsync,
+    onToken: onEventAsync,
+    onToolEvent: onEventAsync,
+    onOverseerEvent: onEventAsync,
+    onSessionUiRowUpsert: onEventAsync,
+    onDisplayShapeUpdated: onEventAsync,
+    onSnapshot: onEventAsync,
+    onTurnComplete: onEventAsync,
+    listen: onEventAsync,
+  },
+};
+
+vi.mock("@/runtime", async (importActual) => {
+  const actual = await importActual<typeof import("@/runtime")>();
+  return {
+    ...actual,
+    useLensRuntime: () => stubRuntime,
+    installLensRuntime: actual.installLensRuntime,
+    getLensRuntime: () => stubRuntime,
+  };
+});
+
+import React from "react";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { SettingsProvider } from "@/stores/workbench/appChrome";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { SessionStoreProvider } from "@/stores/session/sessions";
+import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+import { registerBundledExtension } from "@/stores/extensions/extensionHost";
+import { surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { openTaskTab, openTaskTabReplacing, registerTaskDiscussionResolver } from "./taskDiscussionSideOpen";
+
+function FullProviderWrapper({ children }: { children: React.ReactNode }) {
+  return (
+    <WorkbenchEngineProvider>
+      <WindowStoreProvider>
+        <SessionStoreProvider>
+          <LayoutStoreProvider>
+            <SettingsProvider>
+              <NavigationProvider>{children}</NavigationProvider>
+            </SettingsProvider>
+          </LayoutStoreProvider>
+        </SessionStoreProvider>
+      </WindowStoreProvider>
+    </WorkbenchEngineProvider>
+  );
+}
+
+function registerBoardFixture() {
+  return registerBundledExtension(
+    {
+      id: "lens.action-board",
+      name: "Action Board",
+      description: "Action Board regression fixture",
+      status: "installed",
+      Icon: () => null,
+    },
+    (host) => {
+      host.surfaces.register({
+        id: "action-board",
+        label: "Action Board",
+        description: "Board",
+        preferredChrome: "main",
+        preferredSlot: "main",
+        headerInset: "offset",
+        restorableParams: ["filter", "project", "view"],
+        Render: () => null,
+      });
+      host.surfaces.register({
+        id: "action-board-task",
+        label: "Action Board task",
+        description: "Ticket tab",
+        listed: false,
+        preferredChrome: "inspector",
+        preferredSlot: "right",
+        regionClaim: "shared",
+        restorableParams: ["taskRef", "threadRef"],
+        Render: () => null,
+      });
+      host.surfaces.register({
+        id: "action-board-detail",
+        label: "Action",
+        description: "Legacy exclusive detail companion",
+        listed: false,
+        preferredChrome: "inspector",
+        preferredSlot: "right",
+        regionClaim: "exclusive",
+        companionOf: "action-board",
+        Render: () => null,
+      });
+    },
+    { source: "manifest" },
+  );
+}
+
+describe("Action Board rail ticket open regression", () => {
+  let disposeResolver: (() => void) | null = null;
+
+  beforeEach(() => {
+    localStorage.clear();
+    disposeResolver = registerTaskDiscussionResolver();
+  });
+
+  afterEach(() => {
+    disposeResolver?.();
+    disposeResolver = null;
+    cleanup();
+    localStorage.clear();
+  });
+
+  it("filter switch -> ticket click opens once in the right rail with zero floating windows, and later clicks swap the single rail tab", async () => {
+    const extension = registerBoardFixture();
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      // 1. Initial Action Board open (mounts main + companion detail), then first-mount closes right.
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.action-board",
+          extensionSurfaceId: "action-board",
+          params: { filter: "all" },
+          title: "Action Board",
+        });
+      });
+      act(() => {
+        result.current.layout.closeRegion("right");
+      });
+      expect(result.current.layout.state.regions.right.mode).toBe("closed");
+
+      // 2. Switching a rail filter/view updates params on the already-mounted board without re-opening action-board-detail.
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.action-board",
+          extensionSurfaceId: "action-board",
+          params: { filter: "agent" },
+          title: "Action Board",
+        });
+      });
+      const mainSurface =
+        result.current.layout.state.surfaces[
+          result.current.layout.state.regions.main.activeSurfaceId ?? ""
+        ];
+      expect(mainSurface?.params).toMatchObject({ filter: "agent" });
+      expect(result.current.layout.state.regions.right.mode).toBe("closed");
+      expect(result.current.layout.state.floating).toEqual([]);
+
+      // 3. Clicking the first ticket opens it once in the right rail with zero floating windows.
+      let railTab: string | null = null;
+      act(() => {
+        railTab = openTaskTabReplacing(result.current.layout, "T-101", null);
+      });
+      expect(railTab).toBeTruthy();
+      expect(result.current.layout.state.floating).toEqual([]);
+      expect(result.current.layout.state.regions.right.mode).toBe("open");
+      const rightIdsAfterFirst = surfaceIdsInTree(result.current.layout.state.regions.right.tree);
+      expect(rightIdsAfterFirst).toHaveLength(1);
+      expect(result.current.layout.state.surfaces[rightIdsAfterFirst[0]!]).toMatchObject({
+        extensionId: "lens.action-board",
+        extensionSurfaceId: "action-board-task",
+        title: "T-101",
+      });
+      expect(
+        Object.values(result.current.layout.state.surfaces).some(
+          (surface) => surface.extensionSurfaceId === "action-board-detail",
+        ),
+      ).toBe(false);
+
+      // 4. Another filter switch preserves the open rail ticket tab instead of clobbering it with action-board-detail.
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.action-board",
+          extensionSurfaceId: "action-board",
+          params: { filter: "human" },
+          title: "Action Board",
+        });
+      });
+      expect(result.current.layout.state.floating).toEqual([]);
+      expect(surfaceIdsInTree(result.current.layout.state.regions.right.tree)).toEqual(rightIdsAfterFirst);
+
+      // 5. Clicking a second ticket swaps the single right-rail tab in place with zero floating windows.
+      let swappedTab: string | null = null;
+      act(() => {
+        swappedTab = openTaskTabReplacing(result.current.layout, "T-102", railTab);
+      });
+      expect(swappedTab).toBeTruthy();
+      expect(result.current.layout.state.floating).toEqual([]);
+      const rightIdsAfterSecond = surfaceIdsInTree(result.current.layout.state.regions.right.tree);
+      expect(rightIdsAfterSecond).toHaveLength(1);
+      expect(result.current.layout.state.surfaces[rightIdsAfterSecond[0]!]).toMatchObject({
+        extensionId: "lens.action-board",
+        extensionSurfaceId: "action-board-task",
+        title: "T-102",
+      });
+      expect(
+        Object.values(result.current.layout.state.surfaces).filter(
+          (surface) => surface.extensionSurfaceId === "action-board-task",
+        ),
+      ).toHaveLength(1);
+    } finally {
+      await extension.dispose();
+    }
+  });
+
+  it("releases an open exclusive action-board-detail in the right rail so clicking a ticket never floats a window", async () => {
+    const extension = registerBoardFixture();
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      // Open Action Board with action-board-detail actively OPEN in the right rail.
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.action-board",
+          extensionSurfaceId: "action-board",
+          params: {},
+          title: "Action Board",
+        });
+      });
+      expect(result.current.layout.state.regions.right.mode).toBe("open");
+      const openRight = surfaceIdsInTree(result.current.layout.state.regions.right.tree);
+      expect(result.current.layout.state.surfaces[openRight[0]!]?.extensionSurfaceId).toBe(
+        "action-board-detail",
+      );
+
+      // Clicking a ticket closes action-board-detail and opens the ticket in the right rail (never floating).
+      let firstTab: string | null = null;
+      act(() => {
+        firstTab = openTaskTabReplacing(result.current.layout, "T-201", null);
+      });
+      expect(result.current.layout.state.floating).toEqual([]);
+      expect(result.current.layout.state.regions.right.mode).toBe("open");
+      const afterFirst = surfaceIdsInTree(result.current.layout.state.regions.right.tree);
+      expect(afterFirst).toHaveLength(1);
+      expect(result.current.layout.state.surfaces[afterFirst[0]!]).toMatchObject({
+        extensionSurfaceId: "action-board-task",
+        title: "T-201",
+      });
+
+      // Second click swaps that single right-rail tab cleanly.
+      act(() => {
+        openTaskTabReplacing(result.current.layout, "T-202", firstTab);
+      });
+      expect(result.current.layout.state.floating).toEqual([]);
+      const afterSecond = surfaceIdsInTree(result.current.layout.state.regions.right.tree);
+      expect(afterSecond).toHaveLength(1);
+      expect(result.current.layout.state.surfaces[afterSecond[0]!]).toMatchObject({
+        extensionSurfaceId: "action-board-task",
+        title: "T-202",
+      });
+    } finally {
+      await extension.dispose();
+    }
+  });
+
+  it("releases a parked action-board-detail even when right.previousTree also holds another surface", async () => {
+    const extension = registerBoardFixture();
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      // Open Action Board (mounts action-board-detail in right), then seed right.previousTree
+      // with both action-board-detail and a sibling Files tab (parked.length === 2).
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.action-board",
+          extensionSurfaceId: "action-board",
+          params: {},
+          title: "Action Board",
+        });
+      });
+      act(() => {
+        const state = result.current.layout.state;
+        const detailId = surfaceIdsInTree(state.regions.right.tree)[0]!;
+        const filesId = "files-parked-sibling";
+        result.current.layout.restoreLayout({
+          ...state,
+          surfaces: {
+            ...state.surfaces,
+            [filesId]: {
+              id: filesId,
+              kind: "files",
+              title: "Files",
+              regionAffinity: "right",
+              closePolicy: "close-leaf",
+              regionClaim: "shared",
+            },
+          },
+          regions: {
+            ...state.regions,
+            right: {
+              ...state.regions.right,
+              mode: "closed",
+              tree: null,
+              activeSurfaceId: null,
+              previousTree: {
+                id: "leaf-parked-pair",
+                type: "leaf",
+                surfaceId: detailId,
+                tabSurfaceIds: [detailId, filesId],
+              },
+            },
+          },
+        });
+      });
+      expect(result.current.layout.state.regions.right.mode).toBe("closed");
+
+      // Clicking a ticket releases the parked exclusive companion and opens in right with zero floating windows.
+      act(() => {
+        openTaskTabReplacing(result.current.layout, "T-250", null);
+      });
+      expect(result.current.layout.state.floating).toEqual([]);
+      expect(result.current.layout.state.regions.right.mode).toBe("open");
+      const rightIds = surfaceIdsInTree(result.current.layout.state.regions.right.tree);
+      expect(
+        rightIds.some(
+          (id) =>
+            result.current.layout.state.surfaces[id]?.extensionSurfaceId === "action-board-task" &&
+            result.current.layout.state.surfaces[id]?.title === "T-250",
+        ),
+      ).toBe(true);
+      expect(
+        Object.values(result.current.layout.state.surfaces).some(
+          (surface) => surface.extensionSurfaceId === "action-board-detail",
+        ),
+      ).toBe(false);
+    } finally {
+      await extension.dispose();
+    }
+  });
+
+  it("does not evict an unrelated exclusive occupant in the right rail", async () => {
+    const extension = registerBoardFixture();
+    const codingExt = registerBundledExtension(
+      {
+        id: "lens.test.exclusive",
+        name: "Exclusive Test",
+        description: "Unrelated exclusive right-rail occupant",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "exclusive-rail",
+          label: "Exclusive Rail",
+          description: "Non-board exclusive surface",
+          listed: false,
+          preferredChrome: "inspector",
+          preferredSlot: "right",
+          regionClaim: "exclusive",
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      act(() => {
+        result.current.layout.openSurface({
+          kind: "extension",
+          surfaceId: "exclusive-rail-test",
+          extensionId: "lens.test.exclusive",
+          extensionSurfaceId: "exclusive-rail",
+          regionAffinity: "right",
+          regionClaim: "exclusive",
+          exit: { kind: "close-surface", surfaceId: "exclusive-rail-test" },
+          title: "Exclusive Rail",
+        });
+      });
+
+      act(() => {
+        openTaskTab(result.current.layout, "T-301", "rail");
+      });
+
+      // Unrelated exclusive occupant remains intact in right rail (preserving T-910 takeover contract).
+      const rightIds = surfaceIdsInTree(result.current.layout.state.regions.right.tree);
+      expect(
+        rightIds.some(
+          (id) => result.current.layout.state.surfaces[id]?.extensionSurfaceId === "exclusive-rail",
+        ),
+      ).toBe(true);
+    } finally {
+      await codingExt.dispose();
+      await extension.dispose();
+    }
+  });
+});

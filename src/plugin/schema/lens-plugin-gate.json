@@ -490,6 +490,138 @@
     "activationArray": {
       "violation": "activation must be an array of strings",
       "fix": "Use activation event strings"
+    },
+    "requiresArray": {
+      "violation": "requires must be an array of plugin ids",
+      "fix": "Use a JSON array of reverse-DNS plugin ids, e.g. [\"lens.action-board\"]"
+    },
+    "requiresInvalid": {
+      "violation": "invalid plugin id in requires",
+      "fix": "Use reverse-DNS plugin ids in requires, e.g. \"lens.action-board\""
+    },
+    "dataObject": {
+      "violation": "data must be a JSON object",
+      "fix": "Use { \"stores\": [...], \"extensions\": [...] }"
+    },
+    "dataCapability": {
+      "violation": "data block declared without \"storage:data\" capability",
+      "fix": "Add \"storage:data\" to capabilities in lens-plugin.json"
+    },
+    "dataStoresArray": {
+      "violation": "data.stores must be a JSON array",
+      "fix": "Provide an array of store declarations under data.stores"
+    },
+    "dataStoreObject": {
+      "violation": "store declaration must be an object",
+      "fix": "Use a JSON object for each store"
+    },
+    "dataStoreSlugInvalid": {
+      "violation": "invalid C24 store slug",
+      "fix": "Use a lowercase slug matching ^[a-z][a-z0-9-]{0,63}$"
+    },
+    "dataStoreSlugDuplicate": {
+      "violation": "duplicate store slug",
+      "fix": "Store slugs must be unique within a plugin"
+    },
+    "dataStoreDurabilityInvalid": {
+      "violation": "invalid durability",
+      "fix": "Set durability to \"product\" or \"rebuildable\""
+    },
+    "dataStoreCollectionsInvalid": {
+      "violation": "store must declare at least one collection",
+      "fix": "Add one or more collection entries to data.stores[].collections"
+    },
+    "dataCollectionObject": {
+      "violation": "collection must be an object",
+      "fix": "Use a JSON object for each collection"
+    },
+    "dataCollectionNameInvalid": {
+      "violation": "invalid collection name",
+      "fix": "Use lowercase snake_case matching ^[a-z][a-z0-9_]{0,63}$"
+    },
+    "dataCollectionNameDuplicate": {
+      "violation": "duplicate collection name in store",
+      "fix": "Collection names must be unique within a store"
+    },
+    "dataCollectionBaseInvalid": {
+      "violation": "unknown base datatype",
+      "fix": "Use one of: \"LensRecord\", \"LensLink\", \"LensEvent\", \"LensKV\""
+    },
+    "dataCollectionExtensibleInvalid": {
+      "violation": "extensible must be a boolean",
+      "fix": "Use true or false"
+    },
+    "dataCollectionKvExtensible": {
+      "violation": "LensKV collections cannot be extensible",
+      "fix": "Set extensible to false or use LensRecord / LensLink / LensEvent"
+    },
+    "dataCollectionIndexesInvalid": {
+      "violation": "invalid indexes declaration",
+      "fix": "Use an array of non-empty arrays of valid field identifier strings"
+    },
+    "dataCollectionWritableByInvalid": {
+      "violation": "writableBy must be an array of plugin ids or \"*\"",
+      "fix": "Use e.g. [\"*\"] or [\"lens.project\"]"
+    },
+    "dataCollectionImmutableDeleteKindsInvalid": {
+      "violation": "immutableDeleteKinds must be an array of non-empty strings",
+      "fix": "List event kind strings that cannot be deleted"
+    },
+    "dataExportsArray": {
+      "violation": "exports must be an array",
+      "fix": "Use an array of export declarations"
+    },
+    "dataExportObject": {
+      "violation": "export must be an object",
+      "fix": "Use a JSON object for each export"
+    },
+    "dataExportNameInvalid": {
+      "violation": "invalid export name",
+      "fix": "Use an export name matching ^[a-z][a-z0-9_.-]{0,63}$"
+    },
+    "dataExportNameDuplicate": {
+      "violation": "duplicate export name",
+      "fix": "Export names must be unique per store"
+    },
+    "dataExportCollectionUnknown": {
+      "violation": "export references undeclared collection",
+      "fix": "Reference a collection declared in the same store"
+    },
+    "dataExportModeInvalid": {
+      "violation": "unsupported export mode",
+      "fix": "Set export mode to \"read\""
+    },
+    "dataExportAllowInvalid": {
+      "violation": "allow must be a non-empty array of plugin ids or \"*\"",
+      "fix": "Use [\"*\"] or list allowed plugin ids"
+    },
+    "dataExtensionsArray": {
+      "violation": "data.extensions must be a JSON array",
+      "fix": "Provide an array of extension declarations under data.extensions"
+    },
+    "dataExtensionObject": {
+      "violation": "extension declaration must be an object",
+      "fix": "Use a JSON object for each extension"
+    },
+    "dataExtensionTargetPluginInvalid": {
+      "violation": "invalid targetPlugin",
+      "fix": "Use a valid reverse-DNS plugin id"
+    },
+    "dataExtensionRequiresMissing": {
+      "violation": "extension targets a plugin not listed in requires",
+      "fix": "Add the target plugin id to requires in lens-plugin.json"
+    },
+    "dataExtensionTargetCollectionInvalid": {
+      "violation": "invalid targetCollection",
+      "fix": "Use a valid collection name matching ^[a-z][a-z0-9_]{0,63}$"
+    },
+    "dataExtensionTargetStoreInvalid": {
+      "violation": "invalid targetStore",
+      "fix": "Use a valid C24 store slug or omit targetStore"
+    },
+    "dataExtensionIndexPathsInvalid": {
+      "violation": "indexPaths must be an array of field identifier strings",
+      "fix": "Use e.g. [\"projectId\", \"trackId\"]"
     }
   }
 }

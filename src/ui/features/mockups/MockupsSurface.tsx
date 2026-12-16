@@ -25,7 +25,7 @@ import {
   ticketsAttachingMockup,
 } from "./mockupApproval";
 import { useProjectMockups, useTicketDocuments, type MockupCatalogEntry } from "./mockupDiscovery";
-import { readMockupBoardIntegration, useMockupBoardIntegration } from "./mockupBoard";
+import { readBundledBoardIntegration, useBundledBoardIntegration } from "../projects/bundledBoard";
 import {
   mockupFolder,
   mockupHeaderDeclaration,
@@ -84,7 +84,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
   const surfaceId = contract?.identity.surfaceId;
   const runtime = useLensRuntimeOptional();
   const visit = lensRuntimeVisitFor(runtime);
-  const board = useMockupBoardIntegration();
+  const board = useBundledBoardIntegration();
   const review = board?.ticketReview;
   const witnessPort = review?.authoritativeItems;
   const readWitness = useSyncExternalStore(
@@ -263,7 +263,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
   const handleApprove = useCallback(
     async (ticket: PersistedActionItem) => {
       if (!doc || !review || visit === null ||
-          readMockupBoardIntegration() !== board || lensRuntimeVisitFor(runtime) !== visit) {
+          readBundledBoardIntegration() !== board || lensRuntimeVisitFor(runtime) !== visit) {
         throw new Error("The Action Board changed or is unavailable. Open the current mock-up and try again.");
       }
       const latestRead = witnessPort?.getSnapshot();
@@ -279,9 +279,9 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
         sourceHash: headerState?.sourceHash,
       });
       await addLink(link);
-      if (readMockupBoardIntegration() !== board || lensRuntimeVisitFor(runtime) !== visit) return;
+      if (readBundledBoardIntegration() !== board || lensRuntimeVisitFor(runtime) !== visit) return;
       await ticketSource.refresh();
-      if (readMockupBoardIntegration() !== board || lensRuntimeVisitFor(runtime) !== visit) return;
+      if (readBundledBoardIntegration() !== board || lensRuntimeVisitFor(runtime) !== visit) return;
       // The saved row arrives via the shared Action Board source. Only attach
       // the ticket to this pane if it is still showing the approved document.
       if (!doc.ticketId) {

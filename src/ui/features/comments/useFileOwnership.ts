@@ -499,12 +499,21 @@ export function useFileOwnership({
   }, [autoPick, own.ownership]);
 
   const owner = effectiveOwnership?.owner ?? null;
+  const agentRosterTargets = useMemo(
+    () => (delivery?.rosterTargets ?? []).filter((target) => target.memberKind !== "human"),
+    [delivery?.rosterTargets],
+  );
   const ownerTarget = useMemo(
     () =>
       resolveOwnerTarget(owner, targets, {
         allowHandleOnly: allowHandleOnlyOwnerResolution,
-      }),
-    [allowHandleOnlyOwnerResolution, owner, targets],
+      }) ??
+      (agentRosterTargets.length
+        ? resolveOwnerTarget(owner, agentRosterTargets, {
+            allowHandleOnly: allowHandleOnlyOwnerResolution,
+          })
+        : null),
+    [agentRosterTargets, allowHandleOnlyOwnerResolution, owner, targets],
   );
   const pmTarget = useMemo(
     () =>
@@ -543,18 +552,40 @@ export function useFileOwnership({
     : null;
   const ownerDelivery = useMemo<CommentDelivery | null>(() => {
     if (!delivery) return null;
+    const displayPm = delivery.displayProjectManagerLinkId ?? delivery.projectManagerLinkId ?? null;
     if (ownerTarget?.direct || (!ownerTarget &&
       (storedOwner?.direct || delivery.targets.some((target) => target.direct)))) {
-      // T-981 r3 (real-app C): the owner leads, and every other live roster agent can be
-      // @mentioned as on any thread (the shared mention targets read `rosterTargets`).
+      // Preserve project-linked targets alongside a direct file owner so "In this project"
+      // never loses linked agents (e.g., the project PM). For projectless files (no non-direct
+      // targets), keep the owner leading in `targets` and every other live roster target in
+      // `rosterTargets` (T-981 r3).
+      const projectTargets = delivery.targets.filter((target) => !target.direct);
       const roster = deliveryTargetsOf(delivery).filter((target) =>
         target.direct && target.linkId !== ownerTarget?.linkId);
+      const dedupedRoster = roster.filter(
+        (target, index) => roster.findIndex((other) => other.linkId === target.linkId) === index,
+      );
+      if (projectTargets.length > 0) {
+        return {
+          ...delivery,
+          fileOwnerOnly: true,
+          targets: projectTargets,
+          rosterTargets: ownerTarget ? [ownerTarget, ...dedupedRoster] : dedupedRoster,
+          projectManagerLinkId: null,
+          ...(displayPm ? { displayProjectManagerLinkId: displayPm } : {}),
+          ownerLinkId: ownerTarget?.linkId ?? null,
+          ownerId: own.ownership !== null ? ownerId : null,
+          unavailableReason: ownerTarget ? null : storedOwner?.kind === "agent"
+            ? "The assigned file owner is unavailable." : "Assign a file owner to send to an agent.",
+        };
+      }
       return {
         ...delivery,
         fileOwnerOnly: true,
         targets: ownerTarget ? [ownerTarget] : [],
-        rosterTargets: roster.filter((target, index) => roster.findIndex((other) => other.linkId === target.linkId) === index),
+        rosterTargets: dedupedRoster,
         projectManagerLinkId: null,
+        ...(displayPm ? { displayProjectManagerLinkId: displayPm } : {}),
         ownerLinkId: ownerTarget?.linkId ?? null,
         ownerId: own.ownership !== null ? ownerId : null,
         unavailableReason: ownerTarget ? null : storedOwner?.kind === "agent"
@@ -566,6 +597,7 @@ export function useFileOwnership({
         ...delivery,
         targets: delivery.targets.filter((target) => !target.direct),
         projectManagerLinkId: null,
+        ...(displayPm ? { displayProjectManagerLinkId: displayPm } : {}),
         ownerLinkId: ownerTarget.linkId,
         ownerId,
       };
@@ -573,6 +605,7 @@ export function useFileOwnership({
     return {
       ...delivery,
       projectManagerLinkId: null,
+      ...(displayPm ? { displayProjectManagerLinkId: displayPm } : {}),
       ownerLinkId: null,
       ownerId: own.ownership !== null ? ownerId : null,
     };

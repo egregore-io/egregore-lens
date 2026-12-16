@@ -30,6 +30,7 @@ from lens.runtime.command import _REGISTRY
 
 if TYPE_CHECKING:
     from lens.bus import LaneBus
+    from lens.plugin.data.api import DataLayer
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,7 @@ class PluginRegistry:
     plugins: list[LoadedPlugin] = field(default_factory=list)
     interop: InteropBroker | None = None
     tools: PluginToolRegistry | None = None
+    data_layer: "DataLayer | None" = None
 
     def get(self, plugin_id: str) -> LoadedPlugin | None:
         for plugin in self.plugins:
@@ -74,8 +76,10 @@ def load_bundled_plugins(
     interop: InteropBroker | None = None,
     tool_registry: PluginToolRegistry | None = None,
     lane_bus: "LaneBus | None" = None,
+    data_layer: "DataLayer | None" = None,
 ) -> PluginRegistry:
     from lens.bus import default_bus
+    from lens.plugin.data.api import default_data_layer
     from lens.plugin.interop_commands import InteropService, default_broker
     from lens.plugin.tool_commands import PluginToolsService
     from lens.plugin.tools import default_tool_registry
@@ -84,9 +88,10 @@ def load_bundled_plugins(
     interop = interop or default_broker()
     tool_registry = tool_registry or default_tool_registry()
     lane_bus = lane_bus or default_bus()
+    data_layer = data_layer or default_data_layer()
     InteropService(interop)
     PluginToolsService(tool_registry)
-    registry = PluginRegistry(interop=interop, tools=tool_registry)
+    registry = PluginRegistry(interop=interop, tools=tool_registry, data_layer=data_layer)
     if not root.is_dir():
         interop.reconcile(set())
         tool_registry.reconcile(set())
@@ -101,7 +106,7 @@ def load_bundled_plugins(
             continue
         if not (plugin_dir / MANIFEST_FILENAME).exists():
             continue  # not a plugin folder
-        loaded = _load_one(plugin_dir, namespaces, interop, tool_registry, lane_bus)
+        loaded = _load_one(plugin_dir, namespaces, interop, tool_registry, lane_bus, data_layer)
         if loaded.ok and loaded.manifest is not None:
             namespaces[loaded.manifest.namespace] = loaded.plugin_id
         registry.plugins.append(loaded)
@@ -130,9 +135,11 @@ def _load_one(
     interop: InteropBroker | None = None,
     tool_registry: PluginToolRegistry | None = None,
     lane_bus: "LaneBus | None" = None,
+    data_layer: "DataLayer | None" = None,
 ) -> LoadedPlugin:
     plugin_id = plugin_dir.name
     manifest = None
+    data_registered = False
     try:
         manifest = load_manifest(plugin_dir)
         if lane_bus is not None:
@@ -140,6 +147,18 @@ def _load_one(
 
             lanes, uses = parse_manifest_lanes(manifest.id, manifest.lanes, manifest.lane_uses)
             lane_bus.registry.register(manifest.id, lanes, uses)
+        if data_layer is not None and manifest.data is not None:
+            from lens.plugin.data.declarations import parse_manifest_data
+
+            data_decl = parse_manifest_data(
+                manifest.id,
+                manifest.data,
+                manifest.capabilities,
+                manifest.requires,
+            )
+            if data_decl is not None:
+                data_layer.register_manifest_data(data_decl)
+                data_registered = True
         if interop is not None:
             interop.install(manifest, str(plugin_dir.resolve()))
         taken = (namespaces or {}).get(manifest.namespace)
@@ -152,7 +171,14 @@ def _load_one(
                 "Rename the plugin id's last segment",
             )
         supervisor = SidecarSupervisor(manifest) if manifest.sidecars else None
-        host = BackendHost(manifest, supervisor=supervisor, interop=interop, lane_bus=lane_bus)
+        host = BackendHost(
+            manifest,
+            supervisor=supervisor,
+            interop=interop,
+            lane_bus=lane_bus,
+            data_layer=data_layer,
+        )
+        host._data_registered = data_registered
         if manifest.backend is not None and manifest.backend.kind == "python":
             _register_python_backend(plugin_dir, manifest, host)
         if tool_registry is not None and manifest.contributes.agent_tools:
@@ -169,6 +195,8 @@ def _load_one(
             supervisor.start_all()
     except (PluginGateError, InteropError) as err:
         _lanes_failed(lane_bus, manifest, str(err))
+        if data_layer is not None and manifest is not None and data_registered:
+            data_layer.set_plugin_state(manifest.id, "disabled")
         if interop is not None and manifest is not None and manifest.id in interop.installed:
             interop.set_unavailable(manifest.id, "failed")
         if tool_registry is not None and manifest is not None:
@@ -180,6 +208,8 @@ def _load_one(
         )
     except Exception as err:  # plugin bugs fail the PLUGIN, not the bridge
         _lanes_failed(lane_bus, manifest, f"backend registration raised: {err}")
+        if data_layer is not None and manifest is not None and data_registered:
+            data_layer.set_plugin_state(manifest.id, "disabled")
         if interop is not None and manifest is not None and manifest.id in interop.installed:
             interop.set_unavailable(manifest.id, "failed")
         if tool_registry is not None and manifest is not None:

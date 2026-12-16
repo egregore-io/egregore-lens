@@ -37,6 +37,7 @@ import {
   type DockItem,
 } from "./WorkspaceDock";
 import "./WorkspaceRail.css";
+import "./WorkspaceTheme.css";
 
 const icons: Record<string, typeof Layers> = {
   "lens.nexus": Network,
@@ -106,6 +107,7 @@ type Props = {
   board: boolean;
   launcher: ReactNode;
   footer: ReactNode;
+  bottomAction?: ReactNode;
   finish: () => void;
   manual: string;
   select: (id: string) => void;
@@ -120,6 +122,7 @@ export function WorkspaceRail({
   board,
   launcher,
   footer,
+  bottomAction,
   finish,
   manual,
   select,
@@ -357,6 +360,7 @@ export function WorkspaceRail({
             )
           }
         />
+        {bottomAction}
         {dock.dialogs}
       </aside>
     </>

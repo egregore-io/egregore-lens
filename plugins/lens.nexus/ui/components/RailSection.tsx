@@ -9,6 +9,7 @@
 import type { RailRenderProps } from "@lens/plugin";
 import { resolveJobRole, useJobRoles } from "@/stores/workbench/appChrome/jobRolesSettings";
 import { usePhoneLayout, usePhonePeekGesture } from "@/ui/design/utils/phonePeek";
+import { resolveAgentActivity } from "../agentActivity";
 import { requestAgentSheet } from "../agentSheetIntent";
 import {
   memo,
@@ -39,6 +40,10 @@ import {
   type AgentRenameState,
 } from "./AgentContextMenu";
 import { AgentDetailsPeek } from "./AgentDetailsPeek";
+import { ChannelActionsSheet, MachineActionsSheet } from "./RailPages";
+import { useRestartConfirm } from "./RestartAgentSheet";
+import { memberBinding } from "./AgentActionsMenu";
+import { openProfile } from "./NexusDirectory";
 import { NewAgentModal } from "./NewAgentModal";
 import { formatNewChannelError, NewChannelModal } from "./NewChannelModal";
 import { useNexusAgentEntry, useNexusFleetSnapshot } from "../hooks";
@@ -52,7 +57,6 @@ import { PeekFor } from "@/ui/features/references/chips/kindChips";
 import type { ReferenceScope as ReferenceScopeValue } from "@/ui/features/references/references";
 import type { NexusUi } from "../runtime";
 import {
-  DEFAULT_AGENT_RAIL_FILTER,
   agentActivityLine,
   filterAndSortMembers,
   groupUnlinkedThreads,
@@ -63,7 +67,6 @@ import {
   remoteNodeOf,
   resolveAgentLiveSubagents,
   visibleMembers,
-  type AgentRailFilter,
   type NexusMember,
   type NexusRuntime,
   type NexusSubagent,
@@ -78,30 +81,27 @@ import {
 } from "../agentLifecycle";
 import { SubagentListPopover } from "@/ui/features/subagents";
 import {
-  REMOTE_RAIL_KEY,
   canHideRemoteNode,
   groupRailMembers,
   hideRemoteAgent,
-  readRemoteRailPrefs,
   remoteAgentRailKey,
   remoteGroupLabel,
-  remoteRailNode,
   remoteRailView,
   setRemoteGroupOpen,
   setRemoteHideAll,
   setRemoteNodeHidden,
-  showRemoteAgent,
   type RemoteRailPrefs,
   type RemoteRailView,
 } from "../railRemoteGroups";
+import { useAgentRailFilter, useRemoteRailPrefs } from "../railPrefs";
 import { Identicon } from "../identicon";
 import { classifyRuntimeTransport } from "../sessionRuntimeMode";
+import { HarnessMark } from "./HarnessMark";
 import { AgentWaitingMark, Presence, RemoteMachineMark } from "../shared";
 import { agentAttentionEndpoint, laneWaitingCount, subscribeLaneAttention, useLaneWaitingCount } from "../laneAttention";
 import {
   countWaitingMessagesDuringCompaction,
   type NexusCompactionEpisode,
-  type NexusSessionStreamState,
 } from "../sessionStreamStore";
 import {
   compactingTooltip,
@@ -112,20 +112,11 @@ import {
 
 const NOOP_SUBSCRIBE = () => () => {};
 
-const FILTER_KEY = "rail.agentFilter";
 type ChannelMenu = {
   name: string;
   x: number;
   y: number;
   triggerEl?: HTMLElement | null;
-} | null;
-type FilterMenu = {
-  x: number;
-  y: number;
-  /** The proved roster source the menu opened on (null: unproved roster):
-   *  its restore items act only while that source is live. */
-  authority: string | null;
-  gateway: string | null;
 } | null;
 type GroupMenu = {
   node: string;
@@ -155,48 +146,6 @@ const EMPTY_LIFECYCLE_OPS: ReadonlyMap<string, AgentLifecycleOperation> =
 const NOOP_LIFECYCLE_SUB = () => () => {};
 const EMPTY_SUBAGENTS: readonly NexusSubagent[] = [];
 
-type LaneActivityEvidence = {
-  turnActive: boolean;
-  verifiedIdle: boolean;
-};
-
-function laneActivityEvidence(
-  laneStream: NexusSessionStreamState | null | undefined,
-  member: Pick<NexusMember, "sessionId">,
-  observedBaseline: number | null = 0,
-): LaneActivityEvidence {
-  if (observedBaseline === null || !laneStream) {
-    return { turnActive: false, verifiedIdle: false };
-  }
-  const streamActivityRev = laneStream.activityRevision ?? laneStream.revision;
-  if (!(streamActivityRev > observedBaseline)) {
-    return { turnActive: false, verifiedIdle: false };
-  }
-  const laneSessionId = laneStream.runtimeSessionId?.trim() || "";
-  const memberSessionId = member.sessionId?.trim() || "";
-  if (!laneSessionId || (memberSessionId && laneSessionId !== memberSessionId)) {
-    return { turnActive: false, verifiedIdle: false };
-  }
-  const observation = laneStream.observation;
-  if (observation) {
-    if (memberSessionId && observation.sessionId !== memberSessionId) {
-      return { turnActive: false, verifiedIdle: false };
-    }
-    if (observation.state === "verifiedIdle") {
-      return { turnActive: false, verifiedIdle: true };
-    }
-    if (observation.state === "nativeOpen") {
-      return { turnActive: true, verifiedIdle: false };
-    }
-    // observation.state is "unknown" or "unavailable": observation retired; never trust cached turnActive.
-    return { turnActive: false, verifiedIdle: false };
-  }
-  return {
-    turnActive: Boolean(laneStream.turnActive),
-    verifiedIdle: false,
-  };
-}
-
 const WORKSPACE_LIMIT = 4;
 
 export function makeRailSection(ui: NexusUi) {
@@ -208,10 +157,7 @@ export function makeRailSection(ui: NexusUi) {
     const compact = !showAgents || !showChannels;
     const [expanded, setExpanded] = useState(false);
     const limit = compact && !expanded ? WORKSPACE_LIMIT : undefined;
-    const [filter, setFilter] = useState<AgentRailFilter>(() => ({
-      ...DEFAULT_AGENT_RAIL_FILTER,
-      ...ui.ctx.storage.get<Partial<AgentRailFilter>>(FILTER_KEY, {}),
-    }));
+    const [filter] = useAgentRailFilter(ui.ctx.storage);
     // T-1154/T-1159: Unless filtering by online presence, subscribe only to
     // structural fleet changes here; each AgentRow subscribes to its own agent
     // so a status update redraws only the single row that changed.
@@ -268,8 +214,6 @@ export function makeRailSection(ui: NexusUi) {
     const peekScope = useMemo<ReferenceScopeValue | null>(() => (peekGateway ? { gateway: peekGateway } : null), [peekGateway]);
     const [modalOpen, setModalOpen] = useState(false);
     const [launchOpen, setLaunchOpen] = useState(false);
-    const [filterMenu, setFilterMenu] = useState<FilterMenu>(null);
-    const filterButtonRef = useRef<HTMLButtonElement | null>(null);
     const [groupMenu, setGroupMenu] = useState<GroupMenu>(null);
     const [channelMenu, setChannelMenu] = useState<ChannelMenu>(null);
     const channelMenuRef = useRef<ChannelMenu>(null);
@@ -283,6 +227,8 @@ export function makeRailSection(ui: NexusUi) {
     }, []);
     const [, setArchiveRevision] = useState(0);
     const [editingChannel, setEditingChannel] = useState<string | null>(null);
+    const [channelSheet, setChannelSheet] = useState<string | null>(null);
+    const [machineSheet, setMachineSheet] = useState<string | null>(null);
     const [renaming, setRenaming] = useState<RenameState>(null);
     const [deleting, setDeleting] = useState<DeleteState>(null);
     const renameDone = useRef(false);
@@ -307,16 +253,7 @@ export function makeRailSection(ui: NexusUi) {
     );
     // T-960: remote groups, their open state and what is hidden from the
     // rail live with the filter in plugin storage, so they survive restarts.
-    const [remotePrefs, setRemotePrefs] = useState<RemoteRailPrefs>(() =>
-      readRemoteRailPrefs(ui.ctx.storage.get<unknown>(REMOTE_RAIL_KEY, null)),
-    );
-    const updateRemotePrefs = (change: (prev: RemoteRailPrefs) => RemoteRailPrefs) => {
-      setRemotePrefs((prev) => {
-        const next = change(prev);
-        void ui.ctx.storage.set(REMOTE_RAIL_KEY, next);
-        return next;
-      });
-    };
+    const [remotePrefs, updateRemotePrefs] = useRemoteRailPrefs(ui.ctx.storage);
     // Node and agent choices are written only for a PROVED roster: the
     // connected Gateway's current members read (same source epoch, roster
     // epoch and generation as when the control was drawn or the menu opened).
@@ -369,7 +306,6 @@ export function makeRailSection(ui: NexusUi) {
           return;
         }
         setChannelMenu(null);
-        setFilterMenu(null);
         setGroupMenu(null);
       };
       const closeOnEscape = (event: KeyboardEvent) => {
@@ -377,7 +313,6 @@ export function makeRailSection(ui: NexusUi) {
           if (channelMenuRef.current) {
             dismissChannelMenu(true);
           }
-          setFilterMenu(null);
           setGroupMenu(null);
         }
       };
@@ -389,13 +324,6 @@ export function makeRailSection(ui: NexusUi) {
       };
     }, []);
 
-    const updateFilter = (patch: Partial<AgentRailFilter>) => {
-      setFilter((prev) => {
-        const next = { ...prev, ...patch };
-        void ui.ctx.storage.set(FILTER_KEY, next);
-        return next;
-      });
-    };
     const commitRename = async () => {
       if (offline || !renaming || renaming.busy || renameDone.current) return;
       renameDone.current = true;
@@ -430,7 +358,9 @@ export function makeRailSection(ui: NexusUi) {
     };
 
     const members = visibleMembers(snapshot.members);
-    const filteredMembers = showAgents ? filterAndSortMembers(snapshot.members, filter) : [];
+    const filteredMembers = showAgents
+      ? filterAndSortMembers(snapshot.members, filter, snapshot.runtimes)
+      : [];
     // Node and agent hides belong to the Gateway whose PROVED roster this is;
     // unproved (retained or stale) rows get only the global hide-all.
     const remoteView: RemoteRailView = rosterGateway
@@ -443,20 +373,7 @@ export function makeRailSection(ui: NexusUi) {
     useEffect(() => {
       if (groupMenu && groupMenu.authority !== rosterAuthority) setGroupMenu(null);
     }, [groupMenu, rosterAuthority]);
-    // The Filter menu's restore list belongs to its source too: on any change
-    // it closes (focus back on Filter), never retargeting a focused "Show …".
-    const liveFilterMenu =
-      filterMenu && filterMenu.authority === rosterAuthority ? filterMenu : null;
-    useEffect(() => {
-      if (!filterMenu || filterMenu.authority === rosterAuthority) return;
-      setFilterMenu(null);
-      const active = document.activeElement;
-      if (!active || active === document.body || !active.isConnected) {
-        filterButtonRef.current?.focus();
-      }
-    }, [filterMenu, rosterAuthority]);
     const railGroups = groupRailMembers(filteredMembers, remoteView);
-    const hasRemoteMembers = members.some((member) => remoteRailNode(member) !== null);
     const getWaitingRequestsSnapshot = useCallback(
       () =>
         offline
@@ -688,9 +605,17 @@ export function makeRailSection(ui: NexusUi) {
       [ui],
     );
 
-    const handleRestartAgent = useCallback((member: NexusMember) => {
-      void ui.runAgentLifecycleAction?.(member, "restart").catch(() => undefined);
-    }, [ui]);
+    const restartConfirm = useRestartConfirm(
+      async (member) => {
+        await ui.runAgentLifecycleAction!(member, "restart");
+      },
+      (member) => ui.openAgentSession(member.name, memberBinding(member)),
+    );
+    const requestRestart = restartConfirm.request;
+    const handleRestartAgent = useCallback(
+      (member: NexusMember) => requestRestart(member),
+      [requestRestart],
+    );
 
     const handleStopAgent = useCallback((member: NexusMember) => {
       void ui.runAgentLifecycleAction?.(member, "stop").catch(() => undefined);
@@ -744,6 +669,10 @@ export function makeRailSection(ui: NexusUi) {
       [],
     );
 
+    const handleOpenAgentProfile = useCallback(
+      (member: NexusMember) => openProfile(ui, member),
+      [ui],
+    );
     const handleRenameAgentBlur = useCallback(() => {
       void agentLatestRef.current.agentMenu.commitRename();
     }, []);
@@ -769,11 +698,13 @@ export function makeRailSection(ui: NexusUi) {
       ui.openConversation("thread", name);
     }, [ui]);
 
+    // v5: the row's ⋯ opens the Channel actions sheet; right-click keeps
+    // the full menu (open as tab, in the right rail, edit, delete).
     const handleOpenChannelMenu = useCallback(
-      (name: string, x: number, y: number, triggerEl: HTMLElement | null) => {
+      (name: string) => {
         if (agentLatestRef.current.offline) return;
-        setFilterMenu(null);
-        setChannelMenu({ name, x, y, triggerEl });
+        setChannelMenu(null);
+        setChannelSheet(name);
       },
       [],
     );
@@ -782,7 +713,6 @@ export function makeRailSection(ui: NexusUi) {
       (name: string, event: ReactMouseEvent) => {
         event.preventDefault();
         if (agentLatestRef.current.offline) return;
-        setFilterMenu(null);
         setChannelMenu({
           name,
           x: event.clientX,
@@ -995,6 +925,8 @@ export function makeRailSection(ui: NexusUi) {
           onRenameValue={handleRenameAgentValue}
           onRenameKeyDown={handleRenameAgentKeyDown}
           onRenameBlur={handleRenameAgentBlur}
+          onOpenProfile={handleOpenAgentProfile}
+          questions={ui.hookRequests}
           onHideFromRail={
             !agentActionsDisabled &&
             rosterAuthority &&
@@ -1028,6 +960,8 @@ export function makeRailSection(ui: NexusUi) {
       >
         {!compact && <SectionHead
           label="Agents"
+          count={members.length}
+          onOpen={() => ui.ctx.nav.openSurface("nexus", { view: "agents" }, { title: "Nexus" })}
           waitingRequests={waitingRequests}
           action={
             <>
@@ -1045,66 +979,26 @@ export function makeRailSection(ui: NexusUi) {
               >
                 +
               </button>
-              <span className="nx-count">
-                {filteredMembers.length - railGroups.hiddenCount}/{members.length}
-              </span>
-              <span className="nx-rail-filter-wrap">
-                <button
-                  ref={filterButtonRef}
-                  type="button"
-                  className="nx-agentfilter-btn"
-                  title="Filter agents"
-                  aria-label="Filter agents"
-                  aria-expanded={liveFilterMenu !== null}
-                  data-on={
-                    filter.harness !== "all" ||
-                    filter.presence !== "all" ||
-                    filter.sort !== "az" ||
-                    remoteView.hideAll ||
-                    remoteView.hiddenNodes.length > 0 ||
-                    remoteView.hiddenAgents.length > 0
-                  }
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setChannelMenu(null);
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    setFilterMenu((open) =>
-                      open && open.authority === rosterAuthority
-                        ? null
-                        : {
-                            x: rect.left,
-                            y: rect.bottom + 6,
-                            authority: rosterAuthority,
-                            gateway: rosterGateway,
-                          },
-                    );
-                  }}
-                >
-                  <Funnel size={13} aria-hidden="true" />
-                </button>
-                {liveFilterMenu ? (
-                  <AgentFilterMenu
-                    filter={filter}
-                    menu={liveFilterMenu}
-                    onChange={updateFilter}
-                    remote={{
-                      prefs: remoteView,
-                      hasRemoteMembers,
-                      onHideAll: (hidden) =>
-                        updateRemotePrefs((prev) => setRemoteHideAll(prev, hidden)),
-                      // Only into the bucket the menu opened on, while it is live.
-                      onShowNode: (node) =>
-                        writeForRoster(liveFilterMenu.authority, liveFilterMenu.gateway, (prev, gateway) =>
-                          setRemoteNodeHidden(prev, gateway, node, false),
-                        ),
-                      onShowAgent: (key) =>
-                        writeForRoster(liveFilterMenu.authority, liveFilterMenu.gateway, (prev, gateway) =>
-                          showRemoteAgent(prev, gateway, key),
-                        ),
-                    }}
-                  />
-                ) : null}
-              </span>
+              <button
+                type="button"
+                className="nx-agentfilter-btn"
+                title="Filter agents"
+                aria-label="Filter agents"
+                data-on={
+                  filter.harness !== "all" ||
+                  filter.presence !== "all" ||
+                  filter.sort !== "az" ||
+                  remoteView.hideAll ||
+                  remoteView.hiddenNodes.length > 0 ||
+                  remoteView.hiddenAgents.length > 0
+                }
+                onClick={(event) => {
+                  event.stopPropagation();
+                  ui.ctx.nav.openSurface("nexus", { view: "filters" }, { title: "Nexus" });
+                }}
+              >
+                <Funnel size={13} aria-hidden="true" />
+              </button>
             </>
           }
         />}
@@ -1138,9 +1032,13 @@ export function makeRailSection(ui: NexusUi) {
                         );
                       }
                     }}
-                    onOpenMenu={(x, y, triggerEl) => {
+                    onOpenMenu={() => {
                       setChannelMenu(null);
-                      setFilterMenu(null);
+                      setGroupMenu(null);
+                      setMachineSheet(group.node);
+                    }}
+                    onContextMenu={(x, y, triggerEl) => {
+                      setChannelMenu(null);
                       setGroupMenu({
                         node: group.node,
                         authority: rosterAuthority,
@@ -1271,6 +1169,22 @@ export function makeRailSection(ui: NexusUi) {
               setGroupMenu(null);
               updateRemotePrefs((prev) => setRemoteHideAll(prev, true));
             }}
+          />
+        ) : null}
+        {!offline && channelSheet ? (
+          <ChannelActionsSheet
+            ui={ui}
+            name={channelSheet}
+            onClose={() => setChannelSheet(null)}
+          />
+        ) : null}
+        {!offline && machineSheet ? (
+          <MachineActionsSheet
+            ui={ui}
+            node={machineSheet}
+            label={remoteGroupLabel(machineSheet)}
+            members={members.filter((m) => remoteNodeOf(m) === machineSheet)}
+            onClose={() => setMachineSheet(null)}
           />
         ) : null}
         {!offline && channelMenu ? (
@@ -1602,6 +1516,10 @@ function WorkspaceRole({ jobRole }: { jobRole: string }) {
 }
 
 type AgentRowProps = {
+  /** v5 peek: View profile on the exact agent. */
+  onOpenProfile?: (member: NexusMember) => void;
+  /** v5 peek: the pending-question store, read while the peek is open. */
+  questions?: NexusUi["hookRequests"];
   compact: boolean;
   member: NexusMember;
   runtime?: NexusRuntime | null;
@@ -1743,7 +1661,9 @@ function areAgentRowPropsEqual(prev: AgentRowProps, next: AgentRowProps): boolea
     prev.onRenameValue === next.onRenameValue &&
     prev.onRenameKeyDown === next.onRenameKeyDown &&
     prev.onRenameBlur === next.onRenameBlur &&
-    prev.onHideFromRail === next.onHideFromRail
+    prev.onHideFromRail === next.onHideFromRail &&
+    prev.onOpenProfile === next.onOpenProfile &&
+    prev.questions === next.questions
   );
 }
 
@@ -1758,10 +1678,6 @@ const AgentRow = memo(function AgentRow({
   ctx = null,
   readOnly,
   unreadMark = null,
-  sessionStream,
-  laneKey = null,
-  obsBaseline = null,
-  activityEnabled: initialActivityEnabled = false,
   peekScope = null,
   compaction: initialCompaction = null,
   waitingCount: initialWaitingCount = 0,
@@ -1789,6 +1705,8 @@ const AgentRow = memo(function AgentRow({
   onRenameKeyDown,
   onRenameBlur,
   onHideFromRail,
+  onOpenProfile,
+  questions,
 }: AgentRowProps) {
   const { member, runtime } = useNexusAgentEntry(store, initialMember, initialRuntime);
   const liveSnap = store ? store.getSnapshot() : null;
@@ -1864,15 +1782,6 @@ const AgentRow = memo(function AgentRow({
           member,
         })
     : initialSubagents;
-  const activityEnabled = store
-    ? Boolean(
-        !readOnly &&
-        isLivePresence(member.presence) &&
-        !operatorStopped &&
-        !stopped &&
-        obsBaseline !== null,
-      )
-    : initialActivityEnabled;
   const [menuOpen, setMenuOpen] = useState(false);
   const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
   const phone = usePhoneLayout();
@@ -1885,53 +1794,18 @@ const AgentRow = memo(function AgentRow({
       if (gatewayUrl) onOpen(member, { gatewayUrl, epoch: sourceEpoch ?? 0 });
     },
   });
-  const subscribeOwnLane = useCallback(
-    (onStoreChange: () => void) => {
-      if (!activityEnabled || !sessionStream || !laneKey) {
-        return NOOP_SUBSCRIBE();
-      }
-      if (typeof sessionStream.subscribeLaneActivity === "function") {
-        return sessionStream.subscribeLaneActivity(laneKey, onStoreChange);
-      }
-      if (typeof sessionStream.subscribeLane === "function") {
-        return sessionStream.subscribeLane(laneKey, onStoreChange);
-      }
-      if (typeof sessionStream.subscribe === "function") {
-        return sessionStream.subscribe(onStoreChange);
-      }
-      return NOOP_SUBSCRIBE();
-    },
-    [activityEnabled, sessionStream, laneKey],
-  );
-  const getOwnActivityKey = useCallback(() => {
-    if (!activityEnabled || !sessionStream || !laneKey || obsBaseline === null) {
-      return "0:0";
-    }
-    const ev = laneActivityEvidence(
-      sessionStream.getSnapshot(laneKey),
-      member,
-      obsBaseline,
-    );
-    return `${ev.turnActive ? 1 : 0}:${ev.verifiedIdle ? 1 : 0}`;
-  }, [activityEnabled, sessionStream, laneKey, member, obsBaseline]);
-  const ownActivityKey = useSyncExternalStore(
-    subscribeOwnLane,
-    getOwnActivityKey,
-    () => "0:0",
-  );
-  const turnActive = ownActivityKey.startsWith("1:");
-  const verifiedIdle = ownActivityKey.endsWith(":1");
   const waitingRequests = useLaneWaitingCount(agentAttentionEndpoint(readOnly ? null : peekScope?.gateway, member));
   const waitingOnYou = waitingRequests > 0;
+  const resolvedActivity = resolveAgentActivity({
+    member,
+    readOnly,
+    operatorStopped,
+    stopped,
+  });
   const unreachable = isUnreachablePresence(member.presence);
-  const inactiveVeto = Boolean(
-    unreachable || operatorStopped || stopped || !isLivePresence(member.presence),
-  );
-  const working =
-    !readOnly &&
-    !inactiveVeto &&
-    (Boolean(turnActive) || (!verifiedIdle && member.presence === "busy"));
-  const presenceTone = inactiveVeto ? "off" : working ? "busy" : "on";
+  const inactiveVeto = resolvedActivity.inactiveVeto;
+  const working = resolvedActivity.working;
+  const presenceTone = resolvedActivity.presenceTone;
   if (isRenamingMember(renaming, member)) {
     return (
       <div className="nx-sess-row">
@@ -1961,6 +1835,19 @@ const AgentRow = memo(function AgentRow({
     );
   }
 
+  // The row's agent actions menu, opened from its ⋯ or the peek's Actions.
+  const openRowMenu = (from?: HTMLElement | null) => {
+    const rect = (from ?? triggerBtnRef.current)?.getBoundingClientRect();
+    (menuAnchor.current ?? triggerBtnRef.current)?.dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: rect?.left ?? 0,
+        clientY: (rect?.bottom ?? 0) + 2,
+      }),
+    );
+  };
+
   return (
     <div className="nx-sess-row">
       <ContextMenu onOpenChange={setMenuOpen}>
@@ -1978,7 +1865,17 @@ const AgentRow = memo(function AgentRow({
           ctx={ctx}
           sourceEpoch={sourceEpoch}
           suppressOpen={menuOpen}
-          onSetJobRole={onSetJobRole ? (jobRoleId) => onSetJobRole(member, jobRoleId) : undefined}
+          questions={questions}
+          actions={
+            readOnly
+              ? undefined
+              : {
+                  session: () => onOpen(member),
+                  menu: openRowMenu,
+                  profile: onOpenProfile ? () => onOpenProfile(member) : undefined,
+                  message: () => onOpen(member),
+                }
+          }
         >
         <ContextMenuTrigger asChild disabled={canHold}>
           <button
@@ -2033,6 +1930,11 @@ const AgentRow = memo(function AgentRow({
                     member.name
                   )}
                 </span>
+                {member.agent && member.agent !== "human" && (
+                  <span aria-hidden="true" className="nx-rail-harness">
+                    <HarnessMark harness={member.agent} size={13} />
+                  </span>
+                )}
                 {compact && !readOnly && !remoteAgent && !waitingOnYou && (
                   <span className="nx-av-mark" data-presence={presenceTone} title={member.presence} aria-hidden />
                 )}
@@ -2170,15 +2072,7 @@ const AgentRow = memo(function AgentRow({
           title={`Actions for ${member.name}`}
           onClick={(event) => {
             event.stopPropagation();
-            const rect = event.currentTarget.getBoundingClientRect();
-            (menuAnchor.current ?? triggerBtnRef.current)?.dispatchEvent(
-              new MouseEvent("contextmenu", {
-                bubbles: true,
-                cancelable: true,
-                clientX: rect.left,
-                clientY: rect.bottom + 2,
-              }),
-            );
+            openRowMenu(event.currentTarget);
           }}
         >
           <MoreHorizontal size={13} aria-hidden="true" />
@@ -2454,147 +2348,6 @@ function ChannelContextMenu({
   );
 }
 
-/** The filter menu keeps at least this much height on screen before it scrolls. */
-const FILTER_MENU_MIN_HEIGHT = 160;
-
-type RemoteFilterControls = {
-  prefs: RemoteRailView;
-  hasRemoteMembers: boolean;
-  onHideAll: (hidden: boolean) => void;
-  onShowNode: (node: string) => void;
-  onShowAgent: (key: string) => void;
-};
-
-function AgentFilterMenu({
-  filter,
-  menu,
-  onChange,
-  remote,
-}: {
-  filter: AgentRailFilter;
-  menu: Pick<Exclude<FilterMenu, null>, "x" | "y">;
-  onChange: (patch: Partial<AgentRailFilter>) => void;
-  remote?: RemoteFilterControls;
-}) {
-  const showRemote =
-    remote &&
-    (remote.hasRemoteMembers ||
-      remote.prefs.hideAll ||
-      remote.prefs.hiddenNodes.length > 0 ||
-      remote.prefs.hiddenAgents.length > 0);
-  const width = globalThis.window?.innerWidth ?? 1000;
-  const height = globalThis.window?.innerHeight ?? 700;
-  const left = Math.max(8, Math.min(menu.x, width - 194));
-  // T-960: the menu stays inside the window and scrolls when its restore
-  // list is long, so every "Show …" stays reachable.
-  const top = Math.max(8, Math.min(menu.y, height - FILTER_MENU_MIN_HEIGHT - 8));
-  const maxHeight = Math.max(0, height - top - 8);
-  return (
-    <div
-      className="nx-menu nx-filtermenu"
-      role="menu"
-      aria-label="Filter agents"
-      style={{ left, top, maxHeight }}
-      onClick={(event) => event.stopPropagation()}
-      onKeyDown={(event) => {
-        const items = Array.from(
-          event.currentTarget.querySelectorAll<HTMLElement>(
-            '[role="menuitem"], [role="menuitemradio"]',
-          ),
-        );
-        if (items.length === 0) return;
-        const index = items.findIndex((item) => item === document.activeElement);
-        let next: HTMLElement | undefined;
-        if (event.key === "ArrowDown") next = items[(index + 1 + items.length) % items.length];
-        else if (event.key === "ArrowUp") next = items[(index - 1 + items.length) % items.length];
-        else if (event.key === "Home") next = items[0];
-        else if (event.key === "End") next = items[items.length - 1];
-        if (!next) return;
-        event.preventDefault();
-        next.focus();
-        next.scrollIntoView?.({ block: "nearest" });
-      }}
-    >
-      <FilterSegment label="Harness">
-        {(["all", "codex", "claude", "opencode"] as const).map((value) => (
-          <FilterOption
-            key={value}
-            label={value === "all" ? "All" : value}
-            selected={filter.harness === value}
-            onClick={() => onChange({ harness: value })}
-          />
-        ))}
-      </FilterSegment>
-      <FilterSegment label="Presence">
-        {(["all", "online"] as const).map((value) => (
-          <FilterOption
-            key={value}
-            label={value === "all" ? "All" : "Online"}
-            selected={filter.presence === value}
-            onClick={() => onChange({ presence: value })}
-          />
-        ))}
-      </FilterSegment>
-      <FilterSegment label="Sort">
-        {(["az", "za"] as const).map((value) => (
-          <FilterOption
-            key={value}
-            label={value === "az" ? "A–Z" : "Z–A"}
-            selected={filter.sort === value}
-            onClick={() => onChange({ sort: value })}
-          />
-        ))}
-      </FilterSegment>
-      {showRemote ? (
-        <>
-          <div className="nx-menu-head">Remote agents</div>
-          {remote.prefs.hideAll ? (
-            <button
-              type="button"
-              className="nx-menu-item nx-menu-item-l"
-              role="menuitem"
-              onClick={() => remote.onHideAll(false)}
-            >
-              Show remote agents
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="nx-menu-item nx-menu-item-l"
-              role="menuitem"
-              onClick={() => remote.onHideAll(true)}
-            >
-              Hide remote agents
-            </button>
-          )}
-          {remote.prefs.hiddenNodes.map((node) => (
-            <button
-              key={`node:${node}`}
-              type="button"
-              className="nx-menu-item nx-menu-item-l"
-              role="menuitem"
-              onClick={() => remote.onShowNode(node)}
-            >
-              Show {node}
-            </button>
-          ))}
-          {remote.prefs.hiddenAgents.map((agent) => (
-            <button
-              key={`agent:${agent.key}`}
-              type="button"
-              className="nx-menu-item nx-menu-item-l"
-              role="menuitem"
-              onClick={() => remote.onShowAgent(agent.key)}
-            >
-              Show {agent.label}
-            </button>
-          ))}
-        </>
-      ) : null}
-    </div>
-  );
-}
-
 /** T-960: a node's header in the Agents list; the chevron folds its rows. */
 function RemoteGroupHead({
   label: nodeLabel,
@@ -2603,19 +2356,31 @@ function RemoteGroupHead({
   controlsId,
   onToggle,
   onOpenMenu,
+  onContextMenu,
 }: {
   label: string;
   count: number;
   open: boolean;
   controlsId: string;
   onToggle: () => void;
+  /** v5: ⋯ opens the linked machine actions sheet. */
   onOpenMenu: (x: number, y: number, triggerEl: HTMLElement | null) => void;
+  /** Right-click keeps the rail's hide menu. */
+  onContextMenu?: (x: number, y: number, triggerEl: HTMLElement | null) => void;
 }) {
   const label = `Remote · ${nodeLabel}`;
   return (
     <div
       className="nx-rail-glabel nx-rail-sublabel nx-rail-remote-head"
       data-testid={`nexus-rail-remote-head-${nodeLabel}`}
+      onContextMenu={
+        onContextMenu
+          ? (event) => {
+              event.preventDefault();
+              onContextMenu(event.clientX, event.clientY, event.currentTarget);
+            }
+          : undefined
+      }
     >
       <button
         type="button"
@@ -2721,59 +2486,35 @@ function RemoteGroupMenu({
   );
 }
 
-function FilterSegment({
-  label,
-  children,
-}: {
-  label: string;
-  children: ReactNode;
-}) {
-  return (
-    <>
-      <div className="nx-menu-head">{label}</div>
-      <div className="nx-fm-seg">{children}</div>
-    </>
-  );
-}
-
-function FilterOption({
-  label,
-  selected,
-  onClick,
-}: {
-  label: string;
-  selected: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className="nx-fm-opt"
-      role="menuitemradio"
-      aria-checked={selected}
-      data-on={selected}
-      onClick={onClick}
-    >
-      {label}
-    </button>
-  );
-}
-
 function SectionHead({
   label,
   count,
+  onOpen,
   waitingRequests = 0,
   action,
 }: {
   label: string;
   count?: number;
+  /** Opens the section's directory: the label reads "Agents · 6". */
+  onOpen?: () => void;
   waitingRequests?: number;
   action?: ReactNode;
 }) {
+  const text = count !== undefined ? `${label} · ${count}` : label;
   return (
     <div className="nx-rail-glabel">
-      <span className="nx-fold-label">{label}</span>
-      {count !== undefined ? <span className="nx-count">{count}</span> : null}
+      {onOpen ? (
+        <button
+          type="button"
+          className="nx-fold-label nx-rail-head-link"
+          title={`All ${label.toLowerCase()}`}
+          onClick={onOpen}
+        >
+          {text}
+        </button>
+      ) : (
+        <span className="nx-fold-label">{text}</span>
+      )}
       {waitingRequests > 0 && (
         <span className="nx-agent-waiting-total" role="img" aria-label={`${waitingRequests} waiting ${waitingRequests === 1 ? "request" : "requests"}`}>
           {waitingRequests}

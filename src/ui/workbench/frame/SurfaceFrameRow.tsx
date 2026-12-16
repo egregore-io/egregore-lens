@@ -17,7 +17,7 @@ import {
   type HTMLAttributes,
   type ReactNode,
 } from "react";
-import { MoreHorizontal } from "lucide-react";
+import { Info, MoreHorizontal } from "lucide-react";
 import {
   ContextMenuContent,
   ContextMenuItem,
@@ -313,10 +313,12 @@ export function SurfaceFrameContextMenuContent({
 function IdentityTitle({
   title,
   card,
+  compact,
   onDoubleClick,
 }: {
   title: string;
   card?: ReactNode;
+  compact?: boolean;
   onDoubleClick?: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -358,7 +360,7 @@ function IdentityTitle({
           }}
           onPointerLeave={clearTimer}
         >
-          {title}
+          {compact ? <Info aria-hidden="true" size={15} /> : title}
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" className="lens-surface-frame-card" data-frame-card
@@ -380,6 +382,7 @@ export type SurfaceFrameRowProps = Omit<HTMLAttributes<HTMLElement>, "title"> & 
   decl: SurfaceHeaderDeclaration | null;
   actions: readonly SurfaceFrameAction[];
   menuActions: readonly SurfaceFrameAction[];
+  tabStrip?: ReactNode;
   /** An existing title seat drawn when the surface declares no identity (app header). */
   identityFallback?: ReactNode;
   /** Legacy right-zone controls drawn among the tools (until their surface declares items). */
@@ -401,6 +404,7 @@ export function SurfaceFrameRow({
   surfaceId,
   placement,
   title: frameTitle,
+  tabStrip,
   defaultMark,
   decl,
   actions,
@@ -421,7 +425,7 @@ export function SurfaceFrameRow({
   const phone = usePhoneLayout();
   const identity = decl?.identity;
   const title = identity?.title ?? frameTitle;
-  const items = decl?.items ?? [];
+  const items = decl?.items?.filter((item) => !tabStrip || !item.tab) ?? [];
   // Phone pages have no window menu. Keep the surface's own tools in
   // the scrollable row; a close-only modal still owns its dismiss button.
   const hasMenu = !phone && menuActions.length > 0;
@@ -447,7 +451,17 @@ export function SurfaceFrameRow({
   const useFallback = identity === undefined && identityFallback !== undefined;
   const hasCenter = centerItems.length > 0;
 
-  const identityNode = showIdentity ? (
+  const identityNode = tabStrip ? (
+    <>
+      {identity?.leading ? (
+        <span className="lens-surface-frame-leading" data-frame-leading>{identity.leading}</span>
+      ) : null}
+      {tabStrip}
+      {identity?.card && !decl?.inlineSessionTools ? (
+        <IdentityTitle key={surfaceId} compact title={title} card={identity.card} />
+      ) : null}
+    </>
+  ) : showIdentity ? (
     <div className="lens-surface-frame-identity" data-frame-identity>
       {useFallback ? (
         identityFallback
@@ -490,7 +504,7 @@ export function SurfaceFrameRow({
           {extraTools}
         </div>
       ) : null}
-      {beforeCapsule ? (
+      {beforeCapsule && !decl?.inlineSessionTools ? (
         <div className="lens-surface-frame-before-capsule" data-frame-before-capsule>
           {beforeCapsule}
         </div>
@@ -551,6 +565,7 @@ export function SurfaceFrameRow({
       data-surface-frame-row={placement}
       data-frame-shortcut-owner={surfaceId}
       data-placement={placement}
+      data-frame-tabbed={tabStrip ? "true" : undefined}
       data-fold-level={level}
       data-has-center={hasCenter ? "true" : undefined}
       data-general-visible={generalAlwaysVisible ? "true" : undefined}
@@ -575,7 +590,7 @@ export function SurfaceFrameRow({
         <>
           {identityNode}
           {leftItemsNode}
-          <span className="lens-surface-frame-spacer" aria-hidden="true" />
+          {!tabStrip && <span className="lens-surface-frame-spacer" aria-hidden="true" />}
           {rightClusterNode}
         </>
       )}

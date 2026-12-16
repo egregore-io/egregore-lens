@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -33,6 +34,7 @@ export function ContextExplorerHeader({
   runtime,
   sessionOptions,
   snapshotLabel,
+  sourceSwitch,
   windowMode,
 }: {
   copied: string | null;
@@ -52,6 +54,8 @@ export function ContextExplorerHeader({
   runtime: ContextExplorerRuntime;
   sessionOptions: SessionMeta[];
   snapshotLabel: string;
+  /** Analytics / Egregore Context switch (T-1632). */
+  sourceSwitch?: ReactNode;
   windowMode: boolean;
 }) {
   return (
@@ -62,6 +66,7 @@ export function ContextExplorerHeader({
           Context Explorer{windowMode ? " Window" : ""}
         </div>
       </div>
+      {sourceSwitch}
       <label
         className="lens-explorer-session-label"
         title={

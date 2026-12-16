@@ -1,0 +1,16 @@
+.nx-modal-panel.nx-reply-dialog { width: min(32rem, 94vw); max-height: 82dvh; }
+.nx-reply-body { min-height: 0; overflow: auto; padding: var(--lens-space-4); }
+.nx-reply-body article { display: grid; grid-template-columns: 1.5rem minmax(0,1fr) auto; gap: var(--lens-space-2); align-items: center; padding-block: var(--lens-space-3); overflow-wrap: anywhere; }
+.nx-reply-body article > :first-child { width: 1.5rem; height: 1.5rem; }
+.nx-reply-body article:first-child { border-bottom: 1px solid var(--lens-border); }
+.nx-reply-body p { margin: 0; line-height: 1.6; grid-column: 2/-1; white-space: pre-wrap; }
+.nx-reply-body :is(time,h4) { font-size: var(--lens-text-xs); color: var(--lens-text-muted); }
+.nx-reply-body button { display: inline-flex; align-items: center; gap: var(--lens-space-1); justify-self: start; grid-column: 2/-1; color: var(--lens-text-muted); font-size: var(--lens-text-xs); }
+.nx-reply-body button:hover { color: var(--lens-text-primary); }
+button.nxw-replies { cursor: pointer; }
+button.nxw-replies:hover { background: var(--lens-bg-tertiary); }
+.nxw-row .nxw-actions:has([data-state="open"]) { display: inline-flex; }
+@media (hover:none) {
+  .nxw-row .nxw-actions { display:inline-flex; position:static; border:none; box-shadow:none; background:none; }
+  .nxw-row .nxw-actions .nxw-act { width: 36px; height: 36px; }
+}

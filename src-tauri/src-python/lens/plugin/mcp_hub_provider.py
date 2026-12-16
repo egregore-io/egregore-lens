@@ -1232,10 +1232,20 @@ class McpHubProviderHost:
                 timeout=DEFAULT_CONTROL_TIMEOUT_SEC,
             )
         except httpx.HTTPError as err:
-            logger.debug(
-                "[mcp-hub-provider] register %s failed (hub unreachable): %s",
+            logger.warning(
+                "[plugin.mcp_hub.transport_failed] register %s failed (hub unreachable): %s",
                 snapshot.provider_id,
                 err,
+            )
+            from lens.trace_context import emit_lens_nexus_event
+
+            emit_lens_nexus_event(
+                event="plugin.mcp_hub.transport_failed",
+                level="warn",
+                component="lens.plugin.mcp_hub",
+                outcome="fail",
+                summary=f"MCP Hub register failed for {snapshot.provider_id}: {err}",
+                data={"provider_id": snapshot.provider_id, "op": "register"},
             )
             return False
 
@@ -1599,11 +1609,21 @@ class McpHubProviderHost:
             except asyncio.CancelledError:
                 return
             except httpx.HTTPError as err:
-                logger.debug(
-                    "[mcp-hub-provider] submit result %s/%s failed: %s",
+                logger.warning(
+                    "[plugin.mcp_hub.result_submit_failed] submit result %s/%s failed: %s",
                     reg.provider_id,
                     request_id,
                     err,
+                )
+                from lens.trace_context import emit_lens_nexus_event
+
+                emit_lens_nexus_event(
+                    event="plugin.mcp_hub.result_submit_failed",
+                    level="error",
+                    component="lens.plugin.mcp_hub",
+                    outcome="fail",
+                    summary=f"MCP Hub submit result failed for {reg.provider_id}/{request_id}: {err}",
+                    data={"provider_id": reg.provider_id, "request_id": request_id},
                 )
                 return
 
@@ -1740,6 +1760,21 @@ class McpHubProviderHost:
             if current is not None:
                 removed = self._registrations.pop(reg.provider_id)
         if removed is not None:
+            logger.warning(
+                "[plugin.mcp_hub.registration_displaced] provider=%s hub_pid=%s retired after displacement",
+                removed.provider_id,
+                removed.hub_pid,
+            )
+            from lens.trace_context import emit_lens_nexus_event
+
+            emit_lens_nexus_event(
+                event="plugin.mcp_hub.registration_displaced",
+                level="warn",
+                component="lens.plugin.mcp_hub",
+                outcome="held",
+                summary=f"MCP Hub provider {removed.provider_id} retired after displacement",
+                data={"provider_id": removed.provider_id, "hub_pid": removed.hub_pid},
+            )
             await self._teardown_registration(removed, send_unregister=False)
 
     async def _invalidate_registration(
@@ -1754,6 +1789,21 @@ class McpHubProviderHost:
             if current is not None and current.registration_id == expected_registration_id:
                 removed = self._registrations.pop(provider_id)
         if removed is not None:
+            logger.warning(
+                "[plugin.mcp_hub.registration_displaced] provider=%s hub_pid=%s retired after displacement",
+                removed.provider_id,
+                removed.hub_pid,
+            )
+            from lens.trace_context import emit_lens_nexus_event
+
+            emit_lens_nexus_event(
+                event="plugin.mcp_hub.registration_displaced",
+                level="warn",
+                component="lens.plugin.mcp_hub",
+                outcome="held",
+                summary=f"MCP Hub provider {removed.provider_id} retired after displacement",
+                data={"provider_id": removed.provider_id, "hub_pid": removed.hub_pid},
+            )
             await self._teardown_registration(removed, send_unregister=False)
             if not self._stopped:
                 self._wake_event.set()

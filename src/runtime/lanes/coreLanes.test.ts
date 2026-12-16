@@ -18,11 +18,16 @@ import { useDisplayWindow } from "@/stores/session/sessions/displayShape/useDisp
 const subscribeLane = vi.fn();
 vi.mock("./laneChannel", () => ({ subscribeLane: (...args: unknown[]) => subscribeLane(...args) }));
 
-import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
+import {
+  LENS_COMMENT_THREADS_REFRESH_EVENT,
+  LENS_NEEDS_YOU_NOTIFY_EVENT,
+  LENS_NEEDS_YOU_REFRESH_EVENT,
+} from "@/lib/protocol";
 import {
   CHANNEL_WINDOW_EVENTS,
   COMMENTS_LANE,
   CONTROLS_LANE,
+  NEEDS_YOU_LANE,
   PROJECTS_LANE,
   SESSIONS_LANE,
   SETTINGS_LANE,
@@ -62,6 +67,7 @@ describe("core notice lanes -> window events", () => {
       expect(Object.keys(handlers).sort()).toEqual([
         COMMENTS_LANE,
         CONTROLS_LANE,
+        NEEDS_YOU_LANE,
         PROJECTS_LANE,
         SESSIONS_LANE,
         SETTINGS_LANE,
@@ -94,7 +100,7 @@ describe("core notice lanes -> window events", () => {
       ].sort());
       expect(seen.every(([, detail]) => (detail as { resync?: boolean }).resync === true)).toBe(true);
       stop();
-      expect(close).toHaveBeenCalledTimes(5);
+      expect(close).toHaveBeenCalledTimes(6);
     } finally {
       for (const [name, fn] of listeners) window.removeEventListener(name, fn);
     }
@@ -214,6 +220,44 @@ describe("core notice lanes -> window events", () => {
     } finally {
       stop();
       window.removeEventListener(LENS_COMMENT_THREADS_REFRESH_EVENT, onRefresh);
+    }
+  });
+
+  it("maps lens.core/needs_you events onto refresh and notify window events", async () => {
+    const handlers: Record<string, Handler> = {};
+    const gaps: Record<string, (reason: string) => void> = {};
+    const close = vi.fn();
+    subscribeLane.mockImplementation(async (lane: string, handler: Handler, options: { pluginId: string; onGap: (r: string) => void }) => {
+      handlers[lane] = handler;
+      gaps[lane] = options.onGap;
+      return { channelId: lane, ack: { ok: true }, close };
+    });
+    const refreshes: unknown[] = [];
+    const notifies: unknown[] = [];
+    const onRefresh = (event: Event) => refreshes.push((event as CustomEvent).detail);
+    const onNotify = (event: Event) => notifies.push((event as CustomEvent).detail);
+    window.addEventListener(LENS_NEEDS_YOU_REFRESH_EVENT, onRefresh);
+    window.addEventListener(LENS_NEEDS_YOU_NOTIFY_EVENT, onNotify);
+    const stop = subscribeCoreNoticeLanes();
+    try {
+      await flush();
+      expect(handlers[NEEDS_YOU_LANE]).toBeDefined();
+      const createdPayload = { id: "ny_1", type: "action", reason: "Install Nexus 0.2.6" };
+      const resolvedPayload = { id: "ny_1", type: "action", status: "resolved" };
+      handlers[NEEDS_YOU_LANE]({ type: "needs_you.created", seq: 1, payload: createdPayload });
+      handlers[NEEDS_YOU_LANE]({ type: "needs_you.resolved", seq: 2, payload: resolvedPayload });
+      expect(refreshes).toEqual([createdPayload, resolvedPayload]);
+      expect(notifies).toEqual([createdPayload]);
+
+      refreshes.length = 0;
+      notifies.length = 0;
+      gaps[NEEDS_YOU_LANE]("evicted");
+      expect(refreshes).toEqual([{ resync: true, reason: "evicted" }]);
+      expect(notifies).toEqual([]);
+    } finally {
+      stop();
+      window.removeEventListener(LENS_NEEDS_YOU_REFRESH_EVENT, onRefresh);
+      window.removeEventListener(LENS_NEEDS_YOU_NOTIFY_EVENT, onNotify);
     }
   });
 });

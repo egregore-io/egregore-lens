@@ -16,6 +16,7 @@ import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { getRailShellState, resetRailShellForTests } from "@/stores/workbench/railShell";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import { AppHeader } from "./AppHeader";
 import { useRailShellHotkey } from "./useRailShellHotkey";
 
@@ -230,5 +231,83 @@ describe("AppHeader top-left navigation controls across rail modes", () => {
 
     const addPaneBtn = declsFor(".lens-header-add-pane");
     expect(addPaneBtn.get("flex-shrink")).toBe("0");
+  });
+
+  it("Show side panel restores preserved right-rail tab instead of opening New pane picker on top", () => {
+    const { current } = mountHeader();
+
+    // Put a non-chat surface in main so Show side panel runs the restoreRegion branch.
+    act(() => {
+      current().layout.openSurface({
+        kind: "files",
+        title: "Files",
+        regionAffinity: "main",
+        navProvenance: markNavDriven("to"),
+      });
+    });
+
+    let paId = "";
+    let coordinatorId = "";
+    act(() => {
+      paId = current().layout.openSurface({
+        kind: "extension",
+        surfaceId: "extension:lens.nexus:nexus-conversation:main:chat-pa",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-conversation",
+        title: "PA",
+        regionAffinity: "right",
+        placement: "tab",
+        chatBinding: {
+          resolverId: "lens.nexus.conversation",
+          target: {
+            mode: "session",
+            target: "PA",
+            agentId: "a_pa",
+            sessionId: "s_pa",
+            gatewayUrl: "http://127.0.0.1:4100",
+          },
+        },
+        params: { agent: "PA" },
+      });
+      coordinatorId = current().layout.openSurface({
+        kind: "extension",
+        surfaceId: "extension:lens.nexus:nexus-conversation:main:chat-triage",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-conversation",
+        title: "triage",
+        regionAffinity: "right",
+        placement: "tab",
+        chatBinding: {
+          resolverId: "lens.nexus.conversation",
+          target: {
+            mode: "session",
+            target: "triage",
+            agentId: "a_triage",
+            sessionId: "s_triage",
+            gatewayUrl: "http://127.0.0.1:4100",
+          },
+        },
+        params: { agent: "triage" },
+      });
+    });
+    expect(current().layout.state.regions.right.activeSurfaceId).toBe(coordinatorId);
+    expect(paId).not.toBe(coordinatorId);
+
+    act(() => {
+      current().layout.closeRegion("right");
+    });
+    expect(current().layout.state.regions.right.mode).toBe("closed");
+
+    const showSideButton = screen.getByRole("button", { name: "Show side panel" });
+    act(() => {
+      fireEvent.click(showSideButton);
+    });
+
+    const right = current().layout.state.regions.right;
+    expect(right.mode).toBe("open");
+    expect(right.activeSurfaceId).toBe(coordinatorId);
+    expect(
+      Object.values(current().layout.state.surfaces).some((surface) => surface.kind === "picker"),
+    ).toBe(false);
   });
 });

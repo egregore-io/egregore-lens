@@ -2097,6 +2097,10 @@ it.each(["clientMessageId", "messageId"])("one operator bubble during compaction
   const shown = () => ui.sessionOutgoing.project(key, canonical(), "Owner").filter(row => row.mine);
   seed([marker(1, "started")]);
   ui.sessionOutgoing.begin(key, { ...authority, gateway, clientMessageId: id, text, canonical: canonical(), isCurrent: () => true });
+  // T-1513: stays in composer aux bar while "sending", moves into transcript once confirmed "sent".
+  expect(shown()).toHaveLength(0);
+  expect(ui.sessionOutgoing.pendingAuxMessages(key).map(row => row.clientMessageId)).toEqual([id]);
+  ui.sessionOutgoing.confirmTier(key, id, "hook");
   expect(shown()).toHaveLength(1);
   const optimisticKey = shown()[0]!.key;
   seed([marker(1, "started"), marker(2, "ended"), prompt(3, id)]);

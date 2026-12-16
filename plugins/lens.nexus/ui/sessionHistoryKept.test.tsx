@@ -59,7 +59,7 @@ function live(id: string, text: string) {
   return { id, occurrenceId: id, role: "agent", when: 1, text };
 }
 
-it("paints the exact kept lane with status, roster, queue, observer and Gateway history delayed", async () => {
+it("paints the exact kept lane via explicit restoreKeptSession while status is delayed and hides it on Gateway mismatch", async () => {
   const remote = deferred<typeof status>();
   const older = live("opened-yesterday", "The visible reply from the previous Lens process");
   const { ui, invoke } = setup(verb => {
@@ -68,6 +68,10 @@ it("paints the exact kept lane with status, roster, queue, observer and Gateway 
   });
   const Conversation = makeConversation(ui);
   render(<Conversation params={params} active updateParams={() => {}} />);
+  // T-1605: desktop Conversation mount does NOT proactively call SQLite session_transcript_cached.
+  expect(invoke.mock.calls.some(([verb]) => verb === "session_transcript_cached")).toBe(false);
+  // Explicit non-authoritative restoreKeptSession still enforces exact viewer/Gateway fencing.
+  await act(async () => { await ui.restoreKeptSession(target, authority); });
   expect(await screen.findByText(older.text)).toBeTruthy();
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(invoke.mock.calls.find(([verb]) => verb === "session_transcript_cached")?.[1]).toMatchObject({
@@ -79,25 +83,36 @@ it("paints the exact kept lane with status, roster, queue, observer and Gateway 
   await waitFor(() => expect(screen.queryByText(older.text)).toBeNull());
 });
 
-it("opens from the saved head and reconciles only the new occurrence once", async () => {
+it("desktop opens directly from PACT (skipping SQLite cache) and then reconciles incremental deltas with anchorRootId", async () => {
   const older = live("before", "Previous Lens session");
   const newer = live("after", "One new turn");
-  const held = { events: [older], head: { root_id: "file", revision: 6 },
+  const initialPage = { mode: "replace", events: [older], head: { root_id: "file", revision: 6 },
     cursors: { before: { row_id: "oldest" }, after: { row_id: "cursor-6" } }, has_before: true };
-  let updates = 0;
+  let calls = 0;
+  let observeCalls = 0;
   const { ui, invoke } = setup(verb => {
-    if (verb === "session_transcript_cached") return { viewer: verifiedViewer, ...held, tailRevision: "t6" };
-    if (verb === "session_transcript") return { mode: "append", events: updates++ ? [] : [newer],
-      head: { root_id: "file", revision: 7 }, cursors: { after: { row_id: "cursor-7" } } };
-    if (verb === "observe_tail") return { live: true, events: [newer], tailRevision: "t7" };
+    if (verb === "session_transcript_cached") return { viewer: verifiedViewer, events: [live("stale-sql", "Stale SQLite")], head: { root_id: "file", revision: 1 }, cursors: { after: { row_id: "stale" } } };
+    if (verb === "session_transcript") {
+      calls += 1;
+      if (calls === 1) return initialPage;
+      return { mode: "append", events: calls === 2 ? [newer] : [],
+        head: { root_id: "file", revision: 7 }, cursors: { after: { row_id: "cursor-7" } } };
+    }
+    if (verb === "observe_tail") {
+      observeCalls += 1;
+      return { live: true, events: observeCalls >= 2 ? [newer] : [], tailRevision: observeCalls >= 2 ? "t7" : "t6" };
+    }
   });
   await ui.store.refresh();
   await ui.bootstrapSession(target, authority.sessionId, true, authority);
   await ui.refreshSessionDelta(target, authority);
+  await ui.refreshSessionDelta(target, authority);
+  expect(invoke.mock.calls.some(([verb]) => verb === "session_transcript_cached")).toBe(false);
   const reads = invoke.mock.calls.filter(([verb]) => verb === "session_transcript").map(([, args]) => args);
   expect(reads).toMatchObject([
-    { direction: "after", anchorRowId: "cursor-6", anchorSeq: 6, syncLatest: true },
-    { direction: "after", anchorRowId: "cursor-7", anchorSeq: 7, syncLatest: true },
+    { direction: "before", syncLatest: true },
+    { direction: "after", anchorRowId: "cursor-6", anchorSeq: 6, anchorRootId: "file", syncLatest: true },
+    { direction: "after", anchorRowId: "cursor-7", anchorSeq: 7, anchorRootId: "file", syncLatest: true },
   ]);
   expect(invoke.mock.calls.filter(([verb]) => verb === "observe_tail").at(-1)?.[1]).toMatchObject({ ifTailUnchanged: "t7" });
   expect(ui.sessionConversationRows(target, "me", authority).map(row => row.body)).toEqual([older.text, newer.text]);
@@ -133,8 +148,6 @@ it("joins native and live rows at a shared tool and resets cleanly to a disjoint
   ];
   let mode: "overlap" | "disjoint" = "overlap";
   const { ui } = setup(verb => {
-    if (verb === "session_transcript_cached") return { viewer: verifiedViewer, ...fixture.transcript,
-      events: [uncertain, anchor, afterAnchor], liveEvents: heldLive, tailRevision: "old-tail" };
     if (verb === "session_transcript") {
       return mode === "overlap"
         ? { ...fixture.transcript, mode: "replace", events: [uncertain, anchor, afterAnchor] }
@@ -146,7 +159,11 @@ it("joins native and live rows at a shared tool and resets cleanly to a disjoint
             cursors: { before: { row_id: "before-latest" }, after: { row_id: "after-latest" } },
           };
     }
-    if (verb === "observe_tail") return { events: [], tailUnchanged: true, tailRevision: "old-tail", live: true };
+    if (verb === "observe_tail") {
+      return mode === "overlap"
+        ? { events: heldLive, tailRevision: "old-tail", live: true }
+        : { events: [], tailUnchanged: true, tailRevision: "old-tail", live: true };
+    }
   });
   await ui.store.refresh();
   await ui.bootstrapSession(target, authority.sessionId, true, authority);
@@ -192,15 +209,19 @@ it("uses the current reader to prove catch-up when old cached tool and agent row
   try {
     const anchor = fixture.transcript.events[0]!;
     const toolId = anchor.evidence.entry.record.payload.event.document.data.id!;
-    const held = { ...fixture.transcript, events: [anchor], tailRevision: "previous-reader",
-      liveEvents: [live("previous-agent", "Previous agent turn"),
-        { ...live("previous-tool", ""), role: "tool", tool: { id: toolId, name: "tool", status: "completed", args: "", result: "" } }] };
     let caughtUp = false;
+    let transcriptCalls = 0;
     const { ui, invoke, emit } = setup((verb, args) => {
-      if (verb === "session_transcript_cached") return { ...held, viewer: verifiedViewer };
-      if (verb === "session_transcript") return { ...fixture.transcript, mode: "append", events: [] };
-      if (verb === "observe_tail") return { events: [], live: true, tailRevision: "reader-now", tailDelta: true,
-        probedToolId: args.probeToolId, tailHasProbedTool: caughtUp, tailAgentSeen: caughtUp };
+      if (verb === "session_transcript") {
+        transcriptCalls += 1;
+        return transcriptCalls === 1
+          ? { ...fixture.transcript, mode: "replace", events: [anchor] }
+          : { ...fixture.transcript, mode: "append", events: [] };
+      }
+      if (verb === "observe_tail") {
+        return { events: [], live: true, tailRevision: "reader-now", tailDelta: true,
+          probedToolId: args.probeToolId, tailHasProbedTool: caughtUp, tailAgentSeen: caughtUp };
+      }
     });
     await ui.store.refresh();
     const key = ui.sessionLaneKey(target, authority);
@@ -250,9 +271,8 @@ it("drops a resolved name's kept rows and cursors when that name binds another r
     if (verb === "members") return { members: [{ ...authority, sessionId, name: target, agent: "claude", presence: "online" }] };
     if (verb === "queue_snapshot") return { sessionId, commands: [] };
     if (verb === "submission_recovery") return { sessionId, sourceGeneration: "g", entries: [], dismissed: [] };
-    if (verb === "session_transcript_cached") return { viewer: verifiedViewer, events: [], liveEvents: [live(sessionId, sessionId)] };
-    if (verb === "session_transcript") return { events: [], head: { root_id: args.sessionId, revision: 1 },
-      cursors: { after: { row_id: args.sessionId } } };
+    if (verb === "session_transcript") return { events: [live(String(args.sessionId), String(args.sessionId))], head: { root_id: args.sessionId, revision: 1 },
+      cursors: { after: { row_id: args.sessionId } }, mode: "replace" };
   });
   await ui.store.refresh();
   await ui.bootstrapSession(target);
@@ -278,6 +298,7 @@ it("revokes a cold former-viewer preview at the very first status announcement, 
   });
   const Conversation = makeConversation(ui);
   render(<Conversation params={params} active updateParams={() => {}} />);
+  await act(async () => { await ui.restoreKeptSession(target, authority); });
   expect(await screen.findByText(sensitive.text)).toBeTruthy();
   await act(async () => initial.resolve({ ...status, localOperatorName: "new", localOperatorProject: "default", writeAuthenticated: true }));
   const visibleWhileNewRosterPending = Boolean(screen.queryByText(sensitive.text));
@@ -360,8 +381,11 @@ it("replaces every former viewer's cold pane before a later cache proof paints a
   });
   const Conversation = makeConversation(ui);
   render(<Conversation params={params} active updateParams={() => {}} />);
+  await act(async () => { await ui.restoreKeptSession(target, authority); });
   expect(await screen.findByText("first preview")).toBeTruthy();
+  const secondAuth = { ...authority, agentId: "a_2", sessionId: "s_2" };
   render(<Conversation params={{ ...params, target: "second", agentId: "a_2", sessionId: "s_2" }} active updateParams={() => {}} />);
+  await act(async () => { await ui.restoreKeptSession("second", secondAuth); });
   expect(await screen.findByText("next preview")).toBeTruthy();
   expect(screen.queryByText("first preview")).toBeNull();
 });
@@ -375,8 +399,11 @@ it("clears the prior viewer's mounted pane when the newly verified viewer has an
   });
   const Conversation = makeConversation(ui);
   render(<Conversation params={params} active updateParams={() => {}} />);
+  await act(async () => { await ui.restoreKeptSession(target, authority); });
   expect(await screen.findByText("first preview")).toBeTruthy();
+  const secondAuth = { ...authority, agentId: "a_2", sessionId: "s_2" };
   render(<Conversation params={{ ...params, target: "second", agentId: "a_2", sessionId: "s_2" }} active updateParams={() => {}} />);
+  await act(async () => { await ui.restoreKeptSession("second", secondAuth); });
   await waitFor(() => expect(screen.queryByText("first preview")).toBeNull());
 });
 
@@ -392,10 +419,11 @@ it("restores the confirmed viewer's local copy while first-status history and th
   });
   const Conversation = makeConversation(ui);
   render(<Conversation params={params} active updateParams={() => {}} />);
+  const restoring = ui.restoreKeptSession(target, authority);
   await waitFor(() => expect(reads).toBe(1));
   await act(async () => initial.resolve({ ...status, localOperatorName: "next" }));
   await waitFor(() => expect(ui.store.getSnapshot().status?.localOperatorName).toBe("next"));
-  await act(async () => old.resolve(cachedBy("former")));
+  await act(async () => { old.resolve(cachedBy("former")); await restoring; });
   expect(await screen.findByText("next preview")).toBeTruthy();
   expect(screen.queryByText("former preview")).toBeNull();
   expect(reads).toBe(2);
@@ -624,4 +652,69 @@ it("deduplicates eager warm /models calls while keeping explicit refreshes fresh
   const fresh = await ui.refreshSessionModelCatalog(target, authority);
   expect(calls).toBe(2);
   expect(fresh.catalog?.catalogRevision).toBe("rev-2");
+});
+
+it("SQLite cache is non-authoritative fallback only on PACT failure and is unconditionally replaced when PACT recovers", async () => {
+  let pactDown = true;
+  const cachedRow = live("stale-sql-1", "Stale SQLite fallback row");
+  const pactRow = live("pact-1", "Authoritative PACT row");
+  const { ui, invoke } = setup(verb => {
+    if (verb === "session_transcript_cached") {
+      return {
+        viewer: verifiedViewer,
+        events: [cachedRow],
+        liveEvents: [],
+        head: { root_id: "file", revision: 1 },
+        cursors: { before: null, after: { row_id: "stale-cursor-1" } },
+      };
+    }
+    if (verb === "session_transcript") {
+      if (pactDown) throw new Error("recording service unavailable");
+      return {
+        mode: "replace",
+        events: [pactRow],
+        head: { root_id: "file", revision: 10 },
+        cursors: { before: null, after: { row_id: "pact-cursor-10" } },
+      };
+    }
+  });
+  await ui.store.refresh();
+
+  // While PACT fails on an empty pane, non-authoritative SQLite fallback paints.
+  await expect(ui.bootstrapSession(target, authority.sessionId, true, authority)).rejects.toThrow("recording service unavailable");
+  await waitFor(() => {
+    expect(ui.sessionConversationRows(target, "me", authority).map(r => r.body)).toEqual([cachedRow.text]);
+  });
+
+  // Once PACT recovers, desktop forces a fresh direction="before" direct PACT
+  // replace (never trusting SQLite's stale-cursor-1) and replaces the fallback.
+  pactDown = false;
+  await ui.refreshSessionDelta(target, authority);
+  const lastPactArgs = invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1];
+  expect(lastPactArgs).toMatchObject({ direction: "before", syncLatest: true });
+  expect(lastPactArgs).not.toHaveProperty("anchorRowId");
+  expect(ui.sessionConversationRows(target, "me", authority).map(r => r.body)).toEqual([pactRow.text]);
+
+  // After PACT is authoritative, a late/explicit restoreKeptSession never overwrites PACT.
+  await ui.restoreKeptSession(target, authority);
+  expect(ui.sessionConversationRows(target, "me", authority).map(r => r.body)).toEqual([pactRow.text]);
+});
+
+it("once PACT answers authoritatively (even with 0 rows), SQLite cache can never overwrite the lane", async () => {
+  const { ui, invoke } = setup(verb => {
+    if (verb === "session_transcript_cached") {
+      return { viewer: verifiedViewer, events: [], liveEvents: [live("stale", "Stale cache row")] };
+    }
+    if (verb === "session_transcript") {
+      return { mode: "replace", events: [], head: null, cursors: { before: null, after: null } };
+    }
+  });
+  await ui.store.refresh();
+  await ui.bootstrapSession(target, authority.sessionId, true, authority);
+  expect(invoke.mock.calls.some(([verb]) => verb === "session_transcript_cached")).toBe(false);
+  expect(ui.sessionConversationRows(target, "me", authority)).toEqual([]);
+
+  await ui.restoreKeptSession(target, authority);
+  expect(invoke.mock.calls.some(([verb]) => verb === "session_transcript_cached")).toBe(false);
+  expect(ui.sessionConversationRows(target, "me", authority)).toEqual([]);
 });

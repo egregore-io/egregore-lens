@@ -3,6 +3,7 @@
 // BEHAVIOR).
 import { inspectGestureDetail, mainInspectLane } from "./inspectGesture";
 import "./nexus.css";
+import "./nexusOverview.css";
 import "./compactionStrip.css";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
 import { registerCommentVoice } from "@/ui/features/comments/commentVoice";

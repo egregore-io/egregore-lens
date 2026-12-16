@@ -714,8 +714,11 @@ export function createNexusAgentPeekSession(
       offStream,
       offHooks,
     ];
-    void runtime.restoreKeptSession?.(memberName, authority)?.catch(() => undefined);
-    if (!phone) beginLive();
+    if (phone) {
+      void runtime.restoreKeptSession?.(memberName, authority)?.catch(() => undefined);
+    } else {
+      beginLive();
+    }
     currentSnapshot = buildSnapshot();
   };
 

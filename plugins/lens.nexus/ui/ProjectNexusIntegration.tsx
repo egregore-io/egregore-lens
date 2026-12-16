@@ -36,12 +36,19 @@ import {
   useAgentMenuActions,
   type AgentRenameState,
 } from "./components/AgentContextMenu";
+import { useRestartConfirm } from "./components/RestartAgentSheet";
 import {
   resolveJobRole,
   useJobRoles,
 } from "@/stores/workbench/appChrome/jobRolesSettings";
 import { AgentDetailsPeek, type AgentDetailsPeekProps } from "./components/AgentDetailsPeek";
 import { ProjectAgentLauncher } from "./components/ProjectAgentLauncher";
+import {
+  TeamUsageCells,
+  TeamUsageHead,
+  useProjectTeamUsage,
+  type TeamAgentUsage,
+} from "@/ui/features/analytics/TeamUsage";
 import { NewChannelModal } from "./components/NewChannelModal";
 import type {
   ProjectAgentWorkdir,
@@ -81,6 +88,7 @@ import {
   isLivePresence,
   isRemoteMember,
   isUnreachablePresence,
+  memberIdentity,
   remoteNodeOf,
   resolveAgentLiveSubagents,
   runtimeForMember,
@@ -109,6 +117,8 @@ import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHead
 import { exactAgentSideChatTarget, exactThreadSideChatTarget } from "./exactAgentSideChat";
 import { loopTargetGateway } from "./loopsApi";
 import { LoopsPage } from "./LoopsPage";
+import { jobTargetMember } from "./JobParts";
+import { memberBinding } from "./components/AgentActionsMenu";
 import { Identicon, identiconMark } from "./identicon";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem, refusalNotice, type Notice } from "./projectNexusLinkWrite";
 import { normalizeGatewayUrl } from "./runtimeSnapshotState";
@@ -549,6 +559,17 @@ function activeFleetCompaction(
   );
 }
 
+/** The member's T-1615 avatar for the Fleet row, when the roster has one. */
+function fleetAvatar(member: NexusMember, snapshot: NexusSnapshot): Pick<ProjectFleetLinkRow, "avatar"> {
+  if (!snapshot.avatars.has(memberIdentity(member))) return {};
+  const avatar = avatarForMember(member, snapshot.avatars);
+  return {
+    avatar: avatar.kind === "image"
+      ? { kind: "image", seed: avatar.seed, dataUrl: avatar.dataUrl }
+      : { kind: "identicon", seed: avatar.seed },
+  };
+}
+
 /**
  * Fleet rows for the `nexus-agent` links the host passes in, resolved by the
  * same rules as the panel. `online` = live presence (online or busy), never
@@ -584,7 +605,10 @@ export function projectNexusFleetRows(
       const mark = harness && currentRoster
         ? memberPresenceMark(member)
         : null;
-      const detail = harness ? { detail: harness, ...(mark ? { detailMark: mark } : {}) } : {};
+      const detail = {
+        ...(harness ? { detail: harness, ...(mark ? { detailMark: mark } : {}) } : {}),
+        ...fleetAvatar(member, snapshot),
+      };
       if (isLivePresence(member.presence)) {
         const runtime = currentRoster ? runtimeForMember(member, snapshot.runtimes) : null;
         const subagents = currentRoster ? resolveAgentLiveSubagents({ runtime, member }) : [];
@@ -772,15 +796,19 @@ function readNexusCommentReceipt(raw: unknown): ProjectCommentDeliveryResult {
   return { status: "unknown", reason: DM_LOST };
 }
 
-/** Only the connected Gateway's current roster can name standalone owners. */
-function nexusFileOwnerAgents(snapshot: NexusSnapshot): readonly ProjectFileOwnerAgent[] {
+/** Only the connected Gateway's current roster can name standalone owners or mention targets. */
+function nexusRosterMembers(
+  snapshot: NexusSnapshot,
+  options: { includeHumans: boolean },
+): readonly ProjectFileOwnerAgent[] {
   if (!isRosterCurrentForAuthority(snapshot)) return [];
   const gatewayUrl = snapshot.status?.gatewayUrl;
   if (!gatewayUrl) return [];
   const unique = new Map<string, ProjectFileOwnerAgent | null>();
   for (const member of visibleMembers(snapshot.members)) {
     const agentId = member.agentId;
-    if (isHumanMember(member) || !agentId?.trim() || agentId !== agentId.trim()) continue;
+    const human = isHumanMember(member);
+    if ((!options.includeHumans && human) || !agentId?.trim() || agentId !== agentId.trim()) continue;
     const node = remoteNodeOf(member);
     if (isRemoteMember(member) && (!node || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(node))) continue;
     const key = JSON.stringify([agentId, node]);
@@ -802,17 +830,27 @@ function nexusFileOwnerAgents(snapshot: NexusSnapshot): readonly ProjectFileOwne
       gatewayUrl, agentId, node, label,
       state: isLivePresence(member.presence) ? "online"
         : isUnreachablePresence(member.presence) ? "unavailable" : "offline",
+      ...(options.includeHumans ? { memberKind: human ? "human" : "agent" } : {}),
     } : null);
   }
   return Array.from(unique.values()).filter((row): row is ProjectFileOwnerAgent => row !== null);
+}
+
+function nexusFileOwnerAgents(snapshot: NexusSnapshot): readonly ProjectFileOwnerAgent[] {
+  return nexusRosterMembers(snapshot, { includeHumans: false });
+}
+
+function nexusCommentRosterMembers(snapshot: NexusSnapshot): readonly ProjectFileOwnerAgent[] {
+  return nexusRosterMembers(snapshot, { includeHumans: true });
 }
 
 /** L1: exact admitted endpoint match ONLY — never substitutes a different same-name agentId. */
 function resolveFileOwnerRosterRow(
   snapshot: NexusSnapshot,
   input: ProjectFileOwnerDeliveryInput,
+  includeHumans = false,
 ): ProjectFileOwnerAgent | null {
-  const rows = nexusFileOwnerAgents(snapshot);
+  const rows = nexusRosterMembers(snapshot, { includeHumans });
   return (
     rows.find(
       (agent) =>
@@ -826,13 +864,14 @@ function resolveFileOwnerRosterRow(
 async function sendNexusFileOwnerComment(
   ui: ProjectNexusUi,
   input: ProjectFileOwnerDeliveryInput,
+  includeHumans = false,
 ): Promise<ProjectCommentDeliveryResult> {
   if (!ui.sendAgentDm) return deliveryRefused("This Nexus build cannot send comments");
   let snapshot = ui.store.getSnapshot();
   if (snapshot.status?.writeAuthenticated !== true) {
     return deliveryRefused("Nexus is not connected for sending.");
   }
-  let row = resolveFileOwnerRosterRow(snapshot, input);
+  let row = resolveFileOwnerRosterRow(snapshot, input, includeHumans);
   if (!row) {
     try {
       await ui.store.refresh();
@@ -843,7 +882,7 @@ async function sendNexusFileOwnerComment(
     if (snapshot.status?.writeAuthenticated !== true) {
       return deliveryRefused("Nexus is not connected for sending.");
     }
-    row = resolveFileOwnerRosterRow(snapshot, input);
+    row = resolveFileOwnerRosterRow(snapshot, input, includeHumans);
   }
   if (!row) return deliveryRefused("The file owner is no longer available on this Gateway.");
   try {
@@ -951,7 +990,13 @@ export function createProjectNexusIntegrationBinding(
         getSnapshot: () => nexusFileOwnerAgents(ui.store.getSnapshot()),
         subscribe: (listener) => ui.store.subscribe(listener),
         refresh: () => ui.store.refresh(),
-        send: (input) => sendNexusFileOwnerComment(ui, input),
+        send: (input) => sendNexusFileOwnerComment(ui, input, false),
+      },
+      roster: {
+        getSnapshot: () => nexusCommentRosterMembers(ui.store.getSnapshot()),
+        subscribe: (listener) => ui.store.subscribe(listener),
+        refresh: () => ui.store.refresh(),
+        send: (input) => sendNexusFileOwnerComment(ui, input, true),
       },
     },
   };
@@ -998,7 +1043,12 @@ export function ProjectNexusIntegrationView(props: ProjectNexusProps) {
     });
     return <LoopsPage key={projectId} backend={ui.ctx.backend} projectId={projectId} projectName={props.projectName} targets={targets} targetLabels={targetLabels} wakeTargets={gateway ? wakeTargets : []}
       gatewayUrl={snapshot.status?.gatewayUrl ?? undefined}
-      onOpenAllJobs={ui.ctx.nav ? () => ui.ctx?.nav?.openSurface("nexus", { view: "loops" }, { title: "Nexus" }) : undefined} />;
+      onOpenAllJobs={ui.ctx.nav ? () => ui.ctx?.nav?.openSurface("nexus", { view: "loops" }, { title: "Nexus" }) : undefined}
+      onOpenAgent={ui.ctx.nav ? target => {
+        const member = jobTargetMember(snapshot.members, target);
+        const gatewayUrl = snapshot.status?.gatewayUrl;
+        if (member?.agentId && gatewayUrl) ui.ctx?.nav?.openSurface("nexus", { view: "profile", gatewayUrl, ...memberBinding(member) }, { title: "Nexus" });
+      } : undefined} />;
   }
   return <ProjectNexusLinksView {...props} snapshot={snapshot} agents={agents} threads={threads} />;
 }
@@ -1974,6 +2024,8 @@ function ProjectNexusLinksView({
   const barHost = useProjectLinkPickerHost();
   const [search, setSearch] = useState("");
   const jobRoles = useJobRoles();
+  // T-1632: one 7d read for the team list; rows show dailyTokens and active time.
+  const teamUsage = useProjectTeamUsage(agentLaunch ? projectId : null);
   const railAgents = [...agents.filter(isManager), ...agents.filter(entry => !isManager(entry))];
   const manager = agents.find(isManager);
   const roleOf = (member: NexusMember) =>
@@ -1996,6 +2048,7 @@ function ProjectNexusLinksView({
             <h2>Agents</h2>
             <span>{agents.length} linked {agents.length === 1 ? "agent" : "agents"} · {agentLaunch.projectName}</span>
           </div>
+          {teamUsage.available && <TeamUsageHead projectId={projectId} projectName={agentLaunch.projectName} />}
           {picker}
           <ProjectAgentLauncher project={agentLaunch} projectId={projectId} ui={ui} snapshot={snapshot}
             pending={pending} {...(runtimeLinkActions && { actions: runtimeLinkActions })} />
@@ -2051,6 +2104,9 @@ function ProjectNexusLinksView({
                 {...(agentLaunch && {
                   projectRole: isManager(entry) ? "Project manager" : resolvedMember ? roleOf(resolvedMember) : "Agent",
                   onThreads: resolvedMember ? agentLaunch.onThreads : undefined,
+                  usage: teamUsage.available
+                    ? teamUsage.forAgent(entry.link.target_id, resolvedMember?.name ?? null)
+                    : null,
                 })}
                 menuItem={projectManager?.menuItems.get(entry.link.id)}
                 agentMenuEnabled={!agentActionsDisabled && hasAgentActions}
@@ -2254,6 +2310,8 @@ const NOOP_PROJECT_LIFECYCLE_SUB = () => () => {};
 
 type LinkedAgentRowProps = LinkRowProps & {
   projectRole?: string;
+  /** 7d usage on this project (T-1632), team page only. */
+  usage?: TeamAgentUsage | null;
   onThreads?: (name: string) => void;
   snapshotStatus: NexusSnapshot["status"];
   sourceEpoch?: number;
@@ -2354,6 +2412,7 @@ function areLinkedAgentRowPropsEqual(
     prev.onOpenAgentAsTabInMain === next.onOpenAgentAsTabInMain &&
     prev.onOpenAgentInRail === next.onOpenAgentInRail &&
     prev.projectRole === next.projectRole &&
+    prev.usage === next.usage &&
     prev.onThreads === next.onThreads &&
     prev.onSetAgentJobRole === next.onSetAgentJobRole &&
     prev.onRenameAgent === next.onRenameAgent &&
@@ -2367,6 +2426,7 @@ function areLinkedAgentRowPropsEqual(
 
 const LinkedAgentRow = memo(function LinkedAgentRow({
   projectRole,
+  usage = null,
   onThreads,
   snapshotStatus,
   sourceEpoch,
@@ -2417,6 +2477,23 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
     () => EMPTY_PROJECT_LIFECYCLE_OPS,
   );
   const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+  const restartConfirm = useRestartConfirm(
+    async (target) => {
+      setLifecycleError(null);
+      try {
+        await ui.runAgentLifecycleAction!(target, "restart");
+      } catch (error) {
+        // The row keeps its visible rejection badge as well as the sheet.
+        setLifecycleError(
+          error instanceof Error && error.message.trim()
+            ? error.message.trim()
+            : String(error ?? "Lifecycle action failed"),
+        );
+        throw error;
+      }
+    },
+    (target) => onOpenAgentInMain(target, gateway),
+  );
   useEffect(() => {
     setLifecycleError(null);
   }, [gateway, cached, sourceEpoch]);
@@ -2568,8 +2645,8 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
             : undefined
         }
         onRestart={
-          canInvokeLifecycle && lifecycleAvail.canRestart
-            ? () => invokeLifecycleAction("restart")
+          canInvokeLifecycle && lifecycleAvail.canRestart && member
+            ? () => restartConfirm.request(member)
             : undefined
         }
         onStop={
@@ -2699,6 +2776,7 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
           <span className="nx-compact-spin-xs" aria-hidden="true" />
         </span>
       )}
+      {usage && projectRole ? <TeamUsageCells usage={usage} name={label} /> : null}
       <UnreadMark mark={props.unread} />
       {waitingOnYou ? <AgentWaitingMark count={waitingRequests} /> :
         <span className="nx-project-presence" data-state={presence} aria-hidden="true" />}

@@ -260,17 +260,36 @@ def test_fresh_store_creates_action_board_tables(db_path: Path) -> None:
 def test_fresh_store_gives_action_items_a_nullable_track_column(db_path: Path) -> None:
     _open_store()
     columns = _columns(db_path, "action_items")
-    # T-1170 B3 adds last_seq (nullable INTEGER) after the earlier additive columns.
-    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id", "ref_number", "status_changed_at", "last_seq"]
-    _cid, _name, col_type, notnull, default, pk = columns[-4]
+    # T-1170 B3 adds last_seq (nullable INTEGER); T-1335 adds nullable archive metadata columns.
+    assert [row[1] for row in columns] == [
+        *_PREVIOUS_ACTION_ITEM_COLUMNS,
+        "track_id",
+        "ref_number",
+        "status_changed_at",
+        "last_seq",
+        "archived_at",
+        "archived_by",
+        "archive_reason",
+        "canonical_item_id",
+    ]
+    by_name = {row[1]: row for row in columns}
+    _cid, _name, col_type, notnull, default, pk = by_name["track_id"]
     assert (col_type, notnull, default, pk) == ("TEXT", 0, None, 0)
-    _cid, _name, col_type, notnull, default, pk = columns[-3]
+    _cid, _name, col_type, notnull, default, pk = by_name["ref_number"]
     assert (col_type, notnull, default, pk) == ("INTEGER", 0, None, 0)
     # Time in status: nullable, no default (a row from before reads its best stored time).
-    _cid, _name, col_type, notnull, default, pk = columns[-2]
+    _cid, _name, col_type, notnull, default, pk = by_name["status_changed_at"]
     assert (col_type, notnull, default, pk) == ("REAL", 0, None, 0)
-    _cid, _name, col_type, notnull, default, pk = columns[-1]
+    _cid, _name, col_type, notnull, default, pk = by_name["last_seq"]
     assert (col_type, notnull, default, pk) == ("INTEGER", 0, None, 0)
+    for col_name, expected_type in (
+        ("archived_at", "REAL"),
+        ("archived_by", "TEXT"),
+        ("archive_reason", "TEXT"),
+        ("canonical_item_id", "TEXT"),
+    ):
+        _cid, _name, col_type, notnull, default, pk = by_name[col_name]
+        assert (col_type, notnull, default, pk) == (expected_type, 0, None, 0)
     conn = _raw(db_path)
     try:
         info = conn.execute("PRAGMA index_info(idx_action_items_track)").fetchall()
@@ -327,7 +346,17 @@ def test_upgrade_keeps_previous_rows_ids_and_bytes(db_path: Path, monkeypatch: p
     for name in _NEW_TABLES + _NEW_INDEXES:
         assert name in after_schema
     columns = _columns(db_path, "action_items")
-    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id", "ref_number", "status_changed_at", "last_seq"]
+    assert [row[1] for row in columns] == [
+        *_PREVIOUS_ACTION_ITEM_COLUMNS,
+        "track_id",
+        "ref_number",
+        "status_changed_at",
+        "last_seq",
+        "archived_at",
+        "archived_by",
+        "archive_reason",
+        "canonical_item_id",
+    ]
     conn = _raw(db_path)
     try:
         assert conn.execute(

@@ -5,6 +5,7 @@ import {
 } from "./ChatMessageItem";
 import { memo, useContext, useState, type MouseEvent, type ReactNode } from "react";
 import { Check, Copy, Pencil, Quote, Undo2 } from "lucide-react";
+import { DeliveryDoubleCheck } from "./DeliveryDoubleCheck";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import { IconButton, Spinner } from "@/ui/design/primitives";
 import type { ChatKind, ChatRenderKind, ChatXmlKind } from "@/lib/types";
@@ -17,11 +18,15 @@ import {
   isPositivelySettledMarkdown,
   type AssistantMarkdownComponents,
 } from "../rendering/xmlRenderers";
+import { ChatImageThumbnail } from "@/ui/features/chat/attachments/ChatImageThumbnail";
 import {
-  ChatImageThumbnail,
-  isRenderableImageUrl,
-  type ChatImageThumbnailRef,
-} from "@/ui/features/chat/attachments/ChatImageThumbnail";
+  imageMediaRefsFromMetadata,
+  type ChatImageMediaRef,
+} from "@/ui/features/chat/attachments/chatImageMedia";
+import {
+  mediaGalleryImage,
+  useChatImageGalleryOpener,
+} from "@/ui/features/chat/attachments/chatGalleryImages";
 import {
   NexusAttachmentCards,
   parseNexusAttachmentRefs,
@@ -47,7 +52,7 @@ import {
   ListItemReplyBlock,
   ListItemReplyScope,
 } from "../quotes/ListItemReply";
-import { ChatFileSourceAgentContext, chatRowSourceAgent, openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
+import { ChatFileSourceAgentContext, chatRowSourceAgent } from "@/ui/workbench/routing/openChatFile";
 import { ReferenceBudget } from "@/ui/features/references/ReferenceBudget";
 import { ReferenceText } from "@/ui/features/references/ReferenceLink";
 import { OperatorChatTranscript } from "../rendering/operatorCodeRun";
@@ -209,6 +214,9 @@ function ChatTurnImpl({
     const outgoing = metadata?.outgoingStatus;
     const outgoingStatus = outgoing === "sending" || outgoing === "sent" || outgoing === "in_context" ||
       outgoing === "delivered" || outgoing === "unconfirmed" || outgoing === "failed" ? outgoing : undefined;
+    const outgoingWaiting = metadata?.outgoingWaiting === "compacting" || metadata?.outgoingWaiting === "busy"
+      ? metadata.outgoingWaiting
+      : undefined;
     const outgoingTier = typeof metadata?.outgoingTier === "string" ? metadata.outgoingTier : undefined;
     const deliveryStatus =
       metadata?.deliveryStatus === "not_delivered" ? "not_delivered" : undefined;
@@ -218,6 +226,11 @@ function ChatTurnImpl({
     const retryAction = !deliveryStatus && outgoingStatus === "failed" &&
       metadata?.outgoingRetryable === true && retryId && rowActions.retryOutgoing
         ? () => Promise.resolve(rowActions.retryOutgoing!(retryId))
+        : undefined;
+    const dismissAction = !deliveryStatus &&
+      (outgoingStatus === "failed" || outgoingStatus === "unconfirmed") &&
+      retryId && rowActions.dismissOutgoing
+        ? () => Promise.resolve(rowActions.dismissOutgoing!(retryId))
         : undefined;
     const resendAction =
       deliveryStatus === "not_delivered" && rowActions.resendMessage
@@ -236,6 +249,7 @@ function ChatTurnImpl({
           deliveryStatus={deliveryStatus}
           deliveryReason={deliveryReason}
           outgoingStatus={outgoingStatus}
+          outgoingWaiting={outgoingWaiting}
           outgoingTier={outgoingTier}
           rewindDisabled={rewindDisabled}
           rewindDisabledReason={rewindDisabledReason}
@@ -243,6 +257,7 @@ function ChatTurnImpl({
           onCopy={() => copyTextToClipboard(content)}
           onEdit={editAction}
           onResend={retryAction ?? resendAction}
+          onDismiss={dismissAction}
           retryInPlace={Boolean(retryAction)}
         />
       </ChatMessageItem>
@@ -445,11 +460,13 @@ function UserBubble({
   deliveryStatus,
   deliveryReason,
   outgoingStatus,
+  outgoingWaiting,
   outgoingTier,
   onQuote,
   onCopy,
   onEdit,
   onResend,
+  onDismiss,
   retryInPlace = false,
 }: {
   accessory?: ReactNode;
@@ -466,28 +483,46 @@ function UserBubble({
   deliveryStatus?: "not_delivered";
   deliveryReason?: string;
   outgoingStatus?: "sending" | "sent" | "in_context" | "delivered" | "unconfirmed" | "failed";
+  outgoingWaiting?: "busy" | "compacting";
   outgoingTier?: string;
   onQuote?: (event: MouseEvent<HTMLElement>) => void;
   onCopy?: () => Promise<void>;
   onEdit?: () => Promise<void>;
   onResend?: () => Promise<void>;
+  onDismiss?: () => Promise<void>;
   retryInPlace?: boolean;
 }) {
   const status = deliveryStatus ?? outgoingStatus;
-  const statusIsCheckmark = status === "in_context";
-  const statusLabel = status === "sending" ? "Sending…"
+  const waitingLabel = status === "sent" && outgoingWaiting === "compacting"
+    ? "Compacting…"
+    : status === "sent" && outgoingWaiting === "busy"
+      ? "Waiting for agent…"
+      : undefined;
+  const statusIsCheckmark = !waitingLabel && (status === "sent" || status === "in_context");
+  const statusAriaLabel = waitingLabel
+    ? undefined
+    : status === "in_context"
+      ? "In context"
+      : status === "sent"
+        ? (outgoingTier === "proxy" ? "Model received" : "Sent")
+        : undefined;
+  const statusLabel = waitingLabel
+    ? waitingLabel
+    : status === "sending" ? "Sending…"
     : status === "not_delivered" || status === "failed" ? "Not delivered"
     : status === "unconfirmed" ? "Delivery unconfirmed"
     : status === "delivered" ? "Delivered"
-    : status === "in_context" ? "✓"
-    : outgoingTier === "proxy" ? "Model" : "Sent";
+    : status === "in_context" ? <DeliveryDoubleCheck />
+    : "✓";
   const statusTooltip = deliveryReason
     ? humanErrorMessage(deliveryReason, "")
-    : statusIsCheckmark
+    : status === "in_context"
       ? `In context${outgoingTier ? ` · confirmed by ${outgoingTier}` : ""}`
       : outgoingTier
         ? `Confirmed by ${outgoingTier}`
-        : undefined;
+        : status === "sent"
+          ? "Sent"
+          : undefined;
   const [resending, setResending] = useState(false);
   const [resendError, setResendError] = useState<string | null>(null);
   const handleResend = onResend
@@ -531,10 +566,10 @@ function UserBubble({
             className="lens-chat-user-delivery-status"
             data-delivery-status={status}
             role="status"
-            aria-label={statusIsCheckmark ? "In context" : undefined}
+            aria-label={statusAriaLabel}
             title={statusTooltip}
           >
-            <span className="lens-chat-user-delivery-label">
+            <span className={statusIsCheckmark ? "lens-chat-user-delivery-check" : "lens-chat-user-delivery-label"}>
               {statusLabel}
               {!statusIsCheckmark && deliveryReason ? ` · ${humanErrorMessage(deliveryReason, "")}` : ""}
             </span>
@@ -546,6 +581,16 @@ function UserBubble({
                 onClick={() => void handleResend()}
               >
                 {resending ? (retryInPlace ? "Retrying…" : "Resending…") : (retryInPlace ? "Retry" : "Resend")}
+              </button>
+            ) : null}
+            {onDismiss ? (
+              <button
+                type="button"
+                className="lens-chat-user-resend-btn"
+                disabled={resending}
+                onClick={() => void onDismiss()}
+              >
+                Dismiss
               </button>
             ) : null}
           </div>
@@ -572,12 +617,8 @@ function UserBubble({
   );
 }
 
-type ChatImageMediaRef = ChatImageThumbnailRef & {
-  id?: string;
-  componentId?: string;
-};
-
 function UserMediaGrid({ mediaRefs }: { mediaRefs: ChatImageMediaRef[] }) {
+  const openGallery = useChatImageGalleryOpener();
   return (
     <div className="lens-chat-user-media-grid" aria-label="Attached images">
       {mediaRefs.map((ref, index) => (
@@ -585,18 +626,19 @@ function UserMediaGrid({ mediaRefs }: { mediaRefs: ChatImageMediaRef[] }) {
           className="lens-chat-user-media-card"
           key={ref.id ?? ref.componentId ?? ref.src ?? ref.localPath ?? index}
         >
-          {ref.localPath ? (
-            <button
-              aria-label={`Open attachment ${ref.label}`}
-              className="lens-chat-user-media-open"
-              onClick={() => openChatFileInRail(ref.localPath!)}
-              type="button"
-            >
-              <ChatImageThumbnail image={ref} />
-            </button>
-          ) : (
+          <button
+            aria-label={`Open attachment ${ref.label}`}
+            className="lens-chat-user-media-open"
+            onClick={(event) =>
+              openGallery(
+                event.currentTarget,
+                (rowId) => mediaRefs.map((media, at) => mediaGalleryImage(rowId, media, at)),
+                index,
+              )}
+            type="button"
+          >
             <ChatImageThumbnail image={ref} />
-          )}
+          </button>
           <figcaption className="lens-chat-user-media-label">
             {ref.label}
           </figcaption>
@@ -604,105 +646,6 @@ function UserMediaGrid({ mediaRefs }: { mediaRefs: ChatImageMediaRef[] }) {
       ))}
     </div>
   );
-}
-
-function imageMediaRefsFromMetadata(
-  metadata: Record<string, unknown> | undefined,
-): ChatImageMediaRef[] {
-  if (!metadata) return [];
-  const rawRefs = arrayValue(metadata.media_refs) ?? arrayValue(metadata.attachments);
-  if (!rawRefs) return [];
-  const refs: ChatImageMediaRef[] = [];
-  const seen = new Set<string>();
-  rawRefs.forEach((raw) => {
-    const ref = recordValue(raw);
-    if (!ref || !isImageMediaRef(ref)) return;
-    const source = imageSourceFromMediaRef(ref);
-    if (!source) return;
-    const id = stringValue(ref.id);
-    const componentId = stringValue(ref.component_id);
-    const identity = id ?? componentId ?? source.src ?? source.localPath ?? JSON.stringify(source);
-    if (seen.has(identity)) return;
-    seen.add(identity);
-    refs.push({
-      componentId: componentId ?? undefined,
-      id: id ?? undefined,
-      label: imageLabelFromMediaRef(ref),
-      mimeType: stringValue(ref.mime_type),
-      ...source,
-    });
-  });
-  return refs;
-}
-
-function isImageMediaRef(ref: Record<string, unknown>): boolean {
-  const mediaKind = stringValue(ref.media_kind)?.toLowerCase();
-  const mimeType = stringValue(ref.mime_type)?.toLowerCase();
-  if (mediaKind) return mediaKind === "image" || mediaKind === "image_content";
-  return Boolean(mimeType?.startsWith("image/"));
-}
-
-function imageSourceFromMediaRef(
-  ref: Record<string, unknown>,
-): Pick<ChatImageMediaRef, "localPath" | "src"> | null {
-  const mimeType = stringValue(ref.mime_type) ?? "image/png";
-  const dataUrl = stringValue(ref.data_url) ?? stringValue(ref.dataUrl);
-  if (dataUrl && isRenderableImageUrl(dataUrl)) return { src: dataUrl };
-  const data = stringValue(ref.data);
-  if (data) {
-    if (isRenderableImageUrl(data)) return { src: data };
-    if (mimeType.startsWith("image/")) {
-      return { src: `data:${mimeType};base64,${data}` };
-    }
-  }
-  const url = stringValue(ref.url);
-  if (url && isRenderableImageUrl(url)) return { src: url };
-  const localPath =
-    stringValue(ref.path) ??
-    stringValue(ref.stored_path) ??
-    filePathFromUrl(url);
-  if (localPath) return { localPath };
-  return null;
-}
-
-function filePathFromUrl(url: string | null): string | null {
-  if (!url?.startsWith("file://")) return null;
-  try {
-    return decodeURIComponent(new URL(url).pathname);
-  } catch {
-    return url.replace(/^file:\/\//, "");
-  }
-}
-
-function imageLabelFromMediaRef(ref: Record<string, unknown>): string {
-  return (
-    stringValue(ref.label) ??
-    basename(stringValue(ref.source_path)) ??
-    basename(stringValue(ref.path)) ??
-    basename(stringValue(ref.stored_path)) ??
-    "Attached image"
-  );
-}
-
-function basename(value: string | null): string | null {
-  if (!value) return null;
-  const normalized = value.replace(/\/+$/, "");
-  const tail = normalized.split(/[\\/]/).pop();
-  return tail || null;
-}
-
-function arrayValue(value: unknown): unknown[] | null {
-  return Array.isArray(value) ? value : null;
-}
-
-function recordValue(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function stringValue(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
 }
 
 function TurnActionRow({

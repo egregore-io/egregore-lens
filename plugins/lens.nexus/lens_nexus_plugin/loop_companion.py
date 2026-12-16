@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import json
+import logging
 import os
 from pathlib import Path
 import signal
@@ -14,6 +15,24 @@ import time
 from .nexus_loops import atomic_write
 from .nexus_loops_fallback import FallbackLoopService
 from .nexus_loops_runner import operator_environment
+
+logger = logging.getLogger(__name__)
+
+
+def _emit_loop_event(event: str, summary: str, *, outcome: str = "fail", data: dict | None = None) -> None:
+    try:
+        from lens.trace_context import emit_lens_nexus_event
+
+        emit_lens_nexus_event(
+            event=event,
+            level="warn",
+            component="lens.nexus.loops",
+            outcome=outcome,
+            summary=summary,
+            data=data,
+        )
+    except Exception:
+        pass
 
 
 def _directory():
@@ -43,7 +62,15 @@ def live_boot():
     try:
         check = subprocess.run(["nexus", "--json", "whoami"], stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, env=operator_environment())
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        err_kind = type(exc).__name__
+        logger.warning("[loops.companion.probe_failed] live_boot whoami probe failed (%s)", err_kind)
+        _emit_loop_event(
+            "loops.companion.probe_failed",
+            f"loops companion live_boot probe failed ({err_kind})",
+            outcome="timeout" if isinstance(exc, subprocess.TimeoutExpired) else "fail",
+            data={"probe": "live_boot", "error_type": err_kind},
+        )
         return None
     return boot if check.returncode == 0 and boot == _boot_id() else None
 
@@ -68,7 +95,14 @@ def companion_ready(state_dir):
             return False
         boot = json.loads(mark.read_text())["boot"]
         return bool(boot and _worker_locked(root) and boot == live_boot())
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        err_kind = type(exc).__name__
+        logger.warning("[loops.companion.probe_failed] companion_ready check failed (%s)", err_kind)
+        _emit_loop_event(
+            "loops.companion.probe_failed",
+            f"loops companion readiness probe failed ({err_kind})",
+            data={"probe": "companion_ready", "error_type": err_kind},
+        )
         return False
 
 
@@ -94,6 +128,17 @@ def supervise(state_dir, shutdown, *, probe=live_boot, worker_factory=FallbackLo
             while not shutdown.is_set():
                 current = probe()
                 if thread and (current != boot or not thread.is_alive()):
+                    reason = "worker_exited" if not thread.is_alive() else "boot_changed"
+                    logger.warning(
+                        "[loops.companion.worker_restarted] stopping companion worker (%s)",
+                        reason,
+                    )
+                    _emit_loop_event(
+                        "loops.companion.worker_restarted",
+                        f"loops companion worker restarting ({reason})",
+                        outcome="retry",
+                        data={"reason": reason},
+                    )
                     mark.unlink(missing_ok=True)
                     stopping.set()
                     thread.join()

@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, Puzzle, Repeat, UserRound } from "lucide-react";
+import { ChevronDown, Puzzle, Repeat, SlidersHorizontal, UserRound } from "lucide-react";
 import { Button } from "@/ui/design/primitives/controls";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays";
 import { Identicon } from "@/ui/design/primitives/display";
 import { DialogFrame } from "@/ui/design/patterns/frames";
 import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import type { JobRoleDefinition } from "@/ui/extensions/host";
+import type { PresentationMark, ProjectFleetAvatar } from "@/ports";
 import {
   jobInfo,
   planRoleSwitch,
@@ -18,6 +19,7 @@ import {
   type RoleJob,
 } from "@/ui/extensions/host";
 import { RoleSwatch, SectionHead } from "./RoleParts";
+import { LooseBundlePanel } from "./LooseBundlePanel";
 import { relativeTime } from "./rolesFormat";
 
 export type RolesAgent = Readonly<{
@@ -29,9 +31,16 @@ export type RolesAgent = Readonly<{
   jobRole: string | null;
   activity: "working" | "waiting" | "idle" | null;
   online: boolean;
+  /** The harness as the fleet words it ("Claude Code", "Codex"), and its mark. */
+  harness?: string | null;
+  harnessMark?: PresentationMark;
+  /** The agent's live session, when it reports one. */
+  sessionId?: string | null;
+  /** The provider's avatar (T-1615); an identicon of the name when absent. */
+  avatar?: ProjectFleetAvatar;
 }>;
 
-type SwitchAsk = Readonly<{
+export type SwitchAsk = Readonly<{
   agent: RolesAgent;
   from: JobRoleDefinition | null;
   to: JobRoleDefinition | null;
@@ -39,18 +48,23 @@ type SwitchAsk = Readonly<{
   returnTo: HTMLElement | null;
 }>;
 
-function RoleMenu({
+export function RoleMenu({
   agent,
   current,
   roles,
   state,
   onPick,
+  trigger,
+  triggerClassName = "lens-roles-pick",
 }: {
   agent: RolesAgent;
   current: JobRoleDefinition | null;
   roles: readonly JobRoleDefinition[];
   state: ProjectRolesState;
   onPick: (to: JobRoleDefinition | null, returnTo: HTMLElement | null) => void;
+  /** The trigger's content; the role chip when omitted. */
+  trigger?: ReactNode;
+  triggerClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -61,10 +75,12 @@ function RoleMenu({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button ref={triggerRef} type="button" className="lens-roles-pick" data-none={current ? undefined : "true"} aria-label={`Role for ${agent.name}: ${current?.label ?? "No role"}`}>
-          <RoleSwatch role={current} />
-          <span>{current?.label ?? "No role"}</span>
-          <ChevronDown size={11} aria-hidden="true" />
+        <button ref={triggerRef} type="button" className={triggerClassName} data-none={current ? undefined : "true"} aria-label={`Role for ${agent.name}: ${current?.label ?? "No role"}`}>
+          {trigger ?? <>
+            <RoleSwatch role={current} />
+            <span>{current?.label ?? "No role"}</span>
+            <ChevronDown size={11} aria-hidden="true" />
+          </>}
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="lens-roles-pop" aria-label={`Role for ${agent.name}`}>
@@ -95,7 +111,7 @@ function RoleMenu({
   );
 }
 
-function SwitchDialog({
+export function SwitchDialog({
   ask,
   projectId,
   state,
@@ -245,6 +261,9 @@ function SwitchDialog({
             ? `${agent.name} is idle. The note arrives now.`
             : `${agent.name} is offline. The note waits until it is back.`}
       </p>
+      <p className="lens-roles-dialog-p">
+        Standing instructions and loose MCP/tool defaults from the new role load on {agent.name}&apos;s next boot (launch, resume, or restart).
+      </p>
       {blocked ? <p className="lens-roles-error">{blocked}</p> : null}
       {error ? <p className="lens-roles-error" role="alert">{error}</p> : null}
     </DialogFrame>,
@@ -278,6 +297,8 @@ export function AgentsPane({
   onStatus: (message: string) => void;
 }) {
   const [ask, setAsk] = useState<SwitchAsk | null>(null);
+  const [expandedAgentId, setExpandedAgentId] = useState<string | null>(null);
+  const canOverride = Boolean(driver?.readAgentConfig && driver?.setAgentConfigScope);
   return (
     <>
       <div className="lens-roles-head">
@@ -321,6 +342,19 @@ export function AgentsPane({
                     </span>
                   ) : null}
                 </div>
+                {canOverride ? (
+                  <Button
+                    size="xs"
+                    variant="quiet"
+                    aria-expanded={expandedAgentId === agent.agentId}
+                    aria-label={`Overrides for ${agent.name}`}
+                    onClick={() =>
+                      setExpandedAgentId((cur) => (cur === agent.agentId ? null : agent.agentId))
+                    }
+                  >
+                    <SlidersHorizontal size={12} aria-hidden="true" /> Overrides
+                  </Button>
+                ) : null}
                 <RoleMenu
                   agent={agent}
                   current={role}
@@ -328,6 +362,20 @@ export function AgentsPane({
                   state={state}
                   onPick={(to, returnTo) => setAsk({ agent, from: role, to, returnTo })}
                 />
+                {canOverride && expandedAgentId === agent.agentId ? (
+                  <div className="lens-roles-agent-overrides" data-testid={`roles-agent-overrides-${agent.agentId}`}>
+                    <LooseBundlePanel
+                      scope={`agent:${agent.agentId}`}
+                      title={`Overrides for ${agent.name}`}
+                      subtitle="Add, allow, or deny MCP tools or add standing instructions for this agent without leaving its role. Loads on next boot."
+                      projectId={projectId}
+                      roleId={role?.id ?? null}
+                      agentId={agent.agentId}
+                      driver={driver}
+                      allowAddendum
+                    />
+                  </div>
+                ) : null}
               </li>
             );
           })}

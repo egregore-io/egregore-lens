@@ -1,5 +1,6 @@
 import type { ActionItemUpdate, BoardEvent, BoardActivityEvent } from "@/runtime/types/projects";
-import { isLegacyCliDuplicateNote, PRIORITY_LABEL, shortSha, statusLabel } from "./actionBoardModel";
+import { isLegacyCliDuplicateNote, PRIORITY_LABEL, shortSha, STATUS_LABEL, statusLabel, type ActionStatus } from "./actionBoardModel";
+import { columnsFor } from "./actionBoardColumns";
 
 /** §10.11. Hook summaries arrive pre-redacted and condensed by their producer.
  * Never stringify the event payload or take arbitrary tool input as summary. */
@@ -64,6 +65,42 @@ function field(input: unknown, key: string) {
 
 function normalizeStatusKey(raw: string): string {
   return raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+}
+
+/** A written status (an id or a column's name) as the scope's column id, or null. */
+function statusIdOf(raw: string, scope: string): ActionStatus | null {
+  const clean = raw.trim();
+  if (!clean) return null;
+  const key = normalizeStatusKey(clean);
+  const columns = columnsFor(scope).columns;
+  const column = columns.find(c => c.id === clean) ?? columns.find(c => c.id === key) ??
+    columns.find(c => c.name.trim().toLowerCase() === clean.toLowerCase());
+  if (column) return column.id;
+  const builtIn = Object.entries(STATUS_LABEL as Record<string, string>)
+    .find(([id, label]) => id === key || label.toLowerCase() === clean.toLowerCase());
+  return builtIn ? builtIn[0] : null;
+}
+
+/**
+ * A status change's two statuses (T-1665: drawn as the header's status chips),
+ * read from its summary ("Todo → In Progress", "Status: todo -> in_review",
+ * "Moved to Done"); null when either side is not a known status.
+ */
+export function statusChangeOf(summary: string, scope: string): { from: ActionStatus | null; to: ActionStatus } | null {
+  const text = (summary ?? "").trim();
+  const moved = /^Moved to\s+(.+)$/i.exec(text);
+  if (moved) {
+    const to = statusIdOf(moved[1]!, scope);
+    return to ? { from: null, to } : null;
+  }
+  const match = /^(?:Status:?\s+)?(.+?)\s*(?:->|→)\s*(.+)$/.exec(text);
+  if (!match) return null;
+  const before = match[1]!.trim();
+  const to = statusIdOf(match[2]!, scope);
+  if (!to) return null;
+  if (!before || before === "-" || before.toLowerCase() === "none") return { from: null, to };
+  const from = statusIdOf(before, scope);
+  return from ? { from, to } : null;
 }
 
 function autoDedupKey(kind: string, summary: string): string {

@@ -1,6 +1,7 @@
 """Read-only function and symbol definition lookup across a project's linked repositories (T-1480)."""
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -20,6 +21,8 @@ from lens.stores.scaffold_cache import _connect_ui_cache_db
 
 from ._helpers import _read_project, _validate_project_id
 from .repo_branches import LinkedWorkspace, linked_workspaces
+
+logger = logging.getLogger(__name__)
 
 _SYMBOL_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$.:-]{0,127}$")
 _SAFE_REL_PATH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,260}$")
@@ -227,7 +230,21 @@ def _candidate_files_rg(ws: LinkedWorkspace, member: str, deadline: float) -> li
     ]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        logger.warning(
+            "[projects.repo_symbols.search_timeout] ripgrep timed out for symbol=%s repo=%s after %.2fs",
+            member,
+            ws.real,
+            timeout,
+        )
+        return None
+    except OSError as exc:
+        logger.warning(
+            "[projects.repo_symbols.search_timeout] ripgrep invocation failed for symbol=%s repo=%s: %s",
+            member,
+            ws.real,
+            exc,
+        )
         return None
     if proc.returncode not in (0, 1):
         return None
@@ -306,8 +323,15 @@ def _resolve_one(
             or os.path.basename(ws.real).lower() == needle
         ]
 
+    timed_out = False
     for ws in scoped_workspaces:
         if time.monotonic() > deadline:
+            timed_out = True
+            logger.warning(
+                "[projects.repo_symbols.search_timeout] deadline exceeded while resolving symbol=%s project=%s",
+                name,
+                project_id,
+            )
             break
         root = Path(ws.real).resolve(strict=False)
         if path_filter:
@@ -322,6 +346,12 @@ def _resolve_one(
             candidates = _walk_code_files(ws, deadline)
         for cand in candidates:
             if time.monotonic() > deadline:
+                timed_out = True
+                logger.warning(
+                    "[projects.repo_symbols.search_timeout] deadline exceeded scanning files for symbol=%s repo=%s",
+                    name,
+                    ws.real,
+                )
                 break
             try:
                 rel = cand.resolve(strict=False).relative_to(root).as_posix()
@@ -335,12 +365,20 @@ def _resolve_one(
             if hit:
                 hits.append(hit)
 
+    if not timed_out and time.monotonic() > deadline:
+        timed_out = True
+        logger.warning(
+            "[projects.repo_symbols.search_timeout] deadline exceeded resolving symbol=%s project=%s",
+            name,
+            project_id,
+        )
     best = min(hits, key=lambda h: _score_hit(h, path_filter)) if hits else None
-    with _CACHE_LOCK:
-        _CACHE[cache_key] = (time.monotonic(), best)
-        _CACHE.move_to_end(cache_key)
-        while len(_CACHE) > _CACHE_MAX:
-            _CACHE.popitem(last=False)
+    if best is not None or not timed_out:
+        with _CACHE_LOCK:
+            _CACHE[cache_key] = (time.monotonic(), best)
+            _CACHE.move_to_end(cache_key)
+            while len(_CACHE) > _CACHE_MAX:
+                _CACHE.popitem(last=False)
     return best
 
 

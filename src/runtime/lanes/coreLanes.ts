@@ -15,6 +15,8 @@
 import {
   LENS_ACTION_ITEMS_REFRESH_EVENT,
   LENS_COMMENT_THREADS_REFRESH_EVENT,
+  LENS_NEEDS_YOU_NOTIFY_EVENT,
+  LENS_NEEDS_YOU_REFRESH_EVENT,
   LENS_PROJECTS_REFRESH_EVENT,
 } from "@/lib/protocol";
 import {
@@ -23,12 +25,14 @@ import {
 } from "@/stores/controlRequests/controlRequests";
 import type { LensChannel } from "../implementations/tauriDomains";
 import { subscribeLane } from "./laneChannel";
+import { reportRendererFailure } from "@/lib/rendererLog";
 
 export const SETTINGS_LANE = "lens.core/settings";
 export const SESSIONS_LANE = "lens.core/sessions";
 export const PROJECTS_LANE = "lens.core/projects";
 export const COMMENTS_LANE = "lens.core/comments";
 export const CONTROLS_LANE = "lens.core/controls";
+export const NEEDS_YOU_LANE = "lens.core/needs-you";
 
 /** The window event each `subscribe(channel)` listens to. Sessions, projects
  * and the board reuse their existing refresh events. */
@@ -108,8 +112,14 @@ function subscribeOne(lane: string): () => void {
       if (stopped) opened.close();
       else subscription = opened;
     })
-    .catch(() => {
+    .catch((error: unknown) => {
       /* a host without the bus (tests, previews): pages still read on open */
+      reportRendererFailure(
+        "runtime.lane.subscribe_failed",
+        "lens.runtime.lanes",
+        `core notice lane subscription failed (${lane})`,
+        { level: "error", error, details: { lane } },
+      );
     });
   return () => {
     stopped = true;
@@ -146,8 +156,51 @@ function subscribeControlsLane(): () => void {
       if (stopped) opened.close();
       else subscription = opened;
     })
-    .catch(() => {
+    .catch((error: unknown) => {
       /* a host without the bus (tests, previews) */
+      reportRendererFailure(
+        "runtime.lane.subscribe_failed",
+        "lens.runtime.lanes",
+        `controls lane subscription failed (${CONTROLS_LANE})`,
+        { level: "error", error, details: { lane: CONTROLS_LANE } },
+      );
+    });
+  return () => {
+    stopped = true;
+    subscription?.close();
+    subscription = undefined;
+  };
+}
+
+function subscribeNeedsYouLane(): () => void {
+  let stopped = false;
+  let subscription: { close(): void } | undefined;
+  void subscribeLane(
+    NEEDS_YOU_LANE,
+    (event) => {
+      dispatchWindowEvent(LENS_NEEDS_YOU_REFRESH_EVENT, event.payload);
+      if (event.type === "needs_you.created") {
+        dispatchWindowEvent(LENS_NEEDS_YOU_NOTIFY_EVENT, event.payload);
+      }
+    },
+    {
+      pluginId: "lens.core",
+      onGap: (reason) => {
+        dispatchWindowEvent(LENS_NEEDS_YOU_REFRESH_EVENT, { resync: true, reason });
+      },
+    },
+  )
+    .then((opened) => {
+      if (stopped) opened.close();
+      else subscription = opened;
+    })
+    .catch((error: unknown) => {
+      reportRendererFailure(
+        "runtime.lane.subscribe_failed",
+        "lens.runtime.lanes",
+        `needs-you lane subscription failed (${NEEDS_YOU_LANE})`,
+        { level: "error", error, details: { lane: NEEDS_YOU_LANE } },
+      );
     });
   return () => {
     stopped = true;
@@ -164,6 +217,7 @@ export function subscribeCoreNoticeLanes(): () => void {
     subscribeOne(PROJECTS_LANE),
     subscribeOne(COMMENTS_LANE),
     subscribeControlsLane(),
+    subscribeNeedsYouLane(),
   ];
   return () => {
     for (const stop of stops) stop();

@@ -1,3 +1,4 @@
+import { NexusMark } from "./NexusNetwork";
 import { GatewayOfflineMark, GatewayPushUnsupportedBanner } from "./StatusBanner";
 import { useEffect, useMemo, useState } from "react";
 import { Identicon } from "../identicon";
@@ -100,7 +101,7 @@ export function makeNexusContextPane(ui: NexusUi) {
       >
         <header className="nx-chat-chooser-head">
           <span className="nx-chat-chooser-mark" aria-hidden="true">
-            ⬡
+            <NexusMark/>
           </span>
           <div className="nx-chat-chooser-title">
             <h2>Nexus</h2>

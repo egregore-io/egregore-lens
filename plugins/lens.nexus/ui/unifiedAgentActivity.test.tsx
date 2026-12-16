@@ -1,0 +1,147 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  resetLoggedActivityStatesForTest,
+  resolveAgentActivity,
+} from "./agentActivity";
+import { makeConversationHeader } from "./conversationHeader";
+import { laneState } from "./laneHeader";
+import { NexusStore } from "./store";
+
+describe("unified Nexus-presence activity dot across rail, tabs, and lane header", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    resetLoggedActivityStatesForTest();
+  });
+
+  it("uses Nexus member.presence as the single source of truth for rail, tab, and lane header", () => {
+    const busy = resolveAgentActivity({ member: { presence: "busy", sessionId: "s_rover" } });
+    expect(busy.working).toBe(true);
+    expect(busy.presenceTone).toBe("busy");
+    expect(busy.laneState).toEqual({ id: "working", label: "working", tone: "positive" });
+
+    const idle = resolveAgentActivity({ member: { presence: "online", sessionId: "s_rover" } });
+    expect(idle.working).toBe(false);
+    expect(idle.presenceTone).toBe("on");
+    expect(idle.laneState).toEqual({ id: "idle", label: "idle", tone: "neutral" });
+
+    const offline = resolveAgentActivity({ member: { presence: "offline", sessionId: "s_rover" } });
+    expect(offline.working).toBe(false);
+    expect(offline.presenceTone).toBe("off");
+    expect(offline.laneState).toEqual({ id: "offline", label: "offline", tone: "neutral" });
+
+    // laneState delegates to the same presence-driven rule (ignores mounted turnActive).
+    expect(laneState({ presence: "busy", sessionId: "s_rover" } as never, false)).toEqual({
+      id: "working",
+      label: "working",
+      tone: "positive",
+    });
+    expect(laneState({ presence: "online", sessionId: "s_rover" } as never, true)).toEqual({
+      id: "idle",
+      label: "idle",
+      tone: "neutral",
+    });
+  });
+
+  it("exposes live tabStatus from conversationHeader for inactive/unmounted tabs", () => {
+    let memberPresence = "online";
+    const listeners = new Set<() => void>();
+    let snap: Record<string, unknown> = {
+      status: { connected: true, gatewayUrl: "http://127.0.0.1:4100" },
+      errors: {},
+      avatars: new Map(),
+      gatewayOffline: false,
+      members: [{ name: "rover", agentId: "a_rover", sessionId: "s_rover", presence: memberPresence }],
+    };
+    const ui = {
+      laneSourceCurrent: () => true,
+      memberForAgent: () => ({ name: "rover", agentId: "a_rover", sessionId: "s_rover", presence: memberPresence }),
+      store: {
+        getSnapshot: () => snap,
+        subscribe: (fn: () => void) => {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+      },
+    } as never;
+
+    const factory = makeConversationHeader(ui);
+    const handle = factory({
+      surfaceInstanceId: "surf-1",
+      params: {
+        mode: "session",
+        target: "rover",
+        agentId: "a_rover",
+        sessionId: "s_rover",
+        gatewayUrl: "http://127.0.0.1:4100",
+      },
+    });
+
+    expect(handle.getSnapshot()?.tabStatus).toEqual({ tone: "neutral", label: "idle" });
+
+    memberPresence = "busy";
+    snap = {
+      ...snap,
+      members: [{ name: "rover", agentId: "a_rover", sessionId: "s_rover", presence: "busy" }],
+    };
+    for (const fn of listeners) fn();
+
+    expect(handle.getSnapshot()?.tabStatus).toEqual({ tone: "positive", label: "working" });
+  });
+
+  it("flushes presence transitions immediately without waiting on throttled statusCoalesceTimer", async () => {
+    vi.useFakeTimers();
+    const ctx = {
+      pluginId: "lens.nexus",
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") {
+            return {
+              connected: true,
+              gatewayUrl: "http://127.0.0.1:4100",
+              recordingMode: "gateway",
+            };
+          }
+          if (verb === "members") {
+            return {
+              members: [
+                { name: "rover", agentId: "a_rover", sessionId: "s_rover", kind: "agent", presence: "online" },
+              ],
+            };
+          }
+          if (verb === "runtimes") return { runtimes: [] };
+          if (verb === "threads") return { threads: [] };
+          return {};
+        }),
+      },
+      fail: vi.fn(),
+      notify: vi.fn(),
+    } as never;
+
+    const store = new NexusStore(ctx, { statusCoalesceMs: 160 });
+    try {
+      await store.refresh();
+      expect(store.getSnapshot().members[0]?.presence).toBe("online");
+
+      // Rapid presence transition online -> busy -> online within the 160ms coalesce window
+      // must commit synchronously without waiting for setTimeout (immune to background throttling).
+      store.applyBusEvent({
+        kind: "agent_lifecycle",
+        lifecycle: "status",
+        sessionId: "s_rover",
+        data: { presence: "busy" },
+      });
+      expect(store.getSnapshot().members[0]?.presence).toBe("busy");
+
+      store.applyBusEvent({
+        kind: "agent_lifecycle",
+        lifecycle: "status",
+        sessionId: "s_rover",
+        data: { presence: "online" },
+      });
+      expect(store.getSnapshot().members[0]?.presence).toBe("online");
+    } finally {
+      store.dispose();
+    }
+  });
+});

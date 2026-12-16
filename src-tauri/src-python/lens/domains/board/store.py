@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 import uuid
@@ -28,6 +29,7 @@ _MENTION_RE = re.compile(r"(?<![A-Za-z0-9._-])@([A-Za-z0-9][A-Za-z0-9._-]{0,63})
 _TERMINAL_STATUSES = frozenset({"done", "dropped", "cancelled", "decided", "withdrawn"})
 _VALID_TYPES = frozenset({"ticket", "idea", "decision"})
 _PM_ROLES = frozenset({"pm", "earl", "owner", "operator", "user", "system"})
+logger = logging.getLogger(__name__)
 _PM_ACTORS = frozenset({"user", "earl", "trisha", "system", "pm"})
 _OPERATOR_ROLES = frozenset({"earl", "owner", "operator", "user"})
 _OPERATOR_ACTORS = frozenset({"earl", "user"})
@@ -698,7 +700,8 @@ def batch_project_active_reviews_conn(conn: Any) -> dict[str, dict[str, Any]]:
             ORDER BY created_at ASC, rowid ASC
             """
         ).fetchall()
-    except Exception:
+    except Exception as exc:
+        logger.error("[board.reviews.batch_project_failed] batch_project_active_reviews_conn failed: %s", exc)
         return {}
     round_rows_by_item: dict[str, list[tuple[Any, ...]]] = {}
     reviewers: dict[tuple[str, str], str] = {}

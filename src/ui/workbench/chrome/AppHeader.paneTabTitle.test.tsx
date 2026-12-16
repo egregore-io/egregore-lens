@@ -260,6 +260,7 @@ describe("right rail tab shortcuts with three panes open", () => {
   ] as const)("preserves %s when Ctrl+W targets inactive %s (third %s, locked %s)", (selected, focused, third, locked) => {
     const { current, view, tab, body, ids } = mountRailTabs(third, locked);
     fireEvent.click(tab(selected));
+    expect([...view.container.querySelectorAll('.lens-header-side-tabs [aria-selected="true"]')]).toEqual([tab(selected)]);
     const selectedBody = body(selected);
     expect(selectedBody.getAttribute("data-body-id")).toBe(ids[selected]);
     // JSDOM does not traverse Tab stops. Move DOM focus without activating the tab.

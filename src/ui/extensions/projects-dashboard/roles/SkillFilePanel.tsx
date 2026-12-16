@@ -21,22 +21,11 @@ function errorText(error: unknown): string {
 }
 
 /**
- * One project skill file (`<name>/SKILL.md`), read and edited in place.
- * Every save is a version; "updated … by …" opens the version strip, and a
- * version shows what it changed from the one before it as a red/green diff.
+ * One project skill file's read, save and version history: the state behind
+ * SkillFilePanel and the Team page's role brief.
  */
-export function SkillFilePanel({
-  projectId,
-  name,
-  defaultBody,
-}: {
-  projectId: string;
-  name: string;
-  defaultBody: string;
-}) {
+export function useProjectSkillFile(projectId: string, name: string, defaultBody: string) {
   const [load, setLoad] = useState<Load>({ state: "loading" });
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -57,7 +46,6 @@ export function SkillFilePanel({
   }, [projectId, name]);
 
   useEffect(() => {
-    setEditing(false);
     setHistoryOpen(false);
     setSelected(null);
     setBodies({});
@@ -100,7 +88,7 @@ export function SkillFilePanel({
     return diffHunks(lineDiff(before, after), 2);
   }, [bodies, file, previous, selectedIndex]);
 
-  function openHistory() {
+  function toggleHistory() {
     if (!file || !latest) return;
     if (historyOpen) {
       setHistoryOpen(false);
@@ -111,6 +99,97 @@ export function SkillFilePanel({
     setSelected(latest.id);
   }
 
+  async function save(draft: string): Promise<boolean> {
+    if (!file) return false;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const next = file.sha256 !== undefined
+        ? await saveProjectSkillFile(projectId, name, draft, latest?.id ?? null, file.sha256)
+        : await saveProjectSkillFile(projectId, name, draft, latest?.id ?? null);
+      setLoad({ state: "ready", file: next });
+      if (historyOpen && next.versions[0]) setSelected(next.versions[0].id);
+      return true;
+    } catch (error) {
+      setSaveError(errorText(error));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return {
+    load, file, body, latest, refresh, save, saving, saveError, setSaveError,
+    historyOpen, toggleHistory, selected, setSelected, diff, historyError,
+  };
+}
+
+/** The version strip and the selected version's red/green diff. */
+export function SkillFileHistory({ skill }: { skill: ReturnType<typeof useProjectSkillFile> }) {
+  const { file, selected, setSelected, historyError, diff, toggleHistory } = skill;
+  if (!file) return null;
+  return (
+    <div className="lens-roles-history">
+      <div className="lens-roles-history-strip" role="tablist" aria-label="Versions">
+        {file.versions.map((version) => (
+          <button
+            key={version.id}
+            type="button"
+            role="tab"
+            aria-selected={selected === version.id}
+            className="lens-roles-version"
+            title={`${version.by} · ${new Date(version.at).toLocaleString()}`}
+            onClick={() => setSelected(version.id)}
+          >
+            <span className="lens-roles-mono">v{version.seq}</span>
+            <span className="lens-roles-quiet">{version.by} · {relativeTime(version.at)}</span>
+          </button>
+        ))}
+        <span className="lens-roles-spacer" />
+        <Button size="icon-xs" variant="quiet" aria-label="Close history" onClick={toggleHistory}>
+          <X size={12} aria-hidden="true" />
+        </Button>
+      </div>
+      {historyError ? (
+        <p className="lens-roles-error" role="alert">Could not read that version: {historyError}</p>
+      ) : diff ? (
+        <pre className="lens-roles-diff" aria-label="Changes in this version">
+          {diff.length === 0 ? (
+            <div className="lens-roles-diff-line">No text changed.</div>
+          ) : diff.map((line, index) => (
+            <div key={index} className="lens-roles-diff-line" data-kind={line.kind}>
+              {line.kind === "add" ? "+ " : line.kind === "del" ? "- " : "  "}{line.text}
+            </div>
+          ))}
+        </pre>
+      ) : (
+        <p className="lens-roles-quiet lens-roles-pad">Reading the version…</p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One project skill file (`<name>/SKILL.md`), read and edited in place.
+ * Every save is a version; "updated … by …" opens the version strip, and a
+ * version shows what it changed from the one before it as a red/green diff.
+ */
+export function SkillFilePanel({
+  projectId,
+  name,
+  defaultBody,
+}: {
+  projectId: string;
+  name: string;
+  defaultBody: string;
+}) {
+  const skill = useProjectSkillFile(projectId, name, defaultBody);
+  const { load, file, body, latest, refresh, saving, saveError, setSaveError, historyOpen } = skill;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  useEffect(() => { setEditing(false); }, [projectId, name]);
+  const openHistory = skill.toggleHistory;
+
   function startEdit() {
     setDraft(body);
     setSaveError(null);
@@ -118,19 +197,7 @@ export function SkillFilePanel({
   }
 
   async function save() {
-    if (!file) return;
-    setSaving(true);
-    setSaveError(null);
-    try {
-      const next = await saveProjectSkillFile(projectId, name, draft, latest?.id ?? null);
-      setLoad({ state: "ready", file: next });
-      setEditing(false);
-      if (historyOpen && next.versions[0]) setSelected(next.versions[0].id);
-    } catch (error) {
-      setSaveError(errorText(error));
-    } finally {
-      setSaving(false);
-    }
+    if (await skill.save(draft)) setEditing(false);
   }
 
   return (
@@ -163,45 +230,14 @@ export function SkillFilePanel({
         </div>
       </div>
 
-      {historyOpen && file ? (
-        <div className="lens-roles-history">
-          <div className="lens-roles-history-strip" role="tablist" aria-label="Versions">
-            {file.versions.map((version) => (
-              <button
-                key={version.id}
-                type="button"
-                role="tab"
-                aria-selected={selected === version.id}
-                className="lens-roles-version"
-                title={`${version.by} · ${new Date(version.at).toLocaleString()}`}
-                onClick={() => setSelected(version.id)}
-              >
-                <span className="lens-roles-mono">v{version.seq}</span>
-                <span className="lens-roles-quiet">{version.by} · {relativeTime(version.at)}</span>
-              </button>
-            ))}
-            <span className="lens-roles-spacer" />
-            <Button size="icon-xs" variant="quiet" aria-label="Close history" onClick={openHistory}>
-              <X size={12} aria-hidden="true" />
-            </Button>
-          </div>
-          {historyError ? (
-            <p className="lens-roles-error" role="alert">Could not read that version: {historyError}</p>
-          ) : diff ? (
-            <pre className="lens-roles-diff" aria-label="Changes in this version">
-              {diff.length === 0 ? (
-                <div className="lens-roles-diff-line">No text changed.</div>
-              ) : diff.map((line, index) => (
-                <div key={index} className="lens-roles-diff-line" data-kind={line.kind}>
-                  {line.kind === "add" ? "+ " : line.kind === "del" ? "- " : "  "}{line.text}
-                </div>
-              ))}
-            </pre>
-          ) : (
-            <p className="lens-roles-quiet lens-roles-pad">Reading the version…</p>
-          )}
+      {file?.path ? (
+        <div className="lens-roles-file-path" data-testid={`skill-disk-path-${name}`}>
+          <span>Single copy on disk:</span>
+          <code className="lens-roles-mono">{file.path}</code>
         </div>
       ) : null}
+
+      {historyOpen && file ? <SkillFileHistory skill={skill} /> : null}
 
       {load.state === "loading" ? (
         <p className="lens-roles-quiet lens-roles-pad">Reading {name}/SKILL.md…</p>
@@ -221,7 +257,9 @@ export function SkillFilePanel({
           />
           {saveError ? <p className="lens-roles-error lens-roles-pad" role="alert">{saveError}</p> : null}
           <div className="lens-roles-file-foot">
-            <span>Saving makes a new version. Agents pick it up the next time the skill loads.</span>
+            <span>
+              Tracked once on disk (editable here or by hand). Saving makes a new version — changes load on the agent&apos;s next boot (not pushed live).
+            </span>
             <span className="lens-roles-spacer" />
             <Button size="sm" variant="quiet" onClick={() => setEditing(false)} disabled={saving}>Discard</Button>
             <Button size="sm" variant="primary" onClick={() => void save()} disabled={saving}>
@@ -230,7 +268,14 @@ export function SkillFilePanel({
           </div>
         </>
       ) : (
-        <pre className="lens-roles-read">{body}</pre>
+        <>
+          <pre className="lens-roles-read">{body}</pre>
+          <div className="lens-roles-file-foot">
+            <span>
+              Tracked once on disk (editable here or by hand). Changes load on the agent&apos;s next boot (launch, resume, or restart).
+            </span>
+          </div>
+        </>
       )}
     </section>
   );

@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { expect, it, vi } from "vitest";
 import { registerWaitingAgentSource, useWaitingAgentRequests } from "@/stores/attention";
 import { WaitingAgentGroup } from "@/ui/features/attention/WaitingAgentRequests";
-import { ToastHost } from "@/ui/features/notifications/ToastHost";
+import { NeedsYouBadge } from "@/ui/extensions/projects-dashboard/NeedsYouBadge";
 
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { createPluginEvents } from "@/plugin/runtime/pluginEvents";
@@ -132,7 +132,7 @@ function AttentionSurfaces() {
   const requests = useWaitingAgentRequests();
   return <>
     <WaitingAgentGroup requests={requests} />
-    <ToastHost waiting={{requests, onOpenRequest: vi.fn()}} />
+    <NeedsYouBadge requests={requests} />
   </>;
 }
 
@@ -182,9 +182,9 @@ it.each(["desktop", "phone"])("global permission reaches Needs you and inline Al
     await act(async () => { agents!({payload:await host.call("fixture.open")}); });
     const group = await screen.findByRole("region", {name:"Agents waiting"}, {timeout:5000});
     expect(within(group).getByLabelText("Unopened")).toBeTruthy();
-    if (mobile) fireEvent.click(screen.getByRole("button", {name: /^Review /}));
+    fireEvent.click(screen.getByRole("button", {name: /^Needs you/}));
     const approve = screen.getByRole("button", {name:"Permit fixture once"});
-    expect(approve.closest(".lens-waiting-toast")).toBeTruthy();
+    expect(approve.closest(".lens-needs-you-panel, .lens-needs-you-sheet")).toBeTruthy();
     expect(await host.call("fixture.posts")).toEqual([]);
     fireEvent.click(approve);
     await waitFor(() => expect(screen.queryByLabelText("Agents waiting")).toBeNull());

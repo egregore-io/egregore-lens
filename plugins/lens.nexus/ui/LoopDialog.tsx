@@ -1,7 +1,12 @@
-import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
+import { LoopSchedule } from "./LoopSchedule";
 import { Dialog } from "radix-ui";
-import { AlarmClock, Inbox, Repeat2, UserRound, X } from "lucide-react";
-import { humanMadeBy, humanScheduler, humanTarget, loopSchedule, type LoopDraft, type LoopKind, type LoopRow, type LoopScheduler, type LoopsBackend } from "./loopsApi";
+import { Check, Repeat2, X } from "lucide-react";
+import { FormField } from "@/ui/design/patterns/forms";
+import { Button, Input, Select, Textarea } from "@/ui/design/primitives/controls";
+import { DetailPage, KeyValueRow, PageHeader, Panel } from "./components/kit";
+import { RelatedLinks } from "./JobParts";
+import { humanKind, humanTarget, jobErrorText, loopSchedule, type LoopDraft, type LoopKind, type LoopRow, type LoopScheduler, type LoopsBackend } from "./loopsApi";
 
 export function LoopDialog({ title, close, busy, children, footer, submit }: {
   title: string; close(): void; busy: boolean; children: ReactNode; footer: ReactNode; submit(event: FormEvent): void;
@@ -49,9 +54,9 @@ function initialScheduleValue(schedule: string | null | undefined): string | nul
   return CANONICAL_TO_PRESET[schedule] ?? schedule;
 }
 
-export function LoopEditor({ row, backend, projectId, projectName, targets, targetLabels, scheduler, canSubmit, close, saved }: {
+export function LoopEditor({ row, backend, projectId, projectName, targets, targetLabels, canSubmit, close, saved, startOnSchedule = false }: {
   row?: LoopRow; backend: LoopsBackend; projectId?: string; projectName?: string; targets: readonly string[]; targetLabels?: ReadonlyMap<string, string>; scheduler?: LoopScheduler;
-  canSubmit?: () => boolean; close(): void; saved(): void;
+  canSubmit?: () => boolean; close(): void; saved(): void; startOnSchedule?: boolean;
 }) {
   const initialSchedule = row ? initialScheduleValue(row.schedule) : "hourly";
   const [draft, setDraft] = useState<LoopDraft>(() => ({
@@ -59,31 +64,30 @@ export function LoopEditor({ row, backend, projectId, projectName, targets, targ
     delivery: row?.delivery ?? "quiet", schedule: initialSchedule, command: row?.command ?? "",
     project: row ? row.project : projectId ?? null,
   }));
+  // Rows list the stored zone and days by field name (time_zone) or alias.
+  const stored = row as (LoopRow & { time_zone?: string | null }) | undefined;
+  const storedZone = stored?.timeZone ?? stored?.time_zone ?? null;
   const [custom, setCustom] = useState(!!initialSchedule && !schedules.some(([id]) => id === initialSchedule));
+  const [picking, setPicking] = useState(startOnSchedule && draft.kind !== "watcher");
   const [allowPrivileged, setAllowPrivileged] = useState(() => (row?.allowed_actors ?? []).includes("privileged"));
   const [extraActors, setExtraActors] = useState(() => (row?.allowed_actors ?? []).filter(a => a !== "privileged").join(", "));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const suggestionsId = useId();
   const patch = (values: Partial<LoopDraft>) => setDraft(old => ({ ...old, ...values }));
   const changeKind = (kind: LoopKind) => {
+    if (kind === "watcher") setCustom(false);
     patch({ kind, schedule: kind === "watcher" ? null : draft.schedule ?? "hourly",
       // Reminders are message text. Scripts and watchers are executable commands.
       command: (kind === "reminder") !== (draft.kind === "reminder") ? "" : draft.command });
   };
-  // Map display label back to canonical target token when submitting if user picked a human label.
-  const displayToCanonical = new Map<string, string>();
-  const suggestionLabels: string[] = [];
-  const seenLabels = new Set<string>();
+  // Target choices are canonical tokens; agent ids without a label stay out of the list.
+  const options = new Map<string, string>();
   for (const t of targets) {
-    if (/^agent:(?:a_s_|agt_)[a-z0-9]+$/i.test(t)) continue;
+    if (/^agent:(?:a_s_|agt_)[a-z0-9]+$/i.test(t) && !targetLabels?.has(t)) continue;
     const label = humanTarget(t, targetLabels).label;
-    if (!seenLabels.has(label)) {
-      seenLabels.add(label);
-      suggestionLabels.push(label);
-    }
-    displayToCanonical.set(label, t);
+    if (![...options.values()].includes(label)) options.set(t, label);
   }
+  if (draft.target && !options.has(draft.target)) options.set(draft.target, humanTarget(draft.target, targetLabels).label);
   const targetDisplay = draft.target ? humanTarget(draft.target, targetLabels).label : "";
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -92,10 +96,13 @@ export function LoopEditor({ row, backend, projectId, projectName, targets, targ
       close();
       return;
     }
+    if (draft.delivery === "wake" && !draft.target) {
+      setError("Choose a target agent to wake.");
+      return;
+    }
     setBusy(true);
     setError("");
-    const rawTarget = draft.target?.trim() || null;
-    const resolvedTarget = rawTarget ? (displayToCanonical.get(rawTarget) ?? rawTarget) : null;
+    const resolvedTarget = draft.target?.trim() || null;
     const parsedActors = extraActors.split(",").map(s => s.trim()).filter(Boolean);
     const allowedActors = [...(allowPrivileged ? ["privileged"] : []), ...parsedActors];
     const includeAccess = allowedActors.length > 0 || (row?.allowed_actors?.length ?? 0) > 0;
@@ -117,71 +124,89 @@ export function LoopEditor({ row, backend, projectId, projectName, targets, targ
         ...(row ? { loopId: row.id } : {}),
       });
       saved();
-    } catch {
-      setError("Could not save this job. Check its schedule, target and command.");
+    } catch (err) {
+      setError(jobErrorText(err) ?? "Could not save this job. Check its schedule, target and command.");
       setBusy(false);
     }
   };
   const isMessage = draft.kind === "reminder";
-  const nameLabel = isMessage ? "Message" : "Command";
   const previewProject = draft.project
     ? (projectName || (/^[0-9a-f]{32}$/i.test(draft.project) ? "This project" : draft.project))
-    : null;
-  return <LoopDialog title={row ? "Edit job" : "New job"} close={close} busy={busy} submit={submit}
-    footer={<><span className="nxl-created"><UserRound size={14} />{row ? `Made by ${humanMadeBy(row.made_by)}` : "Made by you"}</span>
-      <button type="button" className="nxl-btn" disabled={busy} onClick={close}>Cancel</button>
-      <button className="nxl-btn nxl-primary" disabled={busy}>{busy ? "Saving…" : row ? "Save changes" : "Create job"}</button></>}>
-    <div className="nxl-editor">
-      <div className="nxl-fields">
-        <div className="nxl-field-pair">
-          <label>Name<input required autoFocus maxLength={256} value={draft.name} onChange={e => patch({ name: e.target.value })} /></label>
-          <label>Kind<select value={draft.kind} onChange={e => changeKind(e.target.value as LoopKind)}>
-            <option value="reminder">Reminder</option><option value="script">Script</option><option value="watcher">Watcher</option>
-          </select></label>
+    : "Workspace";
+  const when = loopSchedule(draft.schedule) || "Custom calendar";
+  const pageTitle = row ? "Edit job" : "New job";
+  // An explicit null in the draft is a cleared zone or day set, not "use the stored one".
+  const zoneShown = draft.timeZone !== undefined ? draft.timeZone : storedZone;
+  const daysShown = draft.weekdays !== undefined ? draft.weekdays : row?.weekdays;
+  if (picking) return <LoopSchedule value={draft.schedule ?? ""} timeZone={zoneShown} weekdays={daysShown}
+    back={() => setPicking(false)} backLabel={row ? "Edit job" : "Create job"}
+    reach={[`${draft.delivery === "wake" ? "Wake" : "Quiet"}${targetDisplay ? " " + targetDisplay : ""}`, previewProject].join(" · ")}
+    change={(schedule, choice) => {
+      setCustom(true);
+      // Send explicit clears (T-1621): daily drops the days; every hour and custom text drop both.
+      setDraft(old => ({ ...old, schedule, timeZone: choice.timeZone ?? null, weekdays: choice.weekdays ?? null }));
+    }} />;
+  const scheduleValue = draft.schedule === null ? "always" : custom ? "custom" : draft.schedule;
+  return <DetailPage width="wide" className="nxj-page" aria-label={pageTitle}>
+    <PageHeader title={pageTitle} subtitle={`Scheduled work · ${previewProject}`}
+      actions={<Button variant="outline" disabled={busy} onClick={close}>Cancel</Button>} />
+    <form className="nx-split" onSubmit={submit} aria-label={pageTitle}>
+      <Panel title="Details">
+        <div className="nxj-form">
+          <FormField label="Name"><Input required autoFocus maxLength={256} placeholder="Name this job" value={draft.name} onChange={e => patch({ name: e.currentTarget.value })} /></FormField>
+          <div className="nx-grid2 nxj-pair">
+            <FormField label="Type"><Select value={draft.kind} onChange={e => changeKind(e.currentTarget.value as LoopKind)}>
+              <option value="reminder">Reminder</option><option value="script">Script</option><option value="watcher">Watcher</option>
+            </Select></FormField>
+            <FormField label="Target agent"><Select value={draft.target ?? ""} onChange={e => patch({ target: e.currentTarget.value || null })}>
+              <option value="">No agent</option>
+              {[...options].map(([token, label]) => <option key={token} value={token}>{label}</option>)}
+            </Select></FormField>
+          </div>
+          <FormField label={isMessage ? "Message" : "Command"}><Textarea required rows={3} value={draft.command} spellCheck={isMessage}
+            placeholder="What should happen?" onChange={e => patch({ command: e.currentTarget.value })} /></FormField>
+          {!isMessage && <small className="nxj-muted">{draft.kind === "watcher" ? "Each output line sends a change event." : "The script reports its exit status."}</small>}
+          <FormField label="When"><Select disabled={draft.kind === "watcher"} value={scheduleValue}
+            onChange={e => {
+              const value = e.currentTarget.value;
+              if (value === "pick") { setPicking(true); return; }
+              if (value === "custom") return;
+              setCustom(false);
+              // A preset carries no chosen zone or days: clear the saved ones explicitly (T-1621).
+              setDraft(old => ({ ...old, schedule: value === "always" ? null : value, timeZone: null, weekdays: null }));
+            }}>
+            {draft.kind === "watcher" && <option value="always">Always on</option>}
+            {custom && draft.schedule && <option value="custom">{loopSchedule(draft.schedule)}</option>}
+            {schedules.map(([id, label]) => id === "custom" ? <option key={id} value="pick">Custom schedule…</option> : <option key={id} value={id}>{label}</option>)}
+          </Select></FormField>
+          <FormField label="Delivery"><Select value={draft.delivery} onChange={e => patch({ delivery: e.currentTarget.value as LoopDraft["delivery"] })}>
+            <option value="wake">Wake agent</option><option value="quiet">Quiet</option>
+          </Select></FormField>
+          {error && <p role="alert" className="nxl-error">{error}</p>}
         </div>
-        <label>{nameLabel}<textarea required rows={3} value={draft.command} spellCheck={isMessage}
-          placeholder={isMessage ? "What should the reminder say?" : "Path to a local script or a shell command"}
-          onChange={e => patch({ command: e.target.value })} /></label>
-        {!isMessage && <small>{draft.kind === "watcher" ? "Each output line sends a change event." : "The script reports its exit status."}</small>}
-        <label>Target agent<input list={suggestionsId} value={targetDisplay} required={draft.delivery === "wake"}
-          placeholder={draft.delivery === "wake" ? "Agent name" : "Optional agent"} onChange={e => patch({ target: e.target.value })} />
-          <datalist id={suggestionsId}>{suggestionLabels.map(t => <option key={t} value={t} />)}</datalist>
-        </label>
-        <label>When<select disabled={draft.kind === "watcher"} value={draft.schedule === null ? "always" : custom ? "custom" : draft.schedule}
-          onChange={e => { const value = e.target.value; setCustom(value === "custom"); patch({ schedule: value === "always" ? null : value === "custom" ? "" : value }); }}>
-          {draft.kind === "watcher" && <option value="always">Always on</option>}
-          {schedules.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-        </select></label>
-        {draft.schedule !== null && custom && <label>Schedule<input required value={draft.schedule}
-          title="Use plain language such as Every 15 minutes, Every hour at :30, Every 6 hours, Daily at 3:00 AM, or Mondays at 9:00 AM."
-          placeholder="Daily at 3:00 AM" onChange={e => patch({ schedule: e.target.value })} /></label>}
-        {draft.schedule !== null && custom && <small>Plain schedules: Every 15 minutes, Every hour at :30, Every 6 hours, Daily at 3:00 AM, or Mondays at 9:00 AM.</small>}
-        <fieldset><legend>Deliver</legend><div className="nxl-delivery-options">
-          {(["wake", "quiet"] as const).map(mode => <label key={mode} data-checked={draft.delivery === mode}>
-            <input type="radio" name={suggestionsId} value={mode} checked={draft.delivery === mode} onChange={() => patch({ delivery: mode })} />
-            {mode === "wake" ? <AlarmClock size={16} /> : <Inbox size={16} />}
-            <span><b>{mode === "wake" ? "Wake" : "Quiet"}</b><small>{mode === "wake" ? "Notify the target agent." : "Publish to the source topic."}</small></span>
-          </label>)}
-        </div></fieldset>
-        <fieldset><legend>Who can pause or edit</legend>
-          <label className="nxl-access-check">
-            <input type="checkbox" checked={allowPrivileged} onChange={e => setAllowPrivileged(e.target.checked)} />
-            <span>Also allow privileged agents</span>
-          </label>
-          <label>Additional agents with access<input value={extraActors} placeholder="Optional comma-separated agent names"
-            onChange={e => setExtraActors(e.target.value)} /></label>
-          <small>The job owner and you always have access.</small>
-        </fieldset>
-        {error && <p role="alert" className="nxl-error">{error}</p>}
+      </Panel>
+      <div className="nx-stack">
+        <Panel title="Preview">
+          <p className="nxj-preview">{[humanKind(draft.kind), when, targetDisplay].filter(Boolean).join(" · ")}</p>
+          <KeyValueRow label="Project">{previewProject}</KeyValueRow>
+          <KeyValueRow label="Runs in">Nexus</KeyValueRow>
+        </Panel>
+        <Panel title="Who can edit">
+          <div className="nxj-form">
+            <small className="nxj-muted">The owner and you always have access.</small>
+            <FormField label="Additional agents"><Input value={extraActors} placeholder="Names separated by commas"
+              onChange={e => setExtraActors(e.currentTarget.value)} /></FormField>
+            <label className="nxj-check">
+              <input type="checkbox" checked={allowPrivileged} onChange={e => setAllowPrivileged(e.currentTarget.checked)} />
+              <span>Allow privileged agents</span>
+            </label>
+          </div>
+        </Panel>
+        <Button type="submit" variant="primary" className="nxj-submit" disabled={busy}>
+          <Check size={15} aria-hidden="true" />{busy ? "Saving…" : row ? "Save changes" : "Create job"}
+        </Button>
       </div>
-      <aside className="nxl-preview"><h3>Preview</h3>
-        <div><strong>{draft.name.trim() || "Untitled job"}</strong>
-          {isMessage && draft.command && <p>{draft.command}</p>}
-          <dl>{scheduler && <><dt>Runs in</dt><dd>{humanScheduler("managed", scheduler)}</dd></>}<dt>When</dt><dd>{loopSchedule(draft.schedule) || "Custom calendar"}</dd>
-            {targetDisplay && <><dt>Target</dt><dd>{targetDisplay}</dd></>}
-            {previewProject && <><dt>Project</dt><dd>{previewProject}</dd></>}</dl>
-        </div>
-      </aside>
-    </div>
-  </LoopDialog>;
+    </form>
+    {!row && draft.kind !== "watcher" && <RelatedLinks links={[{ label: "Custom schedule", onClick: () => setPicking(true) }]} />}
+  </DetailPage>;
 }

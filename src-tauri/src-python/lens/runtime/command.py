@@ -38,7 +38,7 @@ _REGISTRY: dict[str, Callable[..., Any]] = {}
 _WIRE_SEGMENT_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 KERNEL_DOMAINS: frozenset[str] = frozenset({
-    "agents", "bus", "context", "display_shape", "health", "logs",
+    "agents", "analytics", "bus", "context", "display_shape", "health", "logs",
     "profile", "projects", "scaffolds", "sessions", "themes", "usage",
     "workspace", "plugins", "comments", "lanes",
 })

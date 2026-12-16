@@ -578,7 +578,7 @@ async def test_pull_provider_full_lifecycle_against_mock_hub(
         assert reg_body["version"] == "0.1.0"
         assert reg_body["invoke"] == {"transport": "pull"}
         tool_map = {t["id"]: t for t in reg_body["tools"]}
-        assert len(tool_map) == 9
+        assert len(tool_map) == 11
         assert tool_map["list_items"]["effect"] == "read"
         assert tool_map["list_items"]["annotations"]["readOnlyHint"] is True
         assert tool_map["delete_item"]["effect"] == "destructive"
@@ -839,7 +839,7 @@ def test_build_hub_tool_spec_matches_expected_fields(action_board_registry: Plug
     assert snap.display_name == "Action Board"
     assert snap.version == "0.1.0"
     specs = [build_hub_tool_spec(t) for t in snap.tools]
-    assert len(specs) == 9
+    assert len(specs) == 11
     for spec in specs:
         assert set(spec.keys()) <= {
             "id",

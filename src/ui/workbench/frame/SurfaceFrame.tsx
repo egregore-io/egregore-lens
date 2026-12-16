@@ -42,8 +42,8 @@ export type SurfaceFrameProps = Omit<HTMLAttributes<HTMLElement>, "title"> & {
   frameOverlay?: ReactNode;
   /** v23 rail pair: Swap and × on the companion's row, before the capsule. */
   companionControls?: ReactNode;
-  /** T-910: drawn above the row (a work-area pane's tab strip). */
-  beforeRow?: ReactNode;
+  /** T-1460: desktop work-area tabs occupy the frame identity slot. */
+  tabStrip?: ReactNode;
   /** Drawn in the row when the surface declares no identity of its own. */
   identityFallback?: ReactNode;
   /** Drawn in the row's tools when the surface declares no header. */
@@ -67,7 +67,7 @@ export function SurfaceFrame({
   bodyStyle,
   frameOverlay,
   companionControls,
-  beforeRow,
+  tabStrip,
   identityFallback,
   extraTools,
   beforeCapsule,
@@ -93,9 +93,9 @@ export function SurfaceFrame({
         data-frame-seat={seat}
         {...sectionProps}
       >
-        {beforeRow}
         {seat === "tile" ? (
           <SurfaceFrameRow
+            tabStrip={tabStrip}
             surfaceId={frameKey}
             placement={placement}
             title={title}

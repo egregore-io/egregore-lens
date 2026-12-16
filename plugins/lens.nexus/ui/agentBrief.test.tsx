@@ -4,7 +4,7 @@ import {
   cleanup,
   fireEvent,
   render,
-  screen,
+  screen as rtlScreen,
   waitFor,
   within,
 } from "@testing-library/react";
@@ -19,6 +19,39 @@ import acpCatalogFixture from "../tests/fixtures/session-model-catalog-acp.json"
 import { makeConversation } from "./components/Conversation";
 import { retireIdleRuntimeWatchesForTests } from "./runtimeWatchHub";
 import type { SurfaceRenderProps } from "./plugin-api";
+
+// agent-brief-v7: one brief, no second SessionBrief. Queries read the brief page;
+// dialogs (Compact) are portaled and read through rtlScreen.
+const screen = new Proxy(rtlScreen, {
+  get(target, prop, receiver) {
+    const root = typeof document === "undefined" ? null : document.querySelector<HTMLElement>('[data-testid="nexus-agent-brief"]');
+    if (root && typeof prop === "string" && /^(get|query|find)(All)?By(?!TestId)/.test(prop)) {
+      return (within(root) as unknown as Record<string, unknown>)[prop];
+    }
+    return Reflect.get(target, prop, receiver);
+  },
+});
+
+/** Opens one of the brief's tabs: Overview, Artifacts, Usage, Session, Skills and tools, Access. */
+function tab(name: string) {
+  const nav = rtlScreen.getByTestId("nexus-agent-brief-tabs");
+  fireEvent.click(within(nav).getByRole("button", { name: new RegExp(`^${name}`) }));
+}
+function pill(): HTMLElement {
+  return rtlScreen.getByTestId("nexus-agent-brief-status-pill");
+}
+/** The value beside a key-value label, inside an optional section. */
+function kvValue(label: string, section?: string): string | null {
+  const root = section ? rtlScreen.getByTestId(section) : document.body;
+  const row = [...root.querySelectorAll(".nx-ap-kv")].find((el) => el.querySelector(":scope > span")?.textContent === label);
+  return row?.querySelector(":scope > strong")?.textContent ?? null;
+}
+/** Usage → Compact context → confirm. */
+async function compactNow() {
+  tab("Usage");
+  fireEvent.click(await rtlScreen.findByRole("button", { name: "Compact context" }));
+  fireEvent.click(within(rtlScreen.getByRole("dialog")).getByRole("button", { name: "Compact" }));
+}
 
 afterEach(() => {
   cleanup();
@@ -49,22 +82,22 @@ describe("AgentBrief", () => {
     const View = makeConversation(ui);
     const props: SurfaceRenderProps = { active: false, updateParams: vi.fn(), params: { mode: "session", target: "harbor", view: "brief", agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://nexus" } };
     const view = render(<View {...props} />);
-    expect(screen.getByText("online")).toBeTruthy();
+    expect(pill().textContent).toBe("Idle");
     const snapshot = ui.store.getSnapshot();
     const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue({ ...snapshot, status: { ...snapshot.status!, gatewayUrl: "http://other" } });
     view.rerender(<View {...props} />);
-    expect(screen.queryByText("online")).toBeNull();
+    expect(rtlScreen.queryByTestId("nexus-agent-brief-status-pill")?.textContent).not.toBe("Idle");
     view.unmount(); spy.mockRestore(); ui.dispose();
   });
   it.each(["gateway", "member"] as const)("blocks exact lifecycle after captured %s changes", async (change) => {
     const { ui, invoke } = await fakeUi();
     render(<AgentBrief ui={ui} name="harbor" />);
-    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    tab("Session");
     const snapshot = ui.store.getSnapshot();
     const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue(change === "gateway"
       ? { ...snapshot, status: { ...snapshot.status!, gatewayUrl: "http://other" } }
       : { ...snapshot, members: [{ ...snapshot.members[0]!, agentId: "a_other", sessionId: "s_other" }] });
-    fireEvent.click(screen.getByRole("button", { name: "Kill" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     fireEvent.click(screen.getByRole("button", { name: "Evict" }));
     await act(async () => {});
     expect(invoke.mock.calls.filter(([verb]) => verb === "kill_agent" || verb === "evict_agent")).toEqual([]);
@@ -74,9 +107,10 @@ describe("AgentBrief", () => {
     cleanup();
     const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
     render(<AgentBrief ui={ui} name="harbor" authority={authority} gatewayUrl="http://nexus" />);
-    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
-    expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
+    tab("Session");
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
+    expect(screen.getByTestId("nexus-agent-brief-pinned").textContent).toContain("Agent-wide Stop and Evict are unavailable here");
     await dispatchAgentBriefLifecycle({
       ui,
       name: "harbor",
@@ -133,11 +167,11 @@ describe("AgentBrief", () => {
       { ...old, name: "harbor", agentId: "a_other", sessionId: "s_other", presence: "offline" },
     ] });
     const view = render(<AgentBrief ui={ui} name="harbor" authority={{ agentId: "a_harbor", sessionId: "s_harbor" }} gatewayUrl="http://nexus" />);
-    expect(await screen.findByText("kestrel")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "kestrel" })).toBeTruthy();
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_runtimes", { agentId: "a_harbor" }, { read: true }));
-    // v23 A-163: model is owned by the composer, not duplicated in the Brief hero.
-    expect(screen.queryByText("glm-5.2")).toBeNull();
-    expect(screen.queryByText("offline")).toBeNull();
+    // The model sits in Session settings (agent-brief-v7), never in the hero.
+    expect(within(screen.getByTestId("nexus-agent-brief-hero")).queryByText("glm-5.2")).toBeNull();
+    expect(pill().textContent).toBe("Idle");
     view.unmount(); spy.mockRestore(); ui.dispose();
   });
   it("does not rebind an exact brief to a different Gateway", async () => {
@@ -160,7 +194,7 @@ describe("AgentBrief", () => {
       emit("runtime-snapshot", { ...common, kind: "connecting" });
       emit("runtime-snapshot", { ...common, kind: "frame", frame });
     });
-    expect(await screen.findByText("busy")).toBeTruthy();
+    await waitFor(() => expect(pill().textContent).toBe("Working"));
     let restore: (() => void) | undefined;
     if (transition === "gateway") {
       const snapshot = ui.store.getSnapshot();
@@ -175,9 +209,11 @@ describe("AgentBrief", () => {
     });
     try {
       const label = transition === "empty" ? "runtime absent" : transition === "unavailable" ? "connection unavailable" : "disconnected";
-      expect(screen.getByText(`${label} · last reported busy`)).toBeTruthy();
-      expect(document.querySelector('.lens-brief-dot[data-state="running"]')).toBeNull();
-      expect(document.querySelector('.lens-brief-dot[data-state="online"]')).toBeNull();
+      // Connection is its own fact: the pill names it and keeps the last roster report as its title.
+      expect(pill().textContent).toBe(label.charAt(0).toUpperCase() + label.slice(1));
+      expect(pill().getAttribute("title")).toBe(`${label} · last reported busy`);
+      expect(pill().dataset.state).toBe("disconnected");
+      expect(screen.getByTestId("nexus-agent-brief-stale")).toBeTruthy();
       expect(ui.store.getSnapshot().members.find(member => member.name === "harbor")?.presence).toBe("busy");
     } finally { restore?.(); rendered.unmount(); ui.dispose(); }
   });
@@ -201,11 +237,10 @@ describe("AgentBrief", () => {
         emit("runtime-snapshot", { ...common, kind: "frame", frame });
       });
       expect(ui.store.getSnapshot().members.find(member => member.name === "harbor")?.presence).toBe(presence);
-      expect(document.querySelector('.lens-brief-dot[data-state="offline"]')).toBeNull();
-      expect(document.querySelector('.lens-brief-dot[data-state="warning"]')).toBeTruthy();
-      expect(screen.getByText(presence === "needs_setup" ? /needs setup/i : /not responding/i)).toBeTruthy();
-      expect(screen.queryByText(/^offline/i)).toBeNull();
-      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      expect(pill().dataset.state).toBe("warning");
+      expect(pill().textContent).toBe(presence === "needs_setup" ? "Needs setup" : "Not responding");
+      tab("Session");
+      expect(kvValue("Supervision", "nexus-agent-brief-status")).toBe(presence === "needs_setup" ? "Needs setup" : "Not responding");
       fireEvent.click(screen.getByRole("button", { name: "Open terminal" }));
       expect(terminalOpen).toHaveBeenCalledTimes(1);
     } finally { rendered.unmount(); ui.dispose(); }
@@ -216,7 +251,8 @@ describe("AgentBrief", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.objectContaining({ agentId: "a_harbor", gatewayUrl: "http://nexus" }), { read: true }));
     const call = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")!;
     const watchId = (call as unknown as [string, { watchId: string }])[1].watchId;
-    expect(screen.getAllByText("Awaiting snapshot")).toHaveLength(3);
+    expect(pill().textContent).toBe("Awaiting runtime snapshot");
+    expect(screen.getByTestId("nexus-agent-brief-stale")).toBeTruthy();
     const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_harbor", connectionGeneration: 1, subscriptionId: "first" };
     const row = structuredClone(telemetryFixture);
     row.agentId = "a_harbor"; row.runtimeId = "s_harbor";
@@ -228,17 +264,20 @@ describe("AgentBrief", () => {
       } });
     });
     expect(await screen.findByTitle(/7 tokens · session cumulative/)).toBeTruthy();
-    expect(screen.getAllByText("Connected")).toHaveLength(3);
+    expect(document.querySelectorAll('[data-freshness="connected"]')).toHaveLength(2);
+    expect(screen.queryByTestId("nexus-agent-brief-stale")).toBeNull();
     act(() => emit("runtime-snapshot", { ...common, kind: "frame", frame: {
       t: "runtime.unavailable", subscriptionId: "first", agentId: "a_harbor", sequence: 2, reason: "unavailable",
     } }));
-    expect(screen.getAllByText("Unavailable")).toHaveLength(3);
-    expect(screen.getByTitle(/7 tokens · session cumulative/)).toBeTruthy();
+    // Stale readings are named together once, not shown as live numbers.
+    expect(pill().textContent).toBe("Connection unavailable");
+    expect(screen.getByTestId("nexus-agent-brief-stale").textContent).toMatch(/Readings are out of date/);
+    expect(screen.queryByTitle(/7 tokens · session cumulative/)).toBeNull();
     act(() => emit("runtime-snapshot", { ...common, kind: "frame", frame: {
       t: "runtime.snapshot", subscriptionId: "first", agentId: "a_harbor", sequence: 3, runtimes: [],
     } }));
     expect(screen.queryByTitle(/7 tokens · session cumulative/)).toBeNull();
-    expect(screen.getAllByText("Connected")).toHaveLength(3);
+    expect(pill().textContent).toBe("Runtime absent");
     rendered.unmount();
     // T-910 story 2 r2: the lane's shared watch lingers briefly for the next
     // consumer, then stops and unwatches.
@@ -261,8 +300,13 @@ describe("AgentBrief", () => {
         t: "runtime.snapshot", subscriptionId: "stopped", agentId: "a_harbor", sequence: 1, runtimes: [row],
       } });
     });
-    expect(await screen.findByTitle(/120 tokens · session cumulative/)).toBeTruthy();
-    expect(screen.getAllByText("Stale")).toHaveLength(3);
+    await waitFor(() => expect(pill().textContent).toBe("Stopped"));
+    expect(screen.getByTestId("nexus-agent-brief-stale").textContent).toMatch(/last updated at/);
+    expect(screen.queryByTitle(/120 tokens · session cumulative/)).toBeNull();
+    tab("Session");
+    // A stopped runtime is not an idle turn: supervision and the turn are separate rows.
+    expect(kvValue("Supervision", "nexus-agent-brief-status")).toBe("Stopped");
+    expect(kvValue("Live turn", "nexus-agent-brief-status")).toBe("Not running");
     rendered.unmount(); ui.dispose();
   });
   it("fences late runtime reads when the displayed gateway changes", async () => {
@@ -296,8 +340,10 @@ describe("AgentBrief", () => {
     render(<AgentBrief ui={ui} name="harbor" />);
     expect(await screen.findByTitle(/75% remaining · native/)).toBeTruthy();
     expect(screen.getByTitle(/120 tokens · session cumulative/)).toBeTruthy();
-    expect(screen.getAllByText("Snapshot")).toHaveLength(3);
-    expect(screen.getByRole("button", { name: "Compact" })).toBeTruthy();
+    expect(document.querySelectorAll('[data-freshness="snapshot"]')).toHaveLength(2);
+    expect(screen.getByRole("meter", { name: "Context used · native" }).getAttribute("aria-valuenow")).toBe("25");
+    tab("Usage");
+    expect(screen.getByRole("button", { name: "Compact context" })).toBeTruthy();
     ui.dispose();
   });
 
@@ -319,8 +365,10 @@ describe("AgentBrief", () => {
     runtime.modelReport.observerActive = false;
     const { ui } = await fakeUi({ runtime });
     render(<AgentBrief ui={ui} name="harbor" />);
-    expect(await screen.findByTitle(/75% remaining · native/)).toBeTruthy();
-    expect(screen.getAllByText("Stale")).toHaveLength(3);
+    expect(await screen.findByTestId("nexus-agent-brief-stale")).toBeTruthy();
+    expect(screen.queryByTitle(/75% remaining · native/)).toBeNull();
+    // The session itself is still live: only its readings are old.
+    expect(pill().textContent).toBe("Idle");
     ui.dispose();
   });
 
@@ -329,15 +377,17 @@ describe("AgentBrief", () => {
     async (changed) => {
       const { ui, invoke } = await fakeUi();
       render(<AgentBrief ui={ui} name="harbor" />);
-      const button = await screen.findByRole("button", { name: "Compact" });
+      await screen.findByTestId("nexus-agent-brief");
       let resolve!: () => void;
-      invoke.mockImplementationOnce(
-        () =>
-          new Promise<{ ok: boolean }>((done) => {
-            resolve = () => done({ ok: true });
-          }),
+      const base = invoke.getMockImplementation()!;
+      invoke.mockImplementation((verb: string, args?: unknown, opts?: unknown) =>
+        verb === "compact"
+          ? new Promise<{ ok: boolean }>((done) => {
+              resolve = () => done({ ok: true });
+            })
+          : base(verb, args, opts),
       );
-      fireEvent.click(button);
+      await compactNow();
       await waitFor(() => expect(resolve).toBeTypeOf("function"));
       const captured = ui.store.getSnapshot();
       const current =
@@ -358,7 +408,7 @@ describe("AgentBrief", () => {
       await waitFor(() => expect(ui.ctx.fail).toHaveBeenCalledTimes(1));
       expect(screen.queryByRole("button", { name: "Compact sent" })).toBeNull();
       expect(
-        (screen.getByRole("button", { name: "Compact" }) as HTMLButtonElement)
+        (screen.getByRole("button", { name: "Compact context" }) as HTMLButtonElement)
           .disabled,
       ).toBe(false);
       expect(
@@ -374,7 +424,9 @@ describe("AgentBrief", () => {
     async (scenario) => {
       const { ui, invoke } = await fakeUi();
       render(<AgentBrief ui={ui} name="harbor" />);
-      const button = await screen.findByRole("button", { name: "Compact" });
+      tab("Usage");
+      fireEvent.click(await screen.findByRole("button", { name: "Compact context" }));
+      const button = within(rtlScreen.getByRole("dialog")).getByRole("button", { name: "Compact" });
       const snapshot = ui.store.getSnapshot();
       const current = {
         ...snapshot,
@@ -406,33 +458,36 @@ describe("AgentBrief", () => {
     },
   );
 
-  it("fills the shared session brief contract from nexus agent data", async () => {
+  it("fills the v7 brief from nexus agent data without roles, channels or a second summary", async () => {
     const { ui, invoke, nav } = await fakeUi();
 
     render(<AgentBrief ui={ui} name="harbor" />);
 
     expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
-    expect(screen.getByText("harbor")).toBeTruthy();
-    expect(screen.getByText(/deploying/)).toBeTruthy();
-    // v23 A-166: project/folder live in the composer footer, not duplicated in the Brief hero or Details.
+    expect(screen.getByRole("heading", { name: "harbor" })).toBeTruthy();
+    // The roster's reported work is the live label.
+    expect(within(screen.getByTestId("nexus-agent-brief-live")).getByText(/deploying/)).toBeTruthy();
+    // v23 A-166: project/folder live in the composer footer, not the Brief.
     expect(screen.queryByText("metadata-project")).toBeNull();
-    expect(
-      document.querySelector(".lens-brief-avatar .nx-identicon"),
-    ).toBeTruthy();
+    expect(document.querySelector(".nx-ap-avatar .nx-identicon")).toBeTruthy();
+    // No project roles in Nexus, and the summary is drawn once.
+    expect(screen.queryByText("verifier")).toBeNull();
+    expect(screen.queryByText(/Role/)).toBeNull();
+    expect(document.querySelectorAll(".lens-session-brief, .lens-brief-body")).toHaveLength(0);
+    expect(document.querySelectorAll("h1")).toHaveLength(1);
 
+    tab("Session");
     fireEvent.click(screen.getByRole("button", { name: /Claude harness/ }));
     expect(nav.openSurface).toHaveBeenCalledWith(
       "nexus",
       { view: "harness-status", harness: "claude" },
       { title: "Claude harness" },
     );
+    expect(kvValue("Capabilities", "nexus-agent-brief-runtime")).toBe("shell, fs.read");
+    expect(screen.queryByText("#core-leads")).toBeNull();
+    expect(screen.queryByText("a_harbor")).toBeNull();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Session" }));
-    expect(screen.getByText("Timeline")).toBeTruthy();
-    expect(screen.getByText("Capabilities")).toBeTruthy();
-    expect(screen.getByText("shell")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "Compact" }));
+    await compactNow();
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("compact", {
         name: "harbor",
@@ -443,12 +498,8 @@ describe("AgentBrief", () => {
       }),
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
-    expect(screen.getAllByText("verifier").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("#core-leads")).toBeTruthy();
-    expect(screen.getByText("nexus-identity-harbor")).toBeTruthy();
-    expect(screen.queryByText("a_harbor")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Kill" }));
+    tab("Session");
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     fireEvent.click(screen.getByRole("button", { name: "Evict" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "a_harbor" }),
@@ -462,9 +513,9 @@ describe("AgentBrief", () => {
 
     render(<AgentBrief ui={ui} name="harbor" />);
 
-    expect(await screen.findByText("online")).toBeTruthy();
-    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
-    expect(await screen.findByText("1")).toBeTruthy();
+    await waitFor(() => expect(pill().textContent).toBe("Idle"));
+    tab("Session");
+    await waitFor(() => expect(kvValue("Runtimes", "nexus-agent-brief-runtime")).toBe("1"));
 
     setKilled();
     const membersBefore = invoke.mock.calls.filter(
@@ -473,7 +524,7 @@ describe("AgentBrief", () => {
     const runtimesBefore = invoke.mock.calls.filter(
       ([verb]) => verb === "agent_runtimes",
     ).length;
-    fireEvent.click(screen.getByRole("button", { name: "Kill" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
 
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "a_harbor" }),
@@ -488,8 +539,8 @@ describe("AgentBrief", () => {
         invoke.mock.calls.filter(([verb]) => verb === "agent_runtimes").length,
       ).toBeGreaterThan(runtimesBefore),
     );
-    await waitFor(() => expect(screen.getByText(/offline/)).toBeTruthy());
-    expect(screen.getByText("0")).toBeTruthy();
+    await waitFor(() => expect(pill().textContent).toBe("Offline"));
+    expect(kvValue("Runtimes", "nexus-agent-brief-runtime")).toBe("0");
   });
 
   it("renders Open terminal only for attach-capable runtimes", async () => {
@@ -502,7 +553,7 @@ describe("AgentBrief", () => {
 
     render(<AgentBrief ui={ui} name="harbor" />);
     expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
-    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    tab("Session");
     expect(screen.getByRole("button", { name: "Open terminal" })).toBeTruthy();
 
     cleanup();
@@ -516,7 +567,7 @@ describe("AgentBrief", () => {
 
     render(<AgentBrief ui={acpUi} name="harbor" />);
     expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
-    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    tab("Session");
     expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
   });
 
@@ -525,11 +576,11 @@ describe("AgentBrief", () => {
 
     render(<AgentBrief ui={ui} name="harbor" />);
 
-    expect(await screen.findByText("busy")).toBeTruthy();
-    expect(
-      document.querySelector('.lens-brief-dot[data-state="running"]'),
-    ).toBeTruthy();
-    expect(screen.queryByText(/offline/)).toBeNull();
+    await waitFor(() => expect(pill().textContent).toBe("Working"));
+    expect(pill().dataset.state).toBe("working");
+    tab("Session");
+    expect(kvValue("Live turn", "nexus-agent-brief-status")).toBe("Working");
+    expect(kvValue("Supervision", "nexus-agent-brief-status")).toBe("Running");
   });
 
   it("drilldown shows the agent's recorded PACT artifacts via the plugin command", async () => {
@@ -558,17 +609,21 @@ describe("AgentBrief", () => {
     });
     render(<AgentBrief ui={ui} name="harbor" />);
     expect(await screen.findByText("proof.md")).toBeTruthy();
-    expect(
-      document.querySelector('.lens-brief-card-recency[data-recency="latest"]'),
-    ).toBeTruthy();
+    tab("Artifacts");
+    const latest = screen.getByText("Latest turn").closest("section") as HTMLElement;
+    expect(within(latest).getByText("proof.md")).toBeTruthy();
 
     fireEvent.change(screen.getByPlaceholderText(/Filter artifacts/), {
       target: { value: "proof" },
     });
-    expect(await screen.findByText("Results · 1")).toBeTruthy();
-    expect(
-      invoke.mock.calls.filter(([verb]) => verb === "session_artifacts"),
-    ).toHaveLength(1);
+    expect(screen.getByText("proof.md")).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText(/Filter artifacts/), {
+      target: { value: "zzz" },
+    });
+    expect(await screen.findByText("No matching artifacts.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByText("proof.md")).toBeTruthy();
+    expect(invoke).toHaveBeenCalledWith("session_artifacts", { name: "harbor", limit: 200 }, { read: true });
   });
 
   it("drilldown stays honestly empty when the recording has no artifacts", async () => {
@@ -696,7 +751,7 @@ describe("AgentBrief", () => {
 
     render(<AgentBrief ui={ui} name="harbor" />);
     expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
-    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    tab("Session");
     fireEvent.click(screen.getByRole("button", { name: "Open terminal" }));
 
     expect(terminalOpen).toHaveBeenCalledWith(
@@ -755,22 +810,16 @@ describe("AgentBrief", () => {
       reqId = ui.sessionModels.beginNativeSwitch(binding, choice)!.id;
     });
     expect(screen.queryByText(/Switching to B|Model switch|Switches after|Waiting for agent status/i)).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: "Session" }));
-    expect(screen.queryByText("Model switch")).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
-    expect(screen.queryByText("Model switch")).toBeNull();
+    tab("Session");
+    expect(screen.queryByText(/Model switch|Switching to B/)).toBeNull();
 
     act(() => {
       ui.sessionModels.settleNativeSwitch(binding, reqId, "rejected");
     });
 
-    fireEvent.click(screen.getByRole("tab", { name: "Session" }));
-    expect(screen.getByText("Live status")).toBeTruthy();
-    expect(screen.getByText("Low")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
-    const profileCard = screen.getByText("Profile").closest(".lens-brief-profile") as HTMLElement;
-    expect(within(profileCard).queryByText("Reasoning")).toBeNull();
+    // The reported effort, never the rejected request, shows in Configuration.
+    expect(kvValue("Reasoning effort", "nexus-agent-brief-configuration")).toBe("Low");
+    expect(within(screen.getByTestId("nexus-agent-brief-hero")).queryByText("Low")).toBeNull();
     expect(screen.queryByText(/Switch rejected|Model switch/i)).toBeNull();
     expect(ui.sessionModels.getSnapshot(binding).nativeSwitch?.status).toBe("rejected");
     ui.dispose();
@@ -796,7 +845,7 @@ describe("AgentBrief", () => {
         frame: { t: "runtime.snapshot", subscriptionId: "live-watch", agentId: "a_harbor", sequence: 1, runtimes: [row] },
       });
     });
-    expect(await screen.findByRole("meter", { name: "Remaining context · native" })).toBeTruthy();
+    expect(await screen.findByRole("meter", { name: "Context used · native" })).toBeTruthy();
 
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("hook_requests_watch", expect.anything(), { read: true }));
     const hookWatchId = (invoke.mock.calls as unknown as [string, { watchId?: string }][]).find(
@@ -857,10 +906,10 @@ describe("AgentBrief", () => {
 
     expect(await screen.findByText("Compacting context · auto · 1 message waiting")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Session" }));
-    expect(screen.getByText("1 held")).toBeTruthy();
-    expect(screen.getByText("Compacting context · auto")).toBeTruthy();
-    expect(screen.getByText("1 pending request")).toBeTruthy();
+    tab("Session");
+    expect(kvValue("Queue", "nexus-agent-brief-status")).toBe("1 held");
+    expect(kvValue("Compaction", "nexus-agent-brief-status")).toBe("Compacting context · auto");
+    expect(kvValue("Waiting on you", "nexus-agent-brief-status")).toBe("1 pending request");
 
     // End compaction -> waiting request takes priority in Drill down live activity
     act(() => {
@@ -872,16 +921,19 @@ describe("AgentBrief", () => {
         compaction: { operationId: "cmp-1", phase: "ended", source: "claude", trigger: "auto" },
       });
     });
-    fireEvent.click(screen.getByRole("tab", { name: /Artifacts/ }));
+    tab("Overview");
     expect(await screen.findByText("1 request waiting on you")).toBeTruthy();
 
     // Disconnect clears live context meter & live lane activity fail-closed
     act(() => {
       emit("runtime-snapshot", { ...common, kind: "disconnected" });
     });
-    expect(screen.queryByRole("meter", { name: "Remaining context · native" })).toBeNull();
+    expect(screen.queryByRole("meter", { name: "Context used · native" })).toBeNull();
     expect(screen.queryByText("1 request waiting on you")).toBeNull();
-    expect(screen.getAllByText("Disconnected")).toHaveLength(3);
+    expect(pill().textContent).toBe("Disconnected");
+    tab("Session");
+    expect(kvValue("Connection", "nexus-agent-brief-status")).toBe("Disconnected");
+    expect(kvValue("Live turn", "nexus-agent-brief-status")).toBe("Unknown while disconnected");
     ui.dispose();
   });
 
@@ -1003,7 +1055,7 @@ describe("AgentBrief", () => {
       });
 
       expect(await screen.findByText("Compacting context · auto · 1 message waiting")).toBeTruthy();
-      expect(document.querySelector('.lens-brief-dot[data-state="running"]')).toBeTruthy();
+      expect(pill().dataset.state).toBe("working");
 
       let restoreStore: (() => void) | undefined;
       if (scenario === "offline") {
@@ -1069,15 +1121,16 @@ describe("AgentBrief", () => {
       }
 
       try {
-        expect(document.querySelector('.lens-brief-dot[data-state="running"]')).toBeNull();
+        expect(pill().dataset.state).not.toBe("working");
         expect(screen.queryByText("Compacting context · auto · 1 message waiting")).toBeNull();
-        expect(screen.queryByRole("meter", { name: "Remaining context · native" })).toBeNull();
+        expect(screen.queryByRole("meter", { name: "Context used · native" })).toBeNull();
 
-        fireEvent.click(screen.getByRole("tab", { name: "Session" }));
+        tab("Session");
         expect(screen.queryByText("Compacting context · auto")).toBeNull();
         expect(screen.queryByText("1 held")).toBeNull();
         expect(screen.queryByText("1 queued")).toBeNull();
         expect(screen.queryByText("1 pending request")).toBeNull();
+        expect(kvValue("Live turn", "nexus-agent-brief-status")).not.toBe("Working");
 
         // Recover the live watch without injecting any replacement compaction.
         if (restoreStore) {
@@ -1132,7 +1185,7 @@ describe("AgentBrief", () => {
         });
         expect(await screen.findByText("Compacting context · manual")).toBeTruthy();
         expect(screen.getByText("1 held")).toBeTruthy();
-        expect(document.querySelector('.lens-brief-dot[data-state="running"]')).toBeTruthy();
+        expect(pill().dataset.state).toBe("working");
       } finally {
         restoreStore?.();
         rendered.unmount();
@@ -1190,13 +1243,14 @@ describe("AgentBrief", () => {
       expect(
         invoke.mock.calls.some(([verb]) => verb === "runtime_watch" || verb === "agent_runtimes"),
       ).toBe(false);
-      expect(screen.getByText("online")).toBeTruthy();
-      expect(screen.queryByText(/offline/i)).toBeNull();
-      expect(document.querySelector('.lens-brief-dot[data-state="online"]')).toBeTruthy();
+      expect(pill().textContent).toBe("Idle");
+      expect(pill().dataset.state).toBe("idle");
 
-      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      tab("Session");
       expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
-      expect(screen.queryByText("no activity yet")).toBeNull();
+      expect(kvValue("Interface", "nexus-agent-brief-runtime")).toBe("Headed · agent-box");
+      expect(kvValue("Heartbeat", "nexus-agent-brief-runtime")).not.toBeNull();
+      expect(kvValue("Supervision", "nexus-agent-brief-status")).toBe("Running");
     } finally {
       spy.mockRestore();
       rendered.unmount();
@@ -1228,7 +1282,8 @@ describe("AgentBrief", () => {
 
     const rendered = render(<AgentBrief ui={ui} name="harbor" />);
     try {
-      const compactBtn = await screen.findByRole("button", { name: "Compact" });
+      tab("Usage");
+      const compactBtn = await screen.findByRole("button", { name: "Compact context" });
       expect((compactBtn as HTMLButtonElement).disabled).toBe(false);
 
       // 1. Composer goes uncertain -> Brief button immediately fences (never allows fresh ID!).
@@ -1273,12 +1328,13 @@ describe("AgentBrief", () => {
           seq: 2,
         });
       });
-      const restoredBtn = await screen.findByRole("button", { name: "Compact" });
+      const restoredBtn = await screen.findByRole("button", { name: "Compact context" });
       expect((restoredBtn as HTMLButtonElement).disabled).toBe(false);
 
       // 3. Click Brief's own Compact button -> hits uncertain -> stays disabled (never returns to idle!)
       //    and fences Composer too!
       fireEvent.click(restoredBtn);
+      fireEvent.click(within(rtlScreen.getByRole("dialog")).getByRole("button", { name: "Compact" }));
       const briefUnconfirmed = await screen.findByRole("button", { name: "Compact unconfirmed" });
       expect((briefUnconfirmed as HTMLButtonElement).disabled).toBe(true);
       expect(compactCalls).toBe(2);
@@ -1294,6 +1350,130 @@ describe("AgentBrief", () => {
       ui.dispose();
     }
   });
+
+  describe("agent-brief-v7", () => {
+    it("restores real recent DM previews: the last two, oldest first", async () => {
+      const dm = { entries: [
+        { messageId: "m1", from: "harbor", when: 1_000, body: "First" },
+        { messageId: "m2", from: "owner", when: 2_000, body: "Second" },
+        { messageId: "m4", from: "harbor", when: 4_000, body: "Newest" },
+        { messageId: "m3", from: "owner", when: 3_000, body: "Third" },
+        { messageId: "m3", from: "owner", when: 3_000, body: "Third" },
+      ] };
+      const { ui, invoke } = await fakeUi({ dm });
+      render(<AgentBrief ui={ui} name="harbor" />);
+      const panel = await screen.findByTestId("nexus-agent-brief-dm");
+      await waitFor(() => expect(within(panel).getByText("Newest")).toBeTruthy());
+      expect(invoke).toHaveBeenCalledWith("dm_history", { name: "harbor", limit: 6, expectedGatewayUrl: "http://nexus" }, { read: true });
+      const bodies = [...panel.querySelectorAll(".nx-ab-msg p")].map((p) => p.textContent);
+      expect(bodies).toEqual(["Third", "Newest"]);
+      // The v5 placeholder is gone.
+      expect(screen.queryByText(/Message previews are not available yet/)).toBeNull();
+      ui.dispose();
+    });
+
+    it("retargeting the brief A → B drops A's tab, filters and DM previews", async () => {
+      const dm = { entries: [{ messageId: "m1", from: "harbor", when: 1_000, body: "Harbor only" }] };
+      const { ui } = await fakeUi({ dm, sessionArtifacts: { session_id: "harbor", total: 1, groups: [{ id: "latest", label: "LATEST", turn: null,
+        artifacts: [{ id: "a1", name: "proof.md", path: "/tmp/proof.md", kind: "md", turn: null, created_at_ms: 1 }] }] } });
+      const view = render(<AgentBrief ui={ui} name="harbor" />);
+      expect(await screen.findByText("Harbor only")).toBeTruthy();
+      tab("Artifacts");
+      fireEvent.change(screen.getByPlaceholderText(/Filter artifacts/), { target: { value: "zzz" } });
+      expect(screen.getByTestId("nexus-agent-brief").getAttribute("data-tab")).toBe("artifacts");
+      view.rerender(<AgentBrief ui={ui} name="cara" />);
+      const brief = screen.getByTestId("nexus-agent-brief");
+      expect(brief.getAttribute("data-tab")).toBe("overview");
+      expect(screen.getByRole("heading", { name: "cara" })).toBeTruthy();
+      expect(screen.queryByText("Harbor only")).toBeNull();
+      tab("Artifacts");
+      expect((screen.getByPlaceholderText(/Filter artifacts/) as HTMLInputElement).value).toBe("");
+      ui.dispose();
+    });
+
+    it("keeps a sparse session compact with honest empty states", async () => {
+      const { ui } = await fakeUi({ dm: { entries: [] } });
+      render(<AgentBrief ui={ui} name="harbor" />);
+      expect(await screen.findByText("No direct messages with harbor yet.")).toBeTruthy();
+      expect(screen.getByText("No artifacts in this session yet.")).toBeTruthy();
+      // One summary only: identity and status appear once.
+      expect(screen.getAllByRole("heading", { name: "harbor" })).toHaveLength(1);
+      expect(screen.getAllByTestId("nexus-agent-brief-status-pill")).toHaveLength(1);
+      expect(screen.queryByText("Session details")).toBeNull();
+      ui.dispose();
+    });
+
+    it("says when DM previews cannot be read instead of inventing them", async () => {
+      const { ui } = await fakeUi({ dm: new Error("dm_history refused") });
+      render(<AgentBrief ui={ui} name="harbor" />);
+      expect(await screen.findByText("Recent messages are not available here yet.")).toBeTruthy();
+      ui.dispose();
+    });
+
+    it("distinguishes an idle turn from operator-stopped supervision and from the heartbeat", async () => {
+      const { ui, invoke, emit } = await fakeUi({ runtimeStream: true });
+      const rendered = render(<AgentBrief ui={ui} name="harbor" />);
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true }));
+      const watchId = (invoke.mock.calls.find(([verb]) => verb === "runtime_watch")! as unknown as [string, { watchId: string }])[1].watchId;
+      const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_harbor", connectionGeneration: 1, subscriptionId: "states" };
+      const row = { ...structuredClone(telemetryFixture), agentId: "a_harbor", runtimeId: "s_harbor", lastHeartbeat: Date.now() - 90_000 };
+      act(() => {
+        emit("runtime-snapshot", { ...common, kind: "connecting" });
+        emit("runtime-snapshot", { ...common, kind: "frame", frame: { t: "runtime.snapshot", subscriptionId: "states", agentId: "a_harbor", sequence: 1, runtimes: [row] } });
+      });
+      await waitFor(() => expect(pill().textContent).toBe("Idle"));
+      tab("Session");
+      expect(kvValue("Live turn", "nexus-agent-brief-status")).toBe("Idle");
+      expect(kvValue("Supervision", "nexus-agent-brief-status")).toBe("Running");
+      expect(kvValue("Heartbeat", "nexus-agent-brief-runtime")).toMatch(/min/);
+      expect(screen.queryByTestId("nexus-agent-brief-stale")).toBeNull();
+
+      act(() => emit("runtime-snapshot", { ...common, kind: "frame", frame: { t: "runtime.snapshot", subscriptionId: "states", agentId: "a_harbor", sequence: 2,
+        runtimes: [{ ...row, active: false, presence: "offline", stoppedAt: Date.now(), supervisionReport: { reason: "operator_stop" } }] } }));
+      await waitFor(() => expect(pill().textContent).toBe("Stopped"));
+      expect(kvValue("Supervision", "nexus-agent-brief-status")).toBe("Stopped by operator");
+      expect(kvValue("Live turn", "nexus-agent-brief-status")).toBe("Not running");
+      // The heartbeat stays its own reading: the last one, not a live claim.
+      expect(kvValue("Heartbeat", "nexus-agent-brief-runtime")).toMatch(/min/);
+      tab("Overview");
+      expect(within(screen.getByTestId("nexus-agent-brief-live")).getByText(/Supervision stopped by operator · Last heartbeat/)).toBeTruthy();
+      expect(screen.getByTestId("nexus-agent-brief-stale")).toBeTruthy();
+      rendered.unmount();
+      ui.dispose();
+    });
+
+    it("keeps agent-wide Stop and Evict off a session-pinned brief and on an unpinned one", async () => {
+      const { ui, invoke } = await fakeUi();
+      const pinned = render(<AgentBrief ui={ui} name="harbor" authority={{ agentId: "a_harbor", sessionId: "s_harbor" }} gatewayUrl="http://nexus" />);
+      await screen.findByTestId("nexus-agent-brief");
+      tab("Session");
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
+      expect(screen.getByTestId("nexus-agent-brief-pinned")).toBeTruthy();
+      pinned.unmount();
+      render(<AgentBrief ui={ui} name="harbor" />);
+      await screen.findByTestId("nexus-agent-brief");
+      tab("Session");
+      expect(screen.queryByTestId("nexus-agent-brief-pinned")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "a_harbor" }));
+      ui.dispose();
+    });
+
+    it("keeps the existing destinations: Message, Profile and Memory", async () => {
+      const { ui, nav } = await fakeUi();
+      const open = vi.spyOn(ui, "openConversation").mockImplementation(() => undefined as never);
+      render(<AgentBrief ui={ui} name="harbor" />);
+      await screen.findByTestId("nexus-agent-brief");
+      fireEvent.click(screen.getByRole("button", { name: "Message" }));
+      expect(open).toHaveBeenCalledWith("dm", "harbor", expect.objectContaining({ agentId: "a_harbor", sessionId: "s_harbor" }));
+      fireEvent.click(screen.getByRole("button", { name: "Profile" }));
+      expect(nav.openSurface).toHaveBeenCalledWith("nexus", expect.objectContaining({ view: "profile", agentId: "a_harbor" }), { title: "Nexus" });
+      fireEvent.click(screen.getByRole("button", { name: "Memory" }));
+      expect(nav.openSurface).toHaveBeenCalledWith("nexus", expect.objectContaining({ view: "agent-memory", agentId: "a_harbor" }), { title: "Nexus" });
+      ui.dispose();
+    });
+  });
 });
 
 async function fakeUi(
@@ -1304,10 +1484,16 @@ async function fakeUi(
     presence?: string;
     runtimeStream?: boolean;
     hookStream?: boolean;
+    /** dm_history reply: entries, or an Error to refuse the read. */
+    dm?: unknown;
   } = {},
 ) {
   let killed = false;
-  const invoke = vi.fn(async (verb: string) => {
+  const invoke = vi.fn(async (verb: string, _args?: unknown, _opts?: unknown) => {
+    if (verb === "dm_history" && options.dm !== undefined) {
+      if (options.dm instanceof Error) throw options.dm;
+      return options.dm;
+    }
     if (verb === "status") {
       return {
         configured: true,

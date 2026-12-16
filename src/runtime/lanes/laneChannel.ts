@@ -7,6 +7,7 @@
  * owner's tables, then continue from `headSeq`. Events are deleted once
  * delivered, so there is never a backlog to replay here.
  */
+import { reportRendererFailure } from "@/lib/rendererLog";
 import { invokeBackend } from "../transports/nativeBackend";
 import { nativeListen } from "../transports/nativeEvents";
 
@@ -58,28 +59,51 @@ export interface LaneSubscribeOptions {
   readonly createChannelId?: () => string;
 }
 
-export function decodeLaneFrame(payload: unknown): LaneFrame | null {
+interface DecodedLaneResult {
+  frame: LaneFrame | null;
+  dropReason?: "malformed_json" | "unrecognized_frame";
+  error?: unknown;
+}
+
+function decodeLaneFrameDetailed(payload: unknown): DecodedLaneResult {
   let data: unknown = payload;
   if (typeof payload === "string") {
     const start = payload.indexOf("data:");
-    if (start < 0) return null;
+    if (start < 0) return { frame: null };
     try {
       data = JSON.parse(payload.slice(start + 5).trim());
-    } catch {
-      return null;
+    } catch (error) {
+      return { frame: null, dropReason: "malformed_json", error };
     }
   }
   const event = data as { type?: unknown; name?: unknown; value?: unknown };
-  if (!event || event.type !== "CUSTOM" || event.name !== "lane") return null;
+  if (!event || event.type !== "CUSTOM" || event.name !== "lane") {
+    return { frame: null, dropReason: "unrecognized_frame" };
+  }
   const frame = event.value as { t?: unknown; event?: unknown; reason?: unknown };
-  if (!frame || typeof frame !== "object") return null;
+  if (!frame || typeof frame !== "object") {
+    return { frame: null, dropReason: "unrecognized_frame" };
+  }
   if (frame.t === "event" && frame.event && typeof frame.event === "object") {
-    return { t: "event", event: frame.event as LaneEnvelope };
+    return { frame: { t: "event", event: frame.event as LaneEnvelope } };
   }
   if (frame.t === "gap" && typeof frame.reason === "string") {
-    return { t: "gap", reason: frame.reason };
+    return { frame: { t: "gap", reason: frame.reason } };
   }
-  return null;
+  return { frame: null, dropReason: "unrecognized_frame" };
+}
+
+export function decodeLaneFrame(payload: unknown): LaneFrame | null {
+  const decoded = decodeLaneFrameDetailed(payload);
+  if (decoded.dropReason === "malformed_json") {
+    reportRendererFailure(
+      "runtime.lane.frame_dropped",
+      "lens.runtime.lanes",
+      "dropped malformed JSON lane frame",
+      { error: decoded.error, details: { reason: "malformed_json" } },
+    );
+  }
+  return decoded.frame;
 }
 
 /** Channels this document holds open on the backend. A reload or a closed
@@ -120,15 +144,39 @@ export async function subscribeLane(
   let lastSeq = -1;
   const unlisten = await nativeListen<unknown>(channel, ({ payload }) => {
     if (closed) return;
-    const frame = decodeLaneFrame(payload);
-    if (!frame) return;
+    const decoded = decodeLaneFrameDetailed(payload);
+    if (!decoded.frame) {
+      if (decoded.dropReason) {
+        reportRendererFailure(
+          "runtime.lane.frame_dropped",
+          "lens.runtime.lanes",
+          decoded.dropReason === "malformed_json"
+            ? `dropped malformed JSON lane frame (${lane})`
+            : `dropped unrecognized lane frame (${lane})`,
+          {
+            ...(decoded.error !== undefined ? { error: decoded.error } : {}),
+            details: { lane, reason: decoded.dropReason },
+          },
+        );
+      }
+      return;
+    }
+    const frame = decoded.frame;
     if (frame.t === "gap") {
       // A replacement desktop can restart the sequence below the previous head.
       if (frame.reason === "reset") lastSeq = -1;
       options.onGap?.(frame.reason);
       return;
     }
-    if (frame.event.seq <= lastSeq) return; // never apply an older or repeated event
+    if (frame.event.seq <= lastSeq) {
+      reportRendererFailure(
+        "runtime.lane.frame_dropped",
+        "lens.runtime.lanes",
+        `dropped non-monotonic lane frame (${lane} seq=${frame.event.seq} <= ${lastSeq})`,
+        { details: { lane, seq: frame.event.seq, lastSeq, reason: "non_monotonic_seq" } },
+      );
+      return; // never apply an older or repeated event
+    }
     lastSeq = frame.event.seq;
     onEvent(frame.event);
   });
@@ -164,6 +212,12 @@ export async function subscribeLane(
       .then(() => invokeBackend("lanes.unsubscribe", { channel_id: channelId }))
       .catch(() => undefined);
   } else if (!ack?.ok) {
+    reportRendererFailure(
+      "runtime.lane.subscribe_refused",
+      "lens.runtime.lanes",
+      `lane subscription refused (${lane})`,
+      { level: "error", details: { lane, pluginId: options.pluginId, kind: ack?.kind ?? "refused" } },
+    );
     close();
   } else if (typeof ack.headSeq === "number" && lastSeq < ack.headSeq && ack.kind === "now") {
     lastSeq = ack.headSeq;

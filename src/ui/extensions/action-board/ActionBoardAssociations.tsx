@@ -100,6 +100,10 @@ const KIND_LABEL: Record<ActionItemLinkKind, string> = {
   blocked_by: "blocked by",
   duplicates: "duplicates",
   duplicated_by: "duplicated by",
+  supersedes: "supersedes",
+  superseded_by: "superseded by",
+  regression_of: "regression of",
+  regressed_by: "regressed by",
   causes: "causes",
   caused_by: "caused by",
 };
@@ -116,9 +120,13 @@ function kindIcon(kind: ActionItemLinkKind) {
       return Ban;
     case "duplicates":
     case "duplicated_by":
+    case "supersedes":
+    case "superseded_by":
       return Copy;
     case "causes":
     case "caused_by":
+    case "regression_of":
+    case "regressed_by":
       return Flame;
     case "relates_to":
     default:

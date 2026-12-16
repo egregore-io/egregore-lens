@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { NexusMember, NexusRuntime } from "./model";
-import { buildLaneHeader, laneState, LaneDetailsCard, useLaneTerminalDoor } from "./laneHeader";
+import { AgentAutoContinueToggle, buildLaneHeader, laneState, LaneDetailsCard, useLaneTerminalDoor } from "./laneHeader";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
 
 afterEach(() => {
@@ -101,8 +101,8 @@ describe("the lane's identity and state", () => {
   });
 
   it("states: working, idle, waiting on you, offline", () => {
-    expect(laneState(member(), true).label).toBe("working");
     expect(laneState(member({ presence: "busy" }), false).label).toBe("working");
+    expect(laneState(member(), true).label).toBe("idle");
     expect(laneState(member(), false).label).toBe("idle");
     expect(laneState(member({ presence: "waiting" }), false).label).toBe("waiting on you");
     expect(laneState(member({ presence: "offline" }), false).label).toBe("offline");
@@ -146,7 +146,7 @@ describe("the lane's identity and state", () => {
 
   it("omits working elapsed from header and offers interrupt only while working (v23 A-167)", () => {
     expect(item(header(), "interrupt")).toBeUndefined();
-    const working = header({ turnActive: true, workingSince: 0, now: 125_000 });
+    const working = header({ member: member({ presence: "busy" }), workingSince: 0, now: 125_000 });
     expect(item(working, "state")).toMatchObject({ label: "working" });
     expect(item(working, "state")?.state).toBeUndefined();
     expect(item(working, "interrupt")).toMatchObject({ kind: "tool" });
@@ -166,6 +166,28 @@ describe("the details card", () => {
     expect(text.toLowerCase()).not.toContain("attach");
     expect(within(card).getAllByRole("button", { name: /^Copy / })).toHaveLength(1);
     fireEvent.click(within(card).getByRole("button", { name: "Copy session" }));
+  });
+
+  it("auto-continue is one row, its label beside a styled switch (no 44px column, no native checkbox)", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const setAutoContinueEnabled = vi.fn();
+    const ui = { isAutoContinueEnabled: () => false, setAutoContinueEnabled } as unknown as NexusUi;
+    render(<LaneDetailsCard name="triage" avatarSeed="triage" harness="Claude Code" headed state="idle"
+      session="s_triage" autoApprove={<AgentAutoContinueToggle ui={ui} agentKey="triage" laneKey="lane" />} />);
+    const toggle = screen.getByRole<HTMLInputElement>("switch", { name: "Auto-continue on API error" });
+    const row = toggle.closest(".nx-auto-approve-label");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector(".nx-agent-setting-text")?.textContent).toBe("Auto-continue on API error");
+    expect(row?.querySelectorAll(".nx-auto-approve-label")).toHaveLength(0);
+    fireEvent.click(toggle);
+    expect(setAutoContinueEnabled).toHaveBeenCalledWith("triage", true, "lane");
+
+    const css = fs.readFileSync(path.resolve(__dirname, "./nexus.css"), "utf8");
+    const rule = /\.nx-auto-approve-label \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toContain("display: flex");
+    expect(rule).toContain("justify-content: space-between");
+    expect(rule).not.toMatch(/\bwidth: 44px/);
   });
 });
 
@@ -299,7 +321,10 @@ describe("the lane in its frame", () => {
   it("pins an unlinked pane's Interrupt to the displayed Gateway, agent and session", async () => {
     const ui = fakeUi("busy");
     renderLane(ui, { mode: "session", target: "triage" });
-    fireEvent.click(await screen.findByRole("button", { name: "Interrupt triage" }));
+    const more = await screen.findByRole("button", { name: "More for triage" });
+    expect(screen.queryByRole("button", { name: "Interrupt triage" })).toBeNull();
+    fireEvent.keyDown(more, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Interrupt triage" }));
     expect(ui.interruptSession).toHaveBeenCalledWith("triage", undefined, {
       gatewayUrl: "http://gw", agentId: "a_triage", sessionId: "s_triage",
     });

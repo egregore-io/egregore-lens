@@ -116,8 +116,12 @@ class SessionStreamBridge:
             return
         if self._queue.full():
             try:
-                self._queue.get_nowait()
+                dropped = self._queue.get_nowait()
                 self._queue.task_done()
+                logger.warning(
+                    "[runtime.stream_bridge.event_dropped] queue full; evicted oldest tap event (agent=%s)",
+                    getattr(dropped, "agent_id", None),
+                )
             except asyncio.QueueEmpty:
                 pass
         self._queue.put_nowait(event)
@@ -130,8 +134,12 @@ class SessionStreamBridge:
                     adapted = self._adapt_tap_event(event)
                     if adapted is not None:
                         self._adapter.feed(adapted)
-                except Exception:
-                    logger.debug("[stream-bridge] tap event translation failed", exc_info=True)
+                except Exception as exc:
+                    logger.error(
+                        "[runtime.stream_bridge.translate_failed] tap event translation failed: %s",
+                        exc,
+                        exc_info=True,
+                    )
                 finally:
                     self._queue.task_done()
         except asyncio.CancelledError:

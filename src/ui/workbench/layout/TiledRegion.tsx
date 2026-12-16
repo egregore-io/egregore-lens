@@ -156,8 +156,7 @@ export function TiledRegion({
           regionId={renderContext.regionId}
           placement={placement}
           port={port}
-          // A work-area pane draws its own strip and row, alone or not
-          // (T-910: tabs, then the tab's row, then the body; main-v3).
+          // A work-area pane seats its tabs inside its frame row.
           // Alone in the right rail (no pair), the row is seated at the end
           // of the rail's tab strip, which is the rail's header (v23 B-074).
           // Expanded, a rail pane keeps its own row so Restore is on it.

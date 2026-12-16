@@ -240,6 +240,8 @@ export type CaptureDraftSelection = () => {
 export type ComposerDraftAction = (capture: CaptureDraftSelection) => ReactNode;
 /** On an empty phone composer the draft action can replace disabled Send. */
 export const PhoneDraftActionFallback = createContext<ReactElement | null>(null);
+/** Notifies the phone send slot while a draft action (e.g. live dictation) actively owns it. */
+export const PhoneDraftActionActive = createContext<((active: boolean) => void) | null>(null);
 
 export function ComposerInput({
   autoFocus = false,
@@ -490,11 +492,22 @@ export function ComposerInput({
   const [fallbackComposerOwnerId] = useState(createComposerInstanceId);
   const composerOwnerId =
     composerInstanceId ?? inheritedComposerOwnerId ?? fallbackComposerOwnerId;
-  const actionOwner = draftAction && draftStore && !controlled && !submissionUnavailable && !submitting
-    ? JSON.stringify([composerOwnerId, draftStore.id]) : null;
+  const [phoneDraftActionActive, setPhoneDraftActionActive] = useState(false);
+  const editUnavailable = disabled || (!onSubmit && contract.core.composer.readonly);
+  const actionOwner =
+    draftAction &&
+    draftStore &&
+    !controlled &&
+    !submitting &&
+    (!submissionUnavailable || (phone && phoneDraftActionActive && !editUnavailable))
+      ? JSON.stringify([composerOwnerId, draftStore.id])
+      : null;
   const actionVisit = useRef(0);
   const [preview, setPreview] = useState("");
   useLayoutEffect(() => () => { actionVisit.current++; }, [actionOwner]);
+  useLayoutEffect(() => {
+    if (!phone || !actionOwner || hasDraftContent) setPhoneDraftActionActive(false);
+  }, [phone, actionOwner, hasDraftContent]);
   const captureSelection: CaptureDraftSelection = () => {
     const input = textareaRef.current;
     if (!actionOwner || !draftStore || !input) return null;
@@ -1337,10 +1350,12 @@ export function ComposerInput({
         )}
         {!phone && actionOwner && <Fragment key={actionOwner}>{draftAction?.(captureSelection)}</Fragment>}
         <span className="lens-composer-send-slot">
-          {phone && actionOwner && !showStop && !hasDraftContent && !hasPendingContent
-            ? <PhoneDraftActionFallback.Provider key={actionOwner} value={sendButton}>
-                {draftAction?.(captureSelection) ?? sendButton}
-              </PhoneDraftActionFallback.Provider>
+          {phone && actionOwner && !hasDraftContent && (phoneDraftActionActive || (!showStop && !hasPendingContent))
+            ? <PhoneDraftActionActive.Provider value={setPhoneDraftActionActive}>
+                <PhoneDraftActionFallback.Provider key={actionOwner} value={sendButton}>
+                  {draftAction?.(captureSelection) ?? sendButton}
+                </PhoneDraftActionFallback.Provider>
+              </PhoneDraftActionActive.Provider>
             : sendButton}
         </span>
       </div>

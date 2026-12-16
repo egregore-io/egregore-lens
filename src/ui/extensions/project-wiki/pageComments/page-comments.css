@@ -209,7 +209,15 @@
   padding: var(--lens-space-2);
   color: var(--lens-text-primary);
 }
-.lens-note-review textarea {resize: vertical}
+.lens-note-review textarea {
+  display: block;
+  inline-size: 100%;
+  resize: vertical;
+}
+.lens-note-tray .lens-comments-recipient-trigger {
+  width: auto;
+  max-inline-size: 14rem;
+}
 .lens-note-review > div {
   display: flex;
   gap: var(--lens-space-2);

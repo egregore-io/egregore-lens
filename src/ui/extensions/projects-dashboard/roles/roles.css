@@ -197,6 +197,79 @@
     outline: none;
   }
 
+  .lens-roles-file-path {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-1) var(--lens-space-3);
+    border-block-end: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-secondary);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-roles-bundle {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    margin-block-start: var(--lens-space-2);
+  }
+
+  .lens-roles-grant-add {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    flex-wrap: wrap;
+  }
+
+  .lens-roles-grant-input {
+    flex: 1 1 220px;
+    block-size: 28px;
+    padding-inline: var(--lens-space-2);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-surface-inset);
+    color: var(--lens-text-primary);
+    font: inherit;
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-roles-grant-select {
+    block-size: 28px;
+    padding-inline: var(--lens-space-2);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-bg-secondary);
+    color: var(--lens-text-primary);
+    font: inherit;
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-roles-addendum {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-md);
+    overflow: hidden;
+  }
+
+  .lens-roles-editor-sm {
+    min-block-size: 84px;
+  }
+
+  .lens-roles-agent-overrides {
+    flex: 1 0 100%;
+    padding-block-start: var(--lens-space-2);
+    border-block-start: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-roles-muted-ico {
+    color: var(--lens-text-muted);
+    flex: none;
+  }
+
   .lens-roles-status {
     margin: 0;
     padding: var(--lens-space-2) var(--lens-space-3);
@@ -263,6 +336,7 @@
 
   .lens-roles-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--lens-space-3);
     min-block-size: 52px;

@@ -6,7 +6,7 @@ import {
 } from "@/ui/extensions/host";
 
 /** The host-only bundled Action Board contribution, never a plugin lookalike. */
-export function readMockupBoardIntegration() {
+export function readBundledBoardIntegration() {
   if (registeredExtensionIsDisabled("lens.action-board")) return undefined;
   return listRegisteredProjectIntegrations().find(({ extension, integration }) =>
     extension.id === "lens.action-board" &&
@@ -16,6 +16,6 @@ export function readMockupBoardIntegration() {
   )?.integration;
 }
 
-export function useMockupBoardIntegration() {
-  return useSyncExternalStore(subscribeRegisteredExtensions, readMockupBoardIntegration, readMockupBoardIntegration);
+export function useBundledBoardIntegration() {
+  return useSyncExternalStore(subscribeRegisteredExtensions, readBundledBoardIntegration, readBundledBoardIntegration);
 }

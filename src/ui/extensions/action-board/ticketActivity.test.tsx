@@ -186,7 +186,7 @@ describe("activity deduplication, human labels, and compact follow-up", () => {
       </LensRuntimeProvider>,
     );
 
-    await screen.findByText("In Progress → In Review");
+    await screen.findByLabelText("In Progress → In Review");
     const buttons = screen.getAllByRole("button", { name: "File follow-up" });
     expect(buttons).toHaveLength(1);
     expect(buttons[0]?.className).toContain("lens-ticket-event-followup");

@@ -137,12 +137,16 @@ class Nexus:
             )
         version = None
         send_now = False
+        agent_avatar = False
         try:
             capabilities = await transport.get("/api/v1/capabilities")
             if isinstance(capabilities, dict):
                 version = capabilities.get("version")
                 features = capabilities.get("features")
                 send_now = isinstance(features, dict) and features.get("sendNow") is True
+                agent_avatar = (
+                    isinstance(features, dict) and features.get("agentAvatar") is True
+                )
         except RuntimeError:
             pass
         return Status(
@@ -151,5 +155,6 @@ class Nexus:
             gatewayUrl=transport.gateway,
             capabilitiesVersion=version if isinstance(version, int) else None,
             sendNowAvailable=send_now,
+            agentAvatarAvailable=agent_avatar,
             writeAuthenticated=write_authenticated,
         )

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen as rtlScreen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentBrief, dispatchAgentBriefLifecycle } from "./agentBrief";
 import { AgentDetailsPeek } from "./components/AgentDetailsPeek";
@@ -7,9 +7,33 @@ import type { NexusMember, NexusRuntime } from "./model";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 
+// agent-brief-v7: one brief page; queries read inside it.
+const screen = new Proxy(rtlScreen, {
+  get(target, prop, receiver) {
+    const root = typeof document === "undefined" ? null : document.querySelector<HTMLElement>('[data-testid="nexus-agent-brief"]');
+    if (root && typeof prop === "string" && /^(get|query|find)(All)?By(?!TestId)/.test(prop)) {
+      return (within(root) as unknown as Record<string, unknown>)[prop];
+    }
+    return Reflect.get(target, prop, receiver);
+  },
+});
+
 afterEach(() => {
   cleanup();
 });
+
+function tab(name: string) {
+  const nav = rtlScreen.getByTestId("nexus-agent-brief-tabs");
+  fireEvent.click(within(nav).getByRole("button", { name: new RegExp(`^${name}`) }));
+}
+function pill(): HTMLElement {
+  return rtlScreen.getByTestId("nexus-agent-brief-status-pill");
+}
+function kvValue(label: string, section?: string): string | null {
+  const root = section ? rtlScreen.getByTestId(section) : document.body;
+  const row = [...root.querySelectorAll(".nx-ap-kv")].find((el) => el.querySelector(":scope > span")?.textContent === label);
+  return row?.querySelector(":scope > strong")?.textContent ?? null;
+}
 
 async function makeRemoteUi(options: {
   member: NexusMember;
@@ -216,13 +240,13 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       expect(
         invoke.mock.calls.some(([verb]) => verb === "runtime_watch" || verb === "agent_runtimes"),
       ).toBe(false);
-      expect(screen.getByText("online")).toBeTruthy();
-      expect(screen.queryByText(/offline/i)).toBeNull();
-      expect(document.querySelector('.lens-brief-dot[data-state="online"]')).toBeTruthy();
+      expect(pill().textContent).toBe("Idle");
+      expect(pill().dataset.state).toBe("idle");
 
-      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      tab("Session");
       expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
-      expect(screen.queryByText("no activity yet")).toBeNull();
+      expect(kvValue("Heartbeat", "nexus-agent-brief-runtime")).not.toBe("Not available yet");
+      expect(kvValue("Supervision", "nexus-agent-brief-status")).toBe("Running");
     } finally {
       rendered.unmount();
       ui.dispose();
@@ -328,11 +352,10 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     );
     try {
       await act(async () => {});
-      expect(screen.getByText("online")).toBeTruthy();
-      expect(screen.queryByText(/offline/i)).toBeNull();
-      expect(screen.getByText("Codex harness · status")).toBeTruthy();
-      expect(screen.queryByText(/other harness/i)).toBeNull();
-      expect(screen.getByText(/80%/)).toBeTruthy();
+      expect(pill().textContent).toBe("Idle");
+      // 80% remaining → 20% used, 40k of 200k tokens.
+      expect(within(screen.getByTestId("nexus-agent-brief-context")).getByText("20%")).toBeTruthy();
+      expect(screen.getByText("40k of 200k tokens")).toBeTruthy();
       expect(sessionModelSpy).toHaveBeenCalledWith(
         "BuildboxCodex@remote-builder",
         expect.objectContaining({
@@ -341,8 +364,11 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
           node: "remote-builder",
         }),
       );
-      fireEvent.click(screen.getByRole("tab", { name: "Session" }));
-      expect(screen.getByText(/gpt-6\.2-sol/)).toBeTruthy();
+      tab("Session");
+      expect(screen.getByRole("button", { name: "Codex harness · status" })).toBeTruthy();
+      expect(screen.queryByText(/other harness/i)).toBeNull();
+      expect(kvValue("Model", "nexus-agent-brief-configuration")).toMatch(/gpt-6\.2-sol/);
+      expect(kvValue("Interface", "nexus-agent-brief-runtime")).toBe("Headed · remote-builder");
     } finally {
       rendered.unmount();
       ui.dispose();
@@ -391,8 +417,9 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     );
     try {
       await act(async () => {});
-      expect(screen.getByText(/stopped · last reported offline/i)).toBeTruthy();
-      expect(document.querySelector('.lens-brief-dot[data-state="offline"]')).toBeTruthy();
+      expect(pill().textContent).toBe("Stopped");
+      expect(pill().getAttribute("title")).toMatch(/stopped · last reported offline/i);
+      expect(pill().dataset.state).toBe("stopped");
     } finally {
       rendered.unmount();
       ui.dispose();
@@ -446,7 +473,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       await act(async () => {});
       expect(invoke.mock.calls.some(([verb]) => verb === "runtime_watch")).toBe(false);
       const peek = screen.getByTestId("nexus-agent-details-peek");
-      expect(peek.textContent).toContain("Online");
+      // v5: a live, not-busy agent reads Idle.
+      expect(peek.textContent).toContain("Idle");
       expect(peek.textContent).not.toContain("Offline");
     } finally {
       rendered.unmount();
@@ -501,18 +529,14 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       expect(
         invoke.mock.calls.some(([verb]) => verb === "runtime_watch" || verb === "agent_runtimes"),
       ).toBe(false);
-      expect(screen.queryByText("online")).toBeNull();
-      expect(document.querySelector('.lens-brief-dot[data-state="offline"]')).toBeTruthy();
+      expect(pill().textContent).not.toBe("Idle");
+      expect(pill().dataset.state).toBe("offline");
 
-      fireEvent.click(screen.getByRole("tab", { name: "Session" }));
-      expect(screen.getAllByText("no activity yet").length).toBeGreaterThan(0);
-      expect(screen.queryByText("prompt")).toBeNull();
-      expect(screen.queryByText("observe")).toBeNull();
-      expect(screen.queryByText("attach")).toBeNull();
-
-      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
-      expect(screen.queryByText("Stopped by operator")).toBeNull();
-      expect(screen.getAllByText("no activity yet").length).toBeGreaterThan(0);
+      tab("Session");
+      expect(kvValue("Heartbeat", "nexus-agent-brief-runtime")).toBe("Not available yet");
+      expect(kvValue("Started", "nexus-agent-brief-runtime")).toBe("Not available yet");
+      expect(kvValue("Capabilities", "nexus-agent-brief-runtime")).toBeNull();
+      expect(kvValue("Supervision", "nexus-agent-brief-status")).not.toBe("Stopped by operator");
     } finally {
       rendered.unmount();
     }
@@ -537,12 +561,11 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     );
     try {
       await act(async () => {});
-      expect(screen.queryByText("online")).toBeNull();
-      fireEvent.click(screen.getByRole("tab", { name: "Session" }));
-      expect(screen.getAllByText("no activity yet").length).toBeGreaterThan(0);
-      expect(screen.queryByText("prompt")).toBeNull();
-      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
-      expect(screen.queryByText("Stopped by operator")).toBeNull();
+      expect(pill().textContent).not.toBe("Idle");
+      tab("Session");
+      expect(kvValue("Heartbeat", "nexus-agent-brief-runtime")).toBe("Not available yet");
+      expect(kvValue("Capabilities", "nexus-agent-brief-runtime")).toBeNull();
+      expect(kvValue("Supervision", "nexus-agent-brief-status")).not.toBe("Stopped by operator");
     } finally {
       absentRendered.unmount();
       absentUi.ui.dispose();
@@ -617,12 +640,12 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     );
     try {
       await act(async () => {});
-      expect(screen.queryByText(/stopped · last reported/i)).toBeNull();
-      expect(screen.getByText(/offline · no activity yet/i)).toBeTruthy();
+      expect(pill().getAttribute("title")).not.toMatch(/stopped · last reported/i);
+      expect(pill().getAttribute("title")).toMatch(/offline · no activity yet/i);
 
-      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
-      expect(screen.queryByText("Stopped by operator")).toBeNull();
-      expect(screen.getAllByText("no activity yet").length).toBeGreaterThan(0);
+      tab("Session");
+      expect(kvValue("Supervision", "nexus-agent-brief-status")).not.toBe("Stopped by operator");
+      expect(kvValue("Heartbeat", "nexus-agent-brief-runtime")).toBe("Not available yet");
     } finally {
       rendered.unmount();
     }
@@ -647,11 +670,11 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     );
     try {
       await act(async () => {});
-      expect(screen.queryByText(/stopped · last reported/i)).toBeNull();
-      expect(screen.getByText(/offline · no activity yet/i)).toBeTruthy();
-      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
-      expect(screen.queryByText("Stopped by operator")).toBeNull();
-      expect(screen.getAllByText("no activity yet").length).toBeGreaterThan(0);
+      expect(pill().getAttribute("title")).not.toMatch(/stopped · last reported/i);
+      expect(pill().getAttribute("title")).toMatch(/offline · no activity yet/i);
+      tab("Session");
+      expect(kvValue("Supervision", "nexus-agent-brief-status")).not.toBe("Stopped by operator");
+      expect(kvValue("Heartbeat", "nexus-agent-brief-runtime")).toBe("Not available yet");
     } finally {
       absentRendered.unmount();
       absentUi.ui.dispose();
@@ -720,9 +743,9 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       await act(async () => {});
       expect(invoke.mock.calls.some(([verb]) => verb === "runtime_watch")).toBe(false);
 
-      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      tab("Session");
       expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
       expect(terminalOpen).not.toHaveBeenCalled();
 
@@ -791,9 +814,9 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       );
       try {
         await act(async () => {});
-        fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+        tab("Session");
         expect(await screen.findByRole("button", { name: "Open terminal" })).toBeTruthy();
-        expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
         expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
         expect(invoke.mock.calls.filter(([verb]) => verb === "runtime_watch")).toHaveLength(1);
         invoke.mockClear();
@@ -805,7 +828,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
         });
         expect(invoke.mock.calls.some(([verb]) => verb === "runtime_watch")).toBe(false);
         expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
-        expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
         expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
         expect(terminalOpen).not.toHaveBeenCalled();
 
@@ -877,9 +900,9 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     );
     try {
       await act(async () => {});
-      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      tab("Session");
       expect(await screen.findByRole("button", { name: "Open terminal" })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
 
       // Roster now retains offline A alongside relaunched live B sharing agentId a_harbor.
@@ -916,7 +939,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
 
       // memberForAgent still finds retained offline A, but pinned Brief must emit zero agent-wide writes.
       expect(ui.memberForAgent("harbor", authorityA)?.sessionId).toBe("s_harbor_old");
-      expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
       expect(terminalOpen).not.toHaveBeenCalled();
@@ -993,10 +1016,10 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     );
     try {
       await act(async () => {});
-      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      tab("Session");
 
       expect(ui.memberForAgent("harbor", authorityA)?.presence).toBe("online");
-      expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
 
       await dispatchAgentBriefLifecycle({

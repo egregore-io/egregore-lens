@@ -1,4 +1,5 @@
 import type { BaseEvent } from "@ag-ui/client";
+import { reportRendererFailure } from "@/lib/rendererLog";
 
 // The lens-side typed component DTO — the TS mirror of pactree's
 // `component_to_dict`. Carried out-of-band on a `lens.component` CUSTOM event
@@ -38,8 +39,14 @@ export function decodeAguiFrame(frame: string): BaseEvent[] {
     if (!json) continue;
     try {
       out.push(JSON.parse(json) as BaseEvent);
-    } catch {
+    } catch (error) {
       // partial / non-JSON frame — skip (the next frame completes it)
+      reportRendererFailure(
+        "chat.agui.frame_decode_failed",
+        "lens.runtime.agui",
+        "dropped malformed AG-UI SSE JSON frame",
+        { error, details: { length: json.length } },
+      );
     }
   }
   return out;

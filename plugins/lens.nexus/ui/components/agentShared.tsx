@@ -1,0 +1,973 @@
+// Agent sections shared by the Nexus profile (profile-v7) and the Agent
+// Brief (agent-brief-v7): the avatar picker, the account switch, the Skills
+// and tools library, read-only Access and the next-start notice. One copy;
+// both pages render these. Grants write the `agent:<id>` launch-config scope
+// and load on the agent's next boot (D-115). Access is read-only (D-119a).
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  Lock,
+  Minus,
+  Pencil,
+  Plug,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Terminal,
+} from "lucide-react";
+import { Button, Select } from "@/ui/design/primitives/controls";
+import { ModalDialog } from "@/ui/design/patterns/frames";
+import { useRoleAgentDriver, type RoleAgentConfigReadResult, type RoleAgentConfigSetScopeInput } from "@/stores/roles";
+import type { NexusUi } from "../runtime";
+import { avatarForMember, type NexusAvatar, type NexusSnapshot } from "../store";
+import { harnessKind, isRemoteMember, memberIdentity, type NexusMember } from "../model";
+import { Identicon } from "../identicon";
+import { ACCOUNTS_CHANGED, createNexusManagerClient, type AccountView } from "../nexusManagerApi";
+import {
+  AVATAR_VARIANTS,
+  avatarUnsupported,
+  avatarVariantIndex,
+  avatarVariantSeed,
+  avatarWrite,
+  fallbackAccessSummary,
+  grantsView,
+  readAccessSummary,
+  readAgentLibrary,
+  serverPatch,
+  skillPatch,
+  skillUsers,
+  toolPatch,
+  type AccessSummary,
+  type AgentLibrary,
+  type LibrarySkillSource,
+  type ServerView,
+  type SkillView,
+} from "../agentProfileModel";
+import { findExactRuntimeForMember } from "./CompactingStrip";
+import { openAgentPage } from "./NexusDirectory";
+import { Switch } from "./kit";
+import "./agentProfile.css";
+
+export function Title({ icon, children, extra }: { icon: ReactNode; children: ReactNode; extra?: ReactNode }) {
+  return (
+    <div className="nx-ap-title">
+      {icon}
+      <h2>{children}</h2>
+      {extra}
+    </div>
+  );
+}
+
+export function Kv({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="nx-ap-kv">
+      <span>{label}</span>
+      <strong>{children}</strong>
+    </div>
+  );
+}
+
+export function NotAvailable() {
+  return <span className="nx-ap-missing">Not available yet</span>;
+}
+
+/* ---------- Avatar ---------- */
+
+export function AvatarMark({ avatar, seed }: { avatar?: NexusAvatar; seed?: string }) {
+  return avatar?.kind === "image" ? (
+    <img className="nx-ap-avimg" src={avatar.dataUrl} alt="" />
+  ) : (
+    <Identicon name={seed ?? avatar?.seed ?? ""} className="nx-ap-avidc" />
+  );
+}
+
+function AvatarPicker({
+  name,
+  identity,
+  current,
+  unsupported,
+  busy,
+  onUse,
+  onClose,
+  returnFocusTo,
+}: {
+  name: string;
+  identity: string;
+  current: number | null;
+  unsupported: boolean;
+  busy: boolean;
+  onUse: (index: number) => void;
+  onClose: () => void;
+  returnFocusTo: HTMLElement | null;
+}) {
+  const [draft, setDraft] = useState<number | null>(current);
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <ModalDialog
+      title={`Avatar for ${name}`}
+      onClose={onClose}
+      closeOnOverlayMouseDown
+      returnFocusTo={returnFocusTo}
+      overlayClassName="nx-modal-overlay"
+      panelClassName="nx-ap-dialog"
+      footerClassName="nx-ap-dialog-buttons"
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            disabled={unsupported || busy || draft === null}
+            onClick={() => draft !== null && onUse(draft)}
+          >
+            Use avatar
+          </Button>
+        </>
+      }
+    >
+      <div className="nx-ap-options" data-testid="nexus-avatar-options">
+        {Array.from({ length: AVATAR_VARIANTS }, (_, i) => (
+          <button
+            key={i}
+            type="button"
+            aria-label={`Avatar ${i + 1}`}
+            aria-pressed={draft === i}
+            disabled={unsupported}
+            onClick={() => setDraft(i)}
+          >
+            <AvatarMark seed={avatarVariantSeed(identity, i)} />
+          </button>
+        ))}
+      </div>
+      {unsupported ? (
+        <p className="nx-ap-caption" role="status" data-testid="nexus-avatar-unsupported">
+          Needs a newer Nexus. This Gateway can&apos;t store avatars yet.
+        </p>
+      ) : null}
+    </ModalDialog>,
+    document.body,
+  );
+}
+
+/* ---------- Skills and tools ---------- */
+
+const SOURCE: Record<LibrarySkillSource, { label: string; hint: string }> = {
+  nexus: { label: "Nexus", hint: "Installed by Nexus at every launch" },
+  user: { label: "Yours", hint: "Your skill (~/.claude/skills)" },
+  project: { label: "Project", hint: "Project skill" },
+  plugin: { label: "Plugin", hint: "Comes with a harness plugin" },
+  role: { label: "Role", hint: "Comes with a role or the project" },
+  scope: { label: "Config", hint: "Defined in the agent config" },
+};
+
+const KIND_LABEL: Record<ServerView["kind"], string> = { nexus: "Nexus", hub: "Hub", stdio: "stdio", http: "http" };
+
+/** Rows shown before Show all. */
+const SHOWN = 5;
+
+type Write = (patch: RoleAgentConfigSetScopeInput) => void;
+
+function SkillRow({
+  skill,
+  servers,
+  readOnly,
+  write,
+  agentId,
+}: {
+  skill: SkillView;
+  servers: readonly ServerView[];
+  readOnly: boolean;
+  write: Write;
+  agentId: string;
+}) {
+  const on = new Set(servers.filter((s) => s.on).map((s) => s.name));
+  const src = SOURCE[skill.source];
+  const needs = skill.needs.filter((n) => n !== skill.name);
+  return (
+    <div className="nx-ap-entry" data-on={skill.on} data-testid={`nexus-skill-${skill.name}`}>
+      <div className="nx-ap-mainrow">
+        <div className="nx-ap-item">
+          <b title={skill.description || undefined}>{skill.name}</b>
+          {skill.locked ? <Lock size={12} aria-hidden="true" /> : null}
+          <span className="nx-ap-source" title={src.hint}>
+            {src.label}
+          </span>
+        </div>
+        <Switch
+          checked={skill.on}
+          label={`${skill.on ? "Revoke" : "Grant"} ${skill.name}`}
+          disabled={skill.locked || readOnly}
+          title={skill.locked ? "Always on" : undefined}
+          onChange={(next) => write(skillPatch(agentId, skill.name, next))}
+        />
+      </div>
+      {skill.tools.length || needs.length ? (
+        <div className="nx-ap-tags">
+          {skill.tools.map((t) => (
+            <span key={t} className="nx-ap-tag" title="allowed-tools">
+              <Terminal size={12} aria-hidden="true" />
+              {t}
+            </span>
+          ))}
+          {needs.map((n) => (
+            <span key={n} className="nx-ap-tag" data-off={!on.has(n)} title={`Uses ${n}`}>
+              <Plug size={12} aria-hidden="true" />
+              {n}
+            </span>
+          ))}
+        </div>
+      ) : null}
+      {skill.missing.map((n) => (
+        <div key={n.server} className="nx-ap-warning" data-testid={`nexus-skill-warning-${skill.name}-${n.server}`}>
+          <Plug size={13} aria-hidden="true" />
+          <span>
+            Needs {n.server}
+            {n.write ? "" : ", not set up"}
+          </span>
+          {n.write && !readOnly ? (
+            <button type="button" onClick={() => write(n.write!)}>
+              Turn on
+            </button>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ServerRow({
+  server,
+  skills,
+  readOnly,
+  write,
+  agentId,
+  open,
+  onToggleOpen,
+}: {
+  server: ServerView;
+  skills: readonly SkillView[];
+  readOnly: boolean;
+  write: Write;
+  agentId: string;
+  open: boolean;
+  onToggleOpen: () => void;
+}) {
+  const users = skillUsers(server.name, skills);
+  // Only Hub servers enforce per-tool grants (nexus-mcp-hub); custom stdio/http servers are server-level only.
+  const hubTools = server.kind === "hub" || server.kind === "nexus";
+  const count = server.tools.length
+    ? server.on && hubTools
+      ? `${server.tools.length - server.offTools.size} of ${server.tools.length} tools`
+      : `${server.tools.length} tools`
+    : server.summary;
+  const meta = [count, users.length ? `Used by ${users.join(", ")}` : null].filter(Boolean).join(" · ");
+  const canOpen = server.on && server.tools.length > 0;
+  const shown = open && canOpen;
+  const perTool = server.kind === "hub" && !readOnly;
+  return (
+    <div className="nx-ap-entry" data-on={server.on} data-testid={`nexus-mcp-${server.name}`}>
+      <div className="nx-ap-mainrow">
+        <div className="nx-ap-item">
+          <b>{server.name}</b>
+          {server.locked ? <Lock size={12} aria-hidden="true" /> : null}
+          <span className="nx-ap-source">{KIND_LABEL[server.kind]}</span>
+        </div>
+        <Switch
+          checked={server.on}
+          label={`${server.on ? "Revoke" : "Grant"} ${server.name}`}
+          disabled={server.locked || readOnly}
+          title={server.locked ? "Always on" : undefined}
+          onChange={(next) => write(serverPatch(agentId, server, next))}
+        />
+      </div>
+      {canOpen ? (
+        <button
+          type="button"
+          className="nx-ap-disclosure"
+          aria-expanded={shown}
+          aria-label={`Tools of ${server.name}`}
+          onClick={onToggleOpen}
+        >
+          {meta}
+          {shown ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+        </button>
+      ) : meta ? (
+        <small className="nx-ap-meta">{meta}</small>
+      ) : null}
+      {shown ? (
+        <div className="nx-ap-tags nx-ap-tools">
+          {server.tools.map(({ name: t, description }) => {
+            const allowed = !server.offTools.has(t);
+            const hint = hubTools ? [description, allowed ? "Allowed" : "Denied"].filter(Boolean).join(" · ") : description;
+            const icon = allowed ? <Check size={13} aria-hidden="true" /> : <Minus size={13} aria-hidden="true" />;
+            return perTool ? (
+              <button
+                key={t}
+                type="button"
+                className="nx-ap-tag"
+                aria-pressed={allowed}
+                title={hint}
+                onClick={() => write(toolPatch(agentId, server.name, t, !allowed))}
+              >
+                {icon}
+                {t}
+              </button>
+            ) : (
+              <span key={t} className="nx-ap-tag" title={hint}>
+                {t}
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+type Kind = "all" | "skills" | "mcp";
+
+function LibrarySection({
+  kind,
+  count,
+  total,
+  expanded,
+  onToggle,
+  children,
+}: {
+  kind: "skills" | "mcp";
+  count: number;
+  total: number;
+  expanded: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <section className="nx-ap-sec" data-testid={`nexus-profile-${kind}-list`}>
+      <Title
+        icon={kind === "skills" ? <Sparkles size={17} aria-hidden="true" /> : <Plug size={17} aria-hidden="true" />}
+        extra={
+          <>
+            <span className="nx-ap-count">{count} on</span>
+            {total > SHOWN ? (
+              <button type="button" className="nx-ap-more" aria-expanded={expanded} onClick={onToggle}>
+                {expanded ? "Show fewer" : `Show all ${total}`}
+                <ChevronDown size={14} aria-hidden="true" />
+              </button>
+            ) : null}
+          </>
+        }
+      >
+        {kind === "skills" ? "Skills" : "MCP servers"}
+      </Title>
+      {children}
+    </section>
+  );
+}
+
+export function SkillsAndTools({
+  library,
+  config,
+  readOnly,
+  write,
+  agentId,
+}: {
+  library: AgentLibrary | null;
+  config: RoleAgentConfigReadResult | null;
+  readOnly: boolean;
+  write: Write;
+  agentId: string;
+}) {
+  const [filter, setFilter] = useState("");
+  const [kind, setKind] = useState<Kind>("all");
+  const [grantedOnly, setGrantedOnly] = useState(false);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [openSet, setOpenSet] = useState<ReadonlySet<string>>(new Set());
+  if (!library)
+    return (
+      <section className="nx-ap-sec">
+        <p className="nx-ap-caption">Loading the library…</p>
+      </section>
+    );
+  const view = grantsView(library, config, agentId);
+  const q = filter.trim().toLowerCase();
+  const keep = (name: string, on: boolean) => (!q || name.toLowerCase().includes(q)) && (!grantedOnly || on);
+  const skills = view.skills.filter((s) => keep(s.name, s.on));
+  const servers = view.servers.filter((s) => keep(s.name, s.on));
+  const issues = view.skills.filter((s) => s.missing.length);
+  const reset = () => setExpanded(new Set());
+  const toggle = (set: ReadonlySet<string>, key: string) => {
+    const next = new Set(set);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  };
+  const none = <div className="nx-ap-empty">No matches</div>;
+  return (
+    <div data-testid="nexus-profile-skills">
+      <div className="nx-ap-bar">
+        <label className="nx-ap-search">
+          <Search size={16} aria-hidden="true" />
+          <input
+            type="search"
+            aria-label="Filter"
+            placeholder="Filter skills and servers"
+            value={filter}
+            onChange={(e) => {
+              setFilter(e.currentTarget.value);
+              reset();
+            }}
+          />
+        </label>
+        <span className="nx-ap-seg" role="group" aria-label="Show">
+          {(
+            [
+              ["all", "All"],
+              ["skills", "Skills"],
+              ["mcp", "MCP"],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={kind === k}
+              onClick={() => {
+                setKind(k);
+                reset();
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </span>
+        <button
+          type="button"
+          className="nx-ap-only"
+          aria-pressed={grantedOnly}
+          onClick={() => {
+            setGrantedOnly(!grantedOnly);
+            reset();
+          }}
+        >
+          {grantedOnly ? <Check size={13} aria-hidden="true" /> : <Minus size={13} aria-hidden="true" />}
+          Granted only
+        </button>
+      </div>
+      {issues.length ? (
+        <div className="nx-ap-issues">
+          {issues.map((s) => (
+            <button
+              key={s.name}
+              type="button"
+              onClick={() => {
+                setKind("all");
+                setFilter(s.name);
+                reset();
+              }}
+            >
+              <Plug size={14} aria-hidden="true" />
+              {s.name} needs {s.missing.map((n) => n.server).join(", ")}
+              <ChevronRight size={12} aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <div className="nx-ap-pair nx-ap-library" data-single={kind !== "all"}>
+        {kind !== "mcp" ? (
+          <LibrarySection
+            kind="skills"
+            count={view.skills.filter((s) => s.on).length}
+            total={skills.length}
+            expanded={expanded.has("skills")}
+            onToggle={() => setExpanded(toggle(expanded, "skills"))}
+          >
+            {(expanded.has("skills") ? skills : skills.slice(0, SHOWN)).map((s) => (
+              <SkillRow key={s.name} skill={s} servers={view.servers} readOnly={readOnly} write={write} agentId={agentId} />
+            ))}
+            {!skills.length ? none : null}
+          </LibrarySection>
+        ) : null}
+        {kind !== "skills" ? (
+          <LibrarySection
+            kind="mcp"
+            count={view.servers.filter((s) => s.on).length}
+            total={servers.length}
+            expanded={expanded.has("mcp")}
+            onToggle={() => setExpanded(toggle(expanded, "mcp"))}
+          >
+            {(expanded.has("mcp") ? servers : servers.slice(0, SHOWN)).map((s) => (
+              <ServerRow
+                key={s.name}
+                server={s}
+                skills={view.skills}
+                readOnly={readOnly}
+                write={write}
+                agentId={agentId}
+                open={openSet.has(s.name)}
+                onToggleOpen={() => setOpenSet(toggle(openSet, s.name))}
+              />
+            ))}
+            {!servers.length ? none : null}
+          </LibrarySection>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Access (read-only, D-119a) ---------- */
+
+export function Access({
+  snapshot,
+  member: m,
+  leading,
+  permissionsBadge = false,
+}: {
+  snapshot: NexusSnapshot;
+  member: NexusMember;
+  /** The brief marks Permissions read-only too (agent-brief-v7); the profile does not. */
+  permissionsBadge?: boolean;
+  /** Rows the page puts above the permission mode, such as the brief's permission requests. */
+  leading?: ReactNode;
+}) {
+  const driver = useRoleAgentDriver();
+  const runtime = findExactRuntimeForMember(snapshot.runtimes, m);
+  const cwd = runtime?.cwd ?? null;
+  const agentId = m.agentId ?? "";
+  const harness = harnessKind(m.agent);
+  const [read, setRead] = useState<Readonly<{ key: string; access: AccessSummary }> | null>(null);
+  const key = `${agentId}|${harness}|${cwd ?? ""}`;
+  useEffect(() => {
+    let live = true;
+    readAccessSummary(driver, { agentId, harness, cwd }, { cwd })
+      .catch(() => fallbackAccessSummary({ cwd }))
+      .then((access) => {
+        if (live) setRead({ key, access });
+      });
+    return () => {
+      live = false;
+    };
+  }, [driver, agentId, harness, cwd, key]);
+  if (!read || read.key !== key)
+    return (
+      <div className="nx-ap-pair nx-ap-access" data-testid="nexus-profile-access">
+        <section className="nx-ap-sec">
+          <p className="nx-ap-caption">Reading access…</p>
+        </section>
+      </div>
+    );
+  const access = read.access;
+  const list = (items: readonly string[] | undefined | null) => (items?.length ? items.join(", ") : null);
+  return (
+    <div className="nx-ap-pair nx-ap-access" data-testid="nexus-profile-access">
+      <section className="nx-ap-sec">
+        <Title
+          icon={<Folder size={17} aria-hidden="true" />}
+          extra={
+            <span className="nx-ap-read" title="Set by the harness at launch">
+              <Lock size={13} aria-hidden="true" />
+              Read only
+            </span>
+          }
+        >
+          Folders
+        </Title>
+        {access.folders.map((f) => (
+          <div key={f.path} className="nx-ap-path" title={f.note}>
+            <b>{f.kind}</b>
+            <code>{f.path}</code>
+          </div>
+        ))}
+        {!access.folders.length ? (
+          <div className="nx-ap-path">
+            <NotAvailable />
+          </div>
+        ) : null}
+        <p className="nx-ap-caption">
+          {access.notice ?? (access.folders.length ? "Nexus reports the working folder for this session." : "Nexus has not reported a working folder for this session.")}
+        </p>
+      </section>
+      <section className="nx-ap-sec">
+        <Title
+          icon={<ShieldCheck size={17} aria-hidden="true" />}
+          extra={
+            permissionsBadge ? (
+              <span className="nx-ap-read" title="Set by the harness at launch">
+                <Lock size={13} aria-hidden="true" />
+                Read only
+              </span>
+            ) : undefined
+          }
+        >
+          Permissions
+        </Title>
+        {leading}
+        <Kv label="Permission mode">
+          {access.mode ? (
+            <span title={access.mode.flag ?? undefined}>{access.mode.value}</span>
+          ) : (
+            <NotAvailable />
+          )}
+        </Kv>
+        <Kv label="Network and web">
+          {access.network ? list(access.network.map((n) => n.name)) : <NotAvailable />}
+        </Kv>
+        <Kv label="Hooks">
+          {access.hooks ? (
+            <span title={access.hooks.nexus.join(", ")}>
+              {[access.hooks.nexus.length ? `Nexus · ${access.hooks.nexus.length}` : null, ...access.hooks.own]
+                .filter(Boolean)
+                .join(", ")}
+            </span>
+          ) : (
+            <NotAvailable />
+          )}
+        </Kv>
+        <Kv label="Plugins">{access.plugins ? list(access.plugins) ?? "None" : <NotAvailable />}</Kv>
+        <Kv label="Allow and deny">
+          {access.rules ? (
+            [...access.rules.allow.map((r) => `Allow ${r}`), ...access.rules.deny.map((r) => `Deny ${r}`)].join(", ") ||
+            "None"
+          ) : (
+            <NotAvailable />
+          )}
+        </Kv>
+      </section>
+    </div>
+  );
+}
+
+/* ---------- Account ---------- */
+
+export type AgentAccounts = Readonly<{
+  /** undefined while reading, null when accounts are unavailable. */
+  accounts: readonly AccountView[] | null | undefined;
+  current: AccountView | undefined;
+  busy: boolean;
+  attach: (accountId: string) => void;
+}>;
+
+/** This harness's accounts and the one attached to the agent (identity_attach_account). */
+export function useAgentAccounts(
+  ui: NexusUi,
+  agentId: string | null | undefined,
+  harness: string,
+  onChanged?: () => void,
+): AgentAccounts {
+  const client = useMemo(() => createNexusManagerClient(ui.ctx.backend), [ui]);
+  const [accounts, setAccounts] = useState<AccountView[] | null>();
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => {
+    let live = true;
+    if (!agentId) {
+      setAccounts(null);
+      return;
+    }
+    void client
+      .listAccounts()
+      .then((r) => {
+        if (live)
+          setAccounts(
+            r.providerAvailable
+              ? r.accounts.filter((a) => harnessKind(a.harness) === harness && a.status !== "archived")
+              : null,
+          );
+      })
+      .catch(() => live && setAccounts(null));
+    return () => {
+      live = false;
+    };
+  }, [client, harness, agentId]);
+  useEffect(load, [load]);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const reload = () => void load();
+    window.addEventListener(ACCOUNTS_CHANGED, reload);
+    return () => window.removeEventListener(ACCOUNTS_CHANGED, reload);
+  }, [load]);
+  const current = agentId ? accounts?.find((a) => a.attachedIdentities.some((i) => i.agentId === agentId)) : undefined;
+  const attach = (id: string) => {
+    if (!agentId || !id || id === current?.id) return;
+    setBusy(true);
+    void client
+      .attachIdentityAccount(agentId, id, true)
+      .then(() => {
+        window.dispatchEvent(new Event(ACCOUNTS_CHANGED));
+        onChanged?.();
+      })
+      .catch((error) => ui.ctx.fail("nexus.identity_attach_account", error))
+      .finally(() => setBusy(false));
+  };
+  return { accounts, current, busy, attach };
+}
+
+/** The one account for this harness, switched with replace. */
+export function AccountField({
+  ui,
+  agentId,
+  accounts: { accounts, current, busy, attach },
+  label = "Account",
+  className,
+}: {
+  ui: NexusUi;
+  agentId: string;
+  accounts: AgentAccounts;
+  label?: string;
+  className?: string;
+}) {
+  if (!accounts?.length)
+    return (
+      <button
+        type="button"
+        className={["nx-ap-acct nx-ap-acctlink", className].filter(Boolean).join(" ")}
+        onClick={() =>
+          ui.ctx.nav.openSurface("nexus", { view: "manager", section: "accounts", agentId }, { title: "Nexus" })
+        }
+      >
+        <span>{label}</span>
+        <strong>
+          {accounts === undefined ? "Checking…" : accounts === null ? "Accounts are unavailable" : "No account yet"}
+        </strong>
+        <ChevronRight size={14} aria-hidden="true" />
+      </button>
+    );
+  return (
+    <label className={["nx-ap-acct", className].filter(Boolean).join(" ")}>
+      <span>{label}</span>
+      <Select
+        aria-label="Switch account"
+        data-chevron="native"
+        value={current?.id ?? ""}
+        disabled={busy}
+        onChange={(event) => attach(event.currentTarget.value)}
+      >
+        {!current ? <option value="">Choose an account</option> : null}
+        {accounts.map((a) => (
+          <option key={a.id} value={a.id}>
+            {a.label}
+          </option>
+        ))}
+      </Select>
+    </label>
+  );
+}
+
+/* ---------- Avatar face ---------- */
+
+/** The hero avatar: opens the variant picker when this Gateway can store avatars. */
+export function AgentFace({
+  ui,
+  snapshot,
+  member: m,
+  fallbackSeed,
+}: {
+  ui: NexusUi;
+  snapshot: NexusSnapshot;
+  member: NexusMember | null;
+  /** Identicon seed when there is no roster member. */
+  fallbackSeed?: string;
+}) {
+  const driver = useRoleAgentDriver();
+  const [picking, setPicking] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  // The Gateway has no avatar route yet: learnt from the first write.
+  const [avatarOld, setAvatarOld] = useState(false);
+  const faceRef = useRef<HTMLButtonElement>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const offline = Boolean(snapshot.gatewayOffline);
+  const gatewayUrl = snapshot.status?.gatewayUrl ?? "";
+  const agentId = m?.agentId ?? "";
+  const identity = m ? memberIdentity(m) : (fallbackSeed ?? "");
+  const avatar: NexusAvatar = m
+    ? avatarForMember(m, snapshot.avatars)
+    : { kind: "identicon", identity, seed: identity };
+  const remote = m ? isRemoteMember(m) : true;
+  // T-1645: a driver that reports the Gateway's avatar capability is asked
+  // up front; an older driver falls back to learning it from the first write.
+  const avatarSupported = driver?.supportsAgentAvatar ? driver.supportsAgentAvatar(gatewayUrl) : true;
+  const needsNewer =
+    Boolean(m) &&
+    (avatarOld || (!avatarSupported && !offline && Boolean(gatewayUrl) && !remote && snapshot.status?.connected === true));
+  const canSetAvatar =
+    Boolean(m) && Boolean(driver?.setAgentAvatar) && Boolean(agentId) && !remote && !offline && Boolean(gatewayUrl) && !needsNewer;
+  const useAvatar = (index: number) => {
+    if (!driver?.setAgentAvatar || !m) return;
+    if (index === avatarVariantIndex(avatar, identity)) {
+      setPicking(false);
+      return;
+    }
+    setAvatarBusy(true);
+    void driver
+      .setAgentAvatar({ agentId, name: m.name, gatewayUrl }, avatarWrite(identity, index))
+      .then(() => {
+        if (mounted.current) setPicking(false);
+      })
+      .catch((error) => {
+        if (avatarUnsupported(error)) {
+          if (mounted.current) setAvatarOld(true);
+          return;
+        }
+        ui.ctx.fail("nexus.set_agent_avatar", error);
+      })
+      .finally(() => {
+        if (mounted.current) setAvatarBusy(false);
+      });
+  };
+  return (
+    <>
+      <button
+        ref={faceRef}
+        type="button"
+        className="nx-ap-face"
+        aria-label="Change avatar"
+        title={needsNewer ? "Needs a newer Nexus" : canSetAvatar ? "Change avatar" : undefined}
+        data-needs-newer={needsNewer || undefined}
+        disabled={!canSetAvatar}
+        onClick={() => setPicking(true)}
+      >
+        <span className="nx-ap-avatar">
+          <AvatarMark avatar={avatar} />
+        </span>
+        <i aria-hidden="true">
+          <Pencil size={12} />
+        </i>
+      </button>
+      {picking && m ? (
+        <AvatarPicker
+          name={m.name}
+          identity={identity}
+          current={avatarVariantIndex(avatar, identity)}
+          unsupported={avatarOld}
+          busy={avatarBusy}
+          onUse={useAvatar}
+          onClose={() => setPicking(false)}
+          returnFocusTo={faceRef.current}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/* ---------- Grants ---------- */
+
+export type AgentGrants = Readonly<{
+  library: AgentLibrary | null;
+  config: RoleAgentConfigReadResult | null;
+  readOnly: boolean;
+  write: Write;
+  nextBoot: boolean;
+  markNextBoot: () => void;
+  /** Granted skills and MCP servers, or null while the library loads. */
+  granted: Readonly<{ skills: number; servers: number }> | null;
+}>;
+
+/** The agent's library and its grants on the agent:<id> scope (agent_config_set_scope). */
+export function useAgentGrants(
+  ui: NexusUi,
+  member: NexusMember | null,
+  runtimeCwd: string | null,
+): AgentGrants {
+  const driver = useRoleAgentDriver();
+  const [config, setConfig] = useState<RoleAgentConfigReadResult | null>(null);
+  const [library, setLibrary] = useState<AgentLibrary | null>(null);
+  const [nextBoot, setNextBoot] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const harness = harnessKind(member?.agent);
+  const agentId = member?.agentId ?? "";
+
+  // Only the newest read for this mounted agent may land; a slow earlier
+  // read (or one from before a remount) is dropped.
+  const request = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      request.current += 1;
+    };
+  }, []);
+
+  const reload = useCallback(async () => {
+    const id = ++request.current;
+    if (!driver?.readAgentConfig || !agentId) {
+      setConfig(null);
+      return null;
+    }
+    const next = await driver.readAgentConfig({ harness, agentId }).catch(() => null);
+    if (!mounted.current || id !== request.current) return undefined;
+    setConfig(next);
+    return next;
+  }, [driver, harness, agentId]);
+
+  useEffect(() => {
+    let live = true;
+    setLibrary(null);
+    if (!member) return;
+    void reload().then((cfg) => {
+      if (!live || cfg === undefined) return;
+      const args = { harness, cwd: runtimeCwd, agentId };
+      // A failed library read falls back to what the driver can still list.
+      return readAgentLibrary(driver, args, cfg)
+        .catch(() => readAgentLibrary(driver?.listSkills ? { listSkills: () => driver.listSkills!() } : null, args, cfg))
+        .then((lib) => {
+          if (live) setLibrary(lib);
+        });
+    });
+    return () => {
+      live = false;
+    };
+  }, [driver, reload, harness, runtimeCwd, agentId, Boolean(member)]);
+
+  const readOnly = busy || !member || isRemoteMember(member) || !driver?.setAgentConfigScope || !agentId;
+  const write: Write = (patch) => {
+    if (!driver?.setAgentConfigScope) return;
+    setBusy(true);
+    void driver
+      .setAgentConfigScope(patch)
+      .then(() => {
+        if (!mounted.current) return;
+        setNextBoot(true);
+        return reload();
+      })
+      .catch((error) => ui.ctx.fail("nexus.agent_config_set_scope", error))
+      .finally(() => {
+        if (mounted.current) setBusy(false);
+      });
+  };
+  const granted = useMemo(() => {
+    if (!library) return null;
+    const v = grantsView(library, config, agentId);
+    return { skills: v.skills.filter((s) => s.on).length, servers: v.servers.filter((s) => s.on).length };
+  }, [library, config, agentId]);
+  return { library, config, readOnly, write, nextBoot, markNextBoot: () => setNextBoot(true), granted };
+}
+
+/** "Changes apply when <name> next starts", with Restart while the Gateway is reachable. */
+export function NextBootNotice({ ui, member: m, offline }: { ui: NexusUi; member: NexusMember; offline: boolean }) {
+  return (
+    <div className="nx-ap-notice" role="status" data-testid="nexus-profile-next-boot">
+      <RotateCcw size={16} aria-hidden="true" />
+      <span>Changes apply when {m.name} next starts.</span>
+      {offline ? null : (
+        <Button variant="outline" onClick={() => openAgentPage(ui, "agent-actions", m)}>
+          Restart
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** The working folder this member's exact runtime reports, if any. */
+export function memberRuntimeCwd(snapshot: NexusSnapshot, m: NexusMember | null): string | null {
+  return m ? (findExactRuntimeForMember(snapshot.runtimes, m)?.cwd ?? null) : null;
+}

@@ -349,13 +349,17 @@ describe("the individual part: declared items render in every placement", () => 
     const rows = [...document.querySelectorAll<HTMLElement>("[data-surface-frame-row]")];
     const placements = new Set(rows.map((row) => row.dataset.surfaceFrameRow));
     expect(placements).toEqual(new Set(["split", "rail", "overlay", "window"]));
+    expect(rows.some(row => row.hasAttribute("data-frame-tabbed"))).toBe(true);
     for (const row of rows) {
       const state = row.querySelector<HTMLElement>('[data-frame-item="state"]');
       expect(state, row.dataset.surfaceFrameRow).not.toBeNull();
       expect(state!.textContent).toContain("working");
       expect(row.querySelector('[data-frame-item="edit"][data-kind="tool"]')).not.toBeNull();
-      // The rail strip seat leaves the name to the tab.
-      if (row.dataset.seat !== "rail-strip") {
+      // A tabbed pane uses the selected tab as its only title.
+      if (row.hasAttribute("data-frame-tabbed")) {
+        expect(row.querySelector('[data-surface-tab][data-active="true"]')).toBeTruthy();
+        expect(row.querySelector("[data-frame-title]")).toBeNull();
+      } else if (row.dataset.seat !== "rail-strip") {
         expect(row.querySelector("[data-frame-title]")!.textContent).toMatch(/^Declared /);
       }
     }

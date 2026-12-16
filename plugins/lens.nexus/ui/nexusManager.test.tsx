@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import {
-  NEUTRAL_NO_PROVIDER_MESSAGE,
-  NexusManagerView,
-} from "./components/NexusManagerView";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { NexusManagerView } from "./components/NexusManagerView";
+import { accountReadings } from "./components/NexusUsageReadings";
 import { makeNexusUsageStrip } from "./components/NexusUsageStrip";
 import {
   NEXUS_MANAGER_PREFS_STORAGE_KEY,
@@ -160,22 +158,108 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
     );
   });
 
-  it("shows a neutral, provider-agnostic empty state when no accounts plugin is installed", async () => {
-    const { backend } = makeStubBackend({ providerAvailable: false, accounts: [] });
-    render(<NexusManagerView backend={backend} />);
+  it("shows Accounts unavailable with Gateway and Try again when no accounts plugin is installed", async () => {
+    const { backend, calls } = makeStubBackend({ providerAvailable: false, accounts: [] });
+    const onOpenSettings = vi.fn();
+    render(<NexusManagerView backend={backend} onOpenSettings={onOpenSettings} />);
 
     const empty = await screen.findByTestId("nexus-manager-no-provider");
-    expect(empty.textContent).toContain(NEUTRAL_NO_PROVIDER_MESSAGE);
+    expect(screen.getByRole("heading", { level: 1, name: "Accounts unavailable" })).toBeTruthy();
+    expect(screen.getByText("No accounts provider is connected.")).toBeTruthy();
+    expect(empty.textContent).toContain("Connect a provider first");
     // Must never hardcode any third-party accounts plugin name!
     expect(empty.textContent?.toLowerCase()).not.toContain("nexus-accounts");
+    fireEvent.click(screen.getByRole("button", { name: "Gateway" }));
+    expect(onOpenSettings).toHaveBeenCalledWith("gateway");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(calls.filter((c) => c.cmd === "accounts_list")).toHaveLength(2));
   });
 
-  it("renders synthetic accounts provider data with regression rename, attach/detach, pause/resume, and zero login UI", async () => {
-    const { backend, calls } = makeStubBackend({
-      providerAvailable: true,
-      accounts: makeMockAccounts(),
-    });
-    const { container } = render(
+  it("lists compact account rows with attention and connection panels, and opens one account by id", async () => {
+    const accounts = makeMockAccounts();
+    for (const win of accounts[0]!.usage.windows) {
+      win.resetsAt = new Date(Date.now() + 3600000).toISOString();
+    }
+    const { backend } = makeStubBackend({ providerAvailable: true, accounts });
+    const { container } = render(<NexusManagerView backend={backend} />);
+
+    const list = await screen.findByTestId("nexus-manager-accounts-section");
+    const rows = within(list).getAllByRole("button");
+    expect(rows.map((row) => row.getAttribute("data-account-ref"))).toEqual(["acc_01ALPHA", "acc_01BETA"]);
+    expect(rows[0]!.textContent).toContain("kernel");
+    expect(rows[0]!.textContent).toContain("Low · 8%");
+    expect(rows[1]!.textContent).toContain("Open the harness to finish signing in");
+    expect(rows[1]!.textContent).toContain("Sign-in needed");
+
+    const attention = screen.getByTestId("nexus-manager-attention");
+    expect(attention.textContent).toContain("8% left this week");
+    expect(attention.textContent).toContain("Finish signing in outside Lens");
+    expect(screen.getByText("Account connections")).toBeTruthy();
+
+    // Zero login / OAuth / API-key forms, no old inline card controls
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+    expect(screen.queryByText(/Log in again/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Rename" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Pin to strip" })).toBeNull();
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter accounts" }), { target: { value: "kernel" } });
+    expect(within(list).queryByText("Personal Agy")).toBeNull();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter accounts" }), { target: { value: "missing" } });
+    expect(screen.getByText("No accounts match this search.")).toBeTruthy();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter accounts" }), { target: { value: "" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Work Claude · Claude Code" }));
+    const page = await screen.findByTestId("nexus-manager-account");
+    expect(page.getAttribute("data-account-ref")).toBe("acc_01ALPHA");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("Work Claude · Claude Code");
+    expect(screen.getByText("Isolated on this machine")).toBeTruthy();
+  });
+
+  it("renames, pauses after a confirm, pins and detaches on the account page by id", async () => {
+    const { backend, calls } = makeStubBackend({ providerAvailable: true, accounts: makeMockAccounts() });
+    render(
+      <NexusManagerView
+        backend={backend}
+        availableIdentities={[{ agentId: "agt_01KERNEL", name: "kernel", role: "Builder · Lens" }]}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Work Claude · Claude Code" }));
+    expect(screen.getByText("Builder · Lens")).toBeTruthy();
+
+    // Pin before rename — the pin stays keyed by the opaque account_ref.
+    fireEvent.click(screen.getByRole("checkbox", { name: /Pin to usage strip/ }));
+    expect(loadNexusManagerPreferences().pinnedAccountRefs).toEqual(["acc_01ALPHA"]);
+
+    fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "Work Main" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save label" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({ cmd: "accounts_rename", payload: { id: "acc_01ALPHA", label: "Work Main" } }),
+    );
+    expect(await screen.findByRole("heading", { level: 1, name: /Work Main · Claude Code/ })).toBeTruthy();
+    expect(loadNexusManagerPreferences().pinnedAccountRefs).toEqual(["acc_01ALPHA"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(calls.some((c) => c.cmd === "accounts_pause")).toBe(false);
+    expect(screen.getByText("New sessions will stop using Work Main.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm pause" }));
+    await waitFor(() => expect(calls).toContainEqual({ cmd: "accounts_pause", payload: { id: "acc_01ALPHA" } }));
+    fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(calls).toContainEqual({ cmd: "accounts_resume", payload: { id: "acc_01ALPHA" } }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Detach" }));
+    expect(screen.getByText("New sessions for kernel will need another account.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Detach kernel" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        cmd: "identity_detach_account",
+        payload: { agentId: "agt_01KERNEL", harness: "claude" },
+      }),
+    );
+  });
+
+  it("attaches through the focused dialog by agent id and lands on Identities", async () => {
+    const { backend, calls } = makeStubBackend({ providerAvailable: true, accounts: makeMockAccounts() });
+    render(
       <NexusManagerView
         backend={backend}
         availableIdentities={[
@@ -184,66 +268,194 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
         ]}
       />,
     );
-
-    await screen.findByText("Work Claude");
-    expect(screen.getByText("Personal Agy")).toBeTruthy();
-    expect(screen.getByText("Run vendor CLI sign-in on this machine.")).toBeTruthy();
-    expect(screen.getByText("config drifted")).toBeTruthy();
-    expect(screen.getByText(/kalman \(agt_01KALMAN\) · online/)).toBeTruthy();
-
-    // Zero login / OAuth / API-key forms
-    expect(container.querySelector('input[type="password"]')).toBeNull();
-    expect(screen.queryByText(/Log in again/i)).toBeNull();
-    expect(screen.queryByText(/Add account/i)).toBeNull();
-
-    // Alert badge counts critical (8% <= 10%) + pending_signin warning = 2
-    expect(screen.getByTestId("nexus-manager-alert-count").textContent).toContain("2 alerts");
-
-    // Pin acc_01ALPHA BEFORE T-1279 rename — pin must stay keyed by opaque account_ref!
-    const pinButtons = screen.getAllByRole("button", { name: "Pin to strip" });
-    fireEvent.click(pinButtons[1]!); // sorted: antigravity first, claude second
-    expect(loadNexusManagerPreferences().pinnedAccountRefs).toContain("acc_01ALPHA");
-
-    // T-1279 display-only label rename preserves opaque account_ref & strip pin
-    const renameButtons = screen.getAllByRole("button", { name: "Rename" });
-    fireEvent.click(renameButtons[1]!);
-    const input = screen.getByLabelText("Rename Work Claude");
-    fireEvent.change(input, { target: { value: "Work Main" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save label" }));
-
-    await screen.findByText("Work Main");
-    expect(calls).toContainEqual({
-      cmd: "accounts_rename",
-      payload: { id: "acc_01ALPHA", label: "Work Main" },
-    });
-    expect(loadNexusManagerPreferences().pinnedAccountRefs).toContain("acc_01ALPHA");
-
-    // Detach existing identity from acc_01ALPHA
-    fireEvent.click(screen.getByRole("button", { name: "Detach" }));
-    await waitFor(() =>
-      expect(calls).toContainEqual({
-        cmd: "identity_detach_account",
-        payload: { agentId: "agt_01KERNEL", harness: "claude" },
-      }),
-    );
-
-    // Attach agt_01TRIAGE to Personal Agy
-    const select = screen.getByLabelText("Select identity for Personal Agy");
-    fireEvent.change(select, { target: { value: "agt_01TRIAGE" } });
-    const attachBtns = screen.getAllByRole("button", { name: "Attach" });
-    fireEvent.click(attachBtns[0]!);
+    fireEvent.click(await screen.findByRole("button", { name: "Personal Agy · Antigravity" }));
+    fireEvent.click(screen.getByRole("button", { name: "Attach" }));
+    const dialog = await screen.findByTestId("nexus-manager-attach");
+    expect(dialog.textContent).toContain("Choose which identity should use Personal Agy for new Antigravity sessions.");
+    expect(dialog.textContent).toContain("Running sessions keep their original account.");
+    fireEvent.change(within(dialog).getByLabelText("Agent identity"), { target: { value: "agt_01TRIAGE" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Attach Personal Agy" }));
     await waitFor(() =>
       expect(calls).toContainEqual({
         cmd: "identity_attach_account",
         payload: { agentId: "agt_01TRIAGE", accountId: "acc_01BETA", replace: true },
       }),
     );
+    const directory = await screen.findByTestId("nexus-manager-identities-section");
+    expect(within(directory).getAllByText("Attached").length).toBeGreaterThanOrEqual(1);
+  });
 
-    // Switch to Usage & Allowance tab
-    fireEvent.click(screen.getByRole("button", { name: "Usage & Allowance" }));
-    await screen.findByTestId("nexus-manager-usage-section");
-    expect(screen.getByText("72% left")).toBeTruthy();
-    expect(screen.getByText("8% left")).toBeTruthy();
+  it("groups allowance by harness, saves numeric thresholds and never draws an expired window", async () => {
+    const accounts = makeMockAccounts();
+    accounts[0]!.usage.windows[0]!.resetsAt = new Date(0).toISOString();
+    accounts[0]!.usage.windows[1]!.resetsAt = new Date(Date.now() + 86400000).toISOString();
+    const { backend, calls } = makeStubBackend({ providerAvailable: true, accounts });
+    const { container } = render(<NexusManagerView backend={backend} initialSection="usage" />);
+    const lead = await screen.findByTestId("nexus-manager-usage-lead");
+    expect(lead.textContent).toContain("Work Claude is running low");
+    expect(lead.textContent).toContain("8% of the weekly allowance remains.");
+    const section = screen.getByTestId("nexus-manager-usage-section");
+    expect(within(section).getByText("Claude Code")).toBeTruthy();
+    // The elapsed 5-hour window draws no layer; the weekly one does.
+    const meter = section.querySelector('[data-account-ref="acc_01ALPHA"] .nx-meter')!;
+    expect([...meter.querySelectorAll("i")].map((i) => i.getAttribute("data-window"))).toEqual(["week"]);
+    expect(within(section).getByText("No reading reported yet.")).toBeTruthy();
+    fireEvent.click(within(section).getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(calls).toContainEqual({ cmd: "accounts_refresh_usage", payload: { id: "acc_01BETA" } }));
+
+    fireEvent.change(screen.getByLabelText("Warn below (%)"), { target: { value: "30" } });
+    fireEvent.change(screen.getByLabelText("Critical below (%)"), { target: { value: "40" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save thresholds" }));
+    expect(screen.getByText("Critical below must be at least 1 and less than warn below.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Critical below (%)"), { target: { value: "12" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save thresholds" }));
+    expect(loadNexusManagerPreferences()).toMatchObject({ warnThreshold: 30, alertThreshold: 12 });
+    expect(container.querySelector('input[type="range"]')).toBeNull();
+  });
+
+  it("edits the usage strip page: selectable notches, reorder and add by account id", async () => {
+    const accounts = makeMockAccounts();
+    accounts[1]!.status = "active";
+    accounts[0]!.usage.windows.forEach((w) => (w.resetsAt = new Date(Date.now() + 7200000).toISOString()));
+    const { backend } = makeStubBackend({ providerAvailable: true, accounts });
+    render(<NexusManagerView backend={backend} initialSection="usage" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit strip" }));
+    expect(screen.getByRole("heading", { level: 1, name: "Usage strip" })).toBeTruthy();
+    const preview = screen.getByTestId("nexus-manager-strip-preview");
+    fireEvent.click(within(preview).getByRole("button", { name: "Inspect Work Claude" }));
+    expect(screen.getByTestId("nexus-manager-strip-detail").textContent).toContain("8%");
+    fireEvent.click(screen.getByRole("button", { name: "Move Personal Agy earlier" }));
+    expect(loadNexusManagerPreferences().pinnedAccountRefs).toEqual(["acc_01BETA", "acc_01ALPHA"]);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Show Work Claude" }));
+    expect(loadNexusManagerPreferences().pinnedAccountRefs).toEqual(["acc_01BETA"]);
+    fireEvent.click(screen.getByRole("checkbox", { name: /Work Claude/ }));
+    expect(loadNexusManagerPreferences().pinnedAccountRefs).toEqual(["acc_01BETA", "acc_01ALPHA"]);
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.getByRole("heading", { level: 1, name: "Allowance" })).toBeTruthy();
+  });
+
+  it("shows proxy routes, vault references and unavailable reports honestly", async () => {
+    const { backend } = makeStubBackend({ providerAvailable: true, accounts: makeMockAccounts() });
+    const invoke = backend.invoke as ReturnType<typeof vi.fn>;
+    const base = invoke.getMockImplementation() as (cmd: string, payload?: unknown) => Promise<unknown>;
+    invoke.mockImplementation(async (cmd: string, payload?: unknown) =>
+      cmd === "voice_models"
+        ? { cleanupModel: "codex", models: [{ type: "speech-to-text", name: "whisper", endpoint: "https://x.test", keyRef: "secret://transcription" }] }
+        : base(cmd, payload),
+    );
+    const onOpenProfile = vi.fn();
+    const onOpenSettings = vi.fn();
+    render(
+      <NexusManagerView
+        backend={backend}
+        initialSection="proxy"
+        onOpenProfile={onOpenProfile}
+        onOpenSettings={onOpenSettings}
+        availableIdentities={[{ agentId: "agt_01KERNEL", name: "kernel" }]}
+        runtimes={[{ runtimeId: "r1", agentId: "agt_01KERNEL", harness: "claude", presence: "online", active: true, startedAt: 1797400000 }]}
+      />,
+    );
+    expect(await screen.findByText("kernel → Work Claude")).toBeTruthy();
+    expect(screen.getByTestId("nexus-manager-proxy-activity").textContent).toContain("Request counts unavailable");
+    fireEvent.click(screen.getByText("kernel → Work Claude"));
+    expect(onOpenProfile).toHaveBeenCalledWith("agt_01KERNEL");
+    fireEvent.click(screen.getByRole("button", { name: /Policy details/ }));
+    expect(screen.getByText("Routing follows the account chosen when the session started.")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Secrets" }));
+    const ref = await screen.findByText("Transcription");
+    expect(screen.getByText("Waiting for vault")).toBeTruthy();
+    expect(screen.getByText("Tool references")).toBeTruthy();
+    fireEvent.click(ref);
+    expect(onOpenSettings).toHaveBeenCalledWith("voice", "whisper");
+  });
+
+  it("keeps stale and elapsed windows distinct from live allowance", () => {
+    const account = makeMockAccounts()[0]!;
+    const now = Date.parse("2026-12-15T00:00:00Z") / 1000;
+    const live = accountReadings(account, now, false);
+    expect(live.layers.map(w => w.series)).toEqual(["week"]);
+    expect(live.windows[0]!.amount).toBe("Awaiting update");
+    expect(live.windows[1]!.amount).toBe("8% left");
+    const failed = accountReadings(account, now, true);
+    expect(failed.windows[1]!.amount).toBe("Last known 8% left");
+    expect(failed.windows[1]!.countdown).toBe("");
+    expect(accountReadings(account, now + 604800, false).layers).toEqual([]);
+  });
+
+  it("keeps separate meters and reset times for identically named accounts on one provider", async () => {
+    const accounts = makeMockAccounts();
+    accounts.forEach((a, i) => {
+      a.status = "active";
+      a.harness = "codex";
+      a.label = "Work";
+      a.usage.windows = [{ weekly: true, label: "Week", percentLeft: i ? 27 : 81,
+        resetsAt: new Date(Date.now() + (i ? 4.5 : 2.5) * 3600000).toISOString() }];
+    });
+    const { backend } = makeStubBackend({ providerAvailable: true, accounts });
+    const Strip = makeNexusUsageStrip({ ctx: { backend } } as never);
+    render(<Strip />);
+    const trigger = await screen.findByRole("button", { name: "Open usage quick view" });
+    const meters = () => [...trigger.querySelectorAll(".lens-rl-meter")];
+    const labels = () => meters().map(el => el.getAttribute("aria-label"));
+    expect(labels()).toEqual([expect.stringMatching(/Codex 1 · Work.*81% left.*2h/),
+      expect.stringMatching(/Codex 2 · Work.*27% left.*4h/)]);
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("button", { name: "Edit strip" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Codex 2 · Work earlier" }));
+    expect(meters().map(el => el.querySelector("small")?.textContent)).toEqual(["2", "1"]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove Codex 1 · Work" }));
+    expect(labels()).toEqual([expect.stringMatching(/Codex 2 · Work.*27% left.*4h/)]);
+    expect(loadNexusManagerPreferences().pinnedAccountRefs).toEqual(["acc_01BETA"]);
+  });
+
+  it("only requests missing supported readings once per account during the cooldown", async () => {
+    const accounts = makeMockAccounts();
+    accounts[1]!.status = "active";
+    const { backend, calls } = makeStubBackend({ providerAvailable: true, accounts });
+    const Strip = makeNexusUsageStrip({ ctx: { backend } } as never);
+    const first = render(<Strip />);
+    await screen.findByTestId("nexus-usage-strip");
+    first.unmount();
+    render(<Strip />);
+    await screen.findByTestId("nexus-usage-strip");
+    expect(calls.filter(c => c.cmd === "accounts_refresh_usage").map(c => c.payload))
+      .toEqual([{ id: "acc_01BETA" }]);
+  });
+
+  it("restores per-account layers, countdowns, editing and focus without merging account IDs", async () => {
+    const accounts = makeMockAccounts();
+    accounts[1]!.status = "active";
+    accounts[0]!.usage.windows.forEach(w => w.resetsAt = new Date(Date.now() + 7200000).toISOString());
+    const { backend } = makeStubBackend({ providerAvailable: true, accounts });
+    const Strip = makeNexusUsageStrip({ ctx: { backend } } as never);
+    render(<Strip />);
+    const trigger = await screen.findByRole("button", { name: "Open usage quick view" });
+    const ids = () => Array.from(trigger.querySelectorAll("[data-account-ref]"), el => el.getAttribute("data-account-ref"));
+    expect(ids()).toEqual(["acc_01ALPHA", "acc_01BETA"]);
+    expect([...trigger.querySelectorAll("[data-window]")].map(e => e.getAttribute("data-window")))
+      .toEqual(["week", "five-hours"]);
+    expect(trigger.querySelectorAll("[data-unavailable=true]")).toHaveLength(1);
+    fireEvent.click(trigger);
+    expect(screen.getByText("Usage unavailable")).toBeTruthy();
+    expect(screen.getAllByText(/Resets in/).length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(screen.getByRole("button", { name: "Edit strip" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Personal Agy earlier" }));
+    expect(ids()).toEqual(["acc_01BETA", "acc_01ALPHA"]);
+    expect(loadNexusManagerPreferences().pinnedAccountRefs).toEqual(ids());
+    fireEvent.click(screen.getByRole("button", { name: "Remove Work Claude" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove Personal Agy" }));
+    expect(ids()).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Add Work Claude" }));
+    expect(ids()).toEqual(["acc_01ALPHA"]);
+    fireEvent.click(screen.getByRole("button", { name: "Restore defaults" }));
+    expect(ids()).toHaveLength(2);
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(trigger);
+    fireEvent.mouseDown(screen.getByRole("dialog").parentElement!);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("resets legacy numeric slot prefs and preserves opaque account_ref pins across renames in NexusUsageStrip", async () => {
@@ -268,6 +480,7 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
 
     const accounts = makeMockAccounts();
     accounts[0]!.label = "Renamed Work Claude";
+    accounts[0]!.usage.windows.forEach(w => w.resetsAt = null);
     const alerts = countManagerAlerts(accounts, loadNexusManagerPreferences());
     expect(alerts).toEqual({ total: 2, critical: 1, warnings: 1 });
 

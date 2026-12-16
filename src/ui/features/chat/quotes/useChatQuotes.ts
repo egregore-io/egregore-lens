@@ -108,10 +108,17 @@ export type ChatQuotePayload = {
  * bound visit holds at least one answered item; that is asked again when it
  * sends. A send carrying quotes or answers names their source visit.
  */
+export type ChatQuoteInFlightTracker = {
+  quotes: Set<string>;
+  replies: Set<string>;
+  items: Set<string>;
+};
+
 export function withChatQuotes(
   contract: ChatContract,
   capture: () => ChatQuotePayload,
   onSent: (sent: ChatQuotePayload) => void,
+  inFlight?: ChatQuoteInFlightTracker,
 ): ChatContract {
   const composer = contract.core.composer;
   const sourceKey = contract.core.identity.sourceKey;
@@ -120,6 +127,10 @@ export function withChatQuotes(
   const quoteOwner = messageAction === "quote" ? owner : null;
   const replyOwner = messageAction === "reply" ? owner : null;
   const itemOwner = composer.readonly ? null : itemOwnerOf(contract);
+  const inFlightQuotes = inFlight?.quotes ?? new Set<string>();
+  const inFlightReplies = inFlight?.replies ?? new Set<string>();
+  const inFlightItems = inFlight?.items ?? new Set<string>();
+  const itemKey = (item: ChatItemReply) => `${item.instance}\u0000${item.revision}`;
   const owned = (): ChatQuotePayload => {
     const payload = capture();
     const ownItems = itemOwner !== null && payload.itemOwner === itemOwner && stillBound(contract);
@@ -132,14 +143,22 @@ export function withChatQuotes(
       payload.replyTarget != null &&
       payload.replyOwner === replyOwner &&
       stillBoundForMessage(contract);
+    const availableQuotes = ownQuotes
+      ? payload.quotes.filter((quote) => !inFlightQuotes.has(quote.id))
+      : NO_QUOTES;
+    const replyInst = ownReply ? (payload.replyInstance ?? null) : null;
+    const replyAvailable = ownReply && (!replyInst || !inFlightReplies.has(replyInst));
+    const availableItems = ownItems
+      ? payload.items.filter((item) => !inFlightItems.has(itemKey(item)))
+      : NO_ITEMS;
     return {
       quoteOwner: ownQuotes ? quoteOwner : null,
-      quotes: ownQuotes ? payload.quotes : NO_QUOTES,
-      replyOwner: ownReply ? replyOwner : null,
-      replyInstance: ownReply ? (payload.replyInstance ?? null) : null,
-      replyTarget: ownReply ? (payload.replyTarget ?? null) : null,
+      quotes: availableQuotes,
+      replyOwner: replyAvailable ? replyOwner : null,
+      replyInstance: replyAvailable ? replyInst : null,
+      replyTarget: replyAvailable ? (payload.replyTarget ?? null) : null,
       itemOwner: ownItems ? itemOwner : null,
-      items: ownItems ? payload.items : NO_ITEMS,
+      items: availableItems,
     };
   };
   const quoted =
@@ -150,18 +169,33 @@ export function withChatQuotes(
         await send(input);
         return;
       }
+      const capturedQuoteIds = payload.quotes.map((quote) => quote.id);
+      const capturedReplyInstance = payload.replyInstance ?? null;
+      const capturedItemKeys = payload.items.map(itemKey);
+      for (const id of capturedQuoteIds) inFlightQuotes.add(id);
+      if (capturedReplyInstance) inFlightReplies.add(capturedReplyInstance);
+      for (const k of capturedItemKeys) inFlightItems.add(k);
+      const releaseInFlight = () => {
+        for (const id of capturedQuoteIds) inFlightQuotes.delete(id);
+        if (capturedReplyInstance) inFlightReplies.delete(capturedReplyInstance);
+        for (const k of capturedItemKeys) inFlightItems.delete(k);
+      };
       const quotedBody = composeQuotedMessage(payload.quotes, input.text, payload.items);
-      await send({
-        ...input,
-        text: composeReplyMessage(payload.replyTarget ?? null, quotedBody),
-        ...(quotedBody.includes("@") || payload.replyTarget ? {
-          mentionText: [...payload.items.map(item => item.answer), input.text].join("\n"),
-        } : {}),
-        ...((payload.quotes.length > 0 || payload.items.length > 0 || hasReply) && sourceKey
-          ? { sourceKey }
-          : {}),
-      });
-      onSent(payload);
+      try {
+        await send({
+          ...input,
+          text: composeReplyMessage(payload.replyTarget ?? null, quotedBody),
+          ...(quotedBody.includes("@") || payload.replyTarget ? {
+            mentionText: [...payload.items.map(item => item.answer), input.text].join("\n"),
+          } : {}),
+          ...((payload.quotes.length > 0 || payload.items.length > 0 || hasReply) && sourceKey
+            ? { sourceKey }
+            : {}),
+        });
+        onSent(payload);
+      } finally {
+        releaseInFlight();
+      }
     };
   const steer = composer.steer;
   const inner = composer.hasPendingContent;
@@ -466,9 +500,17 @@ export function useChatQuotes({
   // Only what this send captured: its quotes and exact reply
   // selection instance in its source visit, and its exact answer instances at
   // the revisions it carried in its source visit.
+  // T-1593: also retire them synchronously on `live.current` so a second submit
+  // triggered before React commits state cannot re-capture the already-sent payload.
   const clearSent = useCallback((sent: ChatQuotePayload) => {
     const quoteIds = new Set(sent.quotes.map((quote) => quote.id));
     if (quoteIds.size > 0) {
+      if (live.current.quoteOwner === sent.quoteOwner) {
+        live.current = {
+          ...live.current,
+          quotes: live.current.quotes.filter((quote) => !quoteIds.has(quote.id)),
+        };
+      }
       setQuoteState((previous) => {
         if (previous.owner !== sent.quoteOwner) return previous;
         const kept = previous.quotes.filter((quote) => !quoteIds.has(quote.id));
@@ -476,6 +518,16 @@ export function useChatQuotes({
       });
     }
     if (sent.replyTarget && sent.replyOwner && sent.replyInstance) {
+      if (
+        live.current.replyOwner === sent.replyOwner &&
+        live.current.replyInstance === sent.replyInstance
+      ) {
+        live.current = {
+          ...live.current,
+          replyInstance: null,
+          replyTarget: null,
+        };
+      }
       setReplyState((previous) => {
         if (
           previous.owner !== sent.replyOwner ||
@@ -488,6 +540,14 @@ export function useChatQuotes({
     }
     const revisions = new Map(sent.items.map((item) => [item.instance, item.revision]));
     if (sent.itemOwner === null || revisions.size === 0) return;
+    if (live.current.itemOwner === sent.itemOwner) {
+      live.current = {
+        ...live.current,
+        addressed: live.current.addressed.filter(
+          (item) => revisions.get(item.instance) !== item.revision,
+        ),
+      };
+    }
     setItemState((previous) => {
       if (previous.owner !== sent.itemOwner) return previous;
       const kept = previous.items.filter((item) => revisions.get(item.instance) !== item.revision);
@@ -508,12 +568,23 @@ export function useChatQuotes({
     };
   }, []);
 
+  // Persist in-flight sets across mid-send contract re-renders so optimistic
+  // queue/lifecycle updates never wipe the double-send guard while a submit is pending.
+  const inFlightRef = useRef<ChatQuoteInFlightTracker | null>(null);
+  if (!inFlightRef.current) {
+    inFlightRef.current = {
+      quotes: new Set<string>(),
+      replies: new Set<string>(),
+      items: new Set<string>(),
+    };
+  }
+
   // A new contract when this flips, so the composer redraws Send; it asks
   // `hasPendingContent` again when it sends.
   const sendable = addressed.length > 0;
   const quotedContract = useMemo(() => {
     void sendable;
-    return withChatQuotes(contract, capture, clearSent);
+    return withChatQuotes(contract, capture, clearSent, inFlightRef.current!);
   }, [contract, capture, clearSent, sendable]);
 
   const navigation = useMemo<ChatQuoteNavigation>(() => {

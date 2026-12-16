@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { reportRendererFailure } from "@/lib/rendererLog";
 import type {
   FileBlock,
   FileManagerState,
@@ -675,9 +676,15 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         ? { ...current, [baseline.path]: fresh }
         : current);
       setActiveFile((current) => current === baseline ? fresh : current);
-    } catch {
+    } catch (error) {
       // An atomic replacement or transient error may briefly make the path
       // unavailable. Keep the last good preview and try on the next check.
+      reportRendererFailure(
+        "files.preview.refresh_failed",
+        "lens.explorer.preview",
+        `clean file preview refresh failed (${selectedPath})`,
+        { error, details: { path: selectedPath } },
+      );
     }
   }, [explorer, treeResult.active_directory, treeResult.working_dir]);
   const assertLiveSelection = useCallback((file: WorkspaceFileReadResult) => {

@@ -7,6 +7,7 @@ import type {
   ProjectIntegrationContribution,
 } from "@/ports";
 import { humanErrorMessage } from "@/lib/humanErrors";
+import { reportRendererFailure } from "@/lib/rendererLog";
 import {
   listRegisteredProjectIntegrations,
   registeredExtensionsRevision,
@@ -313,6 +314,12 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null, all
             try {
               next = admitDecidedDecisions(await writer.listDecided({ projectId }, DECIDED_PAGE_SIZE), projectId);
             } catch (error) {
+              reportRendererFailure(
+                "action_board.decisions.read_failed",
+                "lens.projects.decisions",
+                "decided decisions list read failed",
+                { error, details: { projectId } },
+              );
               next = Object.freeze({ state: "failed" as const, error: refusalWords(error) });
             }
             if (activeKey.current !== forKey) return;

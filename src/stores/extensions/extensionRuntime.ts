@@ -196,6 +196,24 @@ export const readProjectDashboardLayout: ProjectsRuntime["readDashboardLayout"] 
   getLensRuntime().projects.readDashboardLayout(...args);
 export const writeProjectDashboardLayout: ProjectsRuntime["writeDashboardLayout"] = (...args) =>
   getLensRuntime().projects.writeDashboardLayout(...args);
+export const readTeamRulesFile = () => {
+  const fn = getLensRuntime().projects.readTeamRulesFile;
+  if (!fn) {
+    return Promise.reject(new Error("Global team rules file is not available in this runtime."));
+  }
+  return fn();
+};
+export const saveTeamRulesFile = (body: string, base_sha256?: string | null) => {
+  const fn = getLensRuntime().projects.saveTeamRulesFile;
+  if (!fn) {
+    return Promise.reject(new Error("Global team rules file is not available in this runtime."));
+  }
+  return fn(body, base_sha256);
+};
+export const readProjectRolePolicy = (projectId: string) => {
+  const fn = getLensRuntime().projects.readRolePolicy;
+  return fn ? fn(projectId) : Promise.resolve(null);
+};
 export const readProjectSkillFile: ProjectsRuntime["readSkillFile"] = (...args) =>
   getLensRuntime().projects.readSkillFile(...args);
 export const readProjectSkillFileVersion: ProjectsRuntime["readSkillFileVersion"] = (...args) =>
@@ -243,6 +261,73 @@ export const updateActionItem: ActionItemsRuntime["update"] = (...args) =>
   getLensRuntime().actionItems.update(...args);
 export const deleteActionItem: ActionItemsRuntime["delete"] = (...args) =>
   getLensRuntime().actionItems.delete(...args);
+export const checkActionItemDuplicates = (
+  input: Parameters<NonNullable<ActionItemsRuntime["checkDuplicates"]>>[0],
+) => {
+  const fn = getLensRuntime().actionItems.checkDuplicates;
+  if (!fn) {
+    return Promise.resolve({
+      mode: "lexical_fallback" as const,
+      model_id: "",
+      verdict: "clear" as const,
+      blocked: false,
+      strong_threshold: 0.78,
+      medium_threshold: 0.6,
+      matches: [],
+    });
+  }
+  return fn(input);
+};
+export const archiveActionItem = (
+  input: Parameters<NonNullable<ActionItemsRuntime["archive"]>>[0],
+) => {
+  const fn = getLensRuntime().actionItems.archive;
+  if (!fn) return Promise.reject(new Error("Archiving is not available in this window."));
+  return fn(input);
+};
+export const restoreActionItem = (
+  input: Parameters<NonNullable<ActionItemsRuntime["restore"]>>[0],
+) => {
+  const fn = getLensRuntime().actionItems.restore;
+  if (!fn) return Promise.reject(new Error("Restoring archived tickets is not available in this window."));
+  return fn(input);
+};
+export const listArchivedActionItems = (
+  input?: Parameters<NonNullable<ActionItemsRuntime["listArchived"]>>[0],
+) => {
+  const fn = getLensRuntime().actionItems.listArchived;
+  if (!fn) return Promise.resolve({ items: [], headSeq: 0 });
+  return fn(input ?? {});
+};
+export const runActionDedupeSweep = (
+  input?: Parameters<NonNullable<ActionItemsRuntime["runDedupeSweep"]>>[0],
+) => {
+  const fn = getLensRuntime().actionItems.runDedupeSweep;
+  if (!fn) return Promise.reject(new Error("Duplicate sweep is not available in this window."));
+  return fn(input ?? {});
+};
+export const getActionDedupeSweepSchedule = () => {
+  const fn = getLensRuntime().actionItems.getDedupeSweepSchedule;
+  if (!fn) {
+    return Promise.resolve({
+      paused: true,
+      interval_secs: 7 * 24 * 3600,
+      max_open: 5,
+      last_run_at_ms: null,
+      next_run_at_ms: null,
+      updated_by: "default",
+      updated_at_ms: null,
+    });
+  }
+  return fn();
+};
+export const setActionDedupeSweepSchedule = (
+  input: Parameters<NonNullable<ActionItemsRuntime["setDedupeSweepSchedule"]>>[0],
+) => {
+  const fn = getLensRuntime().actionItems.setDedupeSweepSchedule;
+  if (!fn) return Promise.reject(new Error("Duplicate sweep schedule is not available in this window."));
+  return fn(input);
+};
 export const listActionItemAssociations: ActionItemsRuntime["listAssociations"] = (...args) =>
   getLensRuntime().actionItems.listAssociations(...args);
 export const addActionItemDocument: ActionItemsRuntime["addDocument"] = (...args) =>

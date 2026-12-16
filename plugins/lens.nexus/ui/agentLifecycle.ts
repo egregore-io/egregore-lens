@@ -300,11 +300,29 @@ export function exactRuntimeForAgentLifecycle(
 
 export function isOperatorStoppedRuntime(
   runtime:
-    | { supervisionReport?: NexusSupervisionReport | null }
+    | {
+        active?: boolean | null;
+        presence?: string | null;
+        stoppedAt?: number | null;
+        supervisionReport?: NexusSupervisionReport | null;
+      }
     | null
     | undefined,
 ): boolean {
-  return runtime?.supervisionReport?.reason === "operator_stop";
+  if (!runtime || runtime.supervisionReport?.reason !== "operator_stop") {
+    return false;
+  }
+  // T-1651: A stale `supervisionReport.reason === "operator_stop"` left on
+  // gateway runtime_descriptors after resume/restart must never override an
+  // explicitly live, active runtime.
+  if (
+    runtime.active === true &&
+    runtime.stoppedAt == null &&
+    isLivePresence(runtime.presence)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function isRuntimeLiveForLifecycle(
@@ -1024,6 +1042,8 @@ export class AgentLifecycleTracker {
   private readonly watchWitnesses = new Map<string, Map<string, RuntimeIncarnationEvidence>>();
   private readonly fleetEvidence = new Map<string, RuntimeIncarnationEvidence>();
   private readonly seenIncarnationMaxRev = new Map<string, Map<string, number>>();
+  private readonly operationBaselineIncarnation = new Map<string, string | null>();
+  private readonly operationStartedAt = new Map<string, number>();
   private evidenceSeq = 0;
   private authorityKey: string | null = null;
   private snapshotCache: ReadonlyMap<string, AgentLifecycleOperation> = new Map();
@@ -1208,7 +1228,21 @@ export class AgentLifecycleTracker {
       }
     }
     const op = this.operations.get(key);
-    if (op && op.phase === "resumed" && op.reboundIncarnation) {
+    if (op && op.phase === "resuming" && op.action === "resume" && effective?.idle) {
+      // T-1659: Clear "Resuming session…" immediately as soon as canonical
+      // runtime evidence reports the resumed runtime online (not the pre-resume
+      // incarnation) without waiting for an extra lifecycle status round-trip.
+      const baseline = this.operationBaselineIncarnation.get(op.idempotencyKey) ?? null;
+      if (baseline === null || effective.incarnationId !== baseline) {
+        this.cancelPoll(key);
+        this.operations.delete(key);
+        this.operationBaselineIncarnation.delete(op.idempotencyKey);
+        this.operationStartedAt.delete(op.idempotencyKey);
+        this.settledResults.delete(key);
+        return true;
+      }
+    }
+    if (op && op.phase === "resumed") {
       if (this.settleResumedIfMatched(key, op, effective, now)) {
         changed = true;
       }
@@ -1222,12 +1256,28 @@ export class AgentLifecycleTracker {
     evidence: RuntimeIncarnationEvidence | undefined,
     now: () => number,
   ): boolean {
-    if (op.phase !== "resumed" || !op.reboundIncarnation || !evidence) {
+    if (op.phase !== "resumed" || !evidence) {
       return false;
     }
     this.recordSeenIncarnation(key, evidence);
+    if (!op.reboundIncarnation) {
+      // T-1651 / T-1659: ACP resume responses may omit `reboundIncarnation`.
+      // Once canonical runtime evidence reports the target online/idle (and not
+      // the pre-submit baseline incarnation), clear the reconnecting banner.
+      const baseline = this.operationBaselineIncarnation.get(op.idempotencyKey) ?? null;
+      if (evidence.idle && (baseline === null || evidence.incarnationId !== baseline)) {
+        this.operations.delete(key);
+        this.operationBaselineIncarnation.delete(op.idempotencyKey);
+        this.operationStartedAt.delete(op.idempotencyKey);
+        this.settledResults.delete(key);
+        return true;
+      }
+      return false;
+    }
     if (evidence.idle && evidence.incarnationId === op.reboundIncarnation.id) {
       this.operations.delete(key);
+      this.operationBaselineIncarnation.delete(op.idempotencyKey);
+      this.operationStartedAt.delete(op.idempotencyKey);
       if (op.memory?.state === "available") {
         this.settledResults.set(key, {
           gatewayUrl: op.gatewayUrl,
@@ -1267,9 +1317,42 @@ export class AgentLifecycleTracker {
       (!evidence.live || evidence.operatorStopped || ownerRevokedAfterRebound);
     if (replacedByNewerIncarnation || stoppedAfterReboundLive) {
       this.operations.delete(key);
+      this.operationBaselineIncarnation.delete(op.idempotencyKey);
+      this.operationStartedAt.delete(op.idempotencyKey);
       return true;
     }
     return false;
+  }
+
+  /**
+   * T-1651: Clear a pending "Waiting for the agent to reconnect" / "Resuming session…"
+   * banner immediately as soon as the live runtime delivers an assistant/agent output
+   * for this exact target after the lifecycle operation began.
+   */
+  noteLiveRuntimeDelivery(
+    gatewayUrl: string | null | undefined,
+    agentId: string | null | undefined,
+    sessionId: string | null | undefined,
+    observedAt: number,
+    node?: string | null,
+  ): boolean {
+    if (!gatewayUrl || !agentId || !sessionId || !Number.isFinite(observedAt)) {
+      return false;
+    }
+    const key = agentLifecycleTargetKey(gatewayUrl, agentId, sessionId, node);
+    const op = this.operations.get(key);
+    if (!op) return false;
+    if (op.phase !== "resumed" && !(op.phase === "resuming" && op.action === "resume")) {
+      return false;
+    }
+    const startedAt = this.operationStartedAt.get(op.idempotencyKey) ?? op.updatedAt;
+    if (observedAt < startedAt) return false;
+    this.cancelPoll(key);
+    this.operations.delete(key);
+    this.operationBaselineIncarnation.delete(op.idempotencyKey);
+    this.operationStartedAt.delete(op.idempotencyKey);
+    this.publish();
+    return true;
   }
 
   /**
@@ -1537,6 +1620,11 @@ export class AgentLifecycleTracker {
   ): void {
     const key = agentLifecycleTargetKey(gatewayUrl, agentId, sessionId, node);
     this.cancelPoll(key);
+    const prev = this.operations.get(key);
+    if (prev) {
+      this.operationBaselineIncarnation.delete(prev.idempotencyKey);
+      this.operationStartedAt.delete(prev.idempotencyKey);
+    }
     const removedOp = this.operations.delete(key);
     const removedSettled = this.settledResults.delete(key);
     if (removedOp || removedSettled) {
@@ -1551,6 +1639,8 @@ export class AgentLifecycleTracker {
     this.watchWitnesses.clear();
     this.fleetEvidence.clear();
     this.seenIncarnationMaxRev.clear();
+    this.operationBaselineIncarnation.clear();
+    this.operationStartedAt.clear();
     const hadAny = this.operations.size > 0 || this.settledResults.size > 0;
     this.operations.clear();
     this.settledResults.clear();
@@ -1610,6 +1700,11 @@ export class AgentLifecycleTracker {
 
     this.settledResults.delete(key);
 
+    const startedAt = now();
+    const baselineIncarnationId = this.effectiveEvidence(key)?.incarnationId ?? null;
+    this.operationBaselineIncarnation.set(idempotencyKey, baselineIncarnationId);
+    this.operationStartedAt.set(idempotencyKey, startedAt);
+
     const pending: AgentLifecycleOperation = {
       gatewayUrl: target.gatewayUrl,
       agentId: target.agentId,
@@ -1626,7 +1721,7 @@ export class AgentLifecycleTracker {
       revision: -1,
       submitting: true,
       error: null,
-      updatedAt: now(),
+      updatedAt: startedAt,
     };
     this.operations.set(key, pending);
     this.publish();

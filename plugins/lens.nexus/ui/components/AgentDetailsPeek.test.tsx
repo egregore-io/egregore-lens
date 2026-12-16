@@ -3,12 +3,13 @@
 // chat peek) and expose 'Open agent session in main' / 'Open agent session in
 // rail' in the right-click context menu on both the Nexus rail and the T-600
 // project rail.
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { NexusSessionStreamStore } from "../sessionStreamStore";
 import { makeRailSection } from "./RailSection";
+import { AgentDetailsPeek } from "./AgentDetailsPeek";
 import {
   NEXUS_AGENT_LINK_KIND,
   ProjectNexusIntegrationView,
@@ -113,15 +114,23 @@ describe("rail agent details-only hover peek & context menu", () => {
       await vi.advanceTimersByTimeAsync(400);
     });
 
+    // v5 agent preview: name, role · project, status, the session row and
+    // the question/footer actions. No model, subagent or usage rows.
     const peek = screen.getByTestId("nexus-agent-details-peek");
     expect(peek.textContent).toContain("rover");
+    expect(peek.textContent).toContain("design · egregore-lens");
     expect(peek.textContent).toContain("Claude Code");
-    expect(peek.textContent).toContain("claude-opus-4-6");
     expect(peek.textContent).toContain("Working");
-    expect(peek.textContent).toContain("Last seen 2m ago");
+    expect(peek.textContent).toContain("Updated 2 min ago");
     expect(peek.textContent).toContain("Polishing T-638 details peek");
-    expect(peek.textContent).toContain("egregore-lens");
-    expect(peek.textContent).toContain("2 running · researcher, verifier");
+    expect(peek.textContent).not.toContain("claude-opus-4-6");
+    expect(peek.textContent).not.toContain("2 running");
+    for (const name of ["Actions", "View profile", "Message"]) {
+      expect(within(peek).getByRole("button", { name: new RegExp(name) })).toBeTruthy();
+    }
+    fireEvent.click(within(peek).getByRole("button", { name: /Message/ }));
+    expect(openAgentSession).toHaveBeenCalledTimes(1);
+    openAgentSession.mockClear();
 
     // Strictly details-only: NO mention chat peek, NO message composer.
     expect(document.querySelector(".lens-agent-peek")).toBeNull();
@@ -204,7 +213,8 @@ describe("rail agent details-only hover peek & context menu", () => {
 
     const peek = screen.getByTestId("nexus-agent-details-peek");
     expect(peek.textContent).toContain("rover");
-    expect(peek.textContent).toContain("claude-opus-4-6");
+    expect(peek.textContent).toContain("Updated 2 min ago");
+    expect(peek.textContent).not.toContain("claude-opus-4-6");
     expect(peek.textContent).toContain("Polishing T-638 details peek");
     expect(document.querySelector(".lens-agent-peek")).toBeNull();
     expect(document.querySelector("textarea")).toBeNull();
@@ -390,7 +400,6 @@ describe("rail agent details-only hover peek & context menu", () => {
     const peek = screen.getByTestId("nexus-agent-details-peek");
     expect(peek.textContent).not.toContain("claude-other-session-model");
     expect(peek.textContent).not.toContain("foreign-subagent");
-    expect(peek.textContent).toContain("None");
 
     cleanup();
 
@@ -481,9 +490,10 @@ describe("rail agent details-only hover peek & context menu", () => {
         },
       });
     });
+    // v5 shows the live state, never usage rows.
     const readyPeek = screen.getByTestId("nexus-agent-details-peek");
-    expect(readyPeek.textContent).toContain("75% remaining");
-    expect(readyPeek.textContent).toContain("120 tokens");
+    expect(readyPeek.textContent).toContain("Working");
+    expect(readyPeek.textContent).not.toContain("75% remaining");
 
     // Disconnect the watch: retained model/telemetry/subagents MUST NOT stay presented as live.
     await act(async () => {
@@ -501,8 +511,6 @@ describe("rail agent details-only hover peek & context menu", () => {
     expect(degradedPeek.textContent).not.toContain("120 tokens");
     expect(degradedPeek.textContent).not.toContain("claude-opus-4-6");
     expect(degradedPeek.textContent).not.toContain("2 running");
-    expect(degradedPeek.textContent).toContain("None");
-    expect(degradedPeek.textContent).toContain("Live telemetry unavailable");
 
     cleanup();
 
@@ -597,7 +605,6 @@ describe("rail agent details-only hover peek & context menu", () => {
 
     const zeroPeek = screen.getByTestId("nexus-agent-details-peek");
     expect(zeroPeek.textContent).not.toContain("2 running");
-    expect(zeroPeek.textContent).toContain("None");
   });
 
   it("vetoes cached fleet compaction cue when exact runtime watch reports absent, stopped, or disconnected", async () => {
@@ -904,7 +911,7 @@ describe("rail agent details-only hover peek & context menu", () => {
     expect(peek.textContent).toContain("rover");
     expect(peek.textContent).toContain("@box2");
     expect(peek.textContent).toContain("Codex");
-    expect(peek.textContent).toContain("Online");
+    expect(peek.textContent).toContain("Idle");
     expect(peek.textContent).not.toContain("local-secret-model");
     expect(peek.textContent).not.toContain("secret-project");
     expect(peek.textContent).not.toContain("local-subagent");
@@ -912,7 +919,7 @@ describe("rail agent details-only hover peek & context menu", () => {
     expect(invoke).not.toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true });
   });
 
-  it("shows quiet Job role and separate Auth role in Details Peek, allows inline reassignment, and live-updates on Settings rename", async () => {
+  it("v5: the Nexus rail preview shows the job role read-only beside the project and live-updates on Settings rename", async () => {
     vi.useFakeTimers();
     const base = makeSnapshot(Date.now());
     let currentSnapshot: NexusSnapshot = {
@@ -973,32 +980,21 @@ describe("rail agent details-only hover peek & context menu", () => {
     });
 
     const peek = screen.getByTestId("nexus-agent-details-peek");
-    // Title row has NO competing role pill.
+    // Title row has NO competing role pill; the role reads beside the project.
     expect(peek.querySelector(".nx-adp-title-row .nx-adp-tag")).toBeNull();
-    expect(peek.textContent).toContain("Job role");
-    expect(peek.textContent).toContain("Designer");
-    expect(peek.textContent).toContain("Auth role");
-    expect(peek.textContent).toContain("agent");
+    expect(peek.textContent).toContain("Designer · egregore-lens");
+    // v5: no inline role picker in the Nexus preview (roles are assigned from
+    // the row's Job role menu and in Projects).
+    expect(within(peek).queryByRole("button", { name: "Job role" })).toBeNull();
 
-    // Rename in Settings live-updates the displayed label in Details Peek.
+    // Rename in Settings live-updates the displayed label in the preview.
     act(() => {
       updateJobRole("designer", { label: "UX Lead" });
     });
-    expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain("UX Lead");
-
-    // Inline reassignment keeps peek open and calls setAgentJobRole; button is keyboard-reachable (tabIndex === 0).
-    vi.useRealTimers();
-    const roleTrigger = screen.getByRole<HTMLButtonElement>("button", { name: "Job role" });
-    expect(roleTrigger.tabIndex).toBe(0);
-    fireEvent.pointerDown(roleTrigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Reviewer" }));
-    await vi.waitFor(() => {
-      expect(setAgentJobRole).toHaveBeenCalledWith("a_rover", "reviewer", GATEWAY);
-    });
-    expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain("Reviewer");
-    // Auth role stays untouched.
-    expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain("Auth role");
-    expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain("agent");
+    expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain(
+      "UX Lead · egregore-lens",
+    );
+    expect(setAgentJobRole).not.toHaveBeenCalled();
   });
 
   it("supports keyboard menu opening/dismissal with focus return and closes the peek on outside dismissal after leave", async () => {
@@ -1037,9 +1033,25 @@ describe("rail agent details-only hover peek & context menu", () => {
       deleteAgent: vi.fn(),
     } as unknown as NexusUi;
 
-    const Rail = makeRailSection(ui);
-    render(<><Rail /><button type="button">Next workbench control</button></>);
-    const row = screen.getByRole("button", { name: /rook/i });
+    // v5: the Nexus rail preview has no role picker; the picker stays where
+    // roles are assigned (the Projects agent rows pass onSetJobRole). Drive
+    // that peek directly, with the row's ⋯ after it as in the rails.
+    void ui;
+    render(
+      <>
+        <AgentDetailsPeek
+          member={snapshot.members[0]!}
+          runtime={snapshot.runtimes[0]}
+          gatewayUrl={GATEWAY}
+          onSetJobRole={vi.fn(async () => undefined)}
+        >
+          <button type="button">rook</button>
+        </AgentDetailsPeek>
+        <button type="button" aria-label="More agent actions" title="Actions for rover" />
+        <button type="button">Next workbench control</button>
+      </>,
+    );
+    const row = screen.getByRole("button", { name: /^rook$/i });
     act(() => row.focus());
     let roleTrigger = screen.getByRole<HTMLButtonElement>("button", { name: "Job role" });
     expect(roleTrigger.tabIndex).toBe(0);

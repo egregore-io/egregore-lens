@@ -881,7 +881,7 @@ describe("Owner remote parity & terminal attach", () => {
         />,
       );
       expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
-      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      fireEvent.click(within(screen.getByTestId("nexus-agent-brief-tabs")).getByRole("button", { name: /^Session/ }));
       const openTermBtn = await screen.findByRole("button", { name: "Open terminal" });
       fireEvent.click(openTermBtn);
       expect(h.openTerminal).toHaveBeenCalledWith(
@@ -909,7 +909,7 @@ describe("Owner remote parity & terminal attach", () => {
         />,
       );
       expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
-      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      fireEvent.click(within(screen.getByTestId("nexus-agent-brief-tabs")).getByRole("button", { name: /^Session/ }));
       expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
       talkBrief.unmount();
     } finally {

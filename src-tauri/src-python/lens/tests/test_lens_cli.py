@@ -155,25 +155,38 @@ def test_stale_patch_failure_propagates_without_fallback_or_note_write():
     assert [method for method, _ in client.calls] == ["projects.ref_lookup", "projects.action_item_update"]
 
 
-def test_duplicate_create_refuses_before_template_lookup_or_write():
-    client = Client([("projects.action_items_list", {"items": [ticket()]})])
+def test_duplicate_create_refuses_before_template_lookup_or_write(monkeypatch):
+    for key in ("LENS_PROJECT_ID", "LENS_PROJECT", "NEXUS_PROJECT"):
+        monkeypatch.delenv(key, raising=False)
+    client = Client([(
+        "projects.action_item_check_duplicates",
+        {
+            "mode": "hybrid",
+            "blocked": True,
+            "verdict": "block",
+            "matches": [{"item_id": "item-12", "ref": "T-12", "title": "Repair bridge", "status": "todo", "score": 0.92, "classification": "strong_duplicate"}],
+        },
+    )])
     args = cli.parser().parse_args(["projects", "ticket", "create", "--title", "Repair bridge", "--who", "Timber"])
-    with pytest.raises(cli.CliError, match="likely duplicates") as error:
+    with pytest.raises(cli.CliError, match="likely duplicate") as error:
         asyncio.run(cli.execute(args, client, io.StringIO("Current scope")))
     assert error.value.code == 3
-    assert client.calls == [("projects.action_items_list", {})]
+    assert [m for m, _ in client.calls] == ["projects.action_item_check_duplicates"]
 
 
-def test_forced_create_keeps_origin_author_and_user_assignee(capsys):
-    template = ticket(1170, project="Board")
-    calls = execute(["create", "--title", "Repair bridge", "--force", "--assignee", "Owner",
-                     "--label", "bug", "--who", "Timber"], [
-        ("projects.action_items_list", {"items": [ticket()]}),
-        ("projects.ref_lookup", {"task": template}), ("projects.action_item_create", {"ref": "T-1200"}),
+def test_forced_create_keeps_origin_author_and_user_assignee(capsys, monkeypatch):
+    for key in ("LENS_PROJECT_ID", "LENS_PROJECT", "NEXUS_PROJECT"):
+        monkeypatch.delenv(key, raising=False)
+    calls = execute(["create", "--title", "Repair bridge", "--project", "project-1",
+                     "--distinct-reason", "Separate transport path",
+                     "--assignee", "Owner", "--label", "bug", "--who", "Timber"], [
+        ("projects.list_projects", {"projects": [{"id": "project-1", "name": "Board", "status": "active"}]}),
+        ("projects.action_item_create", {"ref": "T-1200"}),
     ], "  Current truth\n")
     item = calls[-1][1]["item"]
     assert item["origin"] == {"type": "agent", "id": "Timber"}
     assert item["assignee"] == {"type": "user", "id": "Owner"}
+    assert calls[-1][1]["dedupe_resolution"] == {"action": "create_distinct", "reason": "Separate transport path"}
     assert (item["description"], item["labels"], item["egregoreProjectId"], item["project"]) == (
         "Current truth", ["bug"], "project-1", "Board")
     assert item["id"].startswith("board-") and item["createdAt"] == item["updatedAt"]

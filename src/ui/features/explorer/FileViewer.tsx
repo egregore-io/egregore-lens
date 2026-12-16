@@ -2282,13 +2282,16 @@ function OpenFileTabs({
   useLayoutEffect(() => {
     const tab = stripRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
     if (!tab) return;
-    const reveal = () => tab.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    // The close control is a sibling of the label and can otherwise remain clipped.
+    const shell = tab.closest<HTMLElement>(".file-preview-tab-shell") ?? tab;
+    const reveal = () => shell.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     reveal();
     // Reader actions may arrive after the restored file, narrowing the strip.
     const list = tab.closest(".file-preview-tab-list");
     if (!list || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(reveal);
     observer.observe(list);
+    observer.observe(shell);
     return () => observer.disconnect();
   }, [activePath, paths.length]);
   const hasContextMenu = Boolean(

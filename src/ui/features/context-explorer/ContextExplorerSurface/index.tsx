@@ -1,5 +1,5 @@
 import "../context-explorer.css";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { PanelSurface } from "@/ui/design/patterns";
 import { ContextExplorerHeader } from "./header";
 import { useSettings } from "@/stores/workbench/appChrome";
@@ -71,6 +71,15 @@ import {
   type PactViewMode,
 } from "./tabs";
 import { useContextExplorerState } from "./state";
+import {
+  AnalyticsChecker,
+  ContextSourceSwitch,
+  type ContextSource,
+} from "@/ui/features/analytics/AnalyticsChecker";
+import {
+  hasPendingAnalyticsFocus,
+  onAnalyticsFocus,
+} from "@/ui/features/analytics/analyticsLink";
 
 export function ContextExplorerSurface({ pane }: PaneContributionRenderProps) {
   const chat = useChatPort();
@@ -94,14 +103,62 @@ export function ContextExplorerSurface({ pane }: PaneContributionRenderProps) {
   );
 }
 
-function ContextExplorerView({
+const SOURCE_KEY = "lens.contextExplorer.source";
+
+function storedSource(): ContextSource {
+  if (hasPendingAnalyticsFocus()) return "analytics";
+  try {
+    return window.localStorage.getItem(SOURCE_KEY) === "egregore" ? "egregore" : "analytics";
+  } catch {
+    return "analytics";
+  }
+}
+
+/** T-1632: the explorer reads either Analytics (Proxy + All) or the Egregore Context. */
+function ContextExplorerView(props: {
+  pane: PaneContributionRenderProps["pane"];
+  runtime: ContextExplorerRuntime;
+  windowMode: boolean;
+}) {
+  const [source, setSourceState] = useState<ContextSource>(storedSource);
+  const setSource = (next: ContextSource) => {
+    setSourceState(next);
+    try {
+      window.localStorage.setItem(SOURCE_KEY, next);
+    } catch {
+      // best-effort preference
+    }
+  };
+  // A deep link (ticket, project, team, agent usage) always lands on Analytics.
+  useEffect(() => onAnalyticsFocus(() => setSourceState("analytics")), []);
+  if (source === "analytics") {
+    return (
+      <PanelSurface className="lens-an-surface">
+        <AnalyticsChecker
+          onSource={setSource}
+          windowMode={props.windowMode || props.pane.chrome === "floating"}
+        />
+      </PanelSurface>
+    );
+  }
+  return (
+    <EgregoreContextView
+      {...props}
+      sourceSwitch={<ContextSourceSwitch source="egregore" onChange={setSource} />}
+    />
+  );
+}
+
+function EgregoreContextView({
   pane,
   runtime,
   windowMode,
+  sourceSwitch,
 }: {
   pane: PaneContributionRenderProps["pane"];
   runtime: ContextExplorerRuntime;
   windowMode: boolean;
+  sourceSwitch: ReactNode;
 }) {
   const { experimental } = useSettings();
   const {
@@ -317,6 +374,7 @@ function ContextExplorerView({
         runtime={runtime}
         sessionOptions={sessionOptions}
         snapshotLabel={snapshotLabel}
+        sourceSwitch={sourceSwitch}
         windowMode={floatingMode}
       />
 

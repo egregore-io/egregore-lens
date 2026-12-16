@@ -751,6 +751,12 @@ export interface PersistedActionItem {
   latestUpdate?: ActionItemLatestUpdate | null;
   /** Output only: total update count projected in batch from action_item_updates. */
   updateCount?: number;
+  /** T-1335 (D-112a): first-class non-destructive archive metadata. */
+  archivedAt?: number | null;
+  archivedBy?: string;
+  archiveReason?: string;
+  canonicalItemId?: string | null;
+  canonicalItemRef?: string | null;
 }
 
 export type ActionItemDocumentKind = "file" | "url";
@@ -762,7 +768,126 @@ export type ActionItemLinkKind =
   | "duplicates"
   | "duplicated_by"
   | "causes"
-  | "caused_by";
+  | "caused_by"
+  | "supersedes"
+  | "superseded_by"
+  | "regression_of"
+  | "regressed_by";
+
+export interface ActionItemDedupeResolution {
+  action: "add_update" | "link_and_create" | "create_distinct";
+  target_item_id?: string | null;
+  link_kind?: ActionItemLinkKind | null;
+  reason?: string;
+}
+
+export interface ActionItemDuplicateMatch {
+  item_id: string;
+  ref: string | null;
+  title: string;
+  status: string;
+  status_kind: string;
+  project_id: string;
+  score: number;
+  dense_score: number;
+  lexical_score: number;
+  anchor_bonus: number;
+  classification: "strong_duplicate" | "possible_duplicate" | "possible_regression";
+  shared_anchors: string[];
+  snippet: string;
+  archived: boolean;
+  via_archived_id: string | null;
+  via_archived_ref: string | null;
+}
+
+export interface ActionItemCheckDuplicatesInput {
+  title: string;
+  description?: string;
+  labels?: string[];
+  project_id?: string;
+  exclude_item_id?: string | null;
+  include_cross_project?: boolean;
+  limit?: number;
+}
+
+export interface ActionItemCheckDuplicatesResult {
+  mode: "hybrid" | "lexical_fallback";
+  model_id: string;
+  verdict: "clear" | "warn" | "block";
+  blocked: boolean;
+  strong_threshold: number;
+  medium_threshold: number;
+  matches: ActionItemDuplicateMatch[];
+}
+
+export interface ActionItemArchiveInput {
+  id: string;
+  reason: string;
+  actor?: string;
+  canonical_item_id?: string | null;
+  link_kind?: "duplicates" | "supersedes";
+  expected_project_id?: string | null;
+}
+
+export interface ActionItemRestoreInput {
+  id: string;
+  actor?: string;
+  note?: string;
+  expected_project_id?: string | null;
+}
+
+export interface ActionDedupeSweepInput {
+  project_id?: string | null;
+  dry_run?: boolean;
+  max_open?: number;
+  min_score?: number;
+  actor?: string;
+}
+
+export interface ActionDedupeSweepCluster {
+  cluster_hash: string;
+  project_id: string;
+  action_kind: "duplicate" | "superseded" | "related";
+  canonical_item_id: string;
+  canonical_ref: string | null;
+  duplicate_item_ids: string[];
+  duplicate_refs: string[];
+  max_score: number;
+  shared_anchors: string[];
+  evidence: string;
+  decision_id: string | null;
+  decision_ref: string | null;
+  skipped_reason: string | null;
+}
+
+export interface ActionDedupeSweepResult {
+  mode: "hybrid" | "lexical_fallback";
+  scanned_count: number;
+  clusters_found: number;
+  decisions_created: number;
+  open_dedupe_decisions: number;
+  skipped_decided: number;
+  skipped_open: number;
+  skipped_cap: number;
+  clusters: ActionDedupeSweepCluster[];
+}
+
+export interface ActionDedupeSweepSchedule {
+  paused: boolean;
+  interval_secs: number;
+  max_open: number;
+  last_run_at_ms: number | null;
+  next_run_at_ms: number | null;
+  updated_by: string;
+  updated_at_ms: number | null;
+}
+
+export interface ActionDedupeSweepScheduleSetInput {
+  paused: boolean;
+  interval_secs?: number;
+  max_open?: number;
+  actor?: string;
+}
 
 export interface ActionItemDocument {
   id: string;
@@ -1883,7 +2008,11 @@ export async function createActionItem(
   return createBoardItemWithLinks(item, []);
 }
 
-export function createBoardItemWithLinks(item: PersistedActionItem, links: readonly ManualBoardLink[]) {
+export function createBoardItemWithLinks(
+  item: PersistedActionItem,
+  links: readonly ManualBoardLink[],
+  dedupeResolution?: ActionItemDedupeResolution | null,
+) {
   const parents = links.filter(link => link.kind === "sub_task_of");
   if (parents.length > 1 || (parents.length && item.parent_id && parents[0].toRef !== item.parent_id))
     throw new Error("Choose one parent ticket.");
@@ -1894,7 +2023,51 @@ export function createBoardItemWithLinks(item: PersistedActionItem, links: reado
     projection: "lens",
     item: parents.length ? { ...item, parent_id: parents[0].toRef } : item,
     ...(manual.length && { links: manual }),
+    ...(dedupeResolution ? { dedupeResolution } : {}),
   });
+}
+
+export async function checkActionItemDuplicates(
+  input: ActionItemCheckDuplicatesInput,
+): Promise<ActionItemCheckDuplicatesResult> {
+  return invokeBackend<ActionItemCheckDuplicatesResult>("projects.action_item_check_duplicates", { ...input });
+}
+
+export async function archiveActionItem(
+  input: ActionItemArchiveInput,
+): Promise<PersistedActionItem> {
+  return invokeBackend<PersistedActionItem>("projects.action_item_archive", { ...input });
+}
+
+export async function restoreActionItem(
+  input: ActionItemRestoreInput,
+): Promise<PersistedActionItem> {
+  return invokeBackend<PersistedActionItem>("projects.action_item_restore", { ...input });
+}
+
+export async function listArchivedActionItems(
+  input: { project_id?: string | null; query?: string } = {},
+): Promise<ActionItemsListResult> {
+  return invokeBackend<ActionItemsListResult>("projects.action_items_archived_list", {
+    project_id: input.project_id ?? null,
+    query: input.query ?? "",
+  });
+}
+
+export async function runActionDedupeSweep(
+  input: ActionDedupeSweepInput = {},
+): Promise<ActionDedupeSweepResult> {
+  return invokeBackend<ActionDedupeSweepResult>("projects.action_dedupe_sweep", { ...input });
+}
+
+export async function getActionDedupeSweepSchedule(): Promise<ActionDedupeSweepSchedule> {
+  return invokeBackend<ActionDedupeSweepSchedule>("projects.action_dedupe_sweep_schedule_get", {});
+}
+
+export async function setActionDedupeSweepSchedule(
+  input: ActionDedupeSweepScheduleSetInput,
+): Promise<ActionDedupeSweepSchedule> {
+  return invokeBackend<ActionDedupeSweepSchedule>("projects.action_dedupe_sweep_schedule_set", { ...input });
 }
 
 export async function moveBoardPlanning(itemId: string, targetStatus: "backlog" | "todo",
@@ -2661,6 +2834,271 @@ export async function listActionDecisionEvents(
       "projects.action_decision_events_list",
       definedArgs({ id, limit: options.limit, cursor: options.cursor }),
     ),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Needs-you cross-project attention queue (T-1638)
+// ---------------------------------------------------------------------------
+
+export type NeedsYouItemType = "decision" | "conversation" | "action";
+export type NeedsYouItemStatus = "open" | "resolved" | "dismissed";
+export type NeedsYouActionKind = "command" | "sign_in" | "general";
+export type NeedsYouVerificationStatus = "verified" | "failed" | "unverified" | "skipped";
+
+export interface NeedsYouVerificationResult {
+  status: NeedsYouVerificationStatus;
+  detail: string;
+  checker: string;
+  checked_at: number;
+}
+
+export interface NeedsYouDecisionPayload {
+  id: string;
+  ref: string;
+  context: string;
+  area: string;
+  options: ActionDecisionOption[];
+  recommended_key: string | null;
+  recommendation: string;
+  revision: number;
+}
+
+export interface NeedsYouAskUserOption {
+  label: string;
+  description: string | null;
+  recommended: boolean;
+}
+
+export interface NeedsYouAskUserQuestion {
+  id: string;
+  header: string;
+  question: string;
+  multi_select: boolean;
+  options: NeedsYouAskUserOption[];
+}
+
+export interface NeedsYouAskUserSet {
+  set_id: string;
+  mode: "interactive" | "sterile";
+  questions: NeedsYouAskUserQuestion[];
+  expires_at: number | null;
+}
+
+export interface NeedsYouConversationPayload {
+  agent_id: string;
+  agent_name: string;
+  session_id: string | null;
+  message_id: string | null;
+  gateway_url: string | null;
+  link: string;
+  ask_user: NeedsYouAskUserSet | null;
+  ask_user_set_id: string | null;
+}
+
+export interface NeedsYouActionPayload {
+  action_kind: NeedsYouActionKind;
+  command: string | null;
+  cwd: string | null;
+  sign_in_url: string | null;
+  gateway_url?: string | null;
+  link: string;
+  verification_status?: NeedsYouVerificationStatus | null;
+  verification_detail?: string;
+}
+
+export interface NeedsYouItem {
+  id: string;
+  ref: string;
+  type: NeedsYouItemType;
+  status: NeedsYouItemStatus;
+  project_id: string | null;
+  project_name: string | null;
+  agent_id: string;
+  agent_name: string;
+  reason: string;
+  detail: string;
+  link: string;
+  dedupe_key: string;
+  version_key: string;
+  created_at: number;
+  updated_at: number;
+  revision: number;
+  request_count: number;
+  resolved_at: number | null;
+  resolved_by: string | null;
+  resolution_reason: string;
+  decision: NeedsYouDecisionPayload | null;
+  conversation: NeedsYouConversationPayload | null;
+  action: NeedsYouActionPayload | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface NeedsYouCounts {
+  total: number;
+  decision: number;
+  conversation: number;
+  action: number;
+}
+
+export interface NeedsYouListInput {
+  project_id?: string;
+  types?: NeedsYouItemType[];
+  include_resolved?: boolean;
+  limit?: number;
+}
+
+export interface NeedsYouListResult {
+  items: NeedsYouItem[];
+  counts: NeedsYouCounts;
+  has_more: boolean;
+  limit: number;
+}
+
+export interface NeedsYouRequestInput {
+  type: NeedsYouItemType;
+  reason: string;
+  link?: string;
+  detail?: string;
+  project_id?: string | null;
+  agent_id: string;
+  agent_name?: string;
+  dedupe_key?: string;
+  version_key?: string;
+  action_kind?: NeedsYouActionKind;
+  command?: string;
+  cwd?: string;
+  sign_in_url?: string;
+  session_id?: string;
+  message_id?: string;
+  gateway_url?: string;
+  ask_user?: Record<string, unknown>;
+  ask_user_set_id?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface NeedsYouRequestResult {
+  item: NeedsYouItem;
+  created: boolean;
+  updated: boolean;
+  deduplicated: boolean;
+  superseded: boolean;
+  notified: boolean;
+}
+
+export interface NeedsYouResolveInput {
+  id?: string;
+  dedupe_key?: string;
+  dismiss?: boolean;
+  resolved_by?: string;
+  resolution_reason?: string;
+  verify?: boolean;
+  force?: boolean;
+  notify_agent?: boolean;
+}
+
+export interface NeedsYouResolveResult {
+  cleared: boolean;
+  item: NeedsYouItem | null;
+  verification: NeedsYouVerificationResult | null;
+  agent_notified: boolean;
+  agent_notify_error: string | null;
+}
+
+export interface NeedsYouClearForReplyInput {
+  agent_id?: string;
+  agent_name?: string;
+  session_id?: string;
+  gateway_url?: string;
+  replied_at_ms?: number;
+  resolved_by?: string;
+  resolution_reason?: string;
+}
+
+export interface NeedsYouClearForReplyResult {
+  cleared_count: number;
+  cleared_ids: string[];
+}
+
+/** One oldest-first cross-project Needs-you list (decisions, conversations, actions). */
+export async function listNeedsYou(
+  input: NeedsYouListInput = {},
+): Promise<NeedsYouListResult> {
+  return invokeBackend<NeedsYouListResult>(
+    "projects.needs_you_list",
+    definedArgs({
+      project_id: input.project_id,
+      types: input.types,
+      include_resolved: input.include_resolved,
+      limit: input.limit,
+    }),
+  );
+}
+
+/** Raise or refresh a Needs-you attention item with dedupe and per-agent rate limits. */
+export async function requestNeedsYou(
+  input: NeedsYouRequestInput,
+): Promise<NeedsYouRequestResult> {
+  return invokeBackend<NeedsYouRequestResult>(
+    "projects.needs_you_request",
+    definedArgs({
+      type: input.type,
+      reason: input.reason,
+      link: input.link,
+      detail: input.detail,
+      project_id: input.project_id,
+      agent_id: input.agent_id,
+      agent_name: input.agent_name,
+      dedupe_key: input.dedupe_key,
+      version_key: input.version_key,
+      action_kind: input.action_kind,
+      command: input.command,
+      cwd: input.cwd,
+      sign_in_url: input.sign_in_url,
+      session_id: input.session_id,
+      message_id: input.message_id,
+      gateway_url: input.gateway_url,
+      ask_user: input.ask_user,
+      ask_user_set_id: input.ask_user_set_id,
+      metadata: input.metadata,
+    }),
+  );
+}
+
+/** Idempotently resolve or dismiss an open Needs-you item by id or dedupe_key. */
+export async function resolveNeedsYou(
+  input: NeedsYouResolveInput,
+): Promise<NeedsYouResolveResult> {
+  return invokeBackend<NeedsYouResolveResult>(
+    "projects.needs_you_resolve",
+    definedArgs({
+      id: input.id,
+      dedupe_key: input.dedupe_key,
+      dismiss: input.dismiss,
+      resolved_by: input.resolved_by,
+      resolution_reason: input.resolution_reason,
+      verify: input.verify,
+      force: input.force,
+      notify_agent: input.notify_agent,
+    }),
+  );
+}
+
+/** Auto-clear open conversation Needs-you items after the operator replies. */
+export async function clearNeedsYouForReply(
+  input: NeedsYouClearForReplyInput,
+): Promise<NeedsYouClearForReplyResult> {
+  return invokeBackend<NeedsYouClearForReplyResult>(
+    "projects.needs_you_clear_for_reply",
+    definedArgs({
+      agent_id: input.agent_id,
+      agent_name: input.agent_name,
+      session_id: input.session_id,
+      gateway_url: input.gateway_url,
+      replied_at_ms: input.replied_at_ms,
+      resolved_by: input.resolved_by,
+      resolution_reason: input.resolution_reason,
+    }),
   );
 }
 

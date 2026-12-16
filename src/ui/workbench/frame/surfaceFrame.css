@@ -305,6 +305,18 @@
   color: var(--lens-danger);
 }
 
+.lens-tab-status-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.lens-surface-frame-item[data-tone="neutral"] .lens-tab-status-dot {
+  background: var(--lens-text-muted);
+}
+
 /* A segmented switch (Chat | Terminal, Read | Edit). */
 .lens-surface-frame-switch {
   display: inline-flex;
@@ -579,4 +591,17 @@
   align-items: center;
   gap: 2px;
   flex: 0 0 auto;
+}
+
+/* Tabbed rows allocate all remaining width to tabs. Context tools stay
+   beside the window controls, outside the measured overflow budget. */
+.lens-surface-frame-row[data-frame-tabbed] .lens-surface-frame-zone-right {
+  flex: 0 0 auto;
+}
+
+.lens-surface-frame-row[data-frame-tabbed] .lens-surface-frame-title-button {
+  flex: none;
+  min-width: 0;
+  margin: 0;
+  color: var(--lens-text-secondary);
 }

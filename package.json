@@ -13,6 +13,7 @@
     "test:app": "playwright test --config=playwright.app.config.ts",
     "test:ci": "tsc --noEmit && vitest run && npm run check:ui-styles && npm run check:ui-architecture && npm run check:plugin-schema && npm run test:terminal-render && playwright test --config=playwright.app.config.ts",
     "check:plugin-schema": "node scripts/generate-plugin-schema.mjs --check",
+    "check:plugin-data-boundary": "node scripts/check-plugin-data-boundary.mjs",
     "preview": "vite preview",
     "check:ui-architecture": "node scripts/check-ui-architecture.mjs && node scripts/check-runtime-boundary.mjs && node scripts/check-ui-styles.mjs && node scripts/check-fallback-ledger.mjs",
     "check:ui-styles": "node scripts/check-ui-styles.mjs",

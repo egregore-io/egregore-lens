@@ -71,6 +71,14 @@ MAX_SLUG_CHARS = 60
 TEMPLATE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
 _ATTR = re.compile(r"""\s+([a-zA-Z][\w-]*)\s*=\s*(?:"([^"\n]*)"|'([^'\n]*)')""")
 _TAG = re.compile(r"</?([A-Z][a-zA-Z0-9_]*)")
+_LIST_ITEM_RE = re.compile(r"^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+")
+_THEMATIC_BREAK_OR_HEADING_RE = re.compile(
+    r"^(?:#{1,6}\s+|(?:-(?:[ \t]*-){2,}|\*(?:[ \t]*\*){2,}|_(?:[ \t]*_){2,})\s*$)"
+)
+_DECISION_IN_LIST_MESSAGE = (
+    "Decision tags inside list items render as chips instead of live cards; "
+    "put the Decision on its own line outside lists."
+)
 _PATH = re.compile(r"(?:^|\s)(?:[a-zA-Z]:[\\/]|[~.]?/|\w+/(?:\w+/)*[^\s]+\.[a-z]{1,10}\b|https?://)")
 _LINK = re.compile(r"\[[^\]\n]+\]\([^)]+\)|https?://\S+|\S+\.mdx?\b")
 _COMMIT_URI_CANDIDATE = re.compile(r"lens://project/[^\s`<>\")'\]]+/commit/[^\s`<>\")'\]]*", re.I)
@@ -702,6 +710,116 @@ def _local_component(lines, number, tag, definitions, allowed, nested):
     return end, None
 
 
+def _column_width(text: str) -> int:
+    col = 0
+    for ch in text:
+        col += (4 - (col % 4)) if ch == "\t" else 1
+    return col
+
+
+def _leading_indent(text: str) -> int:
+    col = 0
+    for ch in text:
+        if ch == " ":
+            col += 1
+        elif ch == "\t":
+            col += 4 - (col % 4)
+        else:
+            break
+    return col
+
+
+def _strip_blockquote_prefix(raw_line: str) -> tuple[int, str]:
+    depth = 0
+    rest = raw_line
+    while True:
+        match = re.match(r"^[ \t]*>[ \t]?", rest)
+        if not match:
+            break
+        depth += 1
+        rest = rest[match.end():]
+    return depth, rest
+
+
+class _ListContext:
+    """Tracks whether the current Markdown line is inside a list item."""
+
+    def __init__(self) -> None:
+        # Each entry is (blockquote_depth, marker_indent, content_indent).
+        self._stack: list[tuple[int, int, int]] = []
+        self._after_blank = False
+
+    def reset(self) -> None:
+        self._stack.clear()
+        self._after_blank = False
+
+    def note_skipped_lines(self, skipped: list[str]) -> None:
+        """Account for skipped lines such as fenced code or plugin blocks."""
+        fence = ""
+        plugin_depth = 0
+        for raw in skipped:
+            stripped = raw.lstrip()
+            if fence:
+                if re.fullmatch(re.escape(fence[0]) + "{" + str(len(fence)) + r",}\s*", stripped):
+                    fence = ""
+                continue
+            if plugin_depth:
+                if _PLUGIN_END.fullmatch(raw):
+                    plugin_depth -= 1
+                continue
+            if not raw.strip():
+                self._after_blank = True
+                continue
+            q_depth, rest = _strip_blockquote_prefix(raw)
+            indent = _leading_indent(rest)
+            while self._stack and (
+                q_depth < self._stack[-1][0] or indent < self._stack[-1][2]
+            ):
+                self._stack.pop()
+            self._after_blank = False
+            if _PLUGIN_START.match(raw):
+                plugin_depth += 1
+            elif start := re.match(r"([~]{3,}|[\x60]{3,})", rest.lstrip()):
+                fence = start.group(1)
+
+    def advance(self, raw_line: str) -> bool:
+        q_depth, rest = _strip_blockquote_prefix(raw_line)
+        stripped = rest.strip()
+        if not stripped:
+            self._after_blank = True
+            return False
+        while self._stack and q_depth < self._stack[-1][0]:
+            self._stack.pop()
+        if _THEMATIC_BREAK_OR_HEADING_RE.match(stripped):
+            self.reset()
+            return False
+        if match := _LIST_ITEM_RE.match(rest):
+            marker_indent = _column_width(match.group(1))
+            content_indent = _column_width(match.group(0))
+            while (
+                self._stack
+                and self._stack[-1][0] == q_depth
+                and self._stack[-1][1] >= marker_indent
+            ):
+                self._stack.pop()
+            self._stack.append((q_depth, marker_indent, content_indent))
+            self._after_blank = False
+            return True
+        indent = _leading_indent(rest)
+        if self._after_blank:
+            while self._stack and (
+                self._stack[-1][0] != q_depth or indent < self._stack[-1][2]
+            ):
+                self._stack.pop()
+            self._after_blank = False
+            return bool(self._stack)
+        while self._stack and (
+            self._stack[-1][0] != q_depth or indent <= self._stack[-1][1]
+        ):
+            self._stack.pop()
+        return bool(self._stack)
+
+
 def _rows(lines, first):
     """Omit code examples from the tag and heading grammar while keeping locations."""
     fence = ""
@@ -984,12 +1102,19 @@ def check_page(content: str, *, sources: Mapping[str, Path] | None = None,
         decision_section_has_a = 0
         decision_section_has_b = 0
 
+    list_ctx = _ListContext()
+    prev_number = start
     for number, line in _rows(lines, start):
+        if number > prev_number + 1:
+            list_ctx.note_skipped_lines(lines[prev_number:number - 1])
+        prev_number = number
         if number <= skip_to:
+            list_ctx.note_skipped_lines([lines[number - 1]])
             continue
         if len(problems) >= 20:
             break
         raw_line = lines[number - 1]
+        in_list_item = list_ctx.advance(raw_line)
         if local := _LOCAL_START.match(raw_line):
             flush_paragraph()
             skip_to, issue = _local_component(lines, number, local[1], definitions, allowed, bool(stack))
@@ -1057,7 +1182,7 @@ def check_page(content: str, *, sources: Mapping[str, Path] | None = None,
                 para_lines.append(raw_stripped)
 
         if current_h2 in _DECISION_SECTIONS and is_plan_page:
-            if "<Decision" in line:
+            if "<Decision" in line and not in_list_item:
                 decision_section_has_card = True
             if re.search(r"(?:^|\s)(?:\(a\)|option\s+a\b)", line, re.I):
                 decision_section_has_a = decision_section_has_a or number
@@ -1106,13 +1231,16 @@ def check_page(content: str, *, sources: Mapping[str, Path] | None = None,
         cursor = 0
         while match := _TAG.search(line, cursor):
             name = match.group(1)
+            is_closing = line[match.start() + 1] == "/"
+            if not is_closing and name == "Decision" and in_list_item:
+                problems.append(Issue("decision", number, _DECISION_IN_LIST_MESSAGE))
             end = line.find(">", match.end())
             if end == -1:
                 problems.append(Issue("component", number, f"Finish the {name} tag on this line."))
                 break
             cursor = end + 1
             raw = line[match.end():end].rstrip()
-            if line[match.start()+1] == "/":
+            if is_closing:
                 if raw or not stack or stack[-1][0] != name:
                     problems.append(Issue("component", number, f"Match the {name} closing tag to its opening tag."))
                 else:
@@ -1176,6 +1304,62 @@ def check_page(content: str, *, sources: Mapping[str, Path] | None = None,
                 "warning",
             ))
     return [*problems[:20], *warnings[:10]]
+
+
+def check_rename(
+    content: str,
+    *,
+    starter_id: str | None = None,
+    slug: str | None = None,
+) -> list[Issue]:
+    """Validate only title, title-mismatch, and slug rules during a page rename.
+
+    Legacy body lines (old headings, inline code spans, raw paths, etc.) are
+    intentionally skipped so pre-standard pages can be renamed cleanly without
+    rewriting their body.
+    """
+    if starter_id is not None:
+        if not TEMPLATE_ID.fullmatch(starter_id):
+            return [Issue("name", 1, "Use a template name with 1–64 lowercase letters, digits and hyphens.")]
+        if len(content.encode("utf-8")) > TEMPLATE_MAX_BYTES:
+            return [Issue("size", 1, "Reduce the template to at most 256 KiB.")]
+    if len(content.encode("utf-8")) > _LIMIT:
+        return [Issue("size", 1, "Split this document into pages of at most 2 MiB.")]
+    header = _document_header(content)
+    lines = content.splitlines()
+    raw_fm_title = header.get("title")
+    fm_title = raw_fm_title.strip() if isinstance(raw_fm_title, str) else ""
+    fm_title_line = 2
+    start = 0
+    if lines and lines[0].strip() == "---":
+        start = next((n for n, s in enumerate(lines[1:], 2) if s.strip() == "---"), 0)
+        if start:
+            for idx in range(1, start - 1):
+                if re.match(r"^\s*title\s*:", lines[idx], re.I):
+                    fm_title_line = idx + 1
+                    break
+    h1_title: str | None = None
+    h1_line: int | None = None
+    for number, _line in _rows(lines, start):
+        raw_line = lines[number - 1]
+        if m_h1 := re.match(r"^#\s+(.+?)\s*#*\s*$", raw_line):
+            h1_title = m_h1.group(1).strip()
+            h1_line = number
+            break
+    problems: list[Issue] = []
+    if fm_title and h1_title and fm_title != h1_title:
+        problems.append(Issue(
+            "title",
+            h1_line or (start + 1),
+            "Front matter title and # heading do not match. Match them or omit the duplicate # heading.",
+        ))
+    effective_title = fm_title or (h1_title or "")
+    effective_title_line = fm_title_line if fm_title else (h1_line or (start + 1))
+    if starter_id is None and effective_title:
+        problems.extend(check_title(effective_title, effective_title_line))
+        if slug:
+            problems.extend(check_slug(slug, effective_title))
+    return problems[:20]
 
 
 def check_turnover(link_kinds: set[str]) -> list[dict[str, str]]:

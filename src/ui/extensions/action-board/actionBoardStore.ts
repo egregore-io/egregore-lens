@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
+import { reportRendererFailure } from "@/lib/rendererLog";
 import type {
   ProjectActionItemsReadStatus,
   ProjectActionItemsReadWitness,
@@ -9,6 +10,7 @@ import type {
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import type {
   ActionItemAssociationsResult,
+  ActionItemDedupeResolution,
   ActionItemDocument,
   ActionItemDocumentImageResult,
   ActionItemDocumentKind,
@@ -496,8 +498,14 @@ async function readBackendOnce(forceFull = false): Promise<void> {
         next = patchItemsWithDelta(readCachedItems(), normalized, delta.deletedItemIds ?? []);
         nextHeadSeq = Math.max(boardHeadSeq, delta.headSeq ?? 0);
       }
-    } catch {
+    } catch (error) {
       // Fall back cleanly to a full authoritative list read.
+      reportRendererFailure(
+        "action_board.delta_sync.fallback",
+        "lens.action_board.store",
+        "action board delta sync failed; falling back to full reload",
+        { error, details: { boardHeadSeq } },
+      );
     }
   }
 
@@ -814,6 +822,7 @@ export async function createActionBoardItem(
   owner: BoardOwner | null = currentBoardOwner(),
   visit?: BoardVisit,
   links: readonly CreateLink[] = [],
+  dedupeResolution?: ActionItemDedupeResolution | null,
 ): Promise<PersistedActionItem> {
   // A create bound to a visit is sent only from that visit (never queued for the next).
   if (visit && !isBoardVisitCurrent(visit)) throw new OwnerRetiredError(null);
@@ -821,14 +830,21 @@ export async function createActionBoardItem(
   if (!owner) return createActionItem(item);
   // Applied only on the visit it was SENT on (given, or current at the send).
   const sentOn = visit ?? (owner === currentBoardOwner() ? currentBoardVisit() : null);
-  const order = sendWrite(owner, item.id);
+  const writeKey =
+    dedupeResolution?.action === "add_update" && dedupeResolution.target_item_id
+      ? dedupeResolution.target_item_id
+      : item.id;
+  const order = sendWrite(owner, writeKey);
   const generation = beginPersist();
   try {
-    const created = links.length ? await owner.createWithLinks!(item, links) : await owner.create(item);
+    const created = (links.length || (dedupeResolution && owner.createWithLinks))
+      ? (dedupeResolution ? await owner.createWithLinks!(item, links, dedupeResolution) : await owner.createWithLinks!(item, links))
+      : await owner.create(item);
     if (generation !== cacheGeneration || currentBoardOwner() !== owner || (sentOn && !isBoardVisitCurrent(sentOn))) {
       throw new OwnerRetiredError(created);
     }
-    applyReply(owner, item.id, order, created);
+    const replyOrder = created.id === writeKey ? order : sendWrite(owner, created.id);
+    applyReply(owner, created.id, replyOrder, created);
     return created;
   } finally {
     endPersist();
@@ -1455,6 +1471,12 @@ async function readDecisionsOnce(owner: ProjectDecisionsOwner, state: DecisionOw
   } catch (error) {
     if (decisionOwners.get(owner) !== state) return;
     const text = backendRefusalText(error);
+    reportRendererFailure(
+      "action_board.decisions.read_failed",
+      "lens.action_board.decisions",
+      "open decisions read failed",
+      { error, details: { hadPrevious: state.snapshot.state === "current" || state.snapshot.state === "stale" } },
+    );
     const previous = state.snapshot;
     next =
       previous.state === "current" || previous.state === "stale"

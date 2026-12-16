@@ -30,6 +30,10 @@ export function rolesAgentsFromFleet(
       jobRole: member.jobRole?.trim() || null,
       activity: member.activity ?? null,
       online: member.state === "online",
+      harness: member.detail,
+      ...(member.detailMark ? { harnessMark: member.detailMark } : {}),
+      sessionId: member.sessionId ?? null,
+      ...(member.avatar ? { avatar: member.avatar } : {}),
     });
   }
   return out;

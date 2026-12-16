@@ -85,7 +85,7 @@ const Icon: ComponentType<{ className?: string }> = ({ className }) => (
 );
 
 describe("C36 descriptor through AppHeader", () => {
-  it("fills the main pane's row identity, leaves the right tab and the layout alone", async () => {
+  it("keeps main and right avatars independent without changing stored titles", async () => {
     const factory: SurfaceHeaderFactory = (instance) => {
       const descriptor = Object.freeze({
         title: `live:${instance.params.target}`,
@@ -152,11 +152,14 @@ describe("C36 descriptor through AppHeader", () => {
     expect(pill().querySelector('[data-surface-header="avatar"] svg')).not.toBeNull();
     expect(pill().querySelector('[data-icon="ext-logo"]')).toBeNull();
 
-    // The right-region TAB keeps its instance title and contribution icon.
+    // The right tab retains its title and uses its own verified avatar.
     const tabs = [...view.container.querySelectorAll('.lens-header-side-tabs [role="tab"]')];
     const rightTab = tabs.find((tab) => tab.textContent?.includes("Stored right title"));
     expect(rightTab).toBeDefined();
-    expect(rightTab?.querySelector('[data-icon="ext-logo"]')).not.toBeNull();
+    expect(rightTab?.querySelector('[data-icon="ext-logo"]')).toBeNull();
+    const rightAvatar = rightTab?.querySelector(".lens-pane-tab-avatar");
+    expect(rightAvatar).toBeTruthy();
+    expect(rightAvatar?.innerHTML).not.toBe(pill().querySelector('[data-surface-header="avatar"] svg')?.innerHTML);
     expect(view.container.querySelector(".lens-header-side-tabs")?.textContent).not.toContain("live:");
 
     // Nothing written back: the layout carries the stored titles and params only.

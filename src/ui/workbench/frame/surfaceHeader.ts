@@ -98,6 +98,8 @@ export type SurfaceHeaderIdentity = Readonly<{
 
 export type SurfaceHeaderDeclaration = Readonly<{
   identity?: SurfaceHeaderIdentity;
+  /** This surface presents its own details and the bound brief inside its tools. */
+  inlineSessionTools?: boolean;
   items?: readonly SurfaceHeaderItem[];
   /** What "Copy link" copies; the menu row is greyed without it. */
   link?: string;

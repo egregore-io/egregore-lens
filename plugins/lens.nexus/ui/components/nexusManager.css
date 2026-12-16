@@ -1,0 +1,213 @@
+/* Nexus Manager v5. Lens tokens only. */
+.nx-readings {
+  display: grid;
+  min-width: 0;
+}
+.nx-reading {
+  padding: 0.625rem 0 0.9375rem;
+  min-width: 0;
+}
+.nx-reading-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-3);
+  font-size: 0.875rem;
+  color: var(--lens-text-primary);
+}
+.nx-reading-line b {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  min-width: 0;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.nx-reading-line > span {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.nx-reading-muted {
+  font-size: var(--lens-text-micro);
+  color: var(--lens-text-secondary);
+}
+.nx-meter {
+  position: relative;
+  display: block;
+  height: 0.4375rem;
+  margin: var(--lens-space-2) 0;
+  overflow: hidden;
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-bg-tertiary);
+}
+.nx-meter i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--lens-project-blue);
+}
+.nx-meter i[data-window="five-hours"] {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  background: var(--lens-project-purple);
+}
+.nx-meter[data-stale] {
+  opacity: 0.55;
+}
+.nx-mgr-error {
+  padding: var(--lens-space-3) var(--lens-space-4);
+  border: 1px solid color-mix(in srgb, var(--lens-danger) 40%, transparent);
+  border-radius: var(--lens-radius-lg);
+  color: var(--lens-danger);
+  font-size: var(--lens-text-xs);
+}
+.nx-mgr-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  min-width: 0;
+}
+.nx-mgr .nx-panel > .nx-search {
+  margin-bottom: var(--lens-space-1);
+}
+.nx-mgr-form {
+  display: grid;
+  gap: var(--lens-space-3);
+}
+.nx-mgr-form .nx-panel-note {
+  margin: 0;
+}
+.nx-page .lens-button.nx-mgr-wide {
+  width: 100%;
+}
+.nx-page .nx-panel > .nx-page-actions,
+.nx-page .nx-panel > .lens-button {
+  margin-top: var(--lens-space-3);
+}
+.nx-notches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(4rem, 1fr));
+  gap: var(--lens-space-4);
+  margin-bottom: var(--lens-space-2);
+}
+.nx-notches > button {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--lens-text-secondary);
+  font: inherit;
+  font-size: var(--lens-text-micro);
+  text-align: start;
+  cursor: pointer;
+}
+.nx-notches > button:hover,
+.nx-notches > button[aria-pressed="true"] {
+  color: var(--lens-text-primary);
+}
+.nx-notches > button:focus-visible {
+  outline: none;
+  box-shadow: var(--lens-accent-ring);
+  border-radius: var(--lens-radius-sm);
+}
+.nx-mgr-pins {
+  display: grid;
+}
+.nx-mgr-pin {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-3);
+  padding: 0.5625rem 0;
+}
+.nx-mgr-pin:last-child {
+  border-bottom: 1px solid var(--lens-border-subtle);
+}
+.nx-mgr-pin label {
+  cursor: pointer;
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-primary);
+}
+@container nx-dash (max-width: 45rem) {
+  .nx-notches {
+    gap: var(--lens-space-2);
+  }
+}
+
+/* Settings · Voice */
+.nx-voice-art {
+  min-width: 0;
+}
+.nx-voice-wave {
+  display: flex;
+  align-items: end;
+  gap: 3px;
+  height: 6.25rem;
+}
+.nx-voice-wave i {
+  flex: 1;
+  border-radius: var(--lens-radius-sm);
+  background: linear-gradient(
+    to bottom,
+    var(--lens-text-primary),
+    color-mix(in srgb, var(--lens-text-secondary) 27%, transparent)
+  );
+}
+.nx-voice-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 0.5625rem;
+  font: 0.6875rem var(--lens-font-mono);
+  color: var(--lens-text-secondary);
+}
+.nx-voice-toggle {
+  border-top: 1px solid var(--lens-border-subtle);
+}
+.nx-solo {
+  width: 100%;
+  max-width: 33rem;
+  margin: clamp(0.25rem, 4vh, 3.75rem) auto;
+}
+.nx-read-aloud {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-4);
+  width: 100%;
+  max-width: 52.5rem;
+  margin: 0 auto;
+}
+.nx-formset {
+  display: grid;
+  gap: var(--lens-space-4);
+}
+.nx-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5625rem;
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-primary);
+  cursor: pointer;
+}
+/* v5 Read aloud: the label sits inline before its control (.detail .formset label). */
+.nx-read-aloud .nx-formset > .nx-field {
+  display: flex;
+  align-items: center;
+  gap: 0.5625rem;
+}
+.nx-read-aloud-actions {
+  justify-content: flex-end;
+}
+.nx-test-result {
+  justify-items: stretch;
+}
+@container nx-dash (max-width: 45rem) {
+  .nx-voice-wave {
+    height: 3.5rem;
+  }
+}
+.nx-page .lens-button.nx-focus-more {
+  margin-inline-end: auto;
+}

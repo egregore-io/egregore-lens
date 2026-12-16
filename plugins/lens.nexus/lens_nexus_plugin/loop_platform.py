@@ -73,11 +73,18 @@ class PlatformLoops:
     def delete(self, loop_id, *, actor=None):
         return self._owner(loop_id).delete(loop_id, actor=actor)
 
-    def adopt(self, candidate_id, *, project=None, actor=None):
+    def adopt(self, candidate_id, *, project=None, actor=None, owner_id=None):
         if not self.platform.startswith("linux"):
             raise ValueError("Adopting discovered machine units is only supported on Linux.")
         plan = self.linux.adapter.inspect_discovered(candidate_id, project=project)
         require_manage_job(plan["draft"], actor)
+        if owner_id is not None:
+            plan["draft"]["owner_kind"] = "agent"
+            plan["draft"]["owner_id"] = owner_id
+            try:
+                require_manage_job(plan["draft"], actor)
+            except ValueError:
+                raise ValueError("You can't adopt this job for that owner") from None
         # Keep the new SDK job disabled until the old systemd unit/cron entry is
         # retired so always-on services never collide on TCP ports and timers never double-fire.
         created = self.fallback.save(plan["draft"], actor=actor, initial_enabled=False)

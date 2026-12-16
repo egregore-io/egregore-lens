@@ -1475,3 +1475,193 @@ test("regression round-trips left-rail panes and chromeMode/railDomain inside su
     false,
   );
 });
+
+test("opening a right-rail chat tab updates leaf.surfaceId and survives reload + reopen without switching back to an earlier tab", () => {
+  const ids = createIdFactory();
+  let state = createDefaultLayout(ids);
+
+  const pa = openSurface(
+    state,
+    {
+      kind: "extension",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main:chat-pa",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      title: "PA",
+      regionAffinity: "right",
+      placement: "tab",
+      chatBinding: {
+        resolverId: "lens.nexus.conversation",
+        target: {
+          mode: "session",
+          target: "PA",
+          agentId: "a_pa",
+          sessionId: "s_pa",
+          gatewayUrl: "http://127.0.0.1:4100",
+        },
+      },
+      params: { agent: "PA" },
+    },
+    ids,
+  );
+  state = pa.state;
+
+  const coordinator = openSurface(
+    state,
+    {
+      kind: "extension",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main:chat-triage",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      title: "triage",
+      regionAffinity: "right",
+      placement: "tab",
+      chatBinding: {
+        resolverId: "lens.nexus.conversation",
+        target: {
+          mode: "session",
+          target: "triage",
+          agentId: "a_triage",
+          sessionId: "s_triage",
+          gatewayUrl: "http://127.0.0.1:4100",
+        },
+      },
+      params: { agent: "triage" },
+    },
+    ids,
+  );
+  state = coordinator.state;
+  assert.notEqual(pa.surfaceId, coordinator.surfaceId);
+
+  // Opening a second tab into the right leaf must update leaf.surfaceId, not
+  // leave the first tab's id stale inside the leaf.
+  const rightLeaves = leaves(state.regions.right.tree);
+  assert.equal(rightLeaves.length, 1);
+  assert.equal(rightLeaves[0]?.surfaceId, coordinator.surfaceId);
+  assert.deepEqual(rightLeaves[0]?.tabSurfaceIds, [pa.surfaceId, coordinator.surfaceId]);
+  assert.equal(state.regions.right.activeSurfaceId, coordinator.surfaceId);
+
+  // Full desktop reload closes the right rail onto previousTree; reopening
+  // restores triage (never PA).
+  const reloaded = deserializeLayout(serializeLayout(state));
+  assert.ok(reloaded);
+  assert.equal(reloaded.regions.right.mode, "closed");
+  assert.equal(reloaded.regions.right.previousActiveSurfaceId, coordinator.surfaceId);
+
+  const reopened = restoreRegion(reloaded, "right", ids);
+  assert.equal(reopened.regions.right.mode, "open");
+  assert.equal(reopened.regions.right.activeSurfaceId, coordinator.surfaceId);
+  assert.equal(leaves(reopened.regions.right.tree)[0]?.surfaceId, coordinator.surfaceId);
+});
+
+test("legacy persisted right rail with stale leaf.surfaceId restores region.activeSurfaceId on reload", () => {
+  const ids = createIdFactory();
+  let state = createDefaultLayout(ids);
+  const pa = openSurface(
+    state,
+    {
+      kind: "extension",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main:chat-pa-legacy",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      title: "PA",
+      regionAffinity: "right",
+      placement: "tab",
+      chatBinding: {
+        resolverId: "lens.nexus.conversation",
+        target: {
+          mode: "session",
+          target: "PA",
+          agentId: "a_pa",
+          sessionId: "s_pa",
+          gatewayUrl: "http://127.0.0.1:4100",
+        },
+      },
+      params: { agent: "PA" },
+    },
+    ids,
+  );
+  state = pa.state;
+  const coordinator = openSurface(
+    state,
+    {
+      kind: "extension",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main:chat-triage-legacy",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      title: "triage",
+      regionAffinity: "right",
+      placement: "tab",
+      chatBinding: {
+        resolverId: "lens.nexus.conversation",
+        target: {
+          mode: "session",
+          target: "triage",
+          agentId: "a_triage",
+          sessionId: "s_triage",
+          gatewayUrl: "http://127.0.0.1:4100",
+        },
+      },
+      params: { agent: "triage" },
+    },
+    ids,
+  );
+  state = coordinator.state;
+  assert.notEqual(pa.surfaceId, coordinator.surfaceId);
+
+  // Simulate a pre-fix persisted snapshot where region.activeSurfaceId was
+  // triage while leaf.surfaceId remained stuck on PA.
+  const leaf = leaves(state.regions.right.tree)[0]!;
+  const legacyState: WorkbenchLayoutState = {
+    ...state,
+    regions: {
+      ...state.regions,
+      right: {
+        ...state.regions.right,
+        tree: { ...leaf, surfaceId: pa.surfaceId },
+        activeSurfaceId: coordinator.surfaceId,
+      },
+    },
+  };
+
+  const reloaded = deserializeLayout(serializeLayout(legacyState));
+  assert.ok(reloaded);
+  const reopened = restoreRegion(reloaded, "right", ids);
+  assert.equal(reopened.regions.right.activeSurfaceId, coordinator.surfaceId);
+  assert.equal(leaves(reopened.regions.right.tree)[0]?.surfaceId, coordinator.surfaceId);
+});
+
+test("closeRegion + restoreRegion preserves active surface in a split right rail", () => {
+  const ids = createIdFactory();
+  let state = createDefaultLayout(ids);
+  const first = openSurface(
+    state,
+    { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" },
+    ids,
+  );
+  state = first.state;
+  const second = splitSurface(
+    state,
+    first.surfaceId,
+    "row",
+    {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      title: "triage",
+      regionAffinity: "right",
+      params: { agent: "triage" },
+    },
+    ids,
+  );
+  state = second.state;
+  assert.equal(state.regions.right.activeSurfaceId, second.surfaceId);
+
+  const closed = closeRegion(state, "right");
+  assert.equal(closed.regions.right.mode, "closed");
+  assert.equal(closed.regions.right.previousActiveSurfaceId, second.surfaceId);
+
+  const reopened = restoreRegion(closed, "right", ids);
+  assert.equal(reopened.regions.right.mode, "open");
+  assert.equal(reopened.regions.right.activeSurfaceId, second.surfaceId);
+});

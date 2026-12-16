@@ -22,7 +22,7 @@ import { usePhoneBoard } from "./usePhoneBoard";
 import { ProjectLandscape } from "@/ui/design/ProjectLandscape";
 import { usePhonePage } from "@/lib/phoneHistory";
 import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ArrowDownWideNarrow, Check, ChevronDown, Columns3, CalendarDays, Layers, Lightbulb, List, Plus, Search, Filter, X } from "lucide-react";
+import { Archive, ArrowDownWideNarrow, Check, ChevronDown, Columns3, CalendarDays, Layers, Lightbulb, List, Plus, Search, Filter, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/ui/design/primitives";
 import { SectionHeaderCount } from "@/ui/design/patterns";
@@ -105,6 +105,7 @@ import {
 import { QuickAddButton, QuickAddForm, type QuickCreate, createBoardTicket } from "./ActionBoardCreation";
 import { ActionBoardAssistantBar } from "./ActionBoardAssistantBar";
 import { ActionBoardIdeas, ideasOf, moveToIdeas } from "./ActionBoardIdeas";
+import { ActionBoardArchived } from "./ActionBoardArchived";
 import {
   draftConflicts,
   markDraftSaved,
@@ -680,6 +681,11 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
                     projectName={lockedProject?.name ?? routeProject}
                     projectLabel={(id) => projects.find((project) => project.id === id)?.name ?? ""}
                   />
+                ) : view === "archived" ? (
+                  <ActionBoardArchived
+                    scope={ideaScope}
+                    projectName={lockedProject?.name ?? routeProject}
+                  />
                 ) : results && !phoneList ? results(visible) : quickCreateView && !(phone && view === "kanban") ? (
                     view === "list" ? (
                       <ActionBoardList
@@ -776,7 +782,7 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
               </div>
             </div>
             {/* In Ideas the only way in is the jot box (gate 2, fix 5): no New action there. */}
-            {view === "ideas" ? null : <ActionBoardAssistantBar
+            {view === "ideas" || view === "archived" ? null : <ActionBoardAssistantBar
               assistantMessages={assistantMessages}
               assistantSessionId={assistantSessionId}
               error={assistantError}
@@ -971,6 +977,18 @@ function IdeasDoor({ view, count, onChoose }: { view: ActionView; count: number;
   );
 }
 
+/** Dedicated Archived view toggle (T-1335 / D-112a): hidden from active columns & counts. */
+function ArchivedDoor({ view, onChoose }: { view: ActionView; onChoose(view: ActionView): void }) {
+  return (
+    <button type="button" className="lens-board-ideas-door" aria-pressed={view === "archived"}
+      aria-label="Archived tickets" title="Archived duplicate or superseded tickets (history preserved, restorable)."
+      onClick={() => onChoose(view === "archived" ? "list" : "archived")}>
+      <Archive aria-hidden="true" />
+      <span>Archived</span>
+    </button>
+  );
+}
+
 const GROUPINGS: ReadonlyArray<{ id: ListGrouping; label: string }> = [
   { id: "status", label: "Status" },
   { id: "story", label: "Stories" },
@@ -1017,15 +1035,17 @@ function BoardToolbar({ phone, project, projects, params, writeParams, items, ma
       ...(!project && { project: route.routeProject, projectId: route.routeProjectId }), ...patch });
   const overview = route.routeTrack === "overview";
   const ideas = route.view === "ideas" && !overview;
+  const archived = route.view === "archived" && !overview;
+  const offBoard = ideas || archived;
   const chooseView = (view: ActionView) => write(overview ? { view, track: "all" } : { view });
   const select = (key: LibraryStage) => {
-    chooseStage(stage === key && !ideas && key !== "open" ? "open" : key);
-    if (ideas) chooseView("list");
+    chooseStage(stage === key && !offBoard && key !== "open" ? "open" : key);
+    if (offBoard) chooseView("list");
   };
   const clear = () => {
     chooseStage(route.filter === "done" ? "done" : "open");
     setFilter(EMPTY_LIST_FILTER);
-    write({ q: "", ...(ideas && { view: "list" }) });
+    write({ q: "", ...(offBoard && { view: "list" }) });
   };
   const lanes = Object.keys(libraryLanes) as (keyof typeof libraryLanes)[];
   const quickAdd = (key: keyof typeof libraryLanes) => {
@@ -1050,7 +1070,8 @@ function BoardToolbar({ phone, project, projects, params, writeParams, items, ma
       </div>
       <div className="ab-actions">
         <IdeasDoor view={overview ? "list" : route.view} count={ideaCount} onChoose={chooseView} />
-        {!ideas && <button type="button" className="lens-board-new-btn" title="New ticket" aria-label="New ticket"
+        <ArchivedDoor view={overview ? "list" : route.view} onChoose={chooseView} />
+        {!offBoard && <button type="button" className="lens-board-new-btn" title="New ticket" aria-label="New ticket"
           disabled={!!project && !openSurface}
           onClick={() => project ? openSurface?.("lens.action-board", "action-board-new", { projectId: project.id, project: project.name, trackId }) : onNewAction()}>
           <Plus aria-hidden="true" size={16} />New ticket

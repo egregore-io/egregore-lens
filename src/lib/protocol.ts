@@ -104,3 +104,16 @@ export const LENS_ACTION_ITEMS_REFRESH_EVENT = "lens:action-items-refresh";
  * change}`. The core comments port (`src/ports/comments`) is its listener.
  */
 export const LENS_COMMENT_THREADS_REFRESH_EVENT = "lens:comment-threads-refresh";
+
+/**
+ * Window event dispatched whenever `lens.core/needs-you` changes (created,
+ * updated, resolved, or gap resync). Consumers (Needs-you badge/panel) re-read
+ * `projects.needs_you_list`.
+ */
+export const LENS_NEEDS_YOU_REFRESH_EVENT = "lens:needs-you-refresh";
+
+/**
+ * Window event dispatched ONLY when a genuinely new or superseded Needs-you
+ * item fires (`needs_you.created`), for desktop notification / toast hooks.
+ */
+export const LENS_NEEDS_YOU_NOTIFY_EVENT = "lens:needs-you-notify";

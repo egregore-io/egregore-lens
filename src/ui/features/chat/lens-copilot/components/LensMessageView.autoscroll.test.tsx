@@ -527,4 +527,273 @@ describe("LensMessageView autoscroll", () => {
       vi.useRealTimers();
     }
   });
+
+  it("cold refresh with empty initial turns stays pinned at bottom when 217 turns hydrate with hasBefore=true", async () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const originalRaf = window.requestAnimationFrame;
+    const originalCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    }) as typeof window.requestAnimationFrame;
+    window.cancelAnimationFrame = vi.fn();
+
+    const loadBefore = vi.fn(async () => undefined);
+    try {
+      const { rerender } = render(
+        <LensMessageView
+          viewModel={viewModel({
+            chatId: "chat-cold-refresh",
+            sessionId: "s_cold_refresh",
+            messages: [],
+            rows: [],
+            pagination: {
+              hasBefore: true,
+              loadingBefore: false,
+              loadBefore,
+            },
+          })}
+        />,
+      );
+      const scroller = messagesElement();
+      const geometry = scrollGeometry(scroller, {
+        scrollHeight: 0,
+        clientHeight: 600,
+        scrollTop: 0,
+      });
+
+      // Simulate frames ticking while cold transcript fetch is still in flight.
+      for (const cb of rafCallbacks.splice(0)) cb(16);
+      expect(loadBefore).not.toHaveBeenCalled();
+
+      // Hydrate 217 messages (matching Owner's live refresh scenario).
+      const hydrated: Array<ChatMessage & { kind: "message" }> = Array.from(
+        { length: 217 },
+        (_, index) => ({
+          id: `m-${index}`,
+          kind: "message",
+          role: index % 2 === 0 ? "user" : "assistant",
+          content: `Message ${index}`,
+          timestamp: index + 1,
+        }),
+      );
+      geometry.scrollHeight = 52080;
+      rerender(
+        <LensMessageView
+          viewModel={viewModel({
+            chatId: "chat-cold-refresh",
+            sessionId: "s_cold_refresh",
+            messages: hydrated,
+            rows: hydrated,
+            pagination: {
+              hasBefore: true,
+              loadingBefore: false,
+              loadBefore,
+            },
+          })}
+        />,
+      );
+
+      for (const cb of rafCallbacks.splice(0)) cb(32);
+
+      expect(loadBefore).not.toHaveBeenCalled();
+      expect(geometry.scrollTop).toBe(52080);
+      expect(document.querySelector("[data-lens-jump-to-latest]")).toBeNull();
+    } finally {
+      window.requestAnimationFrame = originalRaf;
+      window.cancelAnimationFrame = originalCancelRaf;
+    }
+  });
+
+  it("staged hydration where a short early row triggers loadBefore while pinned stays at bottom instead of hoisting", async () => {
+    const loadBefore = vi.fn(async () => undefined);
+    const { rerender } = render(
+      <LensMessageView
+        viewModel={viewModel({
+          chatId: "chat-staged",
+          sessionId: "s_staged",
+          messages: [assistantMessage],
+          rows: [assistantMessage],
+          pagination: {
+            hasBefore: true,
+            loadingBefore: false,
+            loadBefore,
+          },
+        })}
+      />,
+    );
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, {
+      scrollHeight: 200,
+      clientHeight: 600,
+      scrollTop: 0,
+    });
+
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    expect(loadBefore).toHaveBeenCalledTimes(1);
+
+    const hydrated: Array<ChatMessage & { kind: "message" }> = Array.from(
+      { length: 217 },
+      (_, index) => ({
+        id: `staged-${index}`,
+        kind: "message",
+        role: index % 2 === 0 ? "user" : "assistant",
+        content: `Staged ${index}`,
+        timestamp: index + 1,
+      }),
+    );
+    geometry.scrollHeight = 52080;
+    rerender(
+      <LensMessageView
+        viewModel={viewModel({
+          chatId: "chat-staged",
+          sessionId: "s_staged",
+          messages: hydrated,
+          rows: hydrated,
+          pagination: {
+            hasBefore: false,
+            loadingBefore: false,
+            loadBefore,
+          },
+        })}
+      />,
+    );
+
+    await waitFor(() => expect(geometry.scrollTop).toBe(52080));
+    expect(document.querySelector("[data-lens-jump-to-latest]")).toBeNull();
+  });
+
+  it("scroll event while transcript is empty does not detach or mount JumpToLatest counting hydration as unread", () => {
+    const { rerender } = render(
+      <LensMessageView
+        viewModel={viewModel({
+          chatId: "chat-empty-scroll",
+          sessionId: "s_empty_scroll",
+          messages: [],
+          rows: [],
+        })}
+      />,
+    );
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, {
+      scrollHeight: 1200,
+      clientHeight: 600,
+      scrollTop: 10,
+    });
+    fireEvent.scroll(scroller);
+    expect(document.querySelector("[data-lens-jump-to-latest]")).toBeNull();
+
+    const hydrated: Array<ChatMessage & { kind: "message" }> = Array.from(
+      { length: 10 },
+      (_, index) => ({
+        id: `e-${index}`,
+        kind: "message",
+        role: "assistant",
+        content: `Row ${index}`,
+        timestamp: index + 1,
+      }),
+    );
+    geometry.scrollHeight = 2400;
+    rerender(
+      <LensMessageView
+        viewModel={viewModel({
+          chatId: "chat-empty-scroll",
+          sessionId: "s_empty_scroll",
+          messages: hydrated,
+          rows: hydrated,
+        })}
+      />,
+    );
+    expect(geometry.scrollTop).toBe(2400);
+    expect(document.querySelector("[data-lens-jump-to-latest]")).toBeNull();
+  });
+
+  it("virtualized overscan item size measurement while pinned does not adjust scrollTop or detach", async () => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const originalClientHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "clientHeight",
+    );
+    let itemHeight = 240;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.hasAttribute("data-lens-copilot-messages")) {
+        return {
+          width: 800,
+          height: 600,
+          top: 0,
+          left: 0,
+          bottom: 600,
+          right: 800,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return {
+        width: 800,
+        height: itemHeight,
+        top: 0,
+        left: 0,
+        bottom: itemHeight,
+        right: 800,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get() {
+        return this.hasAttribute("data-lens-copilot-messages") ? 600 : itemHeight;
+      },
+    });
+    try {
+      const manyRows: Array<ChatMessage & { kind: "message" }> = Array.from(
+        { length: 200 },
+        (_, index) => ({
+          id: `v-${index}`,
+          kind: "message",
+          role: "assistant",
+          content: `Virtual ${index}`,
+          timestamp: index + 1,
+        }),
+      );
+      render(
+        <LensMessageView
+          viewModel={viewModel({
+            chatId: "chat-virtual-pinned",
+            sessionId: "s_virtual_pinned",
+            messages: manyRows,
+            rows: manyRows,
+          })}
+        />,
+      );
+      const scroller = messagesElement();
+      const geometry = scrollGeometry(scroller, {
+        scrollHeight: 48000,
+        clientHeight: 600,
+        scrollTop: 47400,
+      });
+      fireEvent.scroll(scroller);
+
+      // Overscan items measure smaller than the 240px estimate while pinned.
+      itemHeight = 90;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+      expect(document.querySelector("[data-lens-jump-to-latest]")).toBeNull();
+      expect(geometry.scrollTop).toBeGreaterThanOrEqual(47400);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      if (originalClientHeight) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "clientHeight",
+          originalClientHeight,
+        );
+      } else {
+        delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
+      }
+    }
+  });
 });

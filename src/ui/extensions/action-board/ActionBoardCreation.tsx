@@ -3,7 +3,8 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { ChevronRight, Columns3, Plus } from "lucide-react";
 import type { ExtensionSurfaceRenderProps } from "@/ports";
 import { Button, Input } from "@/ui/design/primitives";
-import { useCommentVoice, useOpenTaskTabOptional, useProjectCommentDelivery } from "@/ui/extensions/host";
+import { checkActionItemDuplicates, useCommentVoice, useOpenTaskTabOptional, useProjectCommentDelivery } from "@/ui/extensions/host";
+import type { ActionItemCheckDuplicatesResult, ActionItemDedupeResolution, ActionItemDuplicateMatch, ActionItemLinkKind } from "@/runtime/types/projects";
 import { usePhoneBoard } from "./usePhoneBoard";
 import { itemTypes, mentionsUI, similarTitles, suggestSplit, titleProblem, type NewItemType } from "./createItemRules";
 import { useActionBoardProjects } from "./actionBoardProjectsSource";
@@ -19,15 +20,33 @@ import "./action-board-creation.css";
 type TicketFields = Pick<DraftAction, "title"> & Partial<Pick<DraftAction,
   "description" | "status" | "priority" | "labels" | "assignee" | "parent_id" | "trackId" | "kind" | "idea" | "metadata" | "acceptance_criteria">>;
 
-export function createBoardTicket(intent: BoardIntent, project: string, fields: TicketFields, links: readonly CreateLink[] = []) {
+export function createBoardTicket(
+  intent: BoardIntent,
+  project: string,
+  fields: TicketFields,
+  links: readonly CreateLink[] = [],
+  dedupeResolution?: ActionItemDedupeResolution | null,
+) {
   return dispatchBoardGesture(intent, () => {
     const owner = gestureVisit(intent);
     const now = Date.now();
     return createActionBoardItem({
       ...EMPTY_DRAFT, status: "", ...fields, title: fields.title.trim(), project,
       egregoreProjectId: intent.scope, id: crypto.randomUUID(), createdAt: now, updatedAt: now,
-    }, owner.door, owner, links);
+    }, owner.door, owner, links, dedupeResolution);
   });
+}
+
+function parseBlockedDedupePayload(err: unknown): ActionItemDuplicateMatch[] | null {
+  const text = err instanceof Error ? err.message : String(err ?? "");
+  const idx = text.indexOf("PAYLOAD:");
+  if (idx < 0 || !text.includes("duplicate_ticket_blocked")) return null;
+  try {
+    const parsed = JSON.parse(text.slice(idx + "PAYLOAD:".length));
+    return Array.isArray(parsed?.matches) ? (parsed.matches as ActionItemDuplicateMatch[]) : null;
+  } catch {
+    return null;
+  }
 }
 
 function AskedFor({ initial }: { initial: string }) {
@@ -136,6 +155,44 @@ function TicketForm({ initial, close }: {
   const finalTitle = idea ? "Idea: " + typedTitle : title.trim();
   const lint = titleProblem(idea && !typedTitle ? "" : finalTitle);
   const similar = useMemo(() => similarTitles(title, items), [title, items]);
+  const [dedupeCheck, setDedupeCheck] = useState<ActionItemCheckDuplicatesResult | null>(null);
+  const [dedupeAction, setDedupeAction] = useState<"create_distinct" | "add_update" | "link_and_create">("create_distinct");
+  const [dedupeTargetId, setDedupeTargetId] = useState<string>("");
+  const [dedupeLinkKind, setDedupeLinkKind] = useState<ActionItemLinkKind>("relates_to");
+  useEffect(() => {
+    if (idea || decision || title.trim().length < 4) {
+      setDedupeCheck(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void checkActionItemDuplicates({
+        title: title.trim(),
+        description: story.trim(),
+        project_id: scope,
+        limit: 5,
+      })
+        .then((res) => {
+          if (cancelled) return;
+          setDedupeCheck(res);
+          if (res.matches.length > 0) {
+            setDedupeTargetId((prev) =>
+              res.matches.some((m) => m.item_id === prev) ? prev : res.matches[0].item_id,
+            );
+            if (res.matches[0].classification === "possible_regression") {
+              setDedupeLinkKind("regression_of");
+            }
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setDedupeCheck(null);
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [idea, decision, title, story, scope]);
   const questionScope = ui === "No UI" && mentionsUI(title + " " + story);
   const planned = columns.columns.filter(c => c.kind === "not_started" && (c.id === "todo" || c.id === "backlog"));
   const [priority, setPriority] = useState<DraftAction["priority"]>("medium");
@@ -159,7 +216,26 @@ function TicketForm({ initial, close }: {
     const data = new FormData(event.currentTarget);
     const value = (key: string) => String(data.get(key) ?? "").trim();
     if (saving.current || lint) return;
-    if (similar.length && !value("duplicate_reason")) {
+    const backendMatches = dedupeCheck?.matches ?? [];
+    const hasStrongBlock = Boolean(dedupeCheck?.blocked);
+    let dedupeResolution: ActionItemDedupeResolution | null = null;
+    if (!decision && !idea && backendMatches.length > 0 && (hasStrongBlock || dedupeAction !== "create_distinct")) {
+      if (dedupeAction === "add_update") {
+        const targetId = dedupeTargetId || backendMatches[0].item_id;
+        dedupeResolution = { action: "add_update", target_item_id: targetId, reason: value("duplicate_reason") };
+      } else if (dedupeAction === "link_and_create") {
+        const targetId = dedupeTargetId || backendMatches[0].item_id;
+        dedupeResolution = { action: "link_and_create", target_item_id: targetId, link_kind: dedupeLinkKind };
+      } else if (hasStrongBlock) {
+        const distinctReason = value("duplicate_reason");
+        if (distinctReason.length < 8) {
+          if (near.current) near.current.open = true;
+          reason.current?.focus();
+          return setError("Likely duplicate found: choose Add update, Link & create, or explain why this is distinct (at least 8 characters).");
+        }
+        dedupeResolution = { action: "create_distinct", reason: distinctReason };
+      }
+    } else if (similar.length && !value("duplicate_reason")) {
       if (near.current) near.current.open = true;
       reason.current?.focus();
       return setError("Explain why this needs a separate item.");
@@ -205,15 +281,30 @@ function TicketForm({ initial, close }: {
           description: story, priority, acceptance_criteria: acceptance,
           labels: [`type:${type.toLowerCase()}`, ...chosenTags], assignee: assignees.get(value("assignee")) ?? EMPTY_DRAFT.assignee,
         }),
-      }, links);
+      }, links, dedupeResolution);
       if (mounted.current && boardIntentCurrent(intent)) {
         projectTabBoardScope(scope).selection.write(ticket.id);
         // Finish removing the form before opening another surface in the same rail.
         flushSync(close);
         if (!phone && !idea && openTicket(ticket.id, "rail") === "fallback" && ticket.ref) open?.(ticket.ref);
       }
-    } catch (reason) {
-      if (mounted.current) setError(backendRefusalText(reason));
+    } catch (reasonErr) {
+      const blockedMatches = parseBlockedDedupePayload(reasonErr);
+      if (mounted.current && blockedMatches && blockedMatches.length > 0) {
+        setDedupeCheck({
+          mode: dedupeCheck?.mode ?? "lexical_fallback",
+          model_id: dedupeCheck?.model_id ?? "",
+          verdict: "block",
+          blocked: true,
+          strong_threshold: 0.78,
+          medium_threshold: 0.6,
+          matches: blockedMatches,
+        });
+        setDedupeTargetId((prev) => prev || blockedMatches[0].item_id);
+        setError("Likely duplicate found: choose Add update, Link & create, or enter a distinct reason below.");
+      } else if (mounted.current) {
+        setError(backendRefusalText(reasonErr));
+      }
     } finally {
       saving.current = false;
       if (mounted.current) setBusy(false);
@@ -255,7 +346,66 @@ function TicketForm({ initial, close }: {
         onChange={e => setTitle(idea ? e.target.value.replace(/^idea:\s*/i, "") : e.target.value)}
         placeholder="What needs doing?" rows={1} autoFocus required />
       {title && lint && <p role="alert">{lint}</p>}
-      {similar.length > 0 && <details key={similar.map(item => item.id).join(",")} ref={near}>
+      {!idea && !decision && dedupeCheck && dedupeCheck.matches.length > 0 ? (
+        <details open={dedupeCheck.blocked} ref={near}>
+          <summary>
+            {dedupeCheck.blocked ? "Likely duplicate" : "Similar tickets"} ({dedupeCheck.matches.length})
+            {dedupeCheck.mode === "hybrid" ? " · semantic + lexical" : " · lexical"}
+          </summary>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+            {dedupeCheck.matches.slice(0, 3).map((m) => (
+              <label key={m.item_id} style={{ display: "flex", alignItems: "flex-start", gap: 6, fontSize: 12 }}>
+                <input
+                  type="radio"
+                  name="dedupe_target"
+                  checked={(dedupeTargetId || dedupeCheck.matches[0].item_id) === m.item_id}
+                  onChange={() => setDedupeTargetId(m.item_id)}
+                />
+                <span>
+                  {m.ref && <span className="lens-new-match">{m.ref}</span>}{" "}
+                  <strong>{m.title}</strong>{" "}
+                  <span style={{ opacity: 0.75 }}>
+                    [{m.classification.replace("_", " ")} · {Math.round(m.score * 100)}% · {m.status}]
+                    {m.via_archived_ref ? ` (via archived ${m.via_archived_ref})` : ""}
+                    {m.shared_anchors.length > 0 ? ` · anchors: ${m.shared_anchors.join(", ")}` : ""}
+                  </span>
+                </span>
+              </label>
+            ))}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
+              <label style={{ fontSize: 12 }}>
+                <input type="radio" name="dedupe_action" checked={dedupeAction === "add_update"} onChange={() => setDedupeAction("add_update")} />{" "}
+                Add update to existing
+              </label>
+              <label style={{ fontSize: 12 }}>
+                <input type="radio" name="dedupe_action" checked={dedupeAction === "link_and_create"} onChange={() => setDedupeAction("link_and_create")} />{" "}
+                Link &amp; create
+              </label>
+              <label style={{ fontSize: 12 }}>
+                <input type="radio" name="dedupe_action" checked={dedupeAction === "create_distinct"} onChange={() => setDedupeAction("create_distinct")} />{" "}
+                Create distinct
+              </label>
+            </div>
+            {dedupeAction === "link_and_create" && (
+              <label style={{ fontSize: 12 }}>
+                Link kind{" "}
+                <select value={dedupeLinkKind} onChange={(e) => setDedupeLinkKind(e.target.value as ActionItemLinkKind)}>
+                  <option value="relates_to">Relates to</option>
+                  <option value="regression_of">Regression of</option>
+                  <option value="supersedes">Supersedes</option>
+                  <option value="duplicates">Duplicates</option>
+                </select>
+              </label>
+            )}
+            {dedupeAction === "create_distinct" && (
+              <label>
+                Why file separately?
+                <input ref={reason} name="duplicate_reason" placeholder="Describe what makes this distinct (min 8 chars)" />
+              </label>
+            )}
+          </div>
+        </details>
+      ) : similar.length > 0 && <details key={similar.map(item => item.id).join(",")} ref={near}>
         <summary>Similar ticket{similar.length > 1 ? "s" : ""} {similar.map(item =>
           <span key={item.id}>{item.ref && <span className="lens-new-match">{item.ref}</span>} {item.title} </span>)}</summary>
         <label>Why file separately?<input ref={reason} name="duplicate_reason" placeholder="Describe what’s different" /></label>

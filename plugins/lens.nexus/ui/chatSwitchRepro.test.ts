@@ -988,13 +988,23 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
               mode: "replace",
             };
           }
+          if (args?.direction === "after" && args?.anchorRowId === "c110") {
+            return {
+              events: newSavedWhileAwayB,
+              head: { root_id: `file-${authB.sessionId}`, revision: 113 },
+              cursors: { before: null, after: { row_id: "c113" } },
+              has_before: false,
+              has_after: false,
+              mode: "append",
+            };
+          }
           return {
-            events: newSavedWhileAwayB,
+            events: [...oldSavedB, ...newSavedWhileAwayB],
             head: { root_id: `file-${authB.sessionId}`, revision: 113 },
             cursors: { before: null, after: { row_id: "c113" } },
             has_before: false,
             has_after: false,
-            mode: "append",
+            mode: "replace",
           };
         }
         return {
@@ -1045,14 +1055,13 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
         .sessionConversationRows("beta", "Owner", authB)
         .map((row) => row.body);
 
-      // Newer saved messages render at the bottom (not buried above old cached live rows).
+      // Newer saved messages render at the bottom (not buried above old rows).
       expect(renderedBodies.at(-1)).toBe("B brand-new reply while Owner was on A");
       expect(renderedBodies.at(-2)).toBe("New prompt while Owner was on A");
-      // Non-destructive preservation: unanchored cached live rows are kept ahead of rev 111.
-      const cachedIdx = renderedBodies.indexOf("B old cached live message 110");
-      const newPromptIdx = renderedBodies.indexOf("New prompt while Owner was on A");
-      expect(cachedIdx).toBeGreaterThanOrEqual(0);
-      expect(cachedIdx).toBeLessThan(newPromptIdx);
+      // Direct PACT reload replaces the evicted lane directly from PACT without
+      // injecting stale SQLite session_transcript_cached rows.
+      expect(renderedBodies.join("\n")).toContain("B old saved message 110");
+      expect(invoke.mock.calls.some(([verb]) => verb === "session_transcript_cached")).toBe(false);
 
       // Post-switch live WS push renders at the very bottom.
       emit("session-stream", {
@@ -1302,10 +1311,9 @@ describe("chat-switch recovery, observe_stop epoch fence, and unrecorded-reply p
         .map((row) => row.body);
       expect(renderedBodies.at(-1)).toBe("Fresh saved reply 202");
       expect(renderedBodies.at(-2)).toBe("Fresh saved prompt 201");
-      const staleIdx = renderedBodies.indexOf("Stale live row from anchorOnly cache");
-      const freshPromptIdx = renderedBodies.indexOf("Fresh saved prompt 201");
-      expect(staleIdx).toBeGreaterThanOrEqual(0);
-      expect(staleIdx).toBeLessThan(freshPromptIdx);
+      // T-1605: direct PACT load never injects stale SQLite cache rows on desktop cold open.
+      expect(renderedBodies).not.toContain("Stale live row from anchorOnly cache");
+      expect(invoke.mock.calls.some(([verb]) => verb === "session_transcript_cached")).toBe(false);
     } finally {
       releaseB();
     }

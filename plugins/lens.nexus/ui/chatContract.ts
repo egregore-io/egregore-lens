@@ -92,6 +92,7 @@ export type NexusConversationRow = {
   deliveryStatus?: "not_delivered";
   deliveryReason?: string | null;
   outgoingStatus?: "sending" | "sent" | "in_context" | "delivered" | "unconfirmed" | "failed";
+  outgoingWaiting?: "busy" | "compacting";
   outgoingReason?: string;
   outgoingRetryable?: boolean;
   outgoingTier?: "proxy" | "hook" | "pact" | "acp";
@@ -248,6 +249,76 @@ function isRecordingRow(row: NexusConversationRow): boolean {
   return Boolean(row.evidence) || row.authorKind === "evidence";
 }
 
+const CODEX_ACP_COMPACTION_SENTINEL =
+  "*Context compacted to fit the model's context window.*";
+
+type CodexCompactionSegment =
+  | { readonly kind: "compaction"; readonly index: number }
+  | { readonly kind: "text"; readonly body: string; readonly index: number };
+
+/**
+ * T-1598: Legacy headless Codex (`codex-acp`) sessions recorded auto-compaction
+ * notices as plain italic assistant text (`*Context compacted to fit the model's
+ * context window.*`), often coalesced directly onto the top of the next reply.
+ * Split standalone sentinel lines (outside fenced code blocks) into structured
+ * compaction divider segments + clean assistant text segments.
+ */
+function splitCodexAcpCompactionBody(body: string): readonly CodexCompactionSegment[] | null {
+  if (!body.includes(CODEX_ACP_COMPACTION_SENTINEL)) return null;
+  const lines = body.split(/\r?\n/);
+  const segments: CodexCompactionSegment[] = [];
+  let textLines: string[] = [];
+  let sawSentinel = false;
+  let openFence: { char: "`" | "~"; len: number } | null = null;
+  let segIndex = 0;
+
+  const flushText = () => {
+    const joined = textLines.join("\n").trim();
+    textLines = [];
+    if (joined) {
+      segments.push({ kind: "text", body: joined, index: segIndex++ });
+    }
+  };
+
+  for (const line of lines) {
+    const fenceMatch = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      const char = marker[0] as "`" | "~";
+      const rest = fenceMatch[2] ?? "";
+      if (!openFence) {
+        if (char !== "`" || !rest.includes("`")) {
+          openFence = { char, len: marker.length };
+        }
+      } else if (
+        char === openFence.char &&
+        marker.length >= openFence.len &&
+        rest.trim().length === 0
+      ) {
+        openFence = null;
+      }
+      textLines.push(line);
+      continue;
+    }
+
+    if (!openFence && line.trim() === CODEX_ACP_COMPACTION_SENTINEL) {
+      sawSentinel = true;
+      flushText();
+      // Collapse back-to-back duplicate sentinels (e.g. item/completed + thread/compacted).
+      if (segments[segments.length - 1]?.kind !== "compaction") {
+        segments.push({ kind: "compaction", index: segIndex++ });
+      }
+      continue;
+    }
+
+    textLines.push(line);
+  }
+
+  if (!sawSentinel) return null;
+  flushText();
+  return segments;
+}
+
 export function toChatMessage(
   row: NexusConversationRow,
   mode: ConversationMode = "thread",
@@ -305,6 +376,7 @@ export function toChatMessage(
     ? {
         outgoingStatus: row.outgoingStatus,
         outgoingRowId: row.key,
+        ...(row.outgoingWaiting ? { outgoingWaiting: row.outgoingWaiting } : {}),
         ...(row.outgoingReason ? { outgoingReason: row.outgoingReason } : {}),
         ...(row.outgoingRetryable === true ? { outgoingRetryable: true } : {}),
         ...(row.outgoingTier ? { outgoingTier: row.outgoingTier } : {}),
@@ -469,6 +541,7 @@ export function buildNexusChatContract(options: {
    * Availability never makes ordinary session Send choose strict steer. */
   onSteer?: (text: string) => Promise<void>;
   retryOutgoing?: (rowId: string) => Promise<void> | void;
+  dismissOutgoing?: (rowId: string) => Promise<void> | void;
   /** Stop the active turn without replacement input (visible session Stop).
    * Agent-session mode only — thread/DM never wire it. */
   onStop?: () => Promise<void>;
@@ -628,6 +701,69 @@ export function buildNexusChatContract(options: {
       continue;
     }
     openGroup = null;
+    if (
+      options.mode === "session" &&
+      !row.mine &&
+      !row.tool &&
+      !row.evidence &&
+      !row.channel &&
+      row.authorKind.trim().toLowerCase() === "codex"
+    ) {
+      const split = splitCodexAcpCompactionBody(row.body);
+      if (split && split.length > 0) {
+        const textSegments = split.filter((seg) => seg.kind === "text");
+        for (const seg of split) {
+          if (seg.kind === "compaction") {
+            const prev = rows[rows.length - 1];
+            if (prev?.kind === "message" && prev.renderKind === NEXUS_COMPACTION_KIND) {
+              continue;
+            }
+            const compRow: NexusConversationRow = {
+              ...row,
+              key: split.length === 1 ? row.key : `${row.key}:compaction:${seg.index}`,
+              body: "",
+              channel: "compaction",
+              compaction: {
+                operationId: `legacy-codex-acp:${row.key}:${seg.index}`,
+                phase: "ended",
+                source: "codex-acp",
+                trigger: "auto",
+                ...(typeof row.when === "number" && Number.isFinite(row.when) && row.when > 0
+                  ? { endedAt: row.when }
+                  : {}),
+              },
+            };
+            const compMsg = toChatMessage(compRow, options.mode, options.target);
+            messages.push(compMsg);
+            rows.push({
+              ...compMsg,
+              kind: "message" as const,
+              renderKind: NEXUS_COMPACTION_KIND,
+              ...(options.readOnly
+                ? { metadata: { ...compMsg.metadata, readOnly: true } }
+                : {}),
+            });
+            continue;
+          }
+          const textRow: NexusConversationRow = {
+            ...row,
+            key: textSegments.length === 1 ? row.key : `${row.key}:text:${seg.index}`,
+            body: seg.body,
+            summary: summarizeBody(seg.body),
+          };
+          const textMsg = toChatMessage(textRow, options.mode, options.target);
+          messages.push(textMsg);
+          rows.push({
+            ...textMsg,
+            kind: "message" as const,
+            ...(options.readOnly
+              ? { metadata: { ...textMsg.metadata, readOnly: true } }
+              : {}),
+          });
+        }
+        continue;
+      }
+    }
     const controlCommand =
       options.mode === "session" &&
       row.mine &&
@@ -810,9 +946,10 @@ export function buildNexusChatContract(options: {
         composerPlaceholder(options.mode, options.target, options.inFlight),
       inFlight: options.inFlight,
       ...(options.retryOutgoing ? { retryOutgoing: options.retryOutgoing } : {}),
-      // Until exact daemon auto admission is supported, Send always uses the
-      // existing boundary prompt. Redirect capability is explicit-only.
-      ...(options.mode === "session"
+      ...(options.dismissOutgoing ? { dismissOutgoing: options.dismissOutgoing } : {}),
+      // Default busy native_steer sessions (e.g. Codex app-server) to immediate
+      // steer instead of holding in the durable queue until turn end (T-1513).
+      ...(options.mode === "session" && options.redirectMode !== "native_steer"
         ? { defaultSubmitMode: "submit" as const }
         : {}),
       ...(options.mode === "session" && options.workingDirectory

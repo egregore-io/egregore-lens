@@ -41,6 +41,12 @@
       "items": { "$ref": "#/$defs/dataSpace" },
       "default": []
     },
+    "requires": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/pluginId" },
+      "default": []
+    },
+    "data": { "$ref": "#/$defs/pluginData" },
     "uses": {
       "type": "array",
       "items": { "$ref": "#/$defs/providedLibrary" },
@@ -181,6 +187,123 @@
         "content": { "type": "string", "enum": ["opaque", "pact-sessions"], "default": "opaque" }
       }
     },
+    "pluginData": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stores": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/pluginDataStore" },
+          "default": []
+        },
+        "extensions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/pluginDataExtension" },
+          "default": []
+        }
+      }
+    },
+    "pluginDataStoreSlug": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,63}$"
+    },
+    "pluginDataCollectionName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "pluginDataFieldName": {
+      "type": "string",
+      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+    },
+    "pluginDataExportName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.-]{0,63}$"
+    },
+    "pluginDataDurability": {
+      "type": "string",
+      "enum": ["product", "rebuildable"]
+    },
+    "pluginDataBase": {
+      "type": "string",
+      "enum": ["LensRecord", "LensLink", "LensEvent", "LensKV"]
+    },
+    "pluginDataStore": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slug", "durability", "collections"],
+      "properties": {
+        "slug": { "$ref": "#/$defs/pluginDataStoreSlug" },
+        "durability": { "$ref": "#/$defs/pluginDataDurability" },
+        "collections": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/pluginDataCollection" }
+        },
+        "exports": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/pluginDataExport" },
+          "default": []
+        }
+      }
+    },
+    "pluginDataCollection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "base"],
+      "properties": {
+        "name": { "$ref": "#/$defs/pluginDataCollectionName" },
+        "base": { "$ref": "#/$defs/pluginDataBase" },
+        "extensible": { "type": "boolean", "default": false },
+        "indexes": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/pluginDataFieldName" }
+          },
+          "default": []
+        },
+        "writableBy": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "immutableDeleteKinds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "pluginDataExport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "collection"],
+      "properties": {
+        "name": { "$ref": "#/$defs/pluginDataExportName" },
+        "collection": { "$ref": "#/$defs/pluginDataCollectionName" },
+        "mode": { "type": "string", "enum": ["read"], "default": "read" },
+        "allow": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" },
+          "default": ["*"]
+        }
+      }
+    },
+    "pluginDataExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["targetPlugin", "targetCollection"],
+      "properties": {
+        "targetPlugin": { "$ref": "#/$defs/pluginId" },
+        "targetCollection": { "$ref": "#/$defs/pluginDataCollectionName" },
+        "targetStore": { "$ref": "#/$defs/pluginDataStoreSlug" },
+        "indexPaths": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/pluginDataFieldName" },
+          "default": []
+        }
+      }
+    },
     "providedLibrary": {
       "type": "string",
       "enum": ["pact"]
@@ -193,6 +316,7 @@
       "type": "string",
       "enum": [
         "storage",
+        "storage:data",
         "plugins:discover",
         "plugins:invoke",
         "events:session",

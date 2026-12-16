@@ -29,6 +29,7 @@ from lens.runtime.command import _REGISTRY, _ipc_wrap
 
 if TYPE_CHECKING:
     from lens.bus import LaneBus
+    from lens.plugin.data.api import DataLayer, PluginDataAPI
     from lens.plugin.interop import InteropBroker
     from lens.plugin.manifest import PluginManifest
     from lens.plugin.sidecar import SidecarHandle, SidecarSupervisor
@@ -206,6 +207,7 @@ class BackendHost:
         supervisor: "SidecarSupervisor | None" = None,
         interop: "InteropBroker | None" = None,
         lane_bus: "LaneBus | None" = None,
+        data_layer: "DataLayer | None" = None,
     ):
         self.manifest = manifest
         self.plugin_id = manifest.id
@@ -216,6 +218,9 @@ class BackendHost:
         self._interop = interop
         self._lane_bus = lane_bus
         self._lanes: PluginLanes | None = None
+        self._data_layer = data_layer
+        self._data_api: PluginDataAPI | None = None
+        self._data_registered = False
         self._tools: dict[str, tuple[Callable[..., Any], Callable[..., Any] | None]] = {}
         self.kernel = KernelReads(self)
 
@@ -330,6 +335,30 @@ class BackendHost:
     @property
     def storage(self) -> _Storage:
         return _Storage(self.storage_dir / "storage.json")
+
+    # -- plugin data layer (contract C24, capability storage:data) ----------
+    @property
+    def data(self) -> "PluginDataAPI":
+        """Typed Host Data Layer API (C24). Gated by ``storage:data``; never
+        exposes raw SQLite connections, SQL strings, or ``.db`` file paths."""
+        self.require_capability("storage:data")
+        if self._data_api is None:
+            from lens.plugin.data.api import default_data_layer
+            from lens.plugin.data.declarations import parse_manifest_data
+
+            layer = self._data_layer or default_data_layer(_data_root())
+            if self.manifest.data is not None and not self._data_registered:
+                decl = parse_manifest_data(
+                    self.plugin_id,
+                    self.manifest.data,
+                    self.manifest.capabilities,
+                    self.manifest.requires,
+                )
+                if decl is not None:
+                    layer.register_manifest_data(decl)
+                self._data_registered = True
+            self._data_api = layer.for_plugin(self.plugin_id)
+        return self._data_api
 
     # -- folder spaces (contract C23) ---------------------------------------
     def space(self, slug: str) -> Path:

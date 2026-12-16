@@ -95,6 +95,31 @@ async def test_nexus_status_uses_public_health_and_authenticated_capabilities(fe
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "features, available",
+    [({}, False), ({"agentAvatar": True}, True), ({"agentAvatar": False}, False), ({"agentAvatar": "true"}, False)],
+)
+async def test_nexus_status_reads_agent_avatar_capability(features, available) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = {"ok": True} if request.url.path.endswith("/health") else {"version": 7, "features": features}
+        return httpx.Response(200, json=payload, request=request)
+
+    nexus = Nexus(
+        gateway="http://127.0.0.1:4551",
+        bearer="token",
+        client_transport=httpx.MockTransport(handler),
+    )
+    status = await nexus.status()
+
+    assert status.agent_avatar_available is available
+    dumped = status.model_dump(by_alias=True)
+    if available:
+        assert dumped["agentAvatarAvailable"] is True
+    else:
+        assert "agentAvatarAvailable" not in dumped
+
+
+@pytest.mark.asyncio
 async def test_nexus_status_does_not_hide_transport_programming_errors() -> None:
     class BrokenTransport:
         gateway = "http://127.0.0.1:4551"

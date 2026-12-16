@@ -34,19 +34,24 @@ function fixture() {
   return { invoke, backend: { invoke } as LoopsBackend };
 }
 
+const page = (name: string) => screen.findByRole("region", { name: `Inspect ${name}` });
+
 it("inspects machine jobs without offering a mutation and reads their journal by discovered identity", async () => {
   const { invoke, backend } = fixture();
   render(<LoopsPage backend={backend} />);
-  const row = (await screen.findByRole("button", { name: "Inspect Erp pr watch" })).closest("li")!;
+  const row = (await screen.findByRole("button", { name: "Inspect Erp pr watch" })).closest(".nx-list-row") as HTMLElement;
   expect(row.closest("section")?.querySelector("h2")?.textContent).toContain("Found on this machine");
-  expect(within(row).queryByRole("switch")).toBeNull();
+  expect(within(row).getByText("Always on · Read only · Last run failed")).toBeTruthy();
   expect(within(row).getByRole("button", { name: "Adopt Erp pr watch" }).hasAttribute("disabled")).toBe(false);
-  fireEvent.click(within(row).getByRole("button", { name: "Open log" }));
-  const inspector = await screen.findByRole("complementary", { name: "Inspect Erp pr watch" });
-  expect(await within(inspector).findByText("Service started")).toBeTruthy();
-  expect(within(inspector).queryByText("Run now")).toBeNull();
+  fireEvent.click(within(row).getByRole("button", { name: "Inspect Erp pr watch" }));
+  const job = await page("Erp pr watch");
+  expect(await within(job).findByText("Service started")).toBeTruthy();
+  expect(within(job).queryByText("Run now")).toBeNull();
+  expect(within(job).queryByRole("button", { name: "Pause" })).toBeNull();
+  expect(within(job).getByText("Machine jobs are read only.")).toBeTruthy();
   expect(invoke).toHaveBeenCalledWith("loops_history", { loopId: found.id });
-  expect(invoke.mock.calls.every(([verb]) => ["loops_list", "loops_history"].includes(verb))).toBe(true);
+  // The machine-wide page also reads script identities (T-1661); nothing else.
+  expect(invoke.mock.calls.every(([verb]) => ["loops_list", "loops_history", "system_identities_list"].includes(verb))).toBe(true);
 });
 
 it("scopes project reads and creates a real project reminder with the selected delivery", async () => {
@@ -55,46 +60,56 @@ it("scopes project reads and creates a real project reminder with the selected d
   await screen.findByText("Branch check");
   expect(invoke).toHaveBeenCalledWith("loops_list", { project: "lens", targets: ["triage"], gatewayUrl: "http://localhost:7777" });
   fireEvent.click(screen.getByRole("button", { name: "New job" }));
-  const dialog = screen.getByRole("dialog", { name: "New job" });
-  const form = within(dialog);
-  expect(form.getByText("Runs while Nexus is running")).toBeTruthy();
+  const form = within(screen.getByRole("form", { name: "New job" }));
+  expect(form.getByText("Nexus")).toBeTruthy();
   fireEvent.change(form.getByLabelText("Name"), { target: { value: "Review updates" } });
   fireEvent.change(form.getByLabelText("Message"), { target: { value: "Review updates for Lens." } });
-  fireEvent.click(form.getByRole("radio", { name: /Wake/ }));
+  fireEvent.change(form.getByLabelText("Delivery"), { target: { value: "wake" } });
   fireEvent.change(form.getByLabelText("Target agent"), { target: { value: "triage" } });
+  expect(form.getByText("Reminder · Every hour · triage")).toBeTruthy();
   fireEvent.click(form.getByRole("button", { name: "Create job" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("form", { name: "New job" })).toBeNull());
   expect(invoke).toHaveBeenCalledWith("loops_save", { draft: {
     name: "Review updates", kind: "reminder", command: "Review updates for Lens.", schedule: "hourly",
     delivery: "wake", target: "triage", project: "lens",
   } });
 });
 
-it("in a project's Nexus tab, puts the All jobs door beside New job", async () => {
+it("in a project's Nexus tab, pairs the All jobs tab with the project's own tab", async () => {
   const { invoke, backend } = fixture();
   const onOpenAllJobs = vi.fn();
-  render(<LoopsPage backend={backend} projectId="lens" targets={["triage"]} gatewayUrl="http://localhost:7777" onOpenAllJobs={onOpenAllJobs} />);
+  render(<LoopsPage backend={backend} projectId="lens" projectName="Lens" targets={["triage"]} gatewayUrl="http://localhost:7777" onOpenAllJobs={onOpenAllJobs} />);
   await screen.findByText("Branch check");
   expect(invoke).toHaveBeenCalledWith("loops_list", { project: "lens", targets: ["triage"], gatewayUrl: "http://localhost:7777" });
   expect(invoke).not.toHaveBeenCalledWith("loops_list", {});
-  fireEvent.click(screen.getByRole("button", { name: "All jobs" }));
+  const tabs = within(screen.getByRole("navigation", { name: "Job scope" }));
+  expect(tabs.getByRole("button", { name: "Lens" }).getAttribute("aria-current")).toBe("page");
+  fireEvent.click(tabs.getByRole("button", { name: "All jobs" }));
   expect(onOpenAllJobs).toHaveBeenCalledOnce();
+  expect(screen.getByRole("heading", { name: "Job library" })).toBeTruthy();
+  expect(screen.getByText("Lens · Scheduled work")).toBeTruthy();
   expect(screen.getByRole("button", { name: "New job" })).toBeTruthy();
 });
 
 it("routes managed controls by ID and confirms deletion", async () => {
   const { invoke, backend } = fixture();
   render(<LoopsPage backend={backend} />);
-  fireEvent.click(await screen.findByRole("switch", { name: "Enable Branch check" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Inspect Branch check" }));
+  const job = await page("Branch check");
+  // Scripts-v6: the row switch pauses, the inspector beside the list runs and deletes.
+  fireEvent.click(screen.getByRole("switch", { name: "Enable Branch check" }));
   expect(invoke).toHaveBeenCalledWith("loops_set_enabled", { loopId: managed.id, enabled: false });
-  fireEvent.click(screen.getByRole("button", { name: "Inspect Branch check" }));
-  const inspector = await screen.findByRole("complementary", { name: "Inspect Branch check" });
-  await waitFor(() => expect(within(inspector).getByRole("button", { name: "Run now" }).hasAttribute("disabled")).toBe(false));
-  fireEvent.click(within(inspector).getByRole("button", { name: "Run now" }));
+  await waitFor(() => expect(within(job).getByRole("button", { name: "Run now" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(within(job).getByRole("button", { name: "Run now" }));
   expect(invoke).toHaveBeenCalledWith("loops_run", { loopId: managed.id });
   await screen.findByText("Run requested for Branch check.");
-  fireEvent.click(within(inspector).getByRole("button", { name: "Delete Branch check" }));
-  const dialog = screen.getByRole("dialog");
+  fireEvent.click(within(job).getByRole("button", { name: "Delete Branch check" }));
+  // Delete confirms over the list: the job's name, its consequence, Keep or Delete.
+  const dialog = screen.getByRole("dialog", { name: "Delete this job?" });
+  expect(dialog.textContent).toContain("Branch check");
+  expect(dialog.textContent).toContain("This cannot be undone.");
+  expect(within(dialog).getByRole("button", { name: "Keep job" })).toBeTruthy();
+  expect(within(dialog).getByRole("button", { name: "Delete job" }).getAttribute("data-lens-variant")).toBe("destructive");
   expect(invoke.mock.calls.some(([verb]) => verb === "loops_delete")).toBe(false);
   fireEvent.click(within(dialog).getByRole("button", { name: "Delete job" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("loops_delete", { loopId: managed.id }));
@@ -107,10 +122,10 @@ it("keeps offline fallback schedules editable and suppresses execution while its
   render(<LoopsPage backend={{ invoke } as LoopsBackend} />);
   expect(await screen.findByText(/Background job scheduler is offline/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Inspect Branch check" }));
-  const inspector = screen.getByRole("complementary", { name: "Inspect Branch check" });
-  expect(within(inspector).getByRole("button", { name: "Run now" }).hasAttribute("disabled")).toBe(true);
-  fireEvent.click(within(inspector).getByRole("button", { name: "Edit" }));
-  const form = within(screen.getByRole("dialog", { name: "Edit job" }));
+  const job = await page("Branch check");
+  expect(within(job).getByRole("button", { name: "Run now" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(within(job).getByRole("button", { name: "Edit" }));
+  const form = within(screen.getByRole("form", { name: "Edit job" }));
   fireEvent.change(form.getByLabelText("Name"), { target: { value: "Review stale branches" } });
   fireEvent.click(form.getByRole("button", { name: "Save changes" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("loops_save", {
@@ -126,9 +141,9 @@ it("reports a failed discovery and retries without presenting the failure as an 
     .mockResolvedValue({ loops: [], candidates: [], scheduler: "systemd", companion_ready: false });
   render(<LoopsPage backend={{ invoke }} />);
   const error = await screen.findByRole("alert");
-  expect(screen.queryByText("No jobs found on this machine.")).toBeNull();
+  expect(screen.queryByText("No jobs yet.")).toBeNull();
   fireEvent.click(within(error).getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("No jobs found on this machine.")).toBeTruthy();
+  expect(await screen.findByText("No jobs yet.")).toBeTruthy();
 });
 
 it("shows project machine jobs as read-only with precise times and the original schedule in details", async () => {
@@ -144,40 +159,41 @@ it("shows project machine jobs as read-only with precise times and the original 
   expect(screen.getByText("Daily at 03:00")).toBeTruthy();
   expect(screen.getByText("Mon..Fri 12:00")).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Adopt/ })).toBeNull();
-  expect(screen.queryByRole("switch")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Inspect Erp pr watch" }));
-  expect(within(await screen.findByRole("complementary")).getByText("*-*-* *:*:20")).toBeTruthy();
+  const job = await page("Erp pr watch");
+  expect(within(job).getByText("*-*-* *:*:20")).toBeTruthy();
+  expect(within(job).queryByRole("button", { name: "Pause" })).toBeNull();
   expect(invoke.mock.calls.every(([verb]) => ["loops_list", "loops_history"].includes(verb))).toBe(true);
 });
 
-it("clears empty project filters without changing the saved fold state or reloading jobs", async () => {
+it("clears empty project filters without reloading jobs", async () => {
   const { invoke, backend } = fixture();
   render(<LoopsPage projectId="jobs-filter" backend={backend} onOpenAllJobs={vi.fn()} />);
   await screen.findByText("Branch check");
   fireEvent.click(screen.getByRole("button", { name: /^Scripts/ }));
-  expect(screen.getByText("No jobs match these filters.")).toBeTruthy();
+  expect(screen.getByText("No jobs match.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
   expect(screen.getByText("Branch check")).toBeTruthy();
   expect(screen.getByText("Erp pr watch")).toBeTruthy();
   expect(invoke).toHaveBeenCalledTimes(1);
 });
 
-it("keeps project job icons consistent in details and uses the same agent mark for qualified targets", async () => {
+it("uses the same agent mark for qualified targets in the list and on the job page", async () => {
   const candidates = [found, { ...found, id: "other", name: "Other watcher", target: "agent:BEACON" }];
   const invoke = vi.fn(async (verb: string) => verb === "loops_list" ? { loops: [], candidates } : { entries: [] });
   render(<LoopsPage projectId="jobs-icons" backend={{ invoke } as LoopsBackend} onOpenAllJobs={vi.fn()} />);
-  const first = (await screen.findByRole("button", { name: "Inspect Erp pr watch" })).closest("tr")!;
-  const second = screen.getByRole("button", { name: "Inspect Other watcher" }).closest("tr")!;
+  const first = (await screen.findByRole("button", { name: "Inspect Erp pr watch" }));
+  const second = screen.getByRole("button", { name: "Inspect Other watcher" });
   const avatar = (row: HTMLElement) => row.querySelector(".nx-identicon")?.outerHTML;
   expect(avatar(first)).toBeTruthy();
   expect(avatar(second)).toEqual(avatar(first));
   expect(within(second).getByText("BEACON")).toBeTruthy();
-  fireEvent.click(within(second).getByRole("button"));
-  const details = await screen.findByRole("complementary", { name: "Inspect Other watcher" });
-  expect(avatar(details)).toEqual(avatar(first));
-  const icon = (el: HTMLElement) => within(el).getByRole("img", { name: "Watcher" }).innerHTML;
-  expect(icon(details)).toBeTruthy();
-  expect(within(second).getAllByText("Watcher").length).toBeGreaterThan(0);
+  expect(within(second).getByText("Watcher")).toBeTruthy();
+  fireEvent.click(second);
+  const job = await page("Other watcher");
+  expect(avatar(job)).toEqual(avatar(first));
+  expect(within(job).getByText("This machine · Watcher")).toBeTruthy();
 });
 
 it("combines collection, name, status and exact target filters without another scan", async () => {
@@ -187,20 +203,20 @@ it("combines collection, name, status and exact target filters without another s
   ];
   const invoke = vi.fn(async () => ({ loops: [{ ...managed, target: "BEACON" }], candidates }));
   render(<LoopsPage projectId="library" backend={{ invoke } as LoopsBackend} onOpenAllJobs={vi.fn()} />);
-  const table = await screen.findByRole("table");
+  const list = await screen.findByRole("list", { name: "Project jobs" });
   const watchers = screen.getByRole("button", { name: /^Watchers/ });
   fireEvent.click(watchers);
-  expect(within(table).getAllByRole("row")).toHaveLength(3);
-  expect(within(table).getByText("Nexus board")).toBeTruthy();
+  expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+  expect(within(list).getByText("Nexus board")).toBeTruthy();
   const search = screen.getByRole("searchbox");
   fireEvent.change(search, { target: { value: "JOB-42 listening" } });
-  expect(within(table).getByText("Editor board")).toBeTruthy();
-  expect(within(table).queryByText("Nexus board")).toBeNull();
-  const select = screen.getByRole("combobox");
+  expect(within(list).getByText("Editor board")).toBeTruthy();
+  expect(within(list).queryByText("Nexus board")).toBeNull();
+  const select = screen.getByRole("combobox", { name: "Target agent" });
   expect(within(select).getAllByRole("option", { name: "triage" })).toHaveLength(1);
   const option = within(select).getByRole("option", { name: "BEACON" }) as HTMLOptionElement;
   fireEvent.change(select, { target: { value: option.value } });
-  expect(screen.getByText("No jobs match these filters.")).toBeTruthy();
+  expect(screen.getByText("No jobs match.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
   fireEvent.click(watchers);
   fireEvent.click(watchers);
@@ -208,34 +224,48 @@ it("combines collection, name, status and exact target filters without another s
   expect(invoke).toHaveBeenCalledTimes(1);
 });
 
-it("sorts last runs by actual time and opens the matching job from a table cell", async () => {
+it("opens the matching job from any part of its row", async () => {
   const candidates = [
     { ...found, id: "later", name: "Later", last_run: "2026-12-15T13:00:00Z" },
     { ...found, id: "earlier", name: "Earlier", last_run: "2026-12-14T16:00:00Z" },
   ];
   const invoke = vi.fn(async (verb: string) => verb === "loops_list" ? { loops: [], candidates } : { entries: [] });
   render(<LoopsPage projectId="library-time" backend={{ invoke } as LoopsBackend} onOpenAllJobs={vi.fn()} />);
-  const table = await screen.findByRole("table");
-  const sort = within(table).getByRole("button", { name: "Last run" });
-  const first = () => within(table).getAllByRole("row")[1];
-  fireEvent.click(sort);
-  expect(within(first()).getByText("Earlier")).toBeTruthy();
-  fireEvent.click(sort);
-  expect(within(first()).getByText("Later")).toBeTruthy();
-  fireEvent.click(within(first()).getByText("Always on"));
-  expect(await screen.findByRole("complementary", { name: "Inspect Later" })).toBeTruthy();
+  const list = await screen.findByRole("list", { name: "Project jobs" });
+  expect(within(list).getAllByRole("listitem").map(item => item.querySelector("b")?.textContent)).toEqual(["Later", "Earlier"]);
+  fireEvent.click(within(within(list).getAllByRole("listitem")[0]!).getByText("Always on"));
+  expect(await page("Later")).toBeTruthy();
 });
 
-it("preserves managed controls in the inspector and keeps machine rows read only", async () => {
+it("keeps managed controls on the job page, returns to the list, and keeps machine jobs read only", async () => {
   const { backend, invoke } = fixture();
   render(<LoopsPage projectId="library-managed" backend={backend} onOpenAllJobs={vi.fn()} />);
   fireEvent.click(await screen.findByRole("button", { name: "Inspect Branch check" }));
-  const inspector = within(await screen.findByRole("complementary"));
-  expect(inspector.getByRole("button", { name: "Edit" })).toBeTruthy();
-  expect(inspector.getByRole("button", { name: "Run now" })).toBeTruthy();
-  expect(inspector.getByRole("switch")).toBeTruthy();
-  fireEvent.click(inspector.getByRole("button", { name: "Close inspector" }));
-  fireEvent.click(screen.getByRole("button", { name: "Inspect Erp pr watch" }));
-  expect(within(await screen.findByRole("complementary")).queryByRole("switch")).toBeNull();
+  const job = within(await page("Branch check"));
+  expect(job.getByRole("button", { name: "Edit" })).toBeTruthy();
+  expect(job.getByRole("button", { name: "Run now" })).toBeTruthy();
+  expect(job.getByRole("button", { name: "Pause" })).toBeTruthy();
+  fireEvent.click(job.getByRole("button", { name: "Jobs" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Inspect Erp pr watch" }));
+  expect(within(await page("Erp pr watch")).queryByRole("button", { name: "Pause" })).toBeNull();
   expect(invoke.mock.calls.every(([verb]) => ["loops_list", "loops_history"].includes(verb))).toBe(true);
+});
+
+it("counts the listed jobs by type and combines the strip with search without refreshing", async () => {
+  const { invoke, backend } = fixture();
+  render(<LoopsPage backend={backend} />);
+  const strip = within(await screen.findByRole("group", { name: "Filter by kind" }));
+  const reminders = strip.getByRole("button", { name: "Reminders 1" });
+  // Machine jobs count too (scripts-v6): the found erp-pr-watch is a watcher.
+  expect(strip.getByRole("button", { name: "Watchers 1" })).toBeTruthy();
+  expect(strip.getByRole("button", { name: "Scripts 0" })).toBeTruthy();
+  fireEvent.click(reminders);
+  expect(reminders.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "ERP beacon" } });
+  expect(screen.getByText("No jobs match.")).toBeTruthy();
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "branch" } });
+  fireEvent.click(reminders);
+  expect(within(screen.getByRole("list", { name: "Scheduled jobs" })).getByText("Branch check")).toBeTruthy();
+  // One jobs scan and one script identities read (T-1661); filtering refreshes neither.
+  expect(invoke.mock.calls.map(([verb]) => verb).sort()).toEqual(["loops_list", "system_identities_list"]);
 });

@@ -1,6 +1,7 @@
 """C44 read-only commit citations in C45 pages, independent of page history."""
 from __future__ import annotations
 
+import logging
 import os
 import re
 import subprocess
@@ -25,6 +26,7 @@ _METADATA: OrderedDict[tuple[str, str], tuple[str, str]] = OrderedDict()
 _LOCK = Lock()
 _FILE_LIMIT = 60
 _DIFF_BYTES = 12 * 1024
+logger = logging.getLogger(__name__)
 
 
 def _repos(project_id: str, repo_filter: str | None = None) -> list[LinkedWorkspace]:
@@ -110,8 +112,14 @@ def resolve_commits(body: ProjectResolveCommitsArgs) -> ProjectCommitsResult:
         metadata = {}
         for repo in {locations[oid].id: locations[oid] for oid in unique.values()}.values():
             metadata.update(_metadata(git, repo, {o for o in unique.values() if locations[o].id == repo.id}))
-    except (OSError, ValueError, _GitFailed, RepoBranchesError):
+    except (OSError, ValueError, _GitFailed, RepoBranchesError) as exc:
         # An incomplete probe cannot establish uniqueness.
+        logger.warning(
+            "[projects.repo_commits.resolve_failed] commit resolution failed project=%s prefixes=%d: %s",
+            body.project_id,
+            len(prefixes),
+            exc,
+        )
         return empty
     return ProjectCommitsResult(project_id=body.project_id, commits=[
         _row(locations[oid], prefix, oid, metadata[oid])

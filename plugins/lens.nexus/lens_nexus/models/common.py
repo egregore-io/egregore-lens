@@ -21,6 +21,9 @@ class Status(WireModel):
     send_now_available: bool = Field(
         default=False, alias="sendNowAvailable", exclude_if=lambda value: not value
     )
+    agent_avatar_available: bool = Field(
+        default=False, alias="agentAvatarAvailable", exclude_if=lambda value: not value
+    )
     capabilities_version: int | None = Field(
         default=None, alias="capabilitiesVersion"
     )

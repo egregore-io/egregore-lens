@@ -138,6 +138,22 @@ class SidecarSupervisor:
                 if decl.restart == "never":
                     return
                 if decl.restart in ("backoff", "never"):
+                    logger.warning(
+                        "[plugin.sidecar.restart_scheduled] %s/%s restarting in %.1fs",
+                        self._manifest.id,
+                        sidecar_id,
+                        backoff,
+                    )
+                    from lens.trace_context import emit_lens_nexus_event
+
+                    emit_lens_nexus_event(
+                        event="plugin.sidecar.restart_scheduled",
+                        level="warn",
+                        component="lens.plugin.sidecar",
+                        outcome="retry",
+                        summary=f"sidecar {self._manifest.id}/{sidecar_id} restarting in {backoff:.1f}s",
+                        data={"plugin_id": self._manifest.id, "sidecar_id": sidecar_id, "backoff_s": backoff},
+                    )
                     time.sleep(backoff)
                     backoff = min(backoff * 2, _BACKOFF_MAX_S)
                     self._launch(sidecar_id)
@@ -154,6 +170,20 @@ class SidecarSupervisor:
             return "healthy"
         try:
             response = httpx.get(decl.health.url, timeout=2.0)
-            return "healthy" if response.status_code < 500 else "unhealthy"
-        except httpx.HTTPError:
+            if response.status_code < 500:
+                return "healthy"
+            logger.warning(
+                "[plugin.sidecar.health_degraded] %s/%s health returned HTTP %s",
+                self._manifest.id,
+                decl.id,
+                response.status_code,
+            )
+            return "unhealthy"
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "[plugin.sidecar.health_degraded] %s/%s health probe error: %s",
+                self._manifest.id,
+                decl.id,
+                exc,
+            )
             return "unhealthy"

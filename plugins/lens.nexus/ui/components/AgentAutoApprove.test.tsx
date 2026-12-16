@@ -7,7 +7,7 @@ import { AgentAutoApprove } from "./AgentAutoApprove";
 afterEach(cleanup);
 
 it("loads the agent's saved preference from Gateway and sends both changes to the captured lane", async () => {
-  const scope = { gatewayUrl: "http://127.0.0.1:2", agentId: "kernel", sessionId: "s_fixture", node: "fixture" };
+  const scope = { gatewayUrl: "http://127.0.0.1:2", agentId: "kernel", sessionId: "s_fixture" };
   const invoke = vi.fn()
     .mockResolvedValueOnce({ enabled: false, revision: 0 })
     .mockResolvedValueOnce({ enabled: true, revision: 0 })
@@ -103,4 +103,51 @@ it("renders as a settings control (never an .nx-banner) and is absent from Conve
     "utf8",
   );
   expect(chatSurfaceSource).toContain("<Composer allowMentions={false}");
+});
+
+// T-1669: the tab card's auto-approve row states.
+const AUTO_APPROVE_SCOPE = { gatewayUrl: "http://127.0.0.1:2", agentId: "triage", sessionId: "s_fixture" };
+
+it("the supported state shows the switch with a visible label beside it", async () => {
+  const invoke = vi.fn().mockResolvedValue({ enabled: true, revision: 0 });
+  const ctx = { backend: { invoke } } as unknown as PluginContext;
+  const { container } = render(<AgentAutoApprove scope={AUTO_APPROVE_SCOPE} ctx={ctx} />);
+  const toggle = await screen.findByRole<HTMLInputElement>("switch", { name: "Auto-approve permission requests" });
+  expect(toggle.checked).toBe(true);
+  expect(toggle.disabled).toBe(false);
+  const row = toggle.closest(".nx-auto-approve-label");
+  expect(row?.querySelector(".nx-agent-setting-text")?.textContent).toBe("Auto-approve permission requests");
+  expect(container.querySelector("[role=status]")).toBeNull();
+});
+
+it("an agent on another node shows a muted reason and never calls the local Gateway", async () => {
+  const invoke = vi.fn();
+  const ctx = { backend: { invoke } } as unknown as PluginContext;
+  render(<AgentAutoApprove scope={{ ...AUTO_APPROVE_SCOPE, node: "peer" }} ctx={ctx} />);
+  const note = await screen.findByRole("status");
+  expect(note.textContent).toBe("Not available for agents on another machine");
+  expect(note.className).toBe("nx-auto-approve-note");
+  expect(note.getAttribute("data-issue")).toBe("unsupported");
+  expect(screen.queryByRole("switch")).toBeNull();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it("a real Gateway failure shows an honest error, not a dead switch", async () => {
+  const invoke = vi.fn().mockRejectedValue(new Error("Gateway auto-approve policy unavailable"));
+  const ctx = { backend: { invoke } } as unknown as PluginContext;
+  render(<AgentAutoApprove scope={AUTO_APPROVE_SCOPE} ctx={ctx} />);
+  const error = await screen.findByRole("status");
+  expect(error.textContent).toBe("Could not read the auto-approve setting on the Gateway");
+  expect(error.className).toBe("nx-auto-approve-error");
+  expect(screen.queryByRole("switch")).toBeNull();
+  expect(screen.getByText("Auto-approve permission requests")).toBeTruthy();
+});
+
+it("a 403 names the refusal", async () => {
+  const invoke = vi.fn().mockRejectedValue(new Error("permissions_forbidden: Gateway denied permissions (403)"));
+  const ctx = { backend: { invoke } } as unknown as PluginContext;
+  render(<AgentAutoApprove scope={AUTO_APPROVE_SCOPE} ctx={ctx} />);
+  const error = await screen.findByRole("status");
+  expect(error.textContent).toBe("Gateway refused access to the auto-approve setting");
+  expect(error.getAttribute("data-issue")).toBe("forbidden");
 });

@@ -11,7 +11,9 @@ from lens.domains.projects.role_skills import (
     SkillFileConflict,
     read_skill_file,
     read_skill_file_version,
+    read_team_rules_file,
     save_skill_file,
+    save_team_rules_file,
 )
 from lens.runtime.command import _REGISTRY
 
@@ -32,6 +34,8 @@ def test_service_registers_skill_file_commands():
 
     ProjectsService()
     assert {
+        "projects.team_rules_file_read",
+        "projects.team_rules_file_save",
         "projects.project_skill_file_read",
         "projects.project_skill_file_version",
         "projects.project_skill_file_save",
@@ -83,3 +87,47 @@ def test_unknown_project_is_refused(home):
 def test_oversized_body_is_refused(home):
     with pytest.raises(ValueError, match="256 KB"):
         save_skill_file("p1", "lens-projects", "x" * (role_skills.MAX_SKILL_BYTES + 1), base_version=None)
+
+
+def test_team_rules_single_copy_disk_file_and_hand_edit_conflict_guard(home):
+    initial = read_team_rules_file()
+    assert initial.exists is False
+    assert initial.body == ""
+    assert initial.sha256 == ""
+    assert initial.path.endswith("team-rules.md")
+
+    saved = save_team_rules_file("# Team Rules\nRCA first.\n", base_sha256="")
+    assert saved.exists is True
+    assert len(saved.sha256) == 64
+    assert (home / "team-rules.md").read_text(encoding="utf-8") == "# Team Rules\nRCA first.\n"
+
+    # Simulate a manual hand edit on disk: stale Lens save is refused rather than clobbering.
+    (home / "team-rules.md").write_text("# Team Rules\nHand edited.\n", encoding="utf-8")
+    with pytest.raises(SkillFileConflict, match="changed on disk"):
+        save_team_rules_file("# Team Rules\nStale Lens edit.\n", base_sha256=saved.sha256)
+
+    reloaded = read_team_rules_file()
+    assert reloaded.body == "# Team Rules\nHand edited.\n"
+    updated = save_team_rules_file("# Team Rules\nMerged.\n", base_sha256=reloaded.sha256)
+    assert updated.body == "# Team Rules\nMerged.\n"
+
+    with pytest.raises(ValueError, match="64 KB"):
+        save_team_rules_file("x" * (role_skills.MAX_INSTRUCTIONS_BYTES + 1), base_sha256=updated.sha256)
+    with pytest.raises(ValueError, match="NUL"):
+        save_team_rules_file("bad\x00byte", base_sha256=updated.sha256)
+
+
+def test_skill_file_base_sha256_protects_manual_hand_edits_on_disk(home):
+    first = save_skill_file("p1", "role-pm", "initial\n", base_version=None)
+    assert len(first.sha256) == 64
+    disk_path = home / "projects/p1/skills/role-pm/SKILL.md"
+    disk_path.write_text("hand edited outside lens\n", encoding="utf-8")
+    with pytest.raises(SkillFileConflict, match="edited on disk"):
+        save_skill_file(
+            "p1",
+            "role-pm",
+            "stale lens edit\n",
+            base_version=first.versions[0].id,
+            base_sha256=first.sha256,
+        )
+    assert disk_path.read_text(encoding="utf-8") == "hand edited outside lens\n"

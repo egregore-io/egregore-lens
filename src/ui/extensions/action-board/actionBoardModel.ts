@@ -34,8 +34,8 @@ export type ActionOrigin = {
 };
 export type ActionMetadataValue = string | number | boolean | null;
 export type CreateLink = import("../../../runtime/types/projects").ManualBoardLink;
-/** The board's views. "ideas" is the uncounted place (ruling 3); the Projects view is retired (C-094). */
-export type ActionView = "list" | "kanban" | "calendar" | "ideas";
+/** The board's views. "ideas" and "archived" are off-board uncounted views. */
+export type ActionView = "list" | "kanban" | "calendar" | "ideas" | "archived";
 /** Legacy stored values only. O2 derives the hierarchy from parent links. */
 export type ActionItemKind = "epic" | "story" | "ticket";
 export type CaptureMode = "idle" | "chooser" | "aided";
@@ -141,6 +141,12 @@ export interface ActionItem {
   latestUpdate?: ActionItemLatestUpdate | null;
   /** Output only: total update count projected in batch from action_item_updates. */
   updateCount?: number;
+  /** T-1335 (D-112a): first-class non-destructive archive metadata. */
+  archivedAt?: number | null;
+  archivedBy?: string;
+  archiveReason?: string;
+  canonicalItemId?: string | null;
+  canonicalItemRef?: string | null;
 }
 
 export type DraftAction = Omit<ActionItem, "id" | "createdAt" | "updatedAt" | "statusChangedAt">;
@@ -363,6 +369,11 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
       typeof record.updateCount === "number" && Number.isFinite(record.updateCount) && record.updateCount >= 0
         ? Math.floor(record.updateCount)
         : 0,
+    ...(typeof record.archivedAt === "number" ? { archivedAt: record.archivedAt } : {}),
+    ...(typeof record.archivedBy === "string" && record.archivedBy ? { archivedBy: record.archivedBy } : {}),
+    ...(typeof record.archiveReason === "string" && record.archiveReason ? { archiveReason: record.archiveReason } : {}),
+    ...(typeof record.canonicalItemId === "string" && record.canonicalItemId ? { canonicalItemId: record.canonicalItemId } : {}),
+    ...(typeof record.canonicalItemRef === "string" && record.canonicalItemRef ? { canonicalItemRef: record.canonicalItemRef } : {}),
   };
 }
 
@@ -807,7 +818,7 @@ function normalizeActionFilter(value: string | undefined): ActionFilter {
 
 /** A retired or unknown view (the old Projects view among them) opens the List. */
 function normalizeActionView(value: string | undefined): ActionView {
-  const views: ActionView[] = ["list", "kanban", "calendar", "ideas"];
+  const views: ActionView[] = ["list", "kanban", "calendar", "ideas", "archived"];
   return views.includes(value as ActionView) ? (value as ActionView) : "list";
 }
 

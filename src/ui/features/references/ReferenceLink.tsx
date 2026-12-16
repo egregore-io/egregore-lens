@@ -22,7 +22,7 @@ import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
-import { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
+import { MarkdownPathLink, parseWebLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
 import { isLinkableLocalPath, parseLocalFileLink, splitTrailingPathPunctuation } from "@/ui/features/chat/rendering/localFileLink";
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import {
@@ -384,6 +384,9 @@ const RELATIVE_PROJECT_PAGE_IN_TEXT =
   /(?<![\w:/.-])(?:plans|docs|reports)\/[A-Za-z0-9][A-Za-z0-9._-]*\.md(?:#[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+)?/gi;
 const ABSOLUTE_PATH_IN_TEXT =
   /(?<![\w:/.-])\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+/g;
+// A bare web address, as chat's Markdown autolinks it (http and https only).
+const WEB_URL_IN_TEXT =
+  /(?<![\w@/.:-])https?:\/\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+/gi;
 
 function relativeProjectPageTarget(raw: string, projectId: string): ProjectPageLinkTarget | null {
   const match = RELATIVE_PROJECT_PAGE_EXACT.exec(raw.trim());
@@ -391,6 +394,16 @@ function relativeProjectPageTarget(raw: string, projectId: string): ProjectPageL
   const [, kind, slug, anchor] = match;
   const uri = `lens://project/${projectId}/${kind!.toLowerCase()}/${slug}${anchor ? `#${anchor}` : ""}`;
   return parseProjectPageLink(uri);
+}
+
+/**
+ * A Markdown link target chat opens: a linkable local file, or an http(s)
+ * address (chat's own allowlist; javascript:, data: and the rest stay text).
+ */
+function openableMarkdownTarget(dest: string, label: string): boolean {
+  const parsed = parseLocalFileLink({ href: dest, text: label });
+  if (parsed) return isLinkableLocalPath(parsed.path);
+  return parseWebLink(dest) !== null;
 }
 
 type ExtraLinkSpan = {
@@ -438,11 +451,21 @@ function scanExtraProjectLinks(segment: string, projectId: string | null, limit:
       raw.push({ start, end: start + written.length, href: projectPageRefHref(target), label: written });
     }
   }
-  if (projectId && segment.includes("/")) {
+  // An absolute path names a file on this machine with or without a project (T-1665).
+  if (segment.includes("/")) {
     for (const match of segment.matchAll(ABSOLUTE_PATH_IN_TEXT)) {
       const [written] = splitTrailingPathPunctuation(match[0]);
       const parsed = parseLocalFileLink({ href: written, text: written });
       if (!parsed || !isLinkableLocalPath(parsed.path)) continue;
+      const start = match.index ?? 0;
+      raw.push({ start, end: start + written.length, href: written, label: written });
+    }
+  }
+  // A bare http(s) address is chat's web link (T-1665 r2).
+  if (/https?:\/\//i.test(segment)) {
+    for (const match of segment.matchAll(WEB_URL_IN_TEXT)) {
+      const [written] = splitTrailingPathPunctuation(match[0]);
+      if (!parseWebLink(written)) continue;
       const start = match.index ?? 0;
       raw.push({ start, end: start + written.length, href: written, label: written });
     }
@@ -469,7 +492,9 @@ function scanExtraProjectLinks(segment: string, projectId: string | null, limit:
  * code too, without its backticks (a comment, as the description shows it);
  * it is still plain text, never HTML. `projectId`: when set, also linkifies
  * relative Nerve Center page paths (`plans/<slug>.md`, `docs/...`, `reports/...`),
- * Markdown `lens://project/...` links, and local paths for that project.
+ * Markdown `lens://project/...` links. Absolute local paths, bare http(s)
+ * addresses and Markdown links to either (`[label](target)`, the label shown)
+ * link with or without it, as chat draws them.
  */
 export function ReferenceText({
   text,
@@ -501,7 +526,7 @@ export function ReferenceText({
   };
   const prose = (from: number, to: number) => {
     const segment = text.slice(from, to);
-    const extras = projectId || segment.includes("](") ? scanExtraProjectLinks(segment, projectId, left) : [];
+    const extras = projectId || segment.includes("](") || segment.includes("/") ? scanExtraProjectLinks(segment, projectId, left) : [];
     if (!extras.length) {
       emitPlainProse(from, to);
       return;
@@ -543,6 +568,11 @@ export function ReferenceText({
         left -= 1;
         const resolved = !mdSymbol.projectId && projectId ? { ...mdSymbol, projectId } : mdSymbol;
         parts.push(<MarkdownPathLink key={`m${start}`} href={symbolRefHref(resolved)}>{mdMatch[1]!.trim()}</MarkdownPathLink>);
+      } else if (mdMatch && openableMarkdownTarget(mdMatch[2]!, mdMatch[1]!)) {
+        // T-1665: `[label](/abs/path)` or `[label](https://…)` in plain ticket text:
+        // what chat draws for the same link, labelled with the author's label.
+        left -= 1;
+        parts.push(<MarkdownPathLink key={`m${start}`} href={mdMatch[2]!}>{mdMatch[1]!.trim()}</MarkdownPathLink>);
       } else {
         parts.push(<Fragment key={`k${start}`}>{rawSlice}</Fragment>);
       }

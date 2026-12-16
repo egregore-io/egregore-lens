@@ -20,7 +20,144 @@ export type RoleNoteOutcome =
  *  the write was decided against. Nothing was written. */
 export class RoleChangedElsewhereError extends Error {}
 
-export type RoleSkillEntry = Readonly<{ name: string; description: string }>;
+export type RoleSkillEntry = Readonly<{
+  name: string;
+  description: string;
+  /** Where the skill lives on disk: project, user or plugin (session_skills). */
+  source?: string;
+  allowedTools?: readonly string[];
+  requiredMcpServers?: readonly string[];
+}>;
+
+export type RoleSkillWarningAction = Readonly<{
+  scope: string;
+  field: "hubGrants" | "mcpServers";
+  target: string;
+  value: "allow" | Readonly<{ enabled: true }>;
+}>;
+
+export type RoleSkillWarning = Readonly<{
+  skill: string;
+  server: string;
+  kind: "hub_provider" | "custom_mcp" | "unknown";
+  reason: "denied_by_hub_grant" | "disabled_in_scope" | "not_enabled" | "not_configured";
+  action: RoleSkillWarningAction | null;
+}>;
+
+/** The one scope write a skill warning's Turn on makes: its `action`, as is
+ *  (a Hub grant `allow` or a custom server `{ enabled: true }`). */
+export function skillWarningWrite(action: RoleSkillWarningAction): RoleAgentConfigSetScopeInput {
+  return action.field === "hubGrants"
+    ? { scope: action.scope, hubGrants: { [action.target]: "allow" } }
+    : { scope: action.scope, mcpServers: { [action.target]: { enabled: true } } };
+}
+
+export type RoleLibrarySkillEntry = Readonly<{
+  name: string;
+  description: string;
+  source: "project" | "user" | "plugin" | "scope" | "role";
+  argument?: string | null;
+  locked: boolean;
+  allowedTools: readonly string[];
+  requiredMcpServers: readonly string[];
+}>;
+
+export type RoleLibraryHubToolEntry = Readonly<{
+  name: string;
+  description?: string;
+}>;
+
+export type RoleLibraryHubProviderEntry = Readonly<{
+  id: string;
+  label?: string;
+  connected: boolean;
+  locked: boolean;
+  tools: readonly RoleLibraryHubToolEntry[];
+}>;
+
+export type RoleLibraryCustomMcpEntry = Readonly<{
+  name: string;
+  type: "stdio" | "http";
+  summary: string;
+  definedInScopes: readonly string[];
+  locked: boolean;
+  tools?: readonly RoleLibraryHubToolEntry[];
+}>;
+
+export type RoleAgentConfigLibraryResult = Readonly<{
+  harness: string;
+  skills: readonly RoleLibrarySkillEntry[];
+  hubProviders: readonly RoleLibraryHubProviderEntry[];
+  customMcpServers: readonly RoleLibraryCustomMcpEntry[];
+}>;
+
+export type RoleAgentConfigSetProjectMemberInput = Readonly<{
+  projectId: string;
+  agentId: string;
+  roleId?: string | null;
+  setDefaultProject?: boolean;
+  remove?: boolean;
+  clearOverrides?: boolean;
+}>;
+
+export type RoleAgentAccessFolder = Readonly<{
+  path: string;
+  label: string;
+  mode: "r" | "rw";
+  kind: "session_workdir" | "workspace" | "additional_dir";
+  source: "nexus" | "runtime" | "agent_config" | "harness_default";
+  locked: boolean;
+  note?: string;
+}>;
+
+export type RoleAgentAccessPermissions = Readonly<{
+  mode: string;
+  modeLabel: string;
+  sandboxMode?: string | null;
+  approvalPolicy?: string | null;
+  network: "unrestricted" | "sandboxed" | "unreported";
+  networkNote?: string;
+  autoApprove: boolean | null;
+  source: "nexus_harness" | "agent_config" | "unreported";
+  note?: string;
+}>;
+
+export type RoleAgentAccessBridgeHook = Readonly<{
+  name: string;
+  source: "nexus";
+  locked: boolean;
+}>;
+
+export type RoleAgentAccessCapabilities = Readonly<{
+  readOnlyFolders: boolean;
+  customFolders: boolean;
+  networkRules: boolean;
+  permissionModeEdit: boolean;
+  autoApproveToggle: boolean;
+}>;
+
+export type RoleAgentAvatarMetadata =
+  | Readonly<{
+      kind: "identicon";
+      seed: string;
+      palette?: string | null;
+    }>
+  | Readonly<{
+      kind: "image";
+      mime: "image/png" | "image/jpeg" | "image/webp";
+      data: string;
+    }>;
+
+export type RoleAgentAccessSummaryResult = Readonly<{
+  agentId: string;
+  harness: string;
+  readOnly: boolean;
+  enforcedNotice: string;
+  folders: readonly RoleAgentAccessFolder[];
+  permissions: RoleAgentAccessPermissions;
+  bridgeHooks: readonly RoleAgentAccessBridgeHook[];
+  capabilities: RoleAgentAccessCapabilities;
+}>;
 
 /** A job the agent runtime already runs in this project. */
 export type ProjectJobRow = Readonly<{
@@ -30,6 +167,181 @@ export type ProjectJobRow = Readonly<{
   summary: string;
   /** The agent it runs for, by name; null when it has none. */
   target: string | null;
+}>;
+
+export type RoleAgentConfigScope = Readonly<{
+  settings?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  mcpServers?: Readonly<Record<string, Readonly<{ enabled?: boolean; spec?: Readonly<Record<string, unknown>> }>>>;
+  hubGrants?: Readonly<Record<string, "allow" | "deny">>;
+  skills?: Readonly<Record<string, Readonly<{ enabled?: boolean; content?: string }>>>;
+  instructions?: string;
+}>;
+
+export type RoleInstructionsSource = Readonly<{
+  tier: string;
+  path?: string;
+  scope?: string;
+  bytes: number;
+  sha256: string;
+}>;
+
+export type RoleConfigSourceKind =
+  | "shipped"
+  | "defaults"
+  | "role"
+  | "project_role"
+  | "group"
+  | "agent"
+  | "project"
+  | "project_agent"
+  | "unknown";
+
+export type RoleConfigProvenanceState =
+  | "inherited"
+  | "agent_off"
+  | "added_here"
+  | "removed_here"
+  | "disabled";
+
+export type RoleConfigProjectDelta = Readonly<{
+  added: Readonly<{
+    skills: readonly string[];
+    mcpServers: readonly string[];
+    hubGrants: readonly string[];
+    settings: readonly string[];
+  }>;
+  removed: Readonly<{
+    skills: readonly string[];
+    mcpServers: readonly string[];
+    hubGrants: readonly string[];
+    settings: readonly string[];
+  }>;
+  addedCount: number;
+  removedCount: number;
+}>;
+
+export type RoleMemberInstructionsVersion = Readonly<{
+  id: string;
+  seq: number;
+  at: number;
+  by: string;
+  size: number;
+  body: string;
+}>;
+
+export type RoleMemberInstructionsMeta = Readonly<{
+  versionId: string;
+  seq: number;
+  at: number;
+  by: string;
+  size: number;
+  versionCount: number;
+}>;
+
+export type RoleMemberAccountSummary = Readonly<{
+  id: string;
+  label: string;
+  harness: string;
+  profileMode?: "host_default" | "isolated" | null;
+  expectedHandle?: string | null;
+  status?: string | null;
+}>;
+
+export type RoleAgentConfigReadResult = Readonly<{
+  version: number;
+  multiGroupMode: boolean;
+  groups: Readonly<Record<string, Readonly<{ id: string; label: string }>>>;
+  agentGroups: Readonly<Record<string, readonly string[]>>;
+  agentRoles?: Readonly<Record<string, string>>;
+  agentProjects?: Readonly<Record<string, string>>;
+  projectMembers?: Readonly<
+    Record<string, Readonly<Record<string, Readonly<{ roleId: string | null; joinedAt?: number | null }>>>>
+  >;
+  agentDefaultProject?: Readonly<Record<string, string>>;
+  migrations?: Readonly<Record<string, unknown>>;
+  scopes: Readonly<Record<string, RoleAgentConfigScope>>;
+  effective: Readonly<{
+    harness: string;
+    cascade: readonly string[];
+    roleId?: string | null;
+    projectId?: string | null;
+    memberSince?: number | null;
+    memberAccount?: RoleMemberAccountSummary | null;
+    hasMemberOverrides?: boolean;
+    memberInstructions?: string | null;
+    memberInstructionsMeta?: RoleMemberInstructionsMeta | null;
+    memberInstructionsHistory?: readonly RoleMemberInstructionsVersion[];
+    effectiveSkillNames?: readonly string[];
+    launchConfig: Readonly<Record<string, unknown>> | null;
+    roleBundle?: Readonly<{
+      baseSkills: readonly string[];
+      globalSkills: readonly string[];
+      projectSkills: readonly string[];
+      disabledSkills: readonly string[];
+      effectiveSkills: readonly string[];
+      jobs: readonly Readonly<{ name: string; run: "each" | "one" }>[];
+    }>;
+    projectDelta?: RoleConfigProjectDelta;
+    skillWarnings?: readonly RoleSkillWarning[];
+    provenance: Readonly<{
+      hubGrants?: Readonly<Record<string, Readonly<{
+        source: string;
+        sourceKind?: RoleConfigSourceKind;
+        effect: "allow" | "deny";
+        overridden: boolean;
+        state?: RoleConfigProvenanceState;
+        originSource?: string;
+        preProjectSource?: string;
+        preProjectEffect?: "allow" | "deny";
+        reEnabledHere?: boolean;
+        layers?: readonly Readonly<{ scope: string; kind: RoleConfigSourceKind; effect: "allow" | "deny" }>[];
+      }>>>;
+      mcpServers?: Readonly<Record<string, Readonly<{
+        source: string;
+        sourceKind?: RoleConfigSourceKind;
+        enabled: boolean;
+        overridden: boolean;
+        state?: RoleConfigProvenanceState;
+        originSource?: string;
+        preProjectSource?: string;
+        preProjectEnabled?: boolean;
+        reEnabledHere?: boolean;
+        layers?: readonly Readonly<{ scope: string; kind: RoleConfigSourceKind; enabled: boolean }>[];
+      }>>>;
+      skills?: Readonly<Record<string, Readonly<{
+        source: string;
+        sourceKind?: RoleConfigSourceKind;
+        enabled: boolean;
+        overridden: boolean;
+        state?: RoleConfigProvenanceState;
+        originSource?: string;
+        preProjectSource?: string;
+        preProjectEnabled?: boolean;
+        reEnabledHere?: boolean;
+        layers?: readonly Readonly<{ scope: string; kind: RoleConfigSourceKind; enabled: boolean }>[];
+      }>>>;
+      instructions?: Readonly<{
+        sources?: readonly RoleInstructionsSource[];
+        sha256?: string | null;
+        bytes?: number;
+        roleId?: string | null;
+        projectId?: string | null;
+        hasMemberInstructions?: boolean;
+      }>;
+    }>;
+  }>;
+}>;
+
+export type RoleAgentConfigSetScopeInput = Readonly<{
+  scope: string;
+  hubGrants?: Readonly<Record<string, "allow" | "deny" | null>>;
+  mcpServers?: Readonly<Record<string, Readonly<{ enabled?: boolean; spec?: Readonly<Record<string, unknown>> }> | null>>;
+  skills?: Readonly<Record<string, Readonly<{ enabled?: boolean; content?: string }> | null>>;
+  instructions?: string | null;
+  clearInstructions?: boolean;
+  instructionsAuthor?: string;
+  expectedInstructionsVersion?: string | null;
+  reset?: boolean;
 }>;
 
 /**
@@ -54,6 +366,42 @@ export type RoleAgentDriver = Readonly<{
   listSkills?(): Promise<readonly RoleSkillEntry[]>;
   /** This project's jobs as the runtime knows them. */
   listProjectJobs?(projectId: string, agentNames: readonly string[]): Promise<readonly ProjectJobRow[]>;
+  /** Read hierarchical agent/role launchConfig and compiled next-boot standing instructions (D-115/D-116). */
+  readAgentConfig?(args: Readonly<{
+    harness?: string;
+    project?: string | null;
+    role?: string | null;
+    agentId?: string | null;
+    cwd?: string | null;
+    expectedGatewayUrl?: string | null;
+  }>): Promise<RoleAgentConfigReadResult>;
+  /** Read full available library of skills, Hub MCP providers, and custom MCP servers (T-1612). */
+  readAgentConfigLibrary?(args?: Readonly<{
+    harness?: string;
+    cwd?: string | null;
+    project?: string | null;
+    agentId?: string | null;
+    expectedGatewayUrl?: string | null;
+  }>): Promise<RoleAgentConfigLibraryResult>;
+  /** Read honest, read-only folder access and permission summary enforced for an agent (D-119a, T-1613). */
+  readAgentAccessSummary?(args: Readonly<{
+    agentId: string;
+    harness?: string | null;
+    cwd?: string | null;
+    project?: string | null;
+    expectedGatewayUrl?: string | null;
+  }>): Promise<RoleAgentAccessSummaryResult>;
+  /** Update or reset one config scope (`role:<id>`, `agent:<id>`, `project:<pid>/agent:<aid>`) (D-116/T-1612). */
+  setAgentConfigScope?(args: RoleAgentConfigSetScopeInput): Promise<unknown>;
+  /** Assign, update, or remove one agent's per-project role membership (T-1610/T-1612). */
+  setProjectMember?(args: RoleAgentConfigSetProjectMemberInput): Promise<unknown>;
+  /** True only when the connected Gateway advertises avatar metadata support (T-1645). */
+  supportsAgentAvatar?(gatewayUrl?: string | null): boolean;
+  /** Persist or clear optional custom avatar metadata on static Nexus agent identity (D-118a, T-1615). */
+  setAgentAvatar?(
+    agent: RoleAgentRef,
+    avatar: RoleAgentAvatarMetadata | null,
+  ): Promise<unknown>;
 }>;
 
 const listeners = new Set<() => void>();

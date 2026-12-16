@@ -10,12 +10,17 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
 from lens.bus.envelope import Envelope, uuid7_hex
+
+DELETE_BATCH_SIZE = 500
+BUSY_TIMEOUT_MS = 10_000
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lens_bus_queue (
@@ -117,22 +122,39 @@ def tombstone_floor(conn: sqlite3.Connection, lane: str) -> int:
     return 0 if row is None else int(row[0])
 
 
-def prune_tombstones(conn: sqlite3.Connection, older_than_ms: int) -> int:
-    """Drop tombstones past the 30-day horizon; a cursor at or below the
-    pruned seq must reload fully."""
+def prune_tombstones(
+    conn: sqlite3.Connection,
+    older_than_ms: int,
+    *,
+    batch_size: int = DELETE_BATCH_SIZE,
+) -> int:
+    """Drop tombstones past the 30-day horizon in bounded chunks; a cursor at
+    or below the pruned seq must reload fully."""
     rows = conn.execute(
         "SELECT lane, MAX(last_seq) FROM lens_bus_tombstones WHERE deleted_at_ms < ? GROUP BY lane", (older_than_ms,)
     ).fetchall()
     if not rows:
         return 0
+    total = 0
     for lane, max_seq in rows:
         conn.execute(
             "INSERT INTO lens_bus_tombstone_floor (lane, floor_seq) VALUES (?, ?) "
             "ON CONFLICT(lane) DO UPDATE SET floor_seq = MAX(floor_seq, excluded.floor_seq)",
             (lane, int(max_seq)),
         )
-    cur = conn.execute("DELETE FROM lens_bus_tombstones WHERE deleted_at_ms < ?", (older_than_ms,))
-    return int(cur.rowcount or 0)
+        while True:
+            cur = conn.execute(
+                "DELETE FROM lens_bus_tombstones WHERE lane = ? AND key IN ("
+                "SELECT key FROM lens_bus_tombstones WHERE lane = ? AND deleted_at_ms < ? LIMIT ?"
+                ")",
+                (lane, lane, older_than_ms, max(1, int(batch_size))),
+            )
+            deleted = int(cur.rowcount or 0)
+            total += deleted
+            if deleted < batch_size:
+                break
+            time.sleep(0.001)
+    return total
 
 
 def head(conn: sqlite3.Connection, lane: str) -> tuple[str | None, int]:
@@ -146,14 +168,32 @@ class Store:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.path), timeout=10, isolation_level=None, check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=10000")
+        self._conn = self._open_conn()
         ensure_schema(self._conn)
+        # Separate connection for maintenance/queue pruning so batched deletes
+        # never share transaction state with live publish() writes (T-1519).
+        self._maint_conn = self._open_conn()
+        self._maint_lock = threading.Lock()
+
+    def _open_conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(
+            str(self.path),
+            timeout=BUSY_TIMEOUT_MS / 1000.0,
+            isolation_level=None,
+            check_same_thread=False,
+        )
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        return conn
 
     @property
     def conn(self) -> sqlite3.Connection:
         return self._conn
+
+    @property
+    def maint_conn(self) -> sqlite3.Connection:
+        return self._maint_conn
 
     @contextmanager
     def write(self) -> Iterator[sqlite3.Connection]:
@@ -201,9 +241,55 @@ class Store:
             )
         ]
 
-    def delete_through(self, lane: str, seq: int) -> int:
-        cur = self._conn.execute("DELETE FROM lens_bus_queue WHERE lane = ? AND seq <= ?", (lane, seq))
-        return int(cur.rowcount or 0)
+    def delete_through(
+        self,
+        lane: str,
+        seq: int,
+        *,
+        batch_size: int = DELETE_BATCH_SIZE,
+        use_maint: bool = False,
+    ) -> int:
+        """Delete delivered queue rows in bounded chunks so maintenance never
+        holds the SQLite write lock across large bursts (T-1519)."""
+        limit = max(1, int(batch_size))
+        total = 0
+        if use_maint:
+            while True:
+                with self._maint_lock:
+                    cur = self._maint_conn.execute(
+                        "DELETE FROM lens_bus_queue WHERE lane = ? AND seq IN ("
+                        "SELECT seq FROM lens_bus_queue WHERE lane = ? AND seq <= ? ORDER BY seq ASC LIMIT ?"
+                        ")",
+                        (lane, lane, seq, limit),
+                    )
+                    deleted = int(cur.rowcount or 0)
+                total += deleted
+                if deleted < limit:
+                    break
+                time.sleep(0.001)
+            return total
+        while True:
+            cur = self._conn.execute(
+                "DELETE FROM lens_bus_queue WHERE lane = ? AND seq IN ("
+                "SELECT seq FROM lens_bus_queue WHERE lane = ? AND seq <= ? ORDER BY seq ASC LIMIT ?"
+                ")",
+                (lane, lane, seq, limit),
+            )
+            deleted = int(cur.rowcount or 0)
+            total += deleted
+            if deleted < limit:
+                break
+            time.sleep(0.001)
+        return total
+
+    def prune_tombstones_maint(
+        self,
+        older_than_ms: int,
+        *,
+        batch_size: int = DELETE_BATCH_SIZE,
+    ) -> int:
+        with self._maint_lock:
+            return prune_tombstones(self._maint_conn, older_than_ms, batch_size=batch_size)
 
     # -- required subscribers' acks ------------------------------------------
     def ack_row(self, lane: str, subscriber: str) -> tuple[int, str] | None:
@@ -224,7 +310,10 @@ class Store:
         self._conn.execute("DELETE FROM lens_bus_sub_acks WHERE lane = ? AND subscriber = ?", (lane, subscriber))
 
     def close(self) -> None:
-        try:
-            self._conn.close()
-        except sqlite3.Error:
-            pass
+        for conn in (getattr(self, "_maint_conn", None), self._conn):
+            if conn is None:
+                continue
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass

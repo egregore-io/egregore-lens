@@ -163,9 +163,11 @@ describe("G8 phone and mobile UI polish", () => {
       ],
     }));
 
-    render(<VoiceSettings ui={{ ctx: { backend: { invoke } } } as unknown as NexusUi} />);
-    await waitFor(() => expect(screen.getByText("Speech to text · On this computer")).toBeTruthy());
-    expect(screen.getByText("Text to speech · Managed")).toBeTruthy();
+    const snap = { members: [], threads: [], runtimes: [] };
+    const store = { getSnapshot: () => snap, subscribe: () => () => {} };
+    render(<VoiceSettings ui={{ ctx: { backend: { invoke } }, store } as unknown as NexusUi} />);
+    await waitFor(() => expect(screen.getByText("Speech to text")).toBeTruthy());
+    expect(screen.getByText("Text to speech")).toBeTruthy();
     expect(screen.queryByText(/speech-to-text/i)).toBeNull();
     expect(screen.queryByText(/· local\b/)).toBeNull();
   });

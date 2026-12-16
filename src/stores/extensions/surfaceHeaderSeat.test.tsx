@@ -918,3 +918,22 @@ describe("C36 Amendment 1: subtitle mark in the header", () => {
     expect(screen.getByRole("img", { name: "Codex, online" })).toBeTruthy();
   });
 });
+
+it("renders verified avatars on inactive tabs and restores the fallback when their identity is lost", () => {
+  const provider = fakeProvider(instance => ({
+    leading: { kind: "avatar", seed: instance.params.agentId! },
+  }));
+  const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+  const tab = pane(extension, "inactive", { active: false, params: { agentId: "agent-a" } });
+  const Mark = resolvePaneContribution(tab)!.TabMark!;
+  const view = render(<Mark pane={tab} fallback={<Icon />} />);
+  expect(view.container.innerHTML).toBe(
+    renderToStaticMarkup(<Identicon seed="agent-a" className="lens-pane-tab-avatar u-shrink-0" />),
+  );
+  provider.set(provider.live()[0]!, null);
+  expect(view.container.querySelector('[data-icon="ext"]')).toBeTruthy();
+  view.rerender(<Mark pane={{ ...tab, params: { agentId: "agent-b" } }} fallback={<Icon />} />);
+  expect(view.container.innerHTML).toBe(
+    renderToStaticMarkup(<Identicon seed="agent-b" className="lens-pane-tab-avatar u-shrink-0" />),
+  );
+});

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import { reportRendererFailure } from "@/lib/rendererLog";
 import { useLensRuntime } from "@/runtime";
 import type {
   ProjectDashboardScope,
@@ -63,7 +64,13 @@ export function useProjectFleet({
         const next = await runtime.sessions.list({ fallback: false });
         if (isCurrent()) setSessions(next.sessions ?? []);
       }
-    } catch {
+    } catch (error) {
+      reportRendererFailure(
+        "projects.fleet.refresh_failed",
+        "lens.projects.fleet",
+        "project fleet session refresh failed",
+        { error, details: { projectId: projectId ?? null } },
+      );
       if (projectId && isCurrent()) setSessions(detail?.sessions ?? []);
     } finally {
       if (isCurrent()) setLoading(false);
@@ -92,7 +99,14 @@ export function useProjectFleet({
         if (disposed) dispose();
         else unsubscribes.push(dispose);
       })
-      .catch(() => {});
+      .catch((error: unknown) => {
+        reportRendererFailure(
+          "projects.fleet.refresh_failed",
+          "lens.projects.fleet",
+          "sessions_changed event subscription failed",
+          { error, details: { projectId: projectId ?? null } },
+        );
+      });
     const refreshFromWindow = () => {
       if (!disposed) void refresh();
     };

@@ -136,34 +136,35 @@ describe("Jobs and scheduled loops humanization", () => {
     // Library shows human job titles, natural schedules, humanized status, and clean targets.
     const boardBtn = await screen.findByRole("button", { name: "Inspect Board digest" });
     expect(screen.getByText("Nightly sync")).toBeTruthy();
-    expect(screen.getAllByText("Paused after repeated failures").length).toBeGreaterThan(0);
+    expect(within(boardBtn).getByText("On")).toBeTruthy();
     expect(screen.getByText("Every 5 min")).toBeTruthy();
     expect(screen.getByText("Daily at 03:00")).toBeTruthy();
     expect(screen.queryByText("nexus-nightly-sync.sh")).toBeNull();
     expect(screen.queryByText("agent:a_s_vega123")).toBeNull();
 
     // Target dropdown uses human labels.
-    const filter = screen.getByLabelText("Filter by target") as HTMLSelectElement;
+    const filter = screen.getByLabelText("Target agent") as HTMLSelectElement;
     const optionTexts = [...filter.options].map(o => o.textContent);
     expect(optionTexts).toContain("vector");
     expect(optionTexts).toContain("#ops");
     expect(optionTexts).not.toContain("agent:a_s_vega123");
 
-    // Inspector shows human title, capitalized kind, human scheduler, human log message, and collapsed Technical details.
+    // The job page shows human title, project and kind, human scheduler, human log message, and collapsed Technical details.
     fireEvent.click(boardBtn);
-    const inspector = await screen.findByRole("complementary", { name: "Inspect Board digest" });
-    expect(within(inspector).getByText("Reminder")).toBeTruthy();
-    expect(within(inspector).getByText("Background service")).toBeTruthy();
-    expect(await within(inspector).findByText("Completed successfully")).toBeTruthy();
+    const inspector = await screen.findByRole("region", { name: "Inspect Board digest" });
+    expect(within(inspector).getByText("Lens · Reminder")).toBeTruthy();
+    expect(within(inspector).getByText("Nexus")).toBeTruthy();
+    expect(await within(inspector).findByText("Completed")).toBeTruthy();
     expect(within(inspector).queryByText("User systemd")).toBeNull();
-    const details = inspector.querySelector("details.nxl-tech-details") as HTMLDetailsElement | null;
+    const details = inspector.querySelector("details.nxj-tech") as HTMLDetailsElement | null;
     expect(details).toBeTruthy();
     expect(details!.open).toBe(false);
     expect(details!.textContent).toContain("lens-nexus-loop-0123456789abcdef0123456789abcdef.timer");
 
-    // New job dialog resolves project hex ID to projectName in Preview.
-    fireEvent.click(screen.getByRole("button", { name: /New job/i }));
-    const dialog = await screen.findByRole("dialog");
+    // The New job page resolves the project hex ID to projectName in Preview.
+    fireEvent.click(within(inspector).getByRole("button", { name: "Jobs" }));
+    fireEvent.click(await screen.findByRole("button", { name: /New job/i }));
+    const dialog = await screen.findByRole("form", { name: "New job" });
     expect(within(dialog).getByText("Lens")).toBeTruthy();
     expect(within(dialog).queryByText("a1e99d5f62ff425297dff6ae99a220c3")).toBeNull();
   });

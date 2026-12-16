@@ -4,7 +4,9 @@ import { currentActionItemsVisit, getProject, updateProject } from "@/ui/extensi
 import { Button } from "@/ui/design/primitives";
 import type { ActiveProjectDashboardTab, ProjectIntegrationTabEntry } from "./projectDashboardTabs";
 import { PROJECT_ICONS, projectIconForValue } from "@/ui/design/projectIcons";
-import { Archive, Folder, SwatchBook, Palette, Shield, IdCard, Users } from "lucide-react";
+import { Archive, Folder, SwatchBook, Palette, Shield, IdCard, Users, UsersRound } from "lucide-react";
+import type { TeamTicket } from "./team/teamModel";
+import { ProjectTeam } from "./team/ProjectTeam";
 import "./projectWorkspace.css";
 import { COVERS, ProjectLandscape, coverIndex } from "@/ui/design/ProjectLandscape";
 import { ProjectManagerControl } from "./ProjectManagerControl";
@@ -26,8 +28,11 @@ export function buildProfile(project: Project) {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
-export function ProjectSettings({ defaultCover, detail, entries, board, go, onSaved, children, onThemes, folders }: {
+export function ProjectSettings({ defaultCover, detail, entries, board, go, onSaved, children, onThemes, folders, tickets, openTicket }: {
   onThemes?(): void;
+  /** The project's board tickets for the Team page's Work tab; null when the board is unavailable. */
+  tickets?: readonly TeamTicket[] | null;
+  openTicket?(id: string): void;
   folders?: ReactNode;
   defaultCover?: string;
   detail: ProjectDetail;
@@ -44,7 +49,7 @@ export function ProjectSettings({ defaultCover, detail, entries, board, go, onSa
   const [cover, setCover] = useState(String(project.metadata?.cover ?? ""));
   const [confirming, setConfirming] = useState(false);
   const sections = [
-    ["Profile", IdCard], ["Sources", Folder], ["Agents & Channels", Users],
+    ["Profile", IdCard], ["Sources", Folder], ["Team", UsersRound], ["Agents & Channels", Users],
     ["Access & Instructions", Shield], ["Archive", Archive],
   ] as const;
   const formId = useId();
@@ -120,6 +125,13 @@ export function ProjectSettings({ defaultCover, detail, entries, board, go, onSa
       }
     } catch { status("Project status could not be changed. Refresh and try again."); }
     finally { saving.current = false; }
+  }
+  if (page === "Team") {
+    return <div className="project-sections project-settings pc-settings">
+      <ProjectTeam projectId={project.id} projectName={project.name} projectIcon={ProjectIcon}
+        coverIndex={coverIndex(project.id, cover || defaultCover)}
+        tickets={tickets ?? null} onOpenTicket={openTicket} onSettings={() => setPage("Profile")} />
+    </div>;
   }
   return <div className="project-sections project-settings pc-settings">
     <header><h1>Project settings</h1><p>{project.name}</p></header>

@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import json
+import logging
+import math
 import re
 import sqlite3
+import struct
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 from lens.schemas import (
     LogChunkRecord,
@@ -24,6 +30,20 @@ from lens.schemas import (
 
 EMBEDDING_DIM = 1536
 UNSCOPED_LEGACY_FALLBACK = "unscoped_legacy"
+_MAX_EMBED_CALL_LIMIT = 64
+_DEFAULT_SEMANTIC_FALLBACK_SCAN_LIMIT = 2000
+_MAX_SEMANTIC_FALLBACK_SCAN_LIMIT = 20000
+
+
+def _semantic_fallback_scan_limit() -> int:
+    raw = os.getenv("LENS_LOG_SEMANTIC_MAX_SCAN", "").strip()
+    if not raw:
+        return _DEFAULT_SEMANTIC_FALLBACK_SCAN_LIMIT
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return _DEFAULT_SEMANTIC_FALLBACK_SCAN_LIMIT
+    return max(100, min(_MAX_SEMANTIC_FALLBACK_SCAN_LIMIT, parsed))
 
 
 @dataclass(frozen=True)
@@ -298,6 +318,7 @@ class LogIndexStore:
 
         self.db_path = db_path
         self.embedding_provider = embedding_provider or default_embedding_provider()
+        self._explicit_embedding_configured = embedding_configured
         provider_configured = self.embedding_provider.available_reason() is None
         self.embedding_configured = (
             provider_configured
@@ -407,33 +428,44 @@ class LogIndexStore:
             pass
         conn.commit()
 
+    def _has_native_vector_sql(self, conn: Any) -> bool:
+        try:
+            conn.execute(
+                "CREATE TEMP TABLE IF NOT EXISTS lens_log_vector_probe (embedding F32_BLOB(4))"
+            )
+            conn.execute(
+                "SELECT vector_distance_cos(vector32(?), vector32(?))",
+                ("[0.1,0.2,0.3,0.4]", "[0.1,0.2,0.3,0.4]"),
+            ).fetchone()
+            return True
+        except Exception:
+            return False
+
     def capabilities(self) -> LogIndexCapabilities:
         try:
             with self._open() as conn:
-                conn.execute(
-                    "CREATE TEMP TABLE lens_log_vector_probe (embedding F32_BLOB(4))"
-                )
-                conn.execute(
-                    "INSERT INTO lens_log_vector_probe (embedding) VALUES (vector32(?))",
-                    ("[0.1,0.2,0.3,0.4]",),
-                )
-                conn.execute(
-                    "SELECT vector_distance_cos(embedding, vector32(?)) FROM lens_log_vector_probe",
-                    ("[0.1,0.2,0.3,0.4]",),
-                ).fetchone()
+                conn.execute("SELECT 1").fetchone()
         except Exception as exc:
             return LogIndexCapabilities(
-                driver_available=True,
+                driver_available=False,
                 vector_available=False,
                 semantic_available=False,
-                reason=f"vector SQL unavailable: {exc}",
+                reason=f"log index unavailable: {exc}",
             )
-        if not self.embedding_configured:
+        if self._explicit_embedding_configured is False:
             return LogIndexCapabilities(
                 driver_available=True,
                 vector_available=True,
                 semantic_available=False,
                 reason="embedding provider is not configured",
+            )
+        provider_reason = self.embedding_provider.available_reason()
+        if not self.embedding_configured or provider_reason:
+            return LogIndexCapabilities(
+                driver_available=True,
+                vector_available=True,
+                semantic_available=False,
+                reason=provider_reason or "embedding provider is not configured",
             )
         return LogIndexCapabilities(
             driver_available=True,
@@ -778,7 +810,16 @@ class LogIndexStore:
                 unavailable_reason=None,
                 capabilities=caps,
             )
-        query_embedding = self.embedding_provider.embed([query])[0]
+        try:
+            query_embedding = self.embedding_provider.embed([query])[0]
+        except Exception as exc:
+            logger.warning("logs.semantic.query_embed_failed: %s", exc)
+            return LogSemanticSearchResult(
+                hits=[],
+                unavailable_reason=f"embedding failed: {exc}",
+                capabilities=caps,
+            )
+        active_model = str(getattr(self.embedding_provider, "model", "") or "")
         with self._open() as conn:
             scope_mode, fallback_scope = self._scope_mode(
                 conn,
@@ -786,13 +827,21 @@ class LogIndexStore:
                 session_id=session_id,
                 sources=effective_sources,
             )
-            vector = _vector_literal(query_embedding)
-            sql = (
-                "SELECT *, vector_distance_cos(embedding, vector32(?)) AS distance "
-                "FROM log_chunks WHERE embedding IS NOT NULL"
-            )
+            native_vector = self._has_native_vector_sql(conn)
             clauses: list[str] = []
-            params: list[object] = [vector]
+            params: list[object] = []
+            if native_vector:
+                vector = _vector_literal(query_embedding)
+                sql = (
+                    "SELECT *, vector_distance_cos(embedding, vector32(?)) AS distance "
+                    "FROM log_chunks WHERE embedding IS NOT NULL"
+                )
+                params.append(vector)
+            else:
+                sql = "SELECT * FROM log_chunks WHERE embedding IS NOT NULL"
+            if active_model:
+                clauses.append("embedding_model = ?")
+                params.append(active_model)
             _append_effective_source_filter(
                 clauses,
                 params,
@@ -807,12 +856,35 @@ class LogIndexStore:
             _append_semantic_line_filter_exists(clauses, params, filters)
             if clauses:
                 sql += " AND " + " AND ".join(clauses)
-            sql += " ORDER BY distance ASC LIMIT ?"
-            params.append(limit)
-            rows = conn.execute(sql, tuple(params)).fetchall()
+            if native_vector:
+                sql += " ORDER BY distance ASC LIMIT ?"
+                params.append(limit)
+                rows = conn.execute(sql, tuple(params)).fetchall()
+                scored_rows = [
+                    (float(_row_to_dict(row).get("distance") or 0.0), row)
+                    for row in rows
+                ]
+            else:
+                scan_limit = max(limit * 50, _semantic_fallback_scan_limit())
+                sql += " ORDER BY rowid DESC LIMIT ?"
+                params.append(scan_limit)
+                rows = conn.execute(sql, tuple(params)).fetchall()
+                scored_rows = []
+                for row in rows:
+                    data = _row_to_dict(row)
+                    stored = _unpack_embedding(data.get("embedding"))
+                    if stored is None:
+                        continue
+                    dist = _cosine_distance(query_embedding, stored)
+                    if dist is None:
+                        continue
+                    scored_rows.append((dist, row))
+                scored_rows.sort(
+                    key=lambda item: (item[0], str(_row_to_dict(item[1]).get("id") or ""))
+                )
+                scored_rows = scored_rows[:limit]
             hits = []
-            for row in rows:
-                data = _row_to_dict(row)
+            for distance, row in scored_rows:
                 chunk = self._row_to_chunk(row)
                 lines = self._lines_for_chunk(conn, chunk, filters=filters)
                 if not lines:
@@ -821,7 +893,7 @@ class LogIndexStore:
                     LogSemanticSearchHit(
                         chunk=chunk,
                         lines=lines,
-                        distance=float(data.get("distance") or 0.0),
+                        distance=float(distance),
                     )
                 )
         return LogSemanticSearchResult(
@@ -889,35 +961,67 @@ class LogIndexStore:
                 max_time=time_data.get("max_time"),
             )
 
-    def embed_pending_chunks(self, *, limit: int = 100) -> int:
+    def embed_pending_chunks(self, *, limit: int = 8) -> int:
         if not self.capabilities().semantic_available:
             return 0
+        effective_limit = max(1, min(int(limit), _MAX_EMBED_CALL_LIMIT))
+        active_model = str(getattr(self.embedding_provider, "model", "") or "")
+        # Phase 1: read newest pending chunks and close SQLite before CPU/HTTP embedding.
         with self._open() as conn:
-            rows = conn.execute(
-                "SELECT id, text FROM log_chunks WHERE embedding IS NULL ORDER BY id LIMIT ?",
-                (limit,),
-            ).fetchall()
-            if not rows:
-                return 0
-            embeddings = self.embedding_provider.embed(
-                [str(_row_to_dict(row)["text"]) for row in rows]
-            )
-            for row, embedding in zip(rows, embeddings):
-                conn.execute(
+            if active_model:
+                rows = conn.execute(
                     """
-                    UPDATE log_chunks
-                    SET embedding = vector32(?), embedding_model = ?, embedded_at = ?
-                    WHERE id = ?
+                    SELECT id, text FROM log_chunks
+                    WHERE embedding IS NULL OR embedding_model IS NULL OR embedding_model != ?
+                    ORDER BY rowid DESC LIMIT ?
                     """,
-                    (
-                        _vector_literal(embedding),
-                        self.embedding_provider.model,
-                        _now_iso(),
-                        _row_to_dict(row)["id"],
-                    ),
-                )
+                    (active_model, effective_limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, text FROM log_chunks WHERE embedding IS NULL ORDER BY rowid DESC LIMIT ?",
+                    (effective_limit,),
+                ).fetchall()
+            pending = [(str(_row_to_dict(row)["id"]), str(_row_to_dict(row)["text"])) for row in rows]
+        if not pending:
+            return 0
+        # Phase 2: compute embeddings outside any SQLite connection/transaction.
+        embeddings = self.embedding_provider.embed([text for _, text in pending])
+        # Phase 3: write vectors in one short transaction.
+        with self._open() as conn:
+            native_vector = self._has_native_vector_sql(conn)
+            now_iso = _now_iso()
+            for (chunk_id, _text), embedding in zip(pending, embeddings):
+                if native_vector:
+                    conn.execute(
+                        """
+                        UPDATE log_chunks
+                        SET embedding = vector32(?), embedding_model = ?, embedded_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            _vector_literal(embedding),
+                            active_model,
+                            now_iso,
+                            chunk_id,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE log_chunks
+                        SET embedding = ?, embedding_model = ?, embedded_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            sqlite3.Binary(_pack_f32_blob(embedding)),
+                            active_model,
+                            now_iso,
+                            chunk_id,
+                        ),
+                    )
             conn.commit()
-            return len(rows)
+            return len(pending)
 
     def window(
         self,
@@ -1094,3 +1198,43 @@ def _line_ids_for_chunk(
 
 def _vector_literal(values: list[float]) -> str:
     return "[" + ",".join(f"{value:.8f}" for value in values) + "]"
+
+
+def _pack_f32_blob(values: list[float]) -> bytes:
+    return struct.pack(f"<{len(values)}f", *(float(v) for v in values))
+
+
+def _unpack_embedding(raw: Any) -> list[float] | None:
+    if isinstance(raw, (bytes, bytearray, memoryview)):
+        buf = bytes(raw)
+        if not buf or len(buf) % 4 != 0:
+            return None
+        count = len(buf) // 4
+        return list(struct.unpack(f"<{count}f", buf))
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            return None
+        if isinstance(parsed, list) and parsed and all(isinstance(x, (int, float)) for x in parsed):
+            return [float(x) for x in parsed]
+    return None
+
+
+def _cosine_distance(a: list[float], b: list[float]) -> float | None:
+    if not a or len(a) != len(b):
+        return None
+    dot = math.fsum(x * y for x, y in zip(a, b))
+    norm_a = math.sqrt(math.fsum(x * x for x in a))
+    norm_b = math.sqrt(math.fsum(y * y for y in b))
+    if norm_a <= 0.0 or norm_b <= 0.0:
+        return 1.0
+    sim = dot / (norm_a * norm_b)
+    if sim > 1.0:
+        sim = 1.0
+    elif sim < -1.0:
+        sim = -1.0
+    return 1.0 - sim

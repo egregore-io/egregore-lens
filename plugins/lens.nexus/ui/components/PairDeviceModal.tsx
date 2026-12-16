@@ -1,11 +1,10 @@
+// Pair a device (v5 pair + pair-confirm): a centred step page. Issues a
+// pairing code once remote access can reach this machine, waits for the
+// device, then compares codes and approves it with the chosen access.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { AlertCircle, Check, Copy, Eye, Link2, MessageSquare, Monitor, Smartphone } from "lucide-react";
-import { ModalDialog } from "@/ui/design/patterns/frames";
-import { Button, IconButton } from "@/ui/design/primitives/controls";
-import { Tooltip, TooltipProvider } from "@/ui/design/primitives/overlays";
+import { Check, Copy, Keyboard, Link2, Monitor, ScanLine, Smartphone } from "lucide-react";
+import { Button } from "@/ui/design/primitives/controls";
 import {
-  formatCountdownMmSs,
   formatDeviceError,
   formatTunnelError,
   reachableAddress,
@@ -16,18 +15,27 @@ import {
   type IssuedEnrollment,
   type RemoteAccessSettingsResult,
 } from "../devicesApi";
-import { buildQrSvgGeometry } from "../qrSvg";
-import { DeviceIcon } from "./DeviceIcon";
+import {
+  CenteredStepPanel,
+  ChoiceLine,
+  InsetBox,
+  QrTile,
+} from "./access/AccessKit";
 
 const POLL_INTERVAL_MS = 1_500;
 /** After asking for the relay, how long to wait for the tunnel to give an address. */
 const RELAY_WAIT_MS = 10_000;
 const RELAY_POLL_MS = 2_000;
 const SCOPE_ORDER: DeviceScope[] = ["read", "message", "operate"];
-/** Access offered while pairing. Operate is not offered yet. */
-const PICKABLE: ReadonlyArray<{ scope: DeviceScope; label: string; Icon: typeof Eye }> = [
-  { scope: "read", label: "See", Icon: Eye },
-  { scope: "message", label: "Message", Icon: MessageSquare },
+
+/** Access offered when approving a device. Operate is not offered yet. */
+export const DEVICE_SCOPE_CHOICES: ReadonlyArray<{
+  scope: DeviceScope;
+  label: string;
+  description: string;
+}> = [
+  { scope: "read", label: "See", description: "Read conversations and activity." },
+  { scope: "message", label: "Message", description: "Send messages as you." },
 ];
 
 function pairingUrlFor(
@@ -60,8 +68,131 @@ function sameScopes(a: readonly DeviceScope[], b: readonly DeviceScope[]): boole
   return a.length === b.length && a.every((scope) => b.includes(scope));
 }
 
-export type PairDeviceModalProps = {
-  open: boolean;
+/** "04:52" for the pairing countdown. */
+export function formatCountdownPadded(expiresAt: number, now = Date.now()): string {
+  const remainingSec = Math.max(0, Math.ceil((expiresAt - now) / 1000));
+  const mins = Math.floor(remainingSec / 60);
+  const secs = remainingSec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+/** Approve a claimed device, then give it exactly the picked access. */
+export async function approveWithAccess(
+  approve: (enrollmentId: string, confirmationCode: string) => Promise<ApproveEnrollmentResult>,
+  updateGrants: (deviceId: string, scopes: DeviceScope[]) => Promise<void>,
+  enrollment: Pick<DeviceEnrollment, "enrollmentId" | "confirmationCode" | "label">,
+  picked: readonly DeviceScope[],
+): Promise<{ deviceId: string; label: string; scopes: DeviceScope[]; grantsError: string | null }> {
+  const wanted = SCOPE_ORDER.filter((scope) => picked.includes(scope));
+  const result = await approve(enrollment.enrollmentId, enrollment.confirmationCode);
+  const granted = result.grants?.length ? result.grants : result.device.scopes;
+  let scopes: DeviceScope[] = granted;
+  let grantsError: string | null = null;
+  if (!sameScopes(wanted, granted)) {
+    try {
+      await updateGrants(result.device.deviceId, wanted);
+      scopes = wanted;
+    } catch (err) {
+      const added = DEVICE_SCOPE_CHOICES.filter(
+        ({ scope }) => wanted.includes(scope) && !granted.includes(scope),
+      ).map(({ label }) => label);
+      grantsError = `${
+        added.length
+          ? `Couldn't give it ${added.join(" and ")} access.`
+          : "Couldn't change what it can do."
+      } ${formatDeviceError(err)}`;
+    }
+  }
+  return {
+    deviceId: result.device.deviceId,
+    label: result.device.label || enrollment.label || "Your device",
+    scopes,
+    grantsError,
+  };
+}
+
+/** Step 2 of pairing (v5 pair-confirm): compare the number, pick access, approve. */
+export function CompareCodeStep({
+  enrollment,
+  busy,
+  error,
+  onApprove,
+  onCodesDiffer,
+  onCancel,
+}: {
+  enrollment: DeviceEnrollment;
+  busy: boolean;
+  error: string | null;
+  onApprove: (scopes: DeviceScope[]) => void;
+  onCodesDiffer: () => void;
+  onCancel: () => void;
+}) {
+  const [picked, setPicked] = useState<DeviceScope[]>(["read"]);
+  const deviceName = enrollment.label?.trim() || "device";
+  return (
+    <CenteredStepPanel
+      testId="pair-device-modal"
+        step="compare"
+      icon={<Smartphone size={25} />}
+      title="Does the code match?"
+      note={`Check the number shown on your ${deviceName} before approving this device.`}
+      footer={
+        <>
+          <Button variant="default" disabled={busy} onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            disabled={busy || picked.length === 0}
+            data-testid="pair-modal-approve"
+            onClick={() => onApprove(picked)}
+          >
+            {busy ? "Approving…" : "Approve device"}
+          </Button>
+        </>
+      }
+    >
+      <div data-testid="pair-modal-step2" className="nx-ax-step-body">
+        <span className="nx-ax-code" data-testid="pair-modal-confirmation-code">
+          {enrollment.confirmationCode}
+        </span>
+        <div role="group" aria-label="What it can do">
+          {DEVICE_SCOPE_CHOICES.map(({ scope, label, description }) => (
+            <ChoiceLine
+              key={scope}
+              type="checkbox"
+              title={label}
+              description={description}
+              checked={picked.includes(scope)}
+              disabled={busy}
+              testId={`pair-scope-${scope}`}
+              onChange={(on) =>
+                setPicked((prev) =>
+                  on ? [...prev.filter((s) => s !== scope), scope] : prev.filter((s) => s !== scope),
+                )
+              }
+            />
+          ))}
+        </div>
+      </div>
+      <Button
+        variant="default"
+        disabled={busy}
+        data-testid="pair-modal-refuse"
+        onClick={onCodesDiffer}
+      >
+        Codes differ
+      </Button>
+      {error ? (
+        <p className="nx-ax-err" role="alert" data-testid="pair-modal-error">
+          {error}
+        </p>
+      ) : null}
+    </CenteredStepPanel>
+  );
+}
+
+export type PairDevicePageProps = {
   /** Hostname of this machine, as the page shows it. */
   machineName: string;
   /** Host phones will reach this machine through, or null when local-only / unset. */
@@ -77,14 +208,16 @@ export type PairDeviceModalProps = {
   publicUrl?: string | null;
   overviewError?: string | null;
   enrollments: readonly DeviceEnrollment[];
-  returnFocusTo?: HTMLElement | null;
+  /** Leave pairing (Cancel, Done without a device). */
   onClose: () => void;
+  /** Pairing finished: open the new device's page. */
+  onPaired?: (deviceId: string) => void;
   /** Turn remote access on through the relay (or the configured address), then refresh. */
   onEnableRemoteAccess: () => Promise<{
     policy: RemoteAccessSettingsResult;
     overview: DevicesOverview | null;
   }>;
-  /** Close this window and open the "how phones reach this machine" panel. */
+  /** Open Remote access to choose how phones reach this machine. */
   onChooseAnotherWay?: () => void;
   onIssueEnrollment: () => Promise<IssuedEnrollment>;
   onRefreshOverview: () => Promise<DevicesOverview | null | void>;
@@ -96,12 +229,8 @@ export type PairDeviceModalProps = {
   onUpdateGrants: (deviceId: string, scopes: DeviceScope[]) => Promise<void>;
 };
 
-export function PairDeviceModal(props: PairDeviceModalProps) {
-  if (!props.open) return null;
-  return <PairDeviceModalOpen {...props} />;
-}
-
-function PairDeviceModalOpen({
+/** One pairing session per visit to the page. */
+export function PairDevicePage({
   machineName,
   throughHost,
   reachState,
@@ -109,8 +238,8 @@ function PairDeviceModalOpen({
   publicUrl,
   overviewError,
   enrollments,
-  returnFocusTo,
   onClose,
+  onPaired,
   onEnableRemoteAccess,
   onChooseAnotherWay,
   onIssueEnrollment,
@@ -118,7 +247,7 @@ function PairDeviceModalOpen({
   onApproveEnrollment,
   onRefuseEnrollment,
   onUpdateGrants,
-}: PairDeviceModalProps) {
+}: PairDevicePageProps) {
   const [issued, setIssued] = useState<IssuedEnrollment | null>(null);
   const [hadTracked, setHadTracked] = useState(false);
   const [issuing, setIssuing] = useState(false);
@@ -127,20 +256,13 @@ function PairDeviceModalOpen({
   const [turningOn, setTurningOn] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pollFailed, setPollFailed] = useState(false);
-  const [picked, setPicked] = useState<DeviceScope[]>(["read"]);
-  const [done, setDone] = useState<{ label: string; scopes: DeviceScope[] | null } | null>(null);
+  const [reviewing, setReviewing] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [done, setDone] = useState<{ label: string; scopes: DeviceScope[] | null; deviceId: string | null } | null>(null);
   const [copied, setCopied] = useState<"code" | "url" | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const sessionIdRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const fallbackReturnFocusRef = useRef<HTMLElement | null>(
-    returnFocusTo === undefined &&
-      typeof document !== "undefined" &&
-      document.activeElement instanceof HTMLElement &&
-      document.activeElement !== document.body
-      ? document.activeElement
-      : null,
-  );
 
   const startIssuing = async (sessionId: number) => {
     setIssuing(true);
@@ -150,7 +272,7 @@ function PairDeviceModalOpen({
     setCopied(null);
     setIssued(null);
     setDone(null);
-    setPicked(["read"]);
+    setReviewing(false);
     try {
       const next = await onIssueEnrollment();
       if (sessionIdRef.current !== sessionId) return;
@@ -165,7 +287,6 @@ function PairDeviceModalOpen({
     }
   };
 
-  // One pairing session per opening of the window.
   useEffect(() => {
     const sessionId = ++sessionIdRef.current;
     if (pairingSupported && reachState === "reachable" && !overviewError) {
@@ -177,17 +298,6 @@ function PairDeviceModalOpen({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
 
   const tracked = useMemo(
     () =>
@@ -217,9 +327,9 @@ function PairDeviceModalOpen({
             : null;
   const approvedElsewhere = !done && status === "approved";
   const finished = done ?? (approvedElsewhere
-    ? { label: tracked?.label ?? "Your device", scopes: null }
+    ? { label: tracked?.label ?? "Your device", scopes: null, deviceId: tracked?.approvedDeviceId ?? null }
     : null);
-  const claimed = !finished && !ended && status === "claimed" && tracked;
+  const claimed = !finished && !ended && status === "claimed" && tracked ? tracked : null;
   const shouldPoll = Boolean(issued && !finished && !ended);
 
   // Countdown while waiting for the device.
@@ -257,14 +367,6 @@ function PairDeviceModalOpen({
     () => pairingUrlFor(issued, publicUrl, pairingSupported),
     [issued, publicUrl, pairingSupported],
   );
-  const qrGeometry = useMemo(() => {
-    if (!pairingUrl) return null;
-    try {
-      return buildQrSvgGeometry(pairingUrl);
-    } catch {
-      return null;
-    }
-  }, [pairingUrl]);
 
   const unsupported = !pairingSupported;
   const showRefreshRetry = Boolean(
@@ -283,11 +385,10 @@ function PairDeviceModalOpen({
     !issueFailed &&
     !showRefreshRetry &&
     (reachState === "off" || reachState === "unreachable" || turningOn);
-  const relayName = "The relay";
 
   const relayUnavailable = (overview: DevicesOverview | null | void): string => {
     const lastError = overview ? overview.remoteAccess.tunnelStatus?.lastError : null;
-    return `${relayName} isn't available yet. Try again later.${
+    return `The relay isn't available yet. Try again later.${
       lastError ? ` ${formatTunnelError(lastError)}` : ""
     }`;
   };
@@ -376,15 +477,14 @@ function PairDeviceModalOpen({
     }
   };
 
-  const handleApprove = async () => {
-    if (!issued || !tracked) return;
+  const handleApprove = async (picked: DeviceScope[]) => {
+    if (!issued || !claimed) return;
     const sessionId = sessionIdRef.current;
-    const wanted = SCOPE_ORDER.filter((scope) => picked.includes(scope));
     setBusy(true);
     setError(null);
-    let result: ApproveEnrollmentResult | null = null;
+    let outcome: Awaited<ReturnType<typeof approveWithAccess>> | null = null;
     try {
-      result = await onApproveEnrollment(issued.enrollmentId, tracked.confirmationCode);
+      outcome = await approveWithAccess(onApproveEnrollment, onUpdateGrants, claimed, picked);
     } catch (err) {
       if (sessionIdRef.current !== sessionId) return;
       setError(formatDeviceError(err));
@@ -396,32 +496,17 @@ function PairDeviceModalOpen({
       }
       return;
     }
-    if (sessionIdRef.current !== sessionId || !result) return;
-    const granted = result.grants?.length ? result.grants : result.device.scopes;
-    let finalScopes: DeviceScope[] = granted;
-    let grantsError: string | null = null;
-    if (!sameScopes(wanted, granted)) {
-      try {
-        await onUpdateGrants(result.device.deviceId, wanted);
-        finalScopes = wanted;
-      } catch (err) {
-        const added = PICKABLE.filter(
-          ({ scope }) => wanted.includes(scope) && !granted.includes(scope),
-        ).map(({ label }) => label);
-        grantsError = `${
-          added.length
-            ? `Couldn't give it ${added.join(" and ")} access.`
-            : "Couldn't change what it can do."
-        } ${formatDeviceError(err)}`;
-      }
-    }
     if (sessionIdRef.current !== sessionId) return;
-    setDone({ label: result.device.label || tracked.label || "Your device", scopes: finalScopes });
-    setError(grantsError);
     setBusy(false);
+    if (!outcome.grantsError && onPaired) {
+      onPaired(outcome.deviceId);
+      return;
+    }
+    setDone({ label: outcome.label, scopes: outcome.scopes, deviceId: outcome.deviceId });
+    setError(outcome.grantsError);
   };
 
-  const handleRefuse = async () => {
+  const handleCodesDiffer = async () => {
     if (!issued) return;
     const sessionId = sessionIdRef.current;
     setBusy(true);
@@ -445,354 +530,297 @@ function PairDeviceModalOpen({
 
   const restart = () => void startIssuing(sessionIdRef.current);
 
-  const step = finished ? 3 : claimed ? 2 : issued && !ended ? 1 : 0;
   const shownError =
     error ??
     (pollFailed && overviewError && issued && !finished && !ended
       ? `Couldn't check for your device. ${overviewError}`
       : null);
+  const errorLine = shownError ? (
+    <p className="nx-ax-err" role="alert" data-testid="pair-modal-error">
+      {shownError}
+    </p>
+  ) : null;
 
-  const totalTtlMs = issued ? Math.max(1_000, issued.expiresAt - issued.createdAt) : 1_000;
-  const remainingMs = issued ? Math.max(0, issued.expiresAt - now) : 0;
-  const remainingFraction = Math.max(0, Math.min(1, remainingMs / totalTtlMs));
+  if (claimed && reviewing) {
+    return (
+      <CompareCodeStep
+        enrollment={claimed}
+        busy={busy}
+        error={shownError}
+        onApprove={(picked) => void handleApprove(picked)}
+        onCodesDiffer={() => void handleCodesDiffer()}
+        onCancel={onClose}
+      />
+    );
+  }
 
-  const footer = unsupported ? (
-    <div className="nx-modal-actions">
-      <Button variant="primary" size="sm" onClick={onClose}>
-        Close
-      </Button>
-    </div>
-  ) : showGuard ? (
-    <div className="nx-modal-actions">
-      {reachState === "unreachable" && onChooseAnotherWay ? (
-        <Button variant="ghost" size="sm" disabled={turningOn} onClick={onChooseAnotherWay}>
-          Choose another way
-        </Button>
-      ) : (
-        <Button variant="ghost" size="sm" disabled={turningOn} onClick={onClose}>
-          Cancel
-        </Button>
-      )}
-      <Button
-        variant="primary"
-        size="sm"
-        disabled={turningOn}
-        data-testid="pair-modal-enable-remote-access"
-        onClick={() => void handleTurnOn()}
-      >
-        {turningOn
-          ? reachState === "off"
-            ? "Turning on…"
-            : "Waiting for the relay…"
-          : error
-            ? "Try again"
-            : reachState === "unreachable"
-              ? "Use the relay"
-              : "Turn on and continue"}
-      </Button>
-    </div>
-  ) : showRefreshRetry ? (
-    <div className="nx-modal-actions">
-      <Button variant="ghost" size="sm" disabled={busy} onClick={onClose}>
-        Cancel
-      </Button>
-      <Button
-        variant="primary"
-        size="sm"
-        disabled={busy}
-        data-testid="pair-modal-retry-refresh"
-        onClick={() => void handleRetryRefresh()}
-      >
-        {busy ? "Trying…" : "Try again"}
-      </Button>
-    </div>
-  ) : finished ? (
-    <div className="nx-modal-actions">
-      <Button variant="primary" size="sm" onClick={onClose}>
-        Done
-      </Button>
-    </div>
-  ) : ended || (issueFailed && !issued) ? (
-    <div className="nx-modal-actions">
-      <Button variant="ghost" size="sm" onClick={onClose}>
-        Cancel
-      </Button>
-      <Button variant="primary" size="sm" disabled={issuing} onClick={restart}>
-        {issuing ? "Starting…" : ended ? "Start again" : "Try again"}
-      </Button>
-    </div>
-  ) : claimed ? (
-    <div className="nx-modal-actions">
-      <Button
-        variant="ghost"
-        size="sm"
-        disabled={busy}
-        data-testid="pair-modal-refuse"
-        onClick={() => void handleRefuse()}
-      >
-        Codes differ
-      </Button>
-      <Button
-        variant="primary"
-        size="sm"
-        disabled={busy || picked.length === 0}
-        data-testid="pair-modal-approve"
-        onClick={() => void handleApprove()}
-      >
-        <Check size={14} aria-hidden="true" />
-        {busy ? "Approving…" : "Approve"}
-      </Button>
-    </div>
-  ) : (
-    <div className="nx-modal-actions">
-      {issued ? (
-        <span className="nx-dev-modal-wait">Waiting for your device…</span>
-      ) : null}
-      <Button variant="ghost" size="sm" onClick={onClose}>
-        Cancel
-      </Button>
-    </div>
+  const cancel = (disabled = false) => (
+    <Button variant="default" disabled={disabled} onClick={onClose}>
+      Cancel
+    </Button>
   );
+  const pairTitle = "Pair a device";
+  const stamp = <ScanLine size={25} />;
 
-  const modalNode = (
-    <TooltipProvider>
-      <ModalDialog
-        open
-        title={
-          <span className="nx-dev-modal-title">
-            Pair a device
-            {step > 0 ? (
-              <span className="nx-dev-steps" aria-hidden="true">
-                {[1, 2, 3].map((n) => (
-                  <i key={n} data-state={n < step || step === 3 ? "done" : n === step ? "on" : undefined} />
-                ))}
-              </span>
-            ) : null}
-          </span>
+  if (unsupported) {
+    return (
+      <CenteredStepPanel
+        testId="pair-device-modal"
+        step="unsupported"
+        icon={<Smartphone size={25} />}
+        title={pairTitle}
+        note="This Gateway can't yet pair phones through the shared sign-in domain and the private relay."
+        footer={
+          <Button variant="primary" onClick={onClose}>
+            Close
+          </Button>
         }
-        onClose={onClose}
-        returnFocusTo={returnFocusTo !== undefined ? returnFocusTo : fallbackReturnFocusRef.current}
-        overlayClassName="nx-modal-overlay"
-        panelClassName="nx-modal-panel nx-dev-modal-panel"
-        panelProps={{ "data-testid": "pair-device-modal" }}
-        footer={footer}
       >
-        <div className="nx-dev-modal-body">
-          {unsupported ? (
-            <div className="nx-dev-modal-center" data-testid="pair-modal-unsupported">
-              <Tooltip
-                className="nx-dev-tip"
-                side="bottom"
-                label="This Gateway can't yet pair phones through the shared sign-in domain and the private relay."
-              >
-                <span className="nx-dev-avatar nx-dev-avatar-xl nx-dev-unsupported">
-                  <Smartphone size={22} aria-hidden="true" />
-                </span>
-              </Tooltip>
-              <strong>Pairing your phone is available after the next update.</strong>
-            </div>
-          ) : showGuard ? (
-            <div className="nx-dev-modal-center" data-testid="pair-modal-guard">
-              <span className="nx-dev-avatar nx-dev-avatar-xl" aria-hidden="true">
-                <Monitor size={22} />
-                <span className="nx-dev-dot" data-state="off" />
-              </span>
-              {reachState === "off" ? (
-                <>
-                  <strong>Remote access is off on {machineName}</strong>
-                  <span className="nx-dev-muted">
-                    {throughHost ? (
-                      <>
-                        Your phone needs it on to reach this machine, through{" "}
-                        <span className="nx-dev-mono">{throughHost}</span>.
-                      </>
-                    ) : (
-                      "Your phone needs remote access on to reach this machine."
-                    )}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <strong>Phones can't reach {machineName} yet</strong>
-                  <span className="nx-dev-muted">
-                    {throughHost ? (
-                      <>
-                        It has no address phones can use. Connect it through{" "}
-                        <span className="nx-dev-mono">{throughHost}</span>.
-                      </>
-                    ) : (
-                      "It has no address phones can use. Choose how phones reach this machine."
-                    )}
-                  </span>
-                </>
-              )}
-            </div>
-          ) : showRefreshRetry ? (
-            <div className="nx-dev-modal-center" data-testid="pair-modal-refresh-error">
-              <strong>Couldn't refresh after turning remote access on.</strong>
-              <span className="nx-dev-muted">{overviewError ?? "The Gateway didn't answer."}</span>
-            </div>
-          ) : finished ? (
-            <div className="nx-dev-modal-center" data-testid="pair-modal-done">
-              <span className="nx-dev-success" aria-hidden="true">
-                <Check size={22} />
-              </span>
-              <strong>{finished.label} is one of your devices</strong>
-              <span className="nx-dev-muted">{accessSentence(finished.scopes)}</span>
-            </div>
-          ) : ended ? (
-            <div className="nx-dev-modal-center" role="status" data-testid="pair-modal-terminal">
-              <strong>
-                {ended === "expired"
-                  ? "The code expired."
-                  : ended === "refused"
-                    ? "Pairing was refused."
-                    : "This pairing request is gone."}
-              </strong>
-              <span className="nx-dev-muted">
-                {ended === "refused" ? "That code no longer works. " : ""}
-                Start again for a new code.
-              </span>
-            </div>
-          ) : claimed ? (
-            <div className="nx-dev-modal-center" data-testid="pair-modal-step2">
-              <div className="nx-dev-modal-device">
-                <span className="nx-dev-avatar" aria-hidden="true">
-                  <DeviceIcon kind={claimed.deviceKind} />
-                  <span className="nx-dev-dot" data-state="wait" />
-                </span>
-                <span className="nx-dev-name nx-dev-ellipsis">
-                  {claimed.label ?? "New device"}
-                </span>
-              </div>
-              <span className="nx-dev-muted">Does your device show this code?</span>
-              <span className="nx-dev-bigcode" data-testid="pair-modal-confirmation-code">
-                {claimed.confirmationCode}
-              </span>
-              <span className="nx-dev-muted nx-dev-small">What it can do</span>
-              <div className="nx-dev-pick" role="group" aria-label="What it can do">
-                {PICKABLE.map(({ scope, label, Icon }) => {
-                  const on = picked.includes(scope);
-                  return (
-                    <button
-                      key={scope}
-                      type="button"
-                      className="nx-dev-pick-opt"
-                      aria-pressed={on}
-                      data-on={on ? "true" : undefined}
-                      disabled={busy}
-                      onClick={() =>
-                        setPicked((prev) =>
-                          prev.includes(scope)
-                            ? prev.filter((s) => s !== scope)
-                            : [...prev, scope],
-                        )
-                      }
-                    >
-                      <Icon size={15} aria-hidden="true" />
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ) : issued ? (
-            <div className="nx-dev-modal-center" data-testid="pair-modal-step1">
-              {pairingUrl && qrGeometry ? (
-                <>
-                  <span className="nx-dev-muted">Scan with your phone's camera</span>
-                  <div className="nx-dev-qr">
-                    <svg
-                      width="152"
-                      height="152"
-                      viewBox={`0 0 ${qrGeometry.total} ${qrGeometry.total}`}
-                      shapeRendering="crispEdges"
-                      role="img"
-                      aria-label="Pairing QR code"
-                      data-testid="pair-modal-qr-svg"
-                      data-qr-value={pairingUrl}
-                    >
-                      <path d={qrGeometry.pathData} fill="currentColor" />
-                    </svg>
-                  </div>
-                </>
-              ) : (
-                <p className="nx-dev-muted" data-testid="pair-modal-no-public-url">
-                  No address for phones yet. On your device, open the Nexus
-                  sign-in page and enter this code.
-                </p>
-              )}
-              <div className="nx-dev-pill-code">
-                <span className="nx-dev-mono" data-testid="pair-modal-pairing-code">
-                  {issued.pairingCode}
-                </span>
-                <Tooltip label={copied === "code" ? "Copied" : "Copy code"}>
-                  <IconButton
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label="Copy code"
-                    onClick={() => void copyValue(issued.pairingCode, "code")}
-                  >
-                    {copied === "code" ? (
-                      <Check size={12} aria-hidden="true" />
-                    ) : (
-                      <Copy size={12} aria-hidden="true" />
-                    )}
-                  </IconButton>
-                </Tooltip>
-              </div>
-              <div className="nx-dev-modal-row">
-                {pairingUrl ? (
-                  <Button
-                    variant="default"
-                    size="sm"
-                    data-testid="pair-modal-copy-url"
-                    onClick={() => void copyValue(pairingUrl, "url")}
-                  >
-                    {copied === "url" ? (
-                      <Check size={14} aria-hidden="true" />
-                    ) : (
-                      <Link2 size={14} aria-hidden="true" />
-                    )}
-                    {copied === "url" ? "Link copied" : "Copy link for a browser"}
-                  </Button>
-                ) : null}
-                <Tooltip label="The code works once and expires">
-                  <span className="nx-dev-ring">
-                    <svg viewBox="0 0 20 20" aria-hidden="true">
-                      <circle cx="10" cy="10" r="8" className="nx-dev-ring-track" />
-                      <circle
-                        cx="10"
-                        cy="10"
-                        r="8"
-                        className="nx-dev-ring-fill"
-                        strokeDasharray="50.27"
-                        strokeDashoffset={50.27 * (1 - remainingFraction)}
-                      />
-                    </svg>
-                    <span data-testid="pair-modal-countdown">
-                      {formatCountdownMmSs(issued.expiresAt, now)}
-                    </span>
-                  </span>
-                </Tooltip>
-              </div>
-            </div>
-          ) : issuing ? (
-            <div className="nx-dev-modal-center" role="status">
-              <span className="nx-dev-muted">Getting a pairing code…</span>
-            </div>
-          ) : null}
+        <InsetBox testId="pair-modal-unsupported">
+          <strong>Pairing your phone is available after the next update.</strong>
+        </InsetBox>
+      </CenteredStepPanel>
+    );
+  }
 
-          {shownError ? (
-            <p className="nx-dev-err" role="alert" data-testid="pair-modal-error">
-              <AlertCircle size={14} aria-hidden="true" />
-              <span>{shownError}</span>
+  if (showGuard) {
+    return (
+      <CenteredStepPanel
+        testId="pair-device-modal"
+        step="guard"
+        icon={<Monitor size={25} />}
+        title={
+          reachState === "off"
+            ? `Remote access is off on ${machineName}`
+            : `Phones can't reach ${machineName} yet`
+        }
+        note={
+          reachState === "off"
+            ? throughHost
+              ? `Your phone needs it on to reach this machine, through ${throughHost}.`
+              : "Your phone needs remote access on to reach this machine."
+            : throughHost
+              ? `It has no address phones can use. Connect it through ${throughHost}.`
+              : "It has no address phones can use. Choose how phones reach this machine."
+        }
+        footer={
+          <>
+            {reachState === "unreachable" && onChooseAnotherWay ? (
+              <Button variant="default" disabled={turningOn} onClick={onChooseAnotherWay}>
+                Choose another way
+              </Button>
+            ) : (
+              cancel(turningOn)
+            )}
+            <Button
+              variant="primary"
+              disabled={turningOn}
+              data-testid="pair-modal-enable-remote-access"
+              onClick={() => void handleTurnOn()}
+            >
+              {turningOn
+                ? reachState === "off"
+                  ? "Turning on…"
+                  : "Waiting for the relay…"
+                : error
+                  ? "Try again"
+                  : reachState === "unreachable"
+                    ? "Use the relay"
+                    : "Turn on and continue"}
+            </Button>
+          </>
+        }
+      >
+        {errorLine}
+      </CenteredStepPanel>
+    );
+  }
+
+  if (showRefreshRetry) {
+    return (
+      <CenteredStepPanel
+        testId="pair-device-modal"
+        step="refresh-error"
+        icon={stamp}
+        title={pairTitle}
+        note={`Couldn't refresh after turning remote access on. ${overviewError ?? "The Gateway didn't answer."}`}
+        footer={
+          <>
+            {cancel(busy)}
+            <Button
+              variant="primary"
+              disabled={busy}
+              data-testid="pair-modal-retry-refresh"
+              onClick={() => void handleRetryRefresh()}
+            >
+              {busy ? "Trying…" : "Try again"}
+            </Button>
+          </>
+        }
+      >
+        {errorLine}
+      </CenteredStepPanel>
+    );
+  }
+
+  if (finished) {
+    return (
+      <CenteredStepPanel
+        testId="pair-device-modal"
+        step="done"
+        icon={<Check size={25} />}
+        title={`${finished.label} is one of your devices`}
+        note={accessSentence(finished.scopes)}
+        footer={
+          <Button
+            variant="primary"
+            onClick={() =>
+              finished.deviceId && onPaired ? onPaired(finished.deviceId) : onClose()
+            }
+          >
+            Done
+          </Button>
+        }
+      >
+        {errorLine}
+      </CenteredStepPanel>
+    );
+  }
+
+  if (ended || (issueFailed && !issued)) {
+    return (
+      <CenteredStepPanel
+        testId="pair-device-modal"
+        step={ended ? "terminal" : "failed"}
+        icon={stamp}
+        title={pairTitle}
+        note={
+          ended === "expired"
+            ? "The code expired. Start again for a new code."
+            : ended === "refused"
+              ? "Pairing was refused. That code no longer works. Start again for a new code."
+              : ended === "gone"
+                ? "This pairing request is gone. Start again for a new code."
+                : undefined
+        }
+        footer={
+          <>
+            {cancel()}
+            <Button variant="primary" disabled={issuing} onClick={restart}>
+              {issuing ? "Starting…" : ended ? "Start again" : "Try again"}
+            </Button>
+          </>
+        }
+      >
+        {errorLine}
+      </CenteredStepPanel>
+    );
+  }
+
+  if (issued) {
+    const countdown = formatCountdownPadded(issued.expiresAt, now);
+    const manualShown = manualOpen || !pairingUrl;
+    return (
+      <CenteredStepPanel
+        testId="pair-device-modal"
+        step="waiting"
+        icon={stamp}
+        title={pairTitle}
+        note={`Scan the code on ${machineName} with your phone’s camera. Then compare the number on both devices.`}
+        footer={
+          <>
+            {cancel()}
+            <Button
+              variant="primary"
+              disabled={!claimed}
+              data-testid="pair-modal-preview-request"
+              onClick={() => setReviewing(true)}
+            >
+              Preview request
+            </Button>
+          </>
+        }
+      >
+        <div data-testid="pair-modal-step1" className="nx-ax-step-body">
+          {pairingUrl ? (
+            <QrTile value={pairingUrl} label="Pairing QR code" testId="pair-modal-qr-svg" />
+          ) : (
+            <p className="nx-ax-note" data-testid="pair-modal-no-public-url">
+              No address for phones yet. On your device, open the Nexus sign-in page and
+              enter this code.
             </p>
-          ) : null}
+          )}
         </div>
-      </ModalDialog>
-    </TooltipProvider>
-  );
+        <p className="nx-ax-note" role="status">
+          {claimed ? (
+            `${claimed.label?.trim() || "A device"} is asking to pair · Preview the request to compare codes`
+          ) : (
+            <>
+              Waiting for your device ·{" "}
+              <span data-testid="pair-modal-countdown">{countdown}</span> remaining
+            </>
+          )}
+        </p>
+        {pairingUrl ? (
+          <Button
+            variant="default"
+            aria-expanded={manualOpen}
+            onClick={() => setManualOpen((open) => !open)}
+          >
+            <Keyboard size={16} aria-hidden="true" />
+            Use a pairing code
+          </Button>
+        ) : null}
+        {manualShown ? (
+          <InsetBox testId="pair-modal-manual">
+            <span className="nx-dev-mono" data-testid="pair-modal-pairing-code">
+              {issued.pairingCode}
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Copy code"
+              onClick={() => void copyValue(issued.pairingCode, "code")}
+            >
+              {copied === "code" ? (
+                <Check size={14} aria-hidden="true" />
+              ) : (
+                <Copy size={14} aria-hidden="true" />
+              )}
+              {copied === "code" ? "Copied" : "Copy code"}
+            </Button>
+            {pairingUrl ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="pair-modal-copy-url"
+                onClick={() => void copyValue(pairingUrl, "url")}
+              >
+                {copied === "url" ? (
+                  <Check size={14} aria-hidden="true" />
+                ) : (
+                  <Link2 size={14} aria-hidden="true" />
+                )}
+                {copied === "url" ? "Link copied" : "Copy link for a browser"}
+              </Button>
+            ) : null}
+          </InsetBox>
+        ) : null}
+        {errorLine}
+      </CenteredStepPanel>
+    );
+  }
 
-  return createPortal(modalNode, document.body);
+  return (
+    <CenteredStepPanel
+      testId="pair-device-modal"
+        step="issuing"
+      icon={stamp}
+      title={pairTitle}
+      note={issuing ? "Getting a pairing code…" : undefined}
+      footer={cancel()}
+    >
+      {errorLine}
+    </CenteredStepPanel>
+  );
 }

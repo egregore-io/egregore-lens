@@ -1,22 +1,22 @@
-import type { HTMLAttributes } from "react";
+import { forwardRef, type HTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
 
-export type StatusBadgeTone = "default" | "good" | "danger";
+/** `strong` reads as primary text (counts, Busy); `warning` asks for attention. */
+export type StatusBadgeTone = "default" | "good" | "danger" | "warning" | "strong";
 
 export type StatusBadgeProps = HTMLAttributes<HTMLSpanElement> & {
   tone?: StatusBadgeTone;
 };
 
-export function StatusBadge({
-  className,
-  tone = "default",
-  ...props
-}: StatusBadgeProps) {
-  return (
-    <span
-      className={cn("lens-status-badge", className)}
-      data-tone={tone}
-      {...props}
-    />
-  );
-}
+export const StatusBadge = forwardRef<HTMLSpanElement, StatusBadgeProps>(
+  function StatusBadge({ className, tone = "default", ...props }, ref) {
+    return (
+      <span
+        ref={ref}
+        className={cn("lens-status-badge", className)}
+        data-tone={tone}
+        {...props}
+      />
+    );
+  },
+);

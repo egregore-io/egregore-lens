@@ -4,7 +4,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readProjectStatistics, type ProjectStatisticsSnapshot as Snapshot } from "@/ui/extensions/host";
 import { ProjectStatistics } from "./ProjectStatistics";
 
-vi.mock("@/ui/extensions/host", () => ({ readProjectStatistics: vi.fn() }));
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
+  readProjectStatistics: vi.fn(),
+}));
 const read = vi.mocked(readProjectStatistics);
 const start = new Date(2026, 11, 8).getTime();
 const end = new Date(2026, 11, 14, 14).getTime();
@@ -52,8 +55,9 @@ it("ignores obsolete period responses and distinguishes missing measurements fro
   expect(screen.getAllByRole("button", { name: /0 opened · 0 closed/ })).toHaveLength(14);
   screen.getByText(/0 eligible tickets/);
   expect(screen.queryByText(/999 eligible/)).toBeNull();
-  expect(screen.getAllByText("—")).toHaveLength(5);
-  screen.getByText(/No project totals/);
+  // Median cycle + 4 Model usage figures (no analytics runtime in this test) + one more Board dash.
+  expect(screen.getAllByText("—")).toHaveLength(6);
+  screen.getByText(/needs the desktop app's analytics engine/);
 });
 
 it("refuses another project's records and supports retry and day inspection", async () => {

@@ -1,0 +1,155 @@
+.nx-tools-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+}
+.nx-tools-trigger span {
+  font-size: var(--lens-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.nx-tools-trigger[aria-expanded="true"] {
+  background: var(--lens-surface-raised);
+  color: var(--lens-text-primary);
+}
+.lens-dock-menu.nx-tools-menu {
+  width: min(18rem, var(--radix-popover-content-available-width));
+  max-height: min(70vh, var(--radix-popover-content-available-height));
+  overflow: auto;
+}
+.nx-tools-menu .lens-dock-heading h2 {
+  flex: 1;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.nx-tools-list {
+  border-top: 1px solid var(--lens-border-subtle);
+  padding-top: var(--lens-space-1);
+}
+.nx-tools-list button {
+  display: flex;
+  gap: var(--lens-space-2);
+  align-items: center;
+  width: 100%;
+  padding: var(--lens-space-2);
+  background: transparent;
+  border: 0;
+  border-radius: var(--lens-radius-lg);
+  color: var(--lens-text-primary);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.nx-tools-list button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.nx-tools-list button:hover:not(:disabled) {
+  background: var(--lens-bg-primary);
+}
+.nx-tools-list button span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nx-tools-list small {
+  margin-left: auto;
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-secondary);
+}
+.nx-tools-outputs {
+  border-bottom: 1px solid var(--lens-border-subtle);
+  padding-bottom: var(--lens-space-2);
+  margin-bottom: var(--lens-space-1);
+}
+.nx-tools-outputs > small,
+.nx-tools-outputs button + button {
+  display: flex;
+  padding: var(--lens-space-1) var(--lens-space-2);
+  font-size: var(--lens-text-sm);
+  color: var(--lens-text-secondary);
+}
+
+.nx-tools-trigger.lens-surface-frame-center-btn {
+  width: auto;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
+  padding-inline: var(--lens-space-1);
+}
+[data-frame-item="chat-tools"]:has(.nx-inbox-tab:not([data-quiet]))
+  .nx-tools-trigger::after {
+  content: "";
+  position: absolute;
+  /* Anchor to the icon inside the 22px frame, not the taller hit target. */
+  top: calc(50% - 9px);
+  right: 1px;
+  width: 5px;
+  height: 5px;
+  pointer-events: none;
+  background: var(--lens-accent);
+  border-radius: 50%;
+}
+
+.nx-tools-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lens-space-1);
+  margin: var(--lens-space-1) 0 var(--lens-space-2);
+}
+.nx-tools-links button,
+.nx-tools-back {
+  flex: 1 1 auto;
+  display: inline-flex;
+  gap: var(--lens-space-1);
+  align-items: center;
+  justify-content: center;
+  padding: var(--lens-space-2) var(--lens-space-1);
+  color: var(--lens-text-primary);
+  font: inherit;
+  font-size: var(--lens-text-sm);
+  background: var(--lens-bg-primary);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-lg);
+  cursor: pointer;
+}
+.nx-tools-links button:is(:hover, [aria-pressed="true"]),
+.nx-tools-back:hover {
+  background: var(--lens-bg-hover);
+}
+.nx-tools-back {
+  margin-bottom: var(--lens-space-3);
+  padding-inline: var(--lens-space-2);
+}
+.nx-tools-details {
+  padding: var(--lens-space-2);
+}
+
+.nx-tools-ticket-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  padding: var(--lens-space-2);
+  color: var(--lens-text-primary);
+}
+.nx-tools-ticket-heading svg {
+  width: 1rem;
+  height: 1rem;
+}
+.nx-tools-tickets button {
+  padding-block: var(--lens-space-1);
+  font-size: var(--lens-text-sm);
+  color: var(--lens-text-secondary);
+}
+.nx-tools-tickets button b {
+  flex: none;
+  font-size: var(--lens-text-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.nx-tools-tickets button[data-active="true"] span,
+.nx-tools-tickets button:hover span {
+  color: var(--lens-text-primary);
+}

@@ -17,7 +17,7 @@
 .nxl-crumb-nav { margin-bottom: var(--lens-space-3); }
 .nxl-hero { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--lens-space-3); margin-bottom: var(--lens-space-5); }
 .nxl-hero-copy { min-width: 0; flex: 1 1 18rem; }
-.nxl-hero-copy h1 { font-size: var(--lens-text-2xl); font-weight: 600; letter-spacing: -0.02em; color: var(--lens-text-primary); }
+.nxl-hero-copy h1 { font-size: calc(var(--lens-text-xl) * 1.3); font-weight: 600; letter-spacing: -0.02em; color: var(--lens-text-primary); }
 .nxl-hero-copy p { margin-top: var(--lens-space-1); font-size: var(--lens-text-sm); color: var(--lens-text-muted); }
 .nxl-metrics { margin-bottom: var(--lens-space-5); }
 .nxl-shell :is(h1,h2,h3,p,ol,ul,dl), .nxl-dialog :is(h2,h3,p,dl) { margin: 0; }
@@ -303,4 +303,159 @@
 .nxl-access-check input[type="checkbox"] {
   width: auto;
   margin: 0;
+}
+
+/* Shared job-type filters scale with the list, including when the inspector opens. */
+.nxl-signals {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-xl);
+  background: linear-gradient(color-mix(in srgb, var(--lens-text-primary) 3%, var(--lens-bg-secondary)), var(--lens-bg-secondary));
+  overflow: hidden;
+}
+.nxl-shell .nxl-signals button {
+  position: relative; isolation: isolate; overflow: hidden;
+  display: grid; gap: .32rem; min-width: 0; padding: 1.125rem 1.375rem;
+  color: var(--lens-text-primary); text-align: start; cursor: pointer;
+  border: none; background: transparent; overflow-wrap: anywhere;
+}
+.nxl-shell .nxl-signals button + button { border-inline-start: 1px solid var(--lens-border-default); }
+.nxl-shell .nxl-signals button:hover { background: var(--lens-bg-hover); }
+.nxl-shell .nxl-signals button[aria-pressed=true] { background: var(--lens-bg-active); box-shadow: inset 0 -2px currentColor; }
+.nxl-shell .nxl-signals button:focus-visible { outline-offset: -4px; }
+.nxl-signals span {
+  display: flex; align-items: center; gap: .625rem; margin-bottom: .32rem;
+  font-weight: 550; font-size: 1.1875rem; color: var(--lens-text-readable); font-variant-numeric: tabular-nums;
+}
+.nxl-signals b { font-weight: 600; }
+.nxl-signals small { color: var(--lens-text-muted); font-size: var(--lens-text-xs); }
+.nxl-network {
+  position: absolute; right: 1%; width: 46%; top: 50%; transform: translateY(-50%); z-index: -1;
+  mask-image: radial-gradient(ellipse, currentColor 31%, transparent 74%); opacity: .72;
+}
+.nxl-signals button[aria-pressed=true] .nxl-network { opacity: 1; }
+.nxl-filters .nxl-search {
+  flex: 1 1 16rem; min-width: 0; padding: .625rem .75rem;
+  background: var(--lens-bg-primary); color: var(--lens-text-primary);
+  border: 1px solid var(--lens-border-default); border-radius: var(--lens-radius-lg);
+}
+@container loop-list (max-width: 920px) {
+  .nxl-shell .nxl-signals button { padding: .9375rem; }
+  .nxl-network { width: 39%; top: 31%; }
+}
+@container loop-list (max-width: 720px) {
+  .nxl-shell .nxl-signals button { padding: .75rem .625rem; gap: .1875rem; font-size: var(--lens-text-xs); }
+  .nxl-signals span { gap: .375rem; font-size: 1.0625rem; }
+  .nxl-signals small { display: none; }
+  .nxl-network { right: 0; width: 45%; max-width: 4.75rem; }
+}
+@container loop-list (max-width: 410px) {
+  .nxl-network { display: none; }
+  .nxl-shell .nxl-signals button { padding-inline: .35rem; font-size: clamp(.6875rem, 3.25cqi, .8125rem); }
+}
+
+/* The same quiet, monochrome job library in the workspace and project panes. */
+.nxl-shell .nxl-scopes {
+  display: flex; align-items: center; gap: 1.25rem; overflow-x: auto;
+  border-bottom: 1px solid var(--lens-border-default); margin-bottom: 1.25rem;
+}
+.nxl-shell .nxl-scopes > * {
+  flex: none; padding: .625rem 0; font: 500 var(--lens-text-sm)/1.4 var(--lens-font-ui);
+  background: transparent; color: var(--lens-text-muted); border: 0; border-bottom: 2px solid transparent;
+}
+.nxl-scopes button { cursor: pointer; }
+.nxl-shell .nxl-scopes > :is([aria-pressed=true],[aria-current],:hover) {
+  color: var(--lens-text-primary); border-color: currentColor;
+}
+.nxl-body .nxl-filters { gap: .75rem; margin: 1rem 0; }
+.nxl-filters select {
+  flex: 0 1 15rem; min-width: 0; padding: .625rem .75rem; font: inherit;
+  background: var(--lens-bg-primary); color: var(--lens-text-primary);
+  border: 1px solid var(--lens-border-default); border-radius: var(--lens-radius-lg);
+}
+.nxl-job-table {
+  width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0;
+  border-radius: var(--lens-radius-xl); overflow: hidden; border: 1px solid var(--lens-border-default);
+  background: var(--lens-bg-secondary); color: var(--lens-text-muted);
+}
+.nxl-job-table tr { cursor: pointer; }
+.nxl-job-table tr:is(:hover,:focus-within,[data-selected=true]) { background: var(--lens-bg-hover); }
+.nxl-job-table td { padding: .8rem 1rem; overflow-wrap: anywhere; }
+.nxl-job-table tr + tr td { border-top: 1px solid var(--lens-border-default); }
+.nxl-job-table td:first-child { width: 32%; }
+.nxl-job-table td:last-child { width: 6.5rem; }
+.nxl-job-table .nxl-target { white-space: normal; }
+.nxl-job-table .nxl-row-controls { justify-content: flex-end; }
+.nxl-open-job {
+  display: grid; width: 100%; text-align: left; color: var(--lens-text-primary); padding: 0;
+  border: 0; background: transparent; gap: .2rem; cursor: pointer; overflow-wrap: anywhere;
+}
+.nxl-open-job b { font-weight: 550; }
+.nxl-open-job small { color: var(--lens-text-muted); font-size: var(--lens-text-xs); }
+.nxl-job-state {
+  display: inline-block; max-width: 100%; padding: .25rem .6rem; border-radius: var(--lens-radius-full);
+  color: var(--lens-text-readable); background: var(--lens-bg-hover); font-size: var(--lens-text-xs);
+}
+.nxl-job-state[data-warn=true] { color: var(--lens-warning); }
+@container loop-list (max-width: 46rem) {
+  .nxl-job-table :is(tbody,td) { display: block; }
+  .nxl-job-table tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: .875rem; gap: .4rem;
+  }
+  .nxl-job-table tr + tr { border-top: 1px solid var(--lens-border-default); }
+  .nxl-job-table tr + tr td, .nxl-job-table tr td { border: 0; width: auto; padding: 0; min-width: 0; }
+  .nxl-job-table td:nth-child(3) { grid-column: 1/-1; font-size: var(--lens-text-xs); }
+  .nxl-job-table td:nth-child(4) { grid-column: 2; grid-row: 2; justify-self: end; max-width: 7rem; }
+  .nxl-job-table td:last-child { grid-row: 1; grid-column: 2; }
+  .nxl-filters select { flex: 1 1 9rem; }
+}
+.nxl-shell .nxl-inspector { width: min(56%, 48rem); container: job-detail / inline-size; }
+.nxl-inspector > header { padding: .75rem 1rem; }
+.nxl-inspector > header .nxl-icon { margin-left: auto; }
+.nxl-job-head, .nxl-log li > div {
+  display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; justify-content: space-between;
+}
+.nxl-job-head { margin-bottom: 1.25rem; overflow-wrap: anywhere; }
+.nxl-job-columns, .nxl-job-side { display: grid; grid-template-columns: minmax(0,1fr); gap: .875rem; align-content: start; min-width: 0; }
+.nxl-panel {
+  min-width: 0; border: 1px solid var(--lens-border-default); border-radius: var(--lens-radius-xl);
+  background: var(--lens-bg-secondary); padding: 1rem; overflow-wrap: anywhere;
+}
+.nxl-job-clock { display: block; font-size: var(--lens-text-xl); font-weight: 550; margin-top: .75rem; letter-spacing: -.02em; }
+.nxl-panel .nxl-meta, .nxl-confirm .nxl-meta {
+  display: grid; grid-template-columns: minmax(0,auto) minmax(0,1fr); gap: .55rem 1rem;
+  margin: .875rem 0 0; padding: .875rem 0 0; border-bottom: 0;
+}
+.nxl-panel .nxl-meta dd, .nxl-confirm .nxl-meta dd { text-align: end; }
+.nxl-panel .nxl-meta dt, .nxl-confirm dt { font: inherit; color: var(--lens-text-muted); text-transform: none; letter-spacing: 0; }
+.nxl-panel .nxl-payload { font: inherit; border: none; padding: 0; background: transparent; }
+.nxl-panel .nxl-log li { display: grid; gap: .25rem; padding: .75rem 0; }
+.nxl-panel .nxl-log li > small {
+  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.nxl-panel .nxl-log summary { cursor: pointer; }
+.nxl-panel .nxl-log pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.nxl-panel .nxl-log + button { margin-top: .875rem; }
+.nxl-panel .nxl-btn:not(.nxl-primary) { border-color: var(--lens-border-default); }
+.nxl-panel h3 + button, .nxl-panel h3 + p { margin-top: .75rem; }
+.nxl-confirm { display: grid; gap: .875rem; }
+.nxl-confirm .nxl-meta { margin: 0; padding: 1rem; }
+.nxl-dialog:has(.nxl-editor) { background: var(--lens-bg-primary); width: min(62rem, calc(100vw - 1.5rem)); }
+.nxl-dialog .nxl-editor { padding: 1rem; gap: 1rem; align-items: start; }
+.nxl-dialog .nxl-editor h3 { font: 550 var(--lens-text-base)/1.4 var(--lens-font-ui); color: var(--lens-text-primary); letter-spacing: 0; text-transform: none; }
+.nxl-fields .nxl-access-check { display: flex; margin-bottom: .75rem; }
+.nxl-fields .nxl-access-check input[type=checkbox] { width: auto; }
+.nxl-days { display: flex; gap: .25rem; flex-wrap: wrap; margin-bottom: .75rem; }
+.nxl-days .nxl-btn[aria-pressed=true] { background: var(--lens-text-primary); color: var(--lens-bg-primary); }
+.nxl-clock small { display: block; margin-top: .5rem; }
+@container job-detail (min-width: 38rem) {
+  .nxl-job-columns { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
+}
+@container loops (max-width: 58rem) {
+  .nxl-split[data-inspecting=true] .nxl-main { display: none; }
+  .nxl-shell .nxl-inspector { width: 100%; min-width: 0; }
+}
+@container loop-dialog (max-width: 42.5rem) {
+  .nxl-dialog .nxl-editor { display: grid; grid-template-columns: minmax(0,1fr); padding: .625rem; }
 }

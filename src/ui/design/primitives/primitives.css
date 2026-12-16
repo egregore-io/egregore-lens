@@ -198,6 +198,15 @@
     box-shadow: 0 0 0 1px var(--lens-border-focus);
   }
 
+  /* Opt-in native chevron (appearance auto, fill colour only, never the
+     background shorthand). Use <Select data-chevron="native">; the one rule
+     for core surfaces and the Nexus profile and brief alike. */
+  .lens-select[data-chevron="native"] {
+    appearance: auto;
+    background-color: var(--lens-surface-inset);
+    padding-inline-end: var(--lens-space-2);
+  }
+
   .lens-surface {
     min-width: 0;
     min-height: 0;

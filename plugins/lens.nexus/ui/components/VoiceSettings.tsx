@@ -1,17 +1,52 @@
-import { useEffect, useState } from "react";
+// Settings · Voice (v5): microphone test, dictation, voice models, the
+// voice model page and the Read aloud page. The phone shows the read-only
+// model registry and never endpoint controls.
+import { AccessLead, InsetBox } from "./access/AccessKit";
+import { FormField } from "@/ui/design/patterns/forms";
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, AudioLines, Check, KeyRound, Mic, MoreHorizontal, Plus, Volume2 } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/ui/design/primitives/overlays";
+import { Button, Input, Select } from "@/ui/design/primitives/controls";
 import { chooseDictationSource, useDictationSource } from "../phoneDictation";
 import type { NexusUi } from "../runtime";
+import { useNexusSnapshot } from "../hooks";
+import { visibleMembers } from "../model";
 import { subscribeRegistry, type ModelRegistry } from "../modelRegistry";
+import { speakSentence } from "../modelHub";
+import { voiceReady } from "../voiceReady";
+import {
+  saveReadAloudPrefs,
+  useReadAloudPrefs,
+  type ReadAloudMode,
+} from "../readAloudPrefs";
+import {
+  FocusCard,
+  ListRow,
+  PageHeader,
+  Panel,
+  StatePanel,
+  StatusPill,
+  ToggleRow,
+} from "./kit";
+import "./nexusManager.css";
 
 type Entry = {
   type: "speech-to-text" | "text-to-speech";
   name: string;
   endpoint: string;
   keyRef?: string | null;
+  /** Off models stay stored but are never chosen (T-1532). */
+  enabled?: boolean;
 };
-type Settings = { models: Entry[]; cleanupModel: "codex" | "claude" | "off" };
+type Cleanup = "codex" | "claude" | "off";
+type Settings = { models: Entry[]; cleanupModel: Cleanup };
 
-function valid(model: Entry) {
+export function validVoiceModel(model: Entry) {
   if (!/^[\w./:-]{1,128}$/.test(model.name) ||
       (model.keyRef && !/^secret:\/\/[A-Za-z0-9_.-]{1,100}$/.test(model.keyRef))) return false;
   try {
@@ -20,12 +55,6 @@ function valid(model: Entry) {
       (url.protocol === "https:" ||
         (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)));
   } catch { return false; }
-}
-
-export function VoiceSettings({ ui }: { ui: NexusUi }) {
-  if (typeof document !== "undefined" && document.documentElement.hasAttribute("data-lens-mobile"))
-    return <PhoneVoiceSettings ui={ui} />;
-  return <DesktopVoiceSettings ui={ui} />;
 }
 
 const VOICE_MODEL_TYPE_LABELS: Record<string, string> = {
@@ -64,115 +93,661 @@ export function humanVoiceModelLocation(location: string): string {
   return humanizeVoiceWord(trimmed);
 }
 
-function PhoneVoiceSettings({ ui }: { ui: NexusUi }) {
-  const source = useDictationSource();
-  const [registry, setRegistry] = useState<ModelRegistry>({ models: [] });
-  useEffect(() => subscribeRegistry(ui.ctx.backend, setRegistry), [ui]);
-  return <div className="nx-settings-stack">
-    <div className="nx-settings-head"><h2>Voice</h2></div>
-    <label className="nx-mem-field">Dictation
-      <select className="nx-qbtn" value={source} onChange={e => chooseDictationSource(e.target.value)}>
-        <option value="phone">Phone speech recognition</option>
-        <option value="whisper">High quality · Whisper</option>
-      </select>
-    </label>
-    <p className="nx-settings-note">Phone recognition may use your device’s online speech service.
-      Only Whisper streams audio to Lens. Nexus handles text cleanup when you send.</p>
-    {registry.models.map(({ name, type, location }, index) => {
-      const details = [humanVoiceModelType(type), humanVoiceModelLocation(location)].filter(Boolean).join(" · ");
-      return <section className="nx-settings-panel" key={index}>
-        <strong>{name}</strong>
-        {details && <p className="nx-settings-note">{details}</p>}
-      </section>;
-    })}
-  </div>;
+/** "kokoro" → "Kokoro"; names keep their own spelling otherwise. */
+export function voiceModelTitle(name: string) {
+  return name ? name[0]!.toUpperCase() + name.slice(1) : "Unnamed model";
 }
 
-function ReadAloudRoute({ ui }: { ui: NexusUi }) {
-  const [registry, setRegistry] = useState<ModelRegistry>({ models: [] });
-  useEffect(() => subscribeRegistry(ui.ctx.backend, setRegistry), [ui]);
-  const route = registry.models.find(m => m.type === "text-to-speech");
-  return route?.name === "Codex realtime"
-    ? <p className="nx-settings-note">Read aloud · {route.location === "kokoro" ? "Kokoro" : route.name}</p>
-    : null;
+function isPhone() {
+  return typeof document !== "undefined" && document.documentElement.hasAttribute("data-lens-mobile");
 }
 
-function DesktopVoiceSettings({ ui }: { ui: NexusUi }) {
-  const [models, setModels] = useState<Entry[] | null>(null);
-  const [cleanupModel, setCleanup] = useState<Settings["cleanupModel"]>("codex");
-  const [notice, setNotice] = useState("");
-  const [saving, setSaving] = useState(false);
+type Page = { kind: "main" } | { kind: "model"; index: number | null } | { kind: "read-aloud" };
+
+export function VoiceSettings({
+  ui,
+  initialModel,
+  onSubPage,
+}: {
+  ui: NexusUi;
+  initialModel?: string;
+  /** Tells the Settings page to hide its header while a sub-page is open. */
+  onSubPage?: (open: boolean) => void;
+}) {
+  const phone = isPhone();
+  const [registry, setRegistry] = useState<ModelRegistry | null>(null);
+  useEffect(() => subscribeRegistry(ui.ctx.backend, setRegistry), [ui]);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [revision, reload] = useState(0);
+  const [page, setPage] = useState<Page>({ kind: "main" });
   useEffect(() => {
+    if (phone) return;
     let active = true;
+    setFailed(false);
     ui.ctx.backend.invoke<Settings>("voice_models").then(
-      result => { if (active) { setModels(result.models); setCleanup(result.cleanupModel ?? "codex"); } },
-      () => { if (active) setNotice("Voice unavailable"); },
+      (result) => {
+        if (!active) return;
+        setSettings({ models: result.models, cleanupModel: result.cleanupModel ?? "codex" });
+        if (initialModel) {
+          const index = result.models.findIndex((m) => m.name === initialModel);
+          if (index >= 0) setPage({ kind: "model", index });
+        }
+      },
+      () => { if (active) setFailed(true); },
     );
     return () => { active = false; };
-  }, [ui]);
-  const change = (next: Entry[]) => { setModels(next); setNotice(""); };
+  }, [ui, phone, revision, initialModel]);
+
+  const subPage = page.kind !== "main" && (page.kind !== "model" || Boolean(settings));
+  useEffect(() => {
+    onSubPage?.(subPage);
+  }, [subPage, onSubPage]);
+  useEffect(() => () => onSubPage?.(false), [onSubPage]);
+
+  const configure = async (next: Settings) => {
+    const result = await ui.ctx.backend.invoke<Settings>("voice_configure", {
+      cleanupModel: next.cleanupModel,
+      models: next.models.map(({ keyRef, ...entry }) => (keyRef ? { ...entry, keyRef } : entry)),
+    });
+    setSettings({ models: result.models, cleanupModel: result.cleanupModel ?? next.cleanupModel });
+  };
+  const setEnabled = async (model: Entry, enabled: boolean) => {
+    const result = await ui.ctx.backend.invoke<Settings>("voice_model_set_enabled", {
+      id: model.name,
+      type: model.type,
+      enabled,
+    });
+    setSettings((old) => ({ models: result.models, cleanupModel: result.cleanupModel ?? old?.cleanupModel ?? "codex" }));
+  };
+
+  if (page.kind === "model" && settings)
+    return (
+      <VoiceModelPage
+        settings={settings}
+        index={page.index}
+        onClose={() => setPage({ kind: "main" })}
+        onSave={configure}
+        onSetEnabled={setEnabled}
+        onVault={() => ui.ctx.nav.openSurface("nexus", { view: "manager", section: "secrets" }, { title: "Nexus" })}
+      />
+    );
+  if (page.kind === "read-aloud")
+    return (
+      <ReadAloudPage
+        settings={phone ? null : settings}
+        registry={registry}
+        onBack={() => setPage({ kind: "main" })}
+        onManage={() => setPage({ kind: "main" })}
+        onSave={configure}
+      />
+    );
+  return (
+    <VoiceMain
+      ui={ui}
+      phone={phone}
+      settings={settings}
+      registry={registry}
+      failed={failed}
+      onRetry={() => reload((n) => n + 1)}
+      onSave={configure}
+      openModel={(index) => setPage({ kind: "model", index })}
+      openReadAloud={() => setPage({ kind: "read-aloud" })}
+    />
+  );
+}
+
+const SAMPLE_BARS = Array.from({ length: 46 }, (_, i) =>
+  Math.round(22 + 60 * Math.abs(Math.sin(i * 1.7) * Math.cos(i * 0.31)) + (i / 46) * 18),
+);
+
+function WaveArt() {
+  return (
+    <div className="nx-voice-art" aria-hidden="true">
+      <div className="nx-voice-wave">
+        {SAMPLE_BARS.map((height, i) => (
+          <i key={i} style={{ height: `${height}%` }} />
+        ))}
+      </div>
+      <div className="nx-voice-axis">
+        <span>00:00</span>
+        <span>12:00</span>
+        <span>Now</span>
+      </div>
+    </div>
+  );
+}
+
+/** Speaks one phrase through the read-aloud model; resolves when it ends. */
+async function playPhrase(ui: NexusUi, text: string, signal: AbortSignal) {
+  const audio = new AudioContext();
+  try {
+    await audio.resume();
+    const binding = await voiceReady(ui.ctx.backend, "text-to-speech", signal, () => {});
+    let tail = audio.currentTime;
+    for await (const wav of speakSentence(ui.ctx.backend, binding, text, signal)) {
+      const buffer = await audio.decodeAudioData(wav.slice().buffer);
+      const source = audio.createBufferSource();
+      source.buffer = buffer;
+      source.connect(audio.destination);
+      const when = Math.max(tail, audio.currentTime);
+      source.start(when);
+      tail = when + buffer.duration;
+    }
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, (tail - audio.currentTime) * 1000)));
+  } finally {
+    void audio.close();
+  }
+}
+
+function VoiceMain({
+  ui,
+  phone,
+  settings,
+  registry,
+  failed,
+  onRetry,
+  onSave,
+  openModel,
+  openReadAloud,
+}: {
+  ui: NexusUi;
+  phone: boolean;
+  settings: Settings | null;
+  registry: ModelRegistry | null;
+  failed: boolean;
+  onRetry: () => void;
+  onSave: (next: Settings) => Promise<void>;
+  openModel: (index: number | null) => void;
+  openReadAloud: () => void;
+}) {
+  const snapshot = useNexusSnapshot(ui.store);
+  const source = useDictationSource();
+  const readAloud = useReadAloudPrefs();
+  const [dictation, setDictation] = useState(source);
+  const [cleanup, setCleanup] = useState<Cleanup | null>(null);
+  const [readReplies, setReadReplies] = useState(readAloud.mode === "always");
+  const [notice, setNotice] = useState<{ error: boolean; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [sample, setSample] = useState<"idle" | "playing" | "failed">("idle");
+  const [shown, setShown] = useState(false);
+  const stop = useRef<AbortController | null>(null);
+  useEffect(() => setDictation(source), [source]);
+  useEffect(() => setReadReplies(readAloud.mode === "always"), [readAloud.mode]);
+  useEffect(() => () => stop.current?.abort(), []);
+  const agent = visibleMembers(snapshot.members).find((m) => m.agent !== "human")?.name;
+  const phrase = `“Show me the latest update from ${agent ?? "Nexus"}.”`;
+  const models: { name: string; type: string; keyRef?: string | null; enabled?: boolean }[] = phone
+    ? (registry?.models ?? []).map((m) => ({ name: m.name, type: m.type, keyRef: null }))
+    : settings?.models ?? [];
+  const tts = models.find((m) => m.type === "text-to-speech");
+  const cleanupValue = cleanup ?? settings?.cleanupModel ?? "codex";
+
+  const play = async () => {
+    if (stop.current) {
+      stop.current.abort();
+      return;
+    }
+    setShown(true);
+    const controller = new AbortController();
+    stop.current = controller;
+    setSample("playing");
+    try {
+      await playPhrase(ui, phrase.replace(/[“”]/g, ""), controller.signal);
+      setSample("idle");
+    } catch {
+      setSample(controller.signal.aborted ? "idle" : "failed");
+    } finally {
+      stop.current = null;
+    }
+  };
+
   const save = async () => {
-    if (!models || saving) return;
-    if (!models.every(valid)) {
-      setNotice("Check names, HTTPS endpoints and secret:// references.");
+    setSaving(true);
+    setNotice(null);
+    try {
+      chooseDictationSource(dictation);
+      saveReadAloudPrefs({
+        ...readAloud,
+        mode: readReplies ? "always" : readAloud.mode === "always" ? "request" : readAloud.mode,
+      });
+      if (!phone && settings && cleanupValue !== settings.cleanupModel)
+        await onSave({ ...settings, cleanupModel: cleanupValue });
+      setCleanup(null);
+      setNotice({ error: false, text: "Saved" });
+    } catch {
+      setNotice({ error: true, text: "Could not save voice settings." });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const firstOfType = new Set<number>();
+  for (const type of ["speech-to-text", "text-to-speech"]) {
+    const index = models.findIndex((m) => m.type === type);
+    if (index >= 0) firstOfType.add(index);
+  }
+  const enabled = (name: string, type: string) =>
+    registry?.models.find((m) => m.name === name && m.type === type)?.enabled;
+
+  return (
+    <div className="nx-settings-stack" data-testid="nexus-settings-voice">
+      <AccessLead
+        eyebrow="Microphone test"
+        title="Try a short phrase"
+        body="This preview illustrates the input level without using your microphone."
+        action={
+          <Button variant="outline" onClick={() => void play()} aria-pressed={sample === "playing"}>
+            <AudioLines size={14} aria-hidden="true" />
+            {sample === "playing" ? "Stop sample" : "Play sample"}
+          </Button>
+        }
+        diagram={<WaveArt />}
+      />
+      {shown ? (
+        <InsetBox role="status" data-testid="nexus-voice-sample">
+          <p>{phrase}</p>
+          {sample === "failed" ? <p>Read aloud is unavailable right now.</p> : null}
+        </InsetBox>
+      ) : null}
+      <div className="nx-split">
+        <Panel title="Dictation">
+          <div className="nx-mgr-form">
+            <FormField className="nx-field" label="Speech recognition">
+              <Select value={dictation} disabled={saving} onChange={(e) => setDictation(e.currentTarget.value)}>
+                <option value="whisper">High quality · Whisper</option>
+                <option value="phone">Phone speech recognition</option>
+              </Select>
+            </FormField>
+            {!phone ? (
+              <FormField className="nx-field" label="Clean up the transcript">
+                <Select
+                  value={cleanupValue}
+                  disabled={saving || !settings}
+                  onChange={(e) => setCleanup(e.currentTarget.value as Cleanup)}
+                >
+                  <option value="codex">Codex</option>
+                  <option value="claude">Claude</option>
+                  <option value="off">Off</option>
+                </Select>
+              </FormField>
+            ) : null}
+            <div className="nx-voice-toggle">
+              <ToggleRow
+                title={
+                  <button type="button" className="nx-list-title-btn" onClick={(e) => { e.preventDefault(); openReadAloud(); }}>
+                    Read replies aloud
+                  </button>
+                }
+                subtitle={`${tts ? voiceModelTitle(tts.name) : "No voice"} · This device`}
+                checked={readReplies}
+                disabled={saving}
+                onChange={setReadReplies}
+              />
+            </div>
+            <Button variant="primary" className="nx-mgr-wide" disabled={saving} onClick={() => void save()}>
+              {saving ? "Saving…" : "Save changes"}
+            </Button>
+            {notice ? (
+              <p className="nx-panel-note" role={notice.error ? "alert" : "status"}>
+                {notice.text}
+              </p>
+            ) : null}
+          </div>
+        </Panel>
+        <Panel
+          title="Voice models"
+          action={
+            !phone && settings && settings.models.length < 16 ? (
+              <Button variant="outline" size="sm" onClick={() => openModel(null)}>
+                <Plus size={14} aria-hidden="true" />
+                Add model
+              </Button>
+            ) : undefined
+          }
+        >
+          {failed ? (
+            <StatePanel
+              tone="error"
+              title="Voice unavailable"
+              actions={<Button variant="outline" onClick={onRetry}>Retry</Button>}
+            />
+          ) : (phone ? !registry : !settings) ? (
+            <p className="nx-panel-note">Loading voice models…</p>
+          ) : !models.length ? (
+            <p className="nx-panel-note">No voice models. Voice is off.</p>
+          ) : (
+            models.map((model, index) => {
+              const on = model.enabled === false ? false : enabled(model.name, model.type);
+              const pill = model.keyRef
+                ? { tone: "warning" as const, label: "Waiting for vault" }
+                : on === false
+                  ? { tone: "default" as const, label: "Off" }
+                  : firstOfType.has(index)
+                    ? { tone: "good" as const, label: "On" }
+                    : { tone: "default" as const, label: "Standby" };
+              return (
+                <ListRow
+                  key={`${index}:${model.name}`}
+                  leading={
+                    model.type === "text-to-speech" ? (
+                      <Volume2 size={17} aria-hidden="true" />
+                    ) : (
+                      <Mic size={17} aria-hidden="true" />
+                    )
+                  }
+                  title={voiceModelTitle(model.name)}
+                  subtitle={humanVoiceModelType(model.type)}
+                  trailing={<StatusPill tone={pill.tone}>{pill.label}</StatusPill>}
+                  onClick={phone ? undefined : () => openModel(index)}
+                />
+              );
+            })
+          )}
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
+function VoiceModelPage({
+  settings,
+  index,
+  onClose,
+  onSave,
+  onSetEnabled,
+  onVault,
+}: {
+  settings: Settings;
+  index: number | null;
+  onClose: () => void;
+  onSave: (next: Settings) => Promise<void>;
+  onSetEnabled: (model: Entry, enabled: boolean) => Promise<void>;
+  onVault: () => void;
+}) {
+  const existing = index === null ? null : settings.models[index] ?? null;
+  const [draft, setDraft] = useState<Entry>(
+    existing ?? {
+      name: "",
+      endpoint: "",
+      type: settings.models.some((m) => m.type === "speech-to-text") ? "text-to-speech" : "speech-to-text",
+    },
+  );
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const update = (patch: Partial<Entry>) => {
+    setDraft({ ...draft, ...patch });
+    setNotice(null);
+  };
+  const [toggling, setToggling] = useState(false);
+  const toggle = async (on: boolean) => {
+    // A new model saves its switch with Save model; a stored one switches now.
+    if (!existing) {
+      update({ enabled: on });
+      return;
+    }
+    setToggling(true);
+    setNotice(null);
+    try {
+      await onSetEnabled(existing, on);
+      setDraft((d) => ({ ...d, enabled: on }));
+    } catch {
+      setNotice(on ? "Could not turn this model on." : "Could not turn this model off.");
+    } finally {
+      setToggling(false);
+    }
+  };
+  const save = async () => {
+    const clean: Entry = { ...draft, keyRef: draft.keyRef?.trim() || null };
+    if (!validVoiceModel(clean)) {
+      setNotice("Check the name, an HTTPS endpoint and a secret:// reference.");
       return;
     }
     setSaving(true);
     try {
-      const result = await ui.ctx.backend.invoke<Settings>("voice_configure", {
-        cleanupModel,
-        models: models.map(({ keyRef, ...entry }) => keyRef ? { ...entry, keyRef } : entry),
-      });
-      setModels(result.models);
-      setNotice("Saved");
-    } catch { setNotice("Could not save voice settings."); }
-    finally { setSaving(false); }
+      const models = [...settings.models];
+      if (index === null) models.push(clean);
+      else models[index] = clean;
+      await onSave({ ...settings, models });
+      onClose();
+    } catch {
+      setNotice("Could not save this model.");
+    } finally {
+      setSaving(false);
+    }
   };
-  return <div className="nx-settings-stack">
-    <div className="nx-settings-head">
-      <h2>Voice</h2>
-      <p className="nx-settings-note">Managed Kokoro prefers Codex realtime through your ChatGPT login
-        and falls back to Kokoro when unavailable. Only Play sends message text.
-        Custom models use the first saved endpoint of each type.</p>
-    </div>
-    {models?.some(m => m.name === "kokoro" && m.type === "text-to-speech") && <ReadAloudRoute ui={ui} />}
-    <p className="nx-settings-note">Managed Whisper uses recent chat excerpts for spelling.
-      Nexus handles text cleanup when you send a dictated draft.</p>
-    {models?.map((item, index) => {
-      const update = (patch: Partial<Entry>) =>
-        change(models.map((model, i) => i === index ? { ...model, ...patch } : model));
-      return <section className="nx-settings-panel" key={index}>
-        <div className="nx-settings-panel-head">
-          <select className="nx-qbtn" aria-label="Type" value={item.type} disabled={saving}
-            onChange={e => update({ type: e.target.value as Entry["type"] })}>
+  const remove = async () => {
+    if (index === null) return;
+    setSaving(true);
+    try {
+      await onSave({ ...settings, models: settings.models.filter((_, i) => i !== index) });
+      onClose();
+    } catch {
+      setNotice("Could not remove this model.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div className="nx-solo" data-testid="nexus-voice-model">
+      <FocusCard
+        icon={<AudioLines size={22} />}
+        title="Voice model"
+        subtitle="Connect a speech service using a saved reference."
+        footer={
+          <>
+            {index !== null ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="icon-sm"
+                    className="nx-focus-more"
+                    aria-label="More model actions"
+                    disabled={saving}
+                  >
+                    <MoreHorizontal size={15} aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  <DropdownMenuItem onSelect={() => void remove()}>Remove model</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
+            <Button variant="outline" disabled={saving} onClick={onClose}>
+              Cancel
+            </Button>
+            <Button variant="primary" disabled={saving} onClick={() => void save()}>
+              {saving ? "Saving…" : "Save model"}
+            </Button>
+          </>
+        }
+      >
+        <FormField className="nx-field" label="Name">
+          <Input value={draft.name} maxLength={128} disabled={saving} onChange={(e) => update({ name: e.currentTarget.value })} />
+        </FormField>
+        <FormField className="nx-field" label="Type">
+          <Select
+            value={draft.type}
+            disabled={saving}
+            onChange={(e) => update({ type: e.currentTarget.value as Entry["type"] })}
+          >
             <option value="speech-to-text">Speech to text</option>
             <option value="text-to-speech">Text to speech</option>
-          </select>
-          <button className="nx-qbtn" type="button" disabled={saving}
-            onClick={() => change(models.filter((_, i) => index !== i))}>Remove</button>
+          </Select>
+        </FormField>
+        <FormField className="nx-field" label="Endpoint">
+          <Input
+            type="url"
+            value={draft.endpoint}
+            maxLength={512}
+            placeholder="https://…/v1"
+            disabled={saving}
+            onChange={(e) => update({ endpoint: e.currentTarget.value })}
+          />
+        </FormField>
+        <FormField className="nx-field" label="Vault reference">
+          <Input
+            autoComplete="off"
+            spellCheck={false}
+            value={draft.keyRef ?? ""}
+            placeholder="Optional · secret://name"
+            disabled={saving}
+            onChange={(e) => update({ keyRef: e.currentTarget.value })}
+          />
+        </FormField>
+        <div className="nx-voice-toggle">
+          <ToggleRow
+            title="Enable model"
+            subtitle="Uses the selected voice service."
+            checked={(existing ?? draft).enabled !== false}
+            disabled={saving || toggling}
+            testId="nexus-voice-model-enabled"
+            onChange={(on) => void toggle(on)}
+          />
         </div>
-        <label className="nx-mem-field">Name
-          <input className="nx-mem-input" value={item.name} disabled={saving} maxLength={128}
-            onChange={e => update({ name: e.target.value })} />
-        </label>
-        <label className="nx-mem-field">Endpoint
-          <input type="url" className="nx-mem-input" value={item.endpoint} disabled={saving}
-            maxLength={512} placeholder="https://…/v1" onChange={e => update({ endpoint: e.target.value })} />
-        </label>
-        <label className="nx-mem-field">Key reference
-          <input className="nx-mem-input" autoComplete="off" spellCheck={false} value={item.keyRef ?? ""}
-            placeholder="Optional · secret://name" disabled={saving} onChange={e => update({ keyRef: e.target.value })} />
-        </label>
-        {item.keyRef && <p className="nx-settings-note">References require Nexus Secrets. Until available, this model stays off.</p>}
-      </section>;
-    })}
-    <div className="nx-settings-panel-head">
-      <button className="nx-qbtn" type="button" disabled={saving || !models || models.length >= 16}
-        onClick={() => models && change([...models, { name: "", endpoint: "",
-          type: models.some(m => m.type === "speech-to-text") ? "text-to-speech" : "speech-to-text" }])}>Add model</button>
-      <span className="nx-settings-note" role="status">{notice}</span>
-      <button className="nx-qbtn nx-qbtn-pri" type="button" disabled={saving || !models}
-        onClick={() => void save()}>Save</button>
+        <Button variant="outline" className="nx-mgr-wide" onClick={onVault}>
+          <KeyRound size={14} aria-hidden="true" />
+          View vault
+        </Button>
+        {notice ? (
+          <p className="nx-panel-note" role="alert">
+            {notice}
+          </p>
+        ) : null}
+      </FocusCard>
     </div>
-  </div>;
+  );
+}
+
+function ReadAloudPage({
+  settings,
+  registry,
+  onBack,
+  onManage,
+  onSave,
+}: {
+  settings: Settings | null;
+  registry: ModelRegistry | null;
+  onBack: () => void;
+  onManage: () => void;
+  onSave: (next: Settings) => Promise<void>;
+}) {
+  const prefs = useReadAloudPrefs();
+  const source: { name: string; type: string }[] = settings ? settings.models : registry?.models ?? [];
+  const voices = source
+    .map((m, index) => ({ m, index }))
+    .filter(({ m }) => m.type === "text-to-speech");
+  const [voice, setVoice] = useState(voices[0]?.index ?? -1);
+  useEffect(() => setVoice(voices[0]?.index ?? -1), [voices[0]?.index]);
+  const [mode, setMode] = useState<ReadAloudMode>(prefs.mode);
+  const [skipCode, setSkipCode] = useState(prefs.skipCode);
+  const [linkTitles, setLinkTitles] = useState(prefs.linkTitles);
+  const [punctuation, setPunctuation] = useState((settings?.cleanupModel ?? "codex") !== "off");
+  const [keepOriginal, setKeepOriginal] = useState(prefs.keepOriginal);
+  const [notice, setNotice] = useState<{ error: boolean; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    setNotice(null);
+    try {
+      saveReadAloudPrefs({ mode, skipCode, linkTitles, keepOriginal });
+      if (settings) {
+        const models = [...settings.models];
+        const first = models.findIndex((m) => m.type === "text-to-speech");
+        if (voice >= 0 && first >= 0 && voice !== first) models.splice(first, 0, ...models.splice(voice, 1));
+        const cleanupModel: Cleanup = punctuation
+          ? settings.cleanupModel === "off" ? "codex" : settings.cleanupModel
+          : "off";
+        if (cleanupModel !== settings.cleanupModel || voice !== first)
+          await onSave({ models, cleanupModel });
+      }
+      setNotice({ error: false, text: "Saved" });
+    } catch {
+      setNotice({ error: true, text: "Could not save read aloud settings." });
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div className="nx-read-aloud" data-testid="nexus-read-aloud">
+      <PageHeader
+        before={
+          <Button variant="outline" onClick={onBack}>
+            <ArrowLeft size={14} aria-hidden="true" />
+            Voice settings
+          </Button>
+        }
+        title="Read aloud"
+        subtitle="Choose which voice reads messages on this device."
+      />
+      <Panel title="Playback">
+        <div className="nx-formset">
+          <FormField className="nx-field" label="Voice model">
+            <Select
+              value={String(voice)}
+              disabled={saving || !settings || voices.length < 2}
+              onChange={(e) => setVoice(Number(e.currentTarget.value))}
+            >
+              {voices.length ? (
+                voices.map(({ m, index }) => (
+                  <option key={index} value={index}>
+                    {voiceModelTitle(m.name)}
+                  </option>
+                ))
+              ) : (
+                <option value="-1">No voice model</option>
+              )}
+            </Select>
+          </FormField>
+          <FormField className="nx-field" label="Read messages">
+            <Select value={mode} disabled={saving} onChange={(e) => setMode(e.currentTarget.value as ReadAloudMode)}>
+              <option value="request">On request</option>
+              <option value="headphones">When using headphones</option>
+              <option value="always">Always</option>
+            </Select>
+          </FormField>
+          <label className="nx-check">
+            <input type="checkbox" checked={skipCode} disabled={saving} onChange={(e) => setSkipCode(e.currentTarget.checked)} />
+            Skip code blocks
+          </label>
+          <label className="nx-check">
+            <input type="checkbox" checked={linkTitles} disabled={saving} onChange={(e) => setLinkTitles(e.currentTarget.checked)} />
+            Read link titles instead of addresses
+          </label>
+        </div>
+      </Panel>
+      <Panel title="Transcription">
+        <div className="nx-formset">
+          <label className="nx-check">
+            <input
+              type="checkbox"
+              checked={punctuation}
+              disabled={saving || !settings}
+              onChange={(e) => setPunctuation(e.currentTarget.checked)}
+            />
+            Clean up punctuation
+          </label>
+          <label className="nx-check">
+            <input type="checkbox" checked={keepOriginal} disabled={saving} onChange={(e) => setKeepOriginal(e.currentTarget.checked)} />
+            Keep the original transcript
+          </label>
+        </div>
+        <div className="nx-page-actions nx-read-aloud-actions">
+          {notice ? (
+            <span className="nx-panel-note" role={notice.error ? "alert" : "status"}>
+              {notice.text}
+            </span>
+          ) : null}
+          <Button variant="outline" onClick={onManage}>
+            Manage models
+          </Button>
+          <Button variant="primary" disabled={saving} onClick={() => void save()}>
+            <Check size={14} aria-hidden="true" />
+            Save
+          </Button>
+        </div>
+      </Panel>
+    </div>
+  );
 }

@@ -9,9 +9,20 @@ import asyncio
 import hashlib
 import json
 import math
+from pathlib import Path
 import re
 
 import httpx
+
+_EVENT_KINDS_CONTRACT = json.loads(
+    Path(__file__).with_name("recording_event_kinds.json").read_text(encoding="utf-8")
+)
+_KIND_SPECS = _EVENT_KINDS_CONTRACT["kinds"]
+RECORDING_EVENT_KINDS = frozenset(_KIND_SPECS.keys())
+_EDITABLE_FIELDS = {
+    kind: tuple(spec["editableFields"])
+    for kind, spec in _KIND_SPECS.items()
+}
 
 
 class RecordingReadAuthError(RuntimeError):
@@ -186,30 +197,34 @@ def _same_json(left, right) -> bool:
 
 
 def _document(value, event: str, *, hook_observation: bool = False) -> dict:
+    del hook_observation
     document = _object(value, ("kind", "data"), ("purpose",))
     kind, data = document["kind"], document["data"]
-    _require(type(data) is dict)
+    _require(type(data) is dict and type(kind) is str)
+    spec = _KIND_SPECS.get(kind)
+    _require(spec is not None)
     if event == "agent.input":
-        _require(kind == "text" and document.get("purpose") in ("prompt", "bus_delivery", "initial_prompt"))
+        _require(bool(spec["allowedInInput"]) and document.get("purpose") in ("prompt", "bus_delivery", "initial_prompt"))
     else:
         _require(event == "agent.output" and "purpose" not in document)
-    if kind in ("text", "thinking", "user_input"):
+    shape = spec["shape"]
+    if shape == "text":
         _require(type(data.get("text")) is str)
-    elif kind == "tool_call":
+    elif shape == "tool_call":
         # Provider strings are source content, not Nexus authority tokens.
         _require(type(data.get("id")) is str)
         _require("tool" not in data or type(data["tool"]) is str)
-    elif kind == "plan":
+    elif shape == "plan":
         _require("text" in data or "entries" in data)
         _require("text" not in data or type(data["text"]) is str)
         _require("entries" not in data or type(data["entries"]) is list)
-    elif kind == "commands":
+    elif shape == "commands":
         _require(type(data.get("commands")) is list)
-    elif kind == "compaction":
-        _require(hook_observation and type(data.get("operationId")) is str and bool(data["operationId"])
+    elif shape == "compaction":
+        _require(type(data.get("operationId")) is str and bool(data["operationId"])
                  and data.get("phase") in ("started", "ended", "cleared"))
     else:
-        _require(kind == "turn_end")
+        _require(shape == "readonly_freeform")
     return document
 
 
@@ -245,8 +260,7 @@ def _handoff(value, page_binding: dict) -> dict:
         if not prepared["handlerApplied"]:
             _require(_same_json(original, resolved))
         else:
-            editable = {"text": ("text",), "thinking": ("text",), "user_input": ("text",),
-                        "plan": ("text", "entries"), "tool_call": ("title", "input", "output")}.get(original["kind"], ())
+            editable = _EDITABLE_FIELDS.get(original["kind"], ())
             before, after = original["data"], resolved["data"]
             _require(all((key in before) == (key in after) for key in editable))
             _require(_same_json({k: v for k, v in before.items() if k not in editable},
@@ -375,7 +389,8 @@ def project_history(page: dict, binding: dict) -> dict:
             else:
                 _require(payload.get("type") == "occurrence" and type(payload.get("source")) is dict
                          and event.get("type") == "agent.update" and event.get("sessionId") == binding["sessionId"]
-                         and type(event.get("kind")) is str and type(event.get("data")) is dict
+                         and type(event.get("kind")) is str and event.get("kind") in RECORDING_EVENT_KINDS
+                         and type(event.get("data")) is dict
                          and type(envelope.get("epoch")) is str and type(envelope.get("cursor")) is str)
                 kind = event["kind"]
                 label = "source chunk; assembly unknown" if kind in ("text", "thinking") else "source observation; outcome not inferred"

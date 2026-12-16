@@ -11,6 +11,7 @@
 // logo; never a successor's, a same-named agent's or another Gateway's
 // identity. Presence is offline only on explicit offline evidence. Threads
 // and DMs carry a title only. Updates ride the existing store subscription.
+import { resolveAgentActivity } from "./agentActivity";
 import { harnessKind, isLivePresence, type NexusMember } from "./model";
 import type {
   PresentationMark,
@@ -102,6 +103,10 @@ function conversationHeaderDescriptor(
   // member reports no harness.
   const harness = member.agent?.trim() ? harnessKind(member.agent) : null;
   const mark = memberPresenceMark(member);
+  const activity = resolveAgentActivity({
+    member,
+    gatewayOffline: Boolean(ui.store.getSnapshot().gatewayOffline),
+  });
   return {
     title: conversationTitle("session", member.name),
     leading: { kind: "avatar", seed: avatarForMember(member, ui.store.getSnapshot().avatars).seed },
@@ -109,6 +114,12 @@ function conversationHeaderDescriptor(
     // The mark carries presence (label, tooltip, emphasis), so the separate
     // status word is omitted; without a mark the status stays.
     ...(mark ? { subtitleMark: mark } : { status: presenceStatus(member.presence) }),
+    // T-1545: live tab-strip activity indicator shared with rail & lane header,
+    // driven directly from Nexus presence even when this tab is inactive/unmounted.
+    tabStatus: {
+      tone: activity.laneState.tone,
+      label: activity.laneState.label,
+    },
   };
 }
 

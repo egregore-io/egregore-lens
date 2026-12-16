@@ -1,0 +1,612 @@
+/* v5 Jobs pages (T-1522). Lens tokens only; the page frame, panels, rows and
+   pills come from the Nexus kit. */
+.nxj-page {
+  container: nx-dash loop-list / inline-size;
+}
+.nxj-page .lens-select {
+  appearance: auto;
+  width: 100%;
+  min-height: 2.625rem;
+  border-color: var(--lens-border-strong);
+  border-radius: var(--lens-radius-lg);
+}
+.nxj-page .lens-input {
+  border-radius: var(--lens-radius-lg);
+}
+.nxj-page textarea.lens-input {
+  min-height: 5.5rem;
+}
+.nxj-filters {
+  align-items: stretch;
+}
+/* Search, agent and Needs attention on one line (scripts-v6). */
+.nxj-filters:has(> .nxj-attention) {
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr) auto;
+}
+/* A lone Found on this machine panel spans the page. */
+.nxj-machine > .nx-panel:only-child {
+  grid-column: 1 / -1;
+}
+.nxj-muted {
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+
+/* Job list */
+.nxj-table {
+  overflow: hidden;
+  border: 1px solid var(--nx-edge);
+  border-radius: var(--lens-radius-xl);
+  background: var(--nx-panel);
+}
+.nxj-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) 1rem;
+  align-items: center;
+  gap: var(--lens-space-3);
+  padding: 0.9375rem 1.25rem;
+  border: 0;
+  background: transparent;
+  color: var(--lens-text-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.nxj-table > [role="listitem"] + [role="listitem"] {
+  border-top: 1px solid var(--nx-edge);
+}
+.nxj-row:hover {
+  background: var(--lens-bg-hover);
+}
+.nxj-row:focus-visible {
+  outline: 2px solid var(--lens-text-muted);
+  outline-offset: -2px;
+}
+.nxj-name {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
+}
+.nxj-name b {
+  font-weight: 560;
+  overflow-wrap: anywhere;
+}
+.nxj-name small,
+.nxj-when {
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+.nxj-target {
+  min-width: 0;
+}
+.nxj-chevron {
+  color: var(--lens-text-secondary);
+}
+.nxj-none {
+  padding: var(--lens-space-4);
+}
+
+/* Job page */
+.nxj-clock-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-3);
+}
+.nxj-clock {
+  font-size: 2.5rem;
+  font-weight: 560;
+  line-height: 1.15;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+  color: var(--lens-text-primary);
+}
+.nxj-cadence {
+  margin: var(--lens-space-1) 0 var(--lens-space-2);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+.nxj-people {
+  margin-top: var(--lens-space-2);
+}
+.nxj-message,
+.nxj-preview {
+  margin: 0 0 var(--lens-space-2);
+  color: var(--lens-text-primary);
+}
+.nxj-preview {
+  font-size: 1.125rem;
+  font-weight: 560;
+  letter-spacing: -0.02em;
+}
+.nxj-log {
+  margin: 0;
+  padding: 0 0 0 var(--lens-space-1);
+  list-style: none;
+}
+.nxj-log li {
+  position: relative;
+  padding: 0 0 var(--lens-space-4) 1.5rem;
+  border-left: 1px solid var(--nx-edge);
+}
+.nxj-log li:last-child {
+  padding-bottom: var(--lens-space-1);
+}
+.nxj-log li::before {
+  content: "";
+  position: absolute;
+  left: -0.25rem;
+  top: 0.3rem;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--lens-warning);
+}
+.nxj-log li[data-ok="true"]::before {
+  background: var(--lens-good);
+}
+.nxj-log time {
+  display: block;
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-micro);
+}
+.nxj-log p {
+  margin: 0.125rem 0 0;
+  color: var(--lens-text-primary);
+}
+.nxj-controls,
+.nxj-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lens-space-2);
+}
+.nxj-tech {
+  margin-top: var(--lens-space-3);
+  color: var(--lens-text-primary);
+}
+.nxj-tech summary {
+  cursor: pointer;
+}
+.nxj-mono {
+  margin: var(--lens-space-2) 0;
+  font: 400 var(--lens-text-xs) / 1.5 var(--lens-font-mono);
+  color: var(--lens-text-secondary);
+  overflow-wrap: anywhere;
+}
+.nxj-notice {
+  color: var(--lens-text-primary);
+}
+.nxj-related {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lens-space-5);
+  margin-top: var(--lens-space-4);
+  padding-top: var(--lens-space-4);
+  border-top: 1px solid var(--nx-edge);
+}
+.nxj-related button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+  cursor: pointer;
+}
+.nxj-related button:hover {
+  color: var(--lens-text-primary);
+}
+
+/* Run history */
+.nxj-runs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.nxj-output,
+.nxj-inset {
+  margin: var(--lens-space-1) 0 var(--lens-space-2);
+  padding: var(--lens-space-3);
+  border: 1px solid var(--nx-edge);
+  border-radius: var(--lens-radius-lg);
+  background: var(--lens-bg-primary);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+.nxj-output {
+  font-family: var(--lens-font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Forms: new and edit job, custom schedule, adopt */
+.nxj-form {
+  display: grid;
+  gap: var(--lens-space-4);
+}
+.nxj-form .lens-form-field {
+  display: grid;
+  gap: 0.4375rem;
+}
+.nxj-form .lens-form-field-label {
+  font-weight: 500;
+  color: var(--lens-text-primary);
+}
+.nxj-check {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  color: var(--lens-text-primary);
+}
+.nxj-page .nxj-submit {
+  width: 100%;
+}
+.nxj-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lens-space-3) var(--lens-space-5);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.nxj-days label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  color: var(--lens-text-primary);
+}
+.nxj-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--lens-space-4);
+}
+.nxj-page.nxj-adopt {
+  max-width: 42.5rem;
+}
+
+@container nx-dash (max-width: 30rem) {
+  .nxj-row {
+    grid-template-columns: minmax(0, 1fr) auto 1rem;
+    padding: 0.8125rem 0.9375rem;
+  }
+  .nxj-target,
+  .nxj-when {
+    display: none;
+  }
+}
+.nxl-shell .nxj-page time {
+  font-family: inherit;
+}
+.nxj-inset {
+  white-space: pre-wrap;
+}
+
+/* Script system identities on Jobs rows and the job page (T-1661, scripts-v6). */
+.nxj-cli-toggle[data-on="true"] {
+  background: var(--lens-bg-tertiary);
+  color: var(--lens-text-primary);
+}
+.nxj-cli {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  min-width: 0;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--nx-edge);
+  border-radius: var(--lens-radius-lg);
+  background: var(--lens-bg-secondary);
+}
+.nxj-cli code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--lens-font-mono);
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-primary);
+}
+.nxj-cli-copy {
+  display: inline-grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 0;
+  border-radius: var(--lens-radius-md);
+  background: transparent;
+  color: var(--lens-text-secondary);
+  cursor: pointer;
+}
+.nxj-cli-copy:hover {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+.nxj-cli-note {
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+.nxj-attention[data-on="true"] {
+  background: var(--lens-bg-tertiary);
+}
+.nxj-attention small {
+  color: var(--lens-text-secondary);
+}
+.nxj-unavailable {
+  margin: 0;
+}
+.nxj-identity-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  margin-top: 0.25rem;
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+.nxj-identity-line b {
+  color: var(--lens-text-primary);
+  font-weight: 520;
+}
+.nxj-found .nx-list-text small {
+  display: block;
+}
+.nxj-found-acts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--lens-space-2);
+}
+.nxj-identity-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-2);
+}
+.nxj-identity-meta {
+  margin: 0 0 var(--lens-space-3);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-sm);
+  line-height: 1.5;
+}
+.nxj-identity .nxj-controls {
+  flex-wrap: wrap;
+  margin-bottom: var(--lens-space-3);
+}
+.nxj-path {
+  display: block;
+  margin-bottom: var(--lens-space-2);
+  overflow-wrap: anywhere;
+  font-family: var(--lens-font-mono);
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-primary);
+}
+.nxj-confirm-copy {
+  margin: var(--lens-space-3) 0;
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-sm);
+  line-height: 1.5;
+}
+.nxj-confirm-copy p {
+  margin: 0 0 var(--lens-space-2);
+}
+@container nx-dash (max-width: 40rem) {
+  .nxj-filters:has(> .nxj-attention) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .nxj-found.nx-list-row {
+    flex-wrap: wrap;
+  }
+  .nxj-found .nx-list-trail {
+    flex: 1 1 100%;
+    padding-inline-start: calc(17px + var(--lens-space-3));
+  }
+  .nxj-found-acts {
+    justify-content: flex-start;
+  }
+}
+
+/* Scripts-v6 layout on the machine-wide Jobs page: the list with an inline
+   inspector beside it, row switches and ⋯ menus, confirmations over the page. */
+.nxj-workspace {
+  display: grid;
+  gap: var(--lens-space-4);
+  align-items: start;
+}
+.nxj-workspace[data-open="true"] {
+  grid-template-columns: minmax(0, 1.55fr) minmax(17.5rem, 1fr);
+}
+.nxj-list {
+  container: nxj-list / inline-size;
+  display: grid;
+  gap: var(--lens-space-4);
+  min-width: 0;
+}
+.nxj-item {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.nxj-item .nxj-row {
+  flex: 1;
+  min-width: 0;
+}
+.nxj-item:has(.nxj-row-controls) .nxj-row {
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 0.8fr);
+}
+.nxj-item[data-selected="true"],
+.nxj-found[data-selected="true"] {
+  background: var(--lens-accent-faint, var(--lens-bg-active));
+}
+.nxj-row-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  padding-inline-end: 1rem;
+}
+@container nxj-list (max-width: 34rem) {
+  .nxj-item {
+    align-items: flex-start;
+  }
+  .nxj-item:has(.nxj-row-controls) .nxj-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 0.375rem;
+  }
+  .nxj-row-controls {
+    padding-block-start: 0.9375rem;
+  }
+}
+.nxj-aside {
+  position: sticky;
+  top: var(--lens-space-4);
+  display: grid;
+  gap: var(--lens-space-3);
+  min-width: 0;
+  padding: var(--lens-space-5);
+  border: 1px solid var(--nx-edge);
+  border-radius: var(--lens-radius-xl);
+  background: var(--nx-panel);
+}
+.nxj-aside-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+.nxj-aside-close,
+.nxj-confirm-close {
+  display: inline-grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border: 0;
+  border-radius: var(--lens-radius-md);
+  background: transparent;
+  color: var(--lens-text-secondary);
+  cursor: pointer;
+}
+.nxj-aside-close:hover,
+.nxj-confirm-close:hover {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+.nxj-aside h2 {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 600;
+  outline: none;
+}
+.nxj-aside-sub {
+  margin: 0;
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-sm);
+}
+.nxj-aside-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lens-space-1);
+}
+.nxj-aside .lens-button.nxj-danger {
+  color: var(--lens-danger);
+}
+.nxj-aside-section,
+.nxj-aside .nxj-record {
+  display: grid;
+  gap: var(--lens-space-1);
+  margin: 0;
+  padding: var(--lens-space-4) 0 0;
+  border: 0;
+  border-top: 1px solid var(--nx-edge);
+  border-radius: 0;
+  background: none;
+}
+.nxj-aside-section h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  margin: 0 0 var(--lens-space-1);
+  font-size: var(--lens-text-sm);
+  font-weight: 600;
+}
+.nxj-aside .nxj-record .nx-panel-head h2 {
+  font-size: var(--lens-text-sm);
+}
+.nxj-aside .nxj-identity {
+  margin: 0;
+}
+.nxj-confirm {
+  display: grid;
+  gap: var(--lens-space-3);
+  padding: var(--lens-space-5);
+}
+.nxj-confirm > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-3);
+}
+.nxj-confirm > header h2 {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+.nxj-confirm > footer {
+  justify-content: flex-end;
+}
+/* Prism selection: the chosen type carries the accent; the artwork stays on phones. */
+.nxl-shell .nxj-page .nxl-signals button[aria-pressed="true"] {
+  background: var(--lens-accent-faint, var(--lens-bg-active));
+  box-shadow: inset 0 -2px var(--lens-accent, currentColor);
+}
+.nxl-shell .nxj-page .nxl-signals button[aria-pressed="true"] .nxl-network {
+  color: var(--lens-accent, currentColor);
+}
+/* Row switches and the danger items of the ⋯ menu, as v6 draws them. */
+.nxj-page .nxl-toggle[data-enabled="true"] {
+  background: var(--lens-accent, var(--lens-text-primary));
+  border-color: var(--lens-accent, var(--lens-text-primary));
+}
+.nxl-menu [role=menuitem].nxj-menu-danger {
+  color: var(--lens-danger);
+}
+.nxj-aside .nx-kv {
+  padding-block: 0.375rem;
+  border: 0;
+}
+.nxj-attention[aria-pressed="true"] {
+  border-color: var(--lens-warning);
+  color: var(--lens-warning);
+}
+@container loop-list (max-width: 410px) {
+  .nxj-page .nxl-network {
+    display: block;
+    top: 0.375rem;
+    right: 0.25rem;
+    width: 2.25rem;
+    transform: none;
+  }
+}
+@container nx-dash (max-width: 44rem) {
+  .nxj-workspace[data-open="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .nxj-workspace[data-open="true"] > .nxj-list {
+    display: none;
+  }
+  .nxj-aside {
+    position: static;
+  }
+}
+@container nxj-list (max-width: 34rem) {
+  .nxj-found.nx-list-row {
+    flex-wrap: wrap;
+  }
+  .nxj-found .nx-list-trail {
+    flex: 1 1 100%;
+    padding-inline-start: calc(17px + var(--lens-space-3));
+  }
+  .nxj-found-acts {
+    justify-content: flex-start;
+  }
+}

@@ -188,6 +188,11 @@ contextBridge.exposeInMainWorld("lensElectron", {
       attachId: request.attachId,
     });
   },
+  onBrowserAddressShortcut(callback) {
+    const wrapped = (_event, guestId) => callback(guestId);
+    ipcRenderer.on("lens:browser-address-shortcut", wrapped);
+    return () => ipcRenderer.removeListener("lens:browser-address-shortcut", wrapped);
+  },
   browserResolveGuest(input) {
     return ipcRenderer.invoke("lens:browser-resolve-guest", input || {});
   },

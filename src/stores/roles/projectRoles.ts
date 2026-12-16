@@ -27,8 +27,20 @@ export type RoleJob = Readonly<{
 
 export type RoleJobLink = Readonly<{ name: string; run: RoleJobRun }>;
 
+export type RoleMcpServerSpec =
+  | Readonly<{ type: "stdio"; command: string; args?: readonly string[]; env?: Readonly<Record<string, string>> }>
+  | Readonly<{ type: "http"; url: string; headers?: Readonly<Record<string, string>> }>;
+
+export type RoleMcpServerEntry = Readonly<{
+  enabled: boolean;
+  spec?: RoleMcpServerSpec;
+}>;
+
 export type ProjectRoleSetup = Readonly<{
   skills: readonly string[];
+  disabledSkills?: readonly string[];
+  mcpServers?: Readonly<Record<string, RoleMcpServerEntry>>;
+  hubGrants?: Readonly<Record<string, "allow" | "deny">>;
   jobs: readonly RoleJobLink[];
 }>;
 
@@ -58,10 +70,29 @@ export type ProjectRolesState = Readonly<{
 }>;
 
 export const PROJECT_ROLES_STORAGE_KEY = "lens.project-roles.v1";
+export const PROJECT_ROLES_MIGRATED_KEY = "lens.project-roles.migrated.v1";
 export const DEFAULT_BASE_SKILLS: readonly string[] = Object.freeze(["nexus-bus", "lens-commands"]);
 const MAX_CHANGES = 50;
 const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
 const JOB_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const MCP_SERVER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const HUB_GRANT_TARGET_RE = /^(\*|[A-Za-z0-9_-]{1,64}(\/[A-Za-z0-9_-]{1,64})?)$/;
+
+export type ProjectRolesPersistenceDoc = Readonly<{
+  exists: boolean;
+  revision: number;
+  baseSkills: readonly string[];
+  roles: Readonly<Record<string, ProjectRoleSetup>>;
+  jobs: readonly RoleJob[];
+  changes: readonly RoleChange[];
+  globalDefaults?: Readonly<Record<string, ProjectRoleSetup>>;
+}>;
+
+export type ProjectRolesPersistence = Readonly<{
+  read(projectId: string): Promise<ProjectRolesPersistenceDoc>;
+  save(projectId: string, state: ProjectRolesState, expectedRevision?: number | null): Promise<ProjectRolesPersistenceDoc>;
+  importLegacy(projectId: string, state: ProjectRolesState): Promise<ProjectRolesPersistenceDoc>;
+}>;
 
 const EMPTY_SETUP: ProjectRoleSetup = Object.freeze({ skills: Object.freeze([]), jobs: Object.freeze([]) });
 
@@ -73,6 +104,10 @@ const listeners = new Set<() => void>();
 let memory: Record<string, ProjectRolesState> | null = null;
 let cachedRaw: string | null | undefined;
 const snapshots = new Map<string, ProjectRolesState>();
+let persistence: ProjectRolesPersistence | null = null;
+const revisions = new Map<string, number>();
+const saveChains = new Map<string, Promise<void>>();
+let globalDefaultsCache: Readonly<Record<string, ProjectRoleSetup>> = Object.freeze({});
 
 function uniqueStrings(input: unknown, valid: (value: string) => boolean): string[] {
   if (!Array.isArray(input)) return [];
@@ -98,6 +133,35 @@ function normalizeJob(input: unknown): RoleJob | null {
   };
 }
 
+function normalizeMcpServers(input: unknown): Record<string, RoleMcpServerEntry> | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const out: Record<string, RoleMcpServerEntry> = {};
+  for (const [name, raw] of Object.entries(input as Record<string, unknown>)) {
+    if (!MCP_SERVER_NAME_RE.test(name)) continue;
+    const norm = name.trim().toLowerCase().replace(/-/g, "_");
+    if (norm === "nexus_bus") continue;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const entry = raw as Record<string, unknown>;
+    const enabled = typeof entry.enabled === "boolean" ? entry.enabled : true;
+    const spec = entry.spec && typeof entry.spec === "object" && !Array.isArray(entry.spec)
+      ? (entry.spec as RoleMcpServerSpec)
+      : undefined;
+    out[name] = spec ? { enabled, spec } : { enabled };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeHubGrants(input: unknown): Record<string, "allow" | "deny"> | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const out: Record<string, "allow" | "deny"> = {};
+  for (const [rawTarget, effect] of Object.entries(input as Record<string, unknown>)) {
+    const target = rawTarget.trim();
+    if (!HUB_GRANT_TARGET_RE.test(target)) continue;
+    if (effect === "allow" || effect === "deny") out[target] = effect;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function normalizeSetup(input: unknown): ProjectRoleSetup {
   if (!input || typeof input !== "object") return EMPTY_SETUP;
   const record = input as Record<string, unknown>;
@@ -111,7 +175,16 @@ function normalizeSetup(input: unknown): ProjectRoleSetup {
       jobs.push({ name, run: link.run === "one" ? "one" : "each" });
     }
   }
-  return { skills: uniqueStrings(record.skills, (s) => SKILL_NAME_RE.test(s)), jobs };
+  const disabledSkills = uniqueStrings(record.disabledSkills, (s) => SKILL_NAME_RE.test(s));
+  const mcpServers = normalizeMcpServers(record.mcpServers);
+  const hubGrants = normalizeHubGrants(record.hubGrants);
+  return {
+    skills: uniqueStrings(record.skills, (s) => SKILL_NAME_RE.test(s)),
+    ...(disabledSkills.length > 0 ? { disabledSkills } : {}),
+    ...(mcpServers ? { mcpServers } : {}),
+    ...(hubGrants ? { hubGrants } : {}),
+    jobs,
+  };
 }
 
 function normalizeChange(input: unknown): RoleChange | null {
@@ -215,11 +288,120 @@ export function readProjectRoles(projectId: string): ProjectRolesState {
   return state;
 }
 
+function enqueueDurableSave(projectId: string, next: ProjectRolesState): void {
+  const driver = persistence;
+  if (!driver || !projectId) return;
+  const prev = saveChains.get(projectId) ?? Promise.resolve();
+  const chain = prev
+    .catch(() => {})
+    .then(async () => {
+      if (persistence !== driver) return;
+      const expected = revisions.get(projectId);
+      const saved = await driver.save(projectId, next, expected);
+      revisions.set(projectId, saved.revision);
+    })
+    .catch(() => {
+      // Surface-level callers can inspect durable state via hydrateProjectRoles; never reject sync writers.
+    });
+  saveChains.set(projectId, chain);
+}
+
 function update(projectId: string, change: (state: ProjectRolesState) => ProjectRolesState): ProjectRolesState {
   const all = readAll();
   const next = change(readProjectRoles(projectId));
   writeAll({ ...all, [projectId]: next });
+  enqueueDurableSave(projectId, next);
   return next;
+}
+
+export function registerProjectRolesPersistence(next: ProjectRolesPersistence | null): () => void {
+  persistence = next;
+  return () => {
+    if (persistence === next) persistence = null;
+  };
+}
+
+export function readGlobalRoleDefaultsCache(): Readonly<Record<string, ProjectRoleSetup>> {
+  return globalDefaultsCache;
+}
+
+function readMigratedSet(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = window.localStorage.getItem(PROJECT_ROLES_MIGRATED_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function markMigrated(projectId: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    const set = readMigratedSet();
+    set.add(projectId);
+    window.localStorage.setItem(PROJECT_ROLES_MIGRATED_KEY, JSON.stringify([...set]));
+  } catch {
+    // ignore storage quota / private mode
+  }
+}
+
+function readLegacyLocalEntry(projectId: string): ProjectRolesState | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(PROJECT_ROLES_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const entry = (parsed as Record<string, unknown>)[projectId];
+    if (!entry || typeof entry !== "object") return null;
+    return normalizeProjectRolesState(entry);
+  } catch {
+    return null;
+  }
+}
+
+/** Hydrate one project's durable role setup from disk, performing an idempotent one-time
+ *  import from legacy browser localStorage (`lens.project-roles.v1`) when disk has no file yet. */
+export async function hydrateProjectRoles(projectId: string): Promise<ProjectRolesState> {
+  const driver = persistence;
+  if (!driver || !projectId) return readProjectRoles(projectId);
+  let doc = await driver.read(projectId);
+  if (!doc.exists && !readMigratedSet().has(projectId)) {
+    const legacy = readLegacyLocalEntry(projectId);
+    if (legacy) {
+      doc = await driver.importLegacy(projectId, legacy);
+    }
+    markMigrated(projectId);
+  } else if (doc.exists) {
+    markMigrated(projectId);
+  }
+  const normalized = normalizeProjectRolesState({
+    baseSkills: doc.baseSkills,
+    roles: doc.roles,
+    jobs: doc.jobs,
+    changes: doc.changes,
+  });
+  revisions.set(projectId, doc.revision);
+  if (doc.globalDefaults && typeof doc.globalDefaults === "object") {
+    const normGlobal: Record<string, ProjectRoleSetup> = {};
+    for (const [rid, setup] of Object.entries(doc.globalDefaults)) {
+      if (rid.trim()) normGlobal[rid] = normalizeSetup(setup);
+    }
+    globalDefaultsCache = normGlobal;
+  }
+  const all = readAll();
+  writeAll({ ...all, [projectId]: normalized });
+  return normalized;
+}
+
+export async function flushProjectRolesSavesForTest(projectId?: string): Promise<void> {
+  if (projectId) {
+    await (saveChains.get(projectId) ?? Promise.resolve());
+    return;
+  }
+  await Promise.all([...saveChains.values()]);
 }
 
 export function roleSetup(state: ProjectRolesState, roleId: string | null | undefined): ProjectRoleSetup {
@@ -257,6 +439,55 @@ export function addRoleSkill(projectId: string, roleId: string, name: string): v
 
 export function removeRoleSkill(projectId: string, roleId: string, name: string): void {
   updateRole(projectId, roleId, (setup) => ({ ...setup, skills: setup.skills.filter((s) => s !== name) }));
+}
+
+export function setRoleMcpServer(
+  projectId: string,
+  roleId: string,
+  name: string,
+  entry: RoleMcpServerEntry,
+): void {
+  const clean = name.trim();
+  if (!MCP_SERVER_NAME_RE.test(clean)) throw new Error(`"${name}" is not a valid MCP server name.`);
+  if (clean.toLowerCase().replace(/-/g, "_") === "nexus_bus") {
+    throw new Error('Cannot override reserved MCP server "nexus-bus".');
+  }
+  updateRole(projectId, roleId, (setup) => ({
+    ...setup,
+    mcpServers: { ...(setup.mcpServers ?? {}), [clean]: entry },
+  }));
+}
+
+export function removeRoleMcpServer(projectId: string, roleId: string, name: string): void {
+  updateRole(projectId, roleId, (setup) => {
+    const next = { ...(setup.mcpServers ?? {}) };
+    delete next[name];
+    const { mcpServers: _dropped, ...rest } = setup;
+    return Object.keys(next).length > 0 ? { ...rest, mcpServers: next } : rest;
+  });
+}
+
+export function setRoleHubGrant(
+  projectId: string,
+  roleId: string,
+  target: string,
+  effect: "allow" | "deny",
+): void {
+  const clean = target.trim();
+  if (!HUB_GRANT_TARGET_RE.test(clean)) throw new Error(`"${target}" is not a valid Hub grant target.`);
+  updateRole(projectId, roleId, (setup) => ({
+    ...setup,
+    hubGrants: { ...(setup.hubGrants ?? {}), [clean]: effect },
+  }));
+}
+
+export function removeRoleHubGrant(projectId: string, roleId: string, target: string): void {
+  updateRole(projectId, roleId, (setup) => {
+    const next = { ...(setup.hubGrants ?? {}) };
+    delete next[target];
+    const { hubGrants: _dropped, ...rest } = setup;
+    return Object.keys(next).length > 0 ? { ...rest, hubGrants: next } : rest;
+  });
 }
 
 export function addRoleJob(projectId: string, roleId: string, name: string): void {
@@ -338,9 +569,14 @@ export function resetProjectRolesStoreForTest(): void {
   memory = null;
   cachedRaw = undefined;
   snapshots.clear();
+  persistence = null;
+  revisions.clear();
+  saveChains.clear();
+  globalDefaultsCache = Object.freeze({});
   if (typeof window !== "undefined") {
     try {
       window.localStorage.removeItem(PROJECT_ROLES_STORAGE_KEY);
+      window.localStorage.removeItem(PROJECT_ROLES_MIGRATED_KEY);
     } catch {
       // ignore
     }

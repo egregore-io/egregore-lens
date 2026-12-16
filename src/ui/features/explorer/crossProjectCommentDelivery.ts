@@ -5,6 +5,7 @@
 // linked projects while preserving each link's exact `projectId`.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import { reportRendererFailure } from "@/lib/rendererLog";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 import { fileOwnerRecipient, type CommentRecipientInput } from "@/ports/comments/CommentsPort";
@@ -97,14 +98,30 @@ export function useCrossProjectCommentDelivery({
     try {
       const listResult = await Promise.resolve()
         .then(() => runtime.projects.list())
-        .catch(() => null);
+        .catch((error: unknown) => {
+          reportRendererFailure(
+            "projects.links.read_failed",
+            "lens.projects.links",
+            "cross-project links list read failed",
+            { error },
+          );
+          return null;
+        });
       if (sequence !== request.current) return;
       const projects = Array.isArray(listResult?.projects) ? listResult.projects : [];
       const details = await Promise.all(
         projects.map((project) =>
           Promise.resolve()
             .then(() => runtime.projects.get(project.id))
-            .catch(() => null),
+            .catch((error: unknown) => {
+              reportRendererFailure(
+                "projects.links.read_failed",
+                "lens.projects.links",
+                `cross-project detail read failed (${project.id})`,
+                { error, details: { projectId: project.id } },
+              );
+              return null;
+            }),
         ),
       );
       if (sequence !== request.current) return;
@@ -119,7 +136,13 @@ export function useCrossProjectCommentDelivery({
         }
       }
       setState({ settled: true, links: collected });
-    } catch {
+    } catch (error) {
+      reportRendererFailure(
+        "projects.links.read_failed",
+        "lens.projects.links",
+        "cross-project links refresh threw",
+        { error },
+      );
       if (sequence === request.current) {
         setState({ settled: true, links: [] });
       }
@@ -320,7 +343,13 @@ export function useCrossProjectCommentDelivery({
           return result.status === "accepted"
             ? { status: "accepted", providerId: match.provider.extension.id, messageId: result.messageId }
             : { status: result.status, reason: result.reason };
-        } catch {
+        } catch (error) {
+          reportRendererFailure(
+            "comments.delivery.send_threw",
+            "lens.comments.delivery",
+            "cross-project direct comment delivery send threw",
+            { level: "error", error, details: { providerId: direct.providerId, agentId: direct.agentId } },
+          );
           return { status: "unknown", reason: LOST_REASON };
         }
       }
@@ -344,7 +373,13 @@ export function useCrossProjectCommentDelivery({
           };
         }
         return { status: result.status, reason: result.reason };
-      } catch {
+      } catch (error) {
+        reportRendererFailure(
+          "comments.delivery.send_threw",
+          "lens.comments.delivery",
+          "cross-project linked comment delivery send threw",
+          { level: "error", error, details: { linkId: target.linkId } },
+        );
         return { status: "unknown", reason: LOST_REASON };
       }
     },

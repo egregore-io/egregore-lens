@@ -92,7 +92,6 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
   const [step, setStep] = useState<Step>("edit");
   const [name, setName] = useState("");
   const [kind, setKind] = useState<LaunchableHarness>("claude");
-  const [role, setRole] = useState("");
   const [headless, setHeadless] = useState(false);
   const [folder, setFolder] = useState<Project["folders"][number] | undefined>(project.folders[0]);
   const [prompt, setPrompt] = useState(source.initialPrompt);
@@ -195,7 +194,6 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
       if (!launched.current) {
         const body: NexusAgentLaunchArgs = {
           kind, name: clean, headless, project: source.projectName,
-          ...(role.trim() && { role: role.trim() }),
           ...(folder && { cwd: folder.path }),
           initialPrompt: launchFirstPrompt(boot, prompt),
           expectedGatewayUrl: source.gatewayUrl,
@@ -239,12 +237,9 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
       <label>Name<Input autoFocus value={name} placeholder="e.g. Rowan" onChange={e => setName(e.target.value)} /></label>
       {clean && duplicate(snapshot) && <small role="alert">This name is in use. Link the existing agent or choose another name.</small>}
       <HarnessChoices kind={kind} setKind={setKind} />
-      <div className="nx-newagent-grid2">
-        <label>Role<Input placeholder="e.g. Reviewer" value={role} onChange={e => setRole(e.target.value)} /></label>
-        <label>Mode<select value={headless ? "headless" : "headed"} onChange={e => setHeadless(e.target.value === "headless")}>
-          <option value="headed">Headed</option><option value="headless">Headless</option>
-        </select></label>
-      </div>
+      <label>Mode<select value={headless ? "headless" : "headed"} onChange={e => setHeadless(e.target.value === "headless")}>
+        <option value="headed">Headed</option><option value="headless">Headless</option>
+      </select></label>
       <label>Working folder<select value={folder?.id ?? ""} onChange={e => setFolder(project.folders.find(f => f.id === e.target.value))}>
         {project.folders.map(f => <option key={f.id} value={f.id}>{f.label}</option>)}
         <option value="">Agent home</option>
@@ -262,7 +257,6 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
     </> : step === "review" ? <>
       <dl>
         <dt>Harness</dt><dd>{kind} · {headless ? "Headless" : "Headed"}</dd>
-        <dt>Role</dt><dd>{role.trim() || "None"}</dd>
         <dt>Working folder</dt><dd>{folder?.path || "Agent home"}</dd>
         <dt>Project link</dt><dd>{link ? "Link after launch" : "Do not link"}</dd>
         <dt>Channels</dt><dd>{channels.map(c => "#" + c.name).join(", ") || "None"}</dd>

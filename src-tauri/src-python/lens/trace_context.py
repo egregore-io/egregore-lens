@@ -18,6 +18,8 @@ from lens.appspace import LOGS_ROOT
 
 NEXUS_TRACE_HEADER = "X-Nexus-Trace-Id"
 LENS_NEXUS_LOG_FILE = "lens-nexus.jsonl"
+LENS_NEXUS_CHAT_LOG_FILE = "lens-nexus-chat.jsonl"
+LENS_NEXUS_CHAT_COMPONENT = "lens.nexus.chat"
 LOG_SCHEMA_VERSION = 1
 MAX_ROTATE_BYTES = 10 * 1024 * 1024
 MAX_ROTATE_BACKUPS = 3
@@ -185,7 +187,13 @@ def emit_lens_nexus_event(
     if data:
         record["data"] = scrub_data(data)
 
-    target = (logs_root or LOGS_ROOT) / LENS_NEXUS_LOG_FILE
+    root = logs_root or LOGS_ROOT
+    target = root / LENS_NEXUS_LOG_FILE
+    chat_target = (
+        root / LENS_NEXUS_CHAT_LOG_FILE
+        if component == LENS_NEXUS_CHAT_COMPONENT or component.startswith(f"{LENS_NEXUS_CHAT_COMPONENT}.")
+        else None
+    )
     line = json.dumps(record, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
     try:
         with _WRITE_LOCK:
@@ -193,6 +201,10 @@ def emit_lens_nexus_event(
             _rotate_if_needed(target)
             with target.open("a", encoding="utf-8") as handle:
                 handle.write(line)
+            if chat_target is not None:
+                _rotate_if_needed(chat_target)
+                with chat_target.open("a", encoding="utf-8") as handle:
+                    handle.write(line)
     except OSError:
         pass
     return record

@@ -107,7 +107,7 @@ describe("Machine-wide Jobs view safety (ported from the retired project Global 
     await act(async () => { notifyLoopsChanged(); await Promise.resolve(); await Promise.resolve(); });
     expect(scan).toBe(3);
     expect(screen.queryByText("Global housekeeping")).toBeNull();
-    expect(screen.queryByText("No jobs found on this machine.")).toBeNull();
+    expect(screen.queryByText("No jobs yet.")).toBeNull();
   });
 
   it("single-flights a hung machine catalog scan with zero background polling, and rescans on push after settlement", async () => {
@@ -160,14 +160,14 @@ describe("Machine-wide Jobs view safety (ported from the retired project Global 
     mountMachineJobs(invoke as unknown as LoopsBackend["invoke"]);
     await flush();
     fireEvent.click(screen.getByRole("button", { name: "Inspect Global housekeeping" }));
-    const inspector = screen.getByRole("complementary", { name: "Inspect Global housekeeping" });
+    const inspector = screen.getByRole("region", { name: "Inspect Global housekeeping" });
     fireEvent.click(within(inspector).getByRole("button", { name: "Delete Global housekeeping" }));
-    const dialog = screen.getByRole("dialog", { name: "Delete job" });
+    const dialog = screen.getByRole("dialog", { name: "Delete this job?" });
     const confirmBtn = within(dialog).getByRole("button", { name: "Delete job" });
 
     await act(async () => { notifyLoopsChanged(); await Promise.resolve(); await Promise.resolve(); });
     expect(scan).toBe(2);
-    expect(screen.queryByRole("dialog", { name: "Delete job" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Delete this job?" })).toBeNull();
     fireEvent.click(confirmBtn);
     await flush();
     expect(invoke.mock.calls.filter(([verb]) => verb === "loops_delete")).toHaveLength(0);
@@ -190,21 +190,21 @@ describe("Machine-wide Jobs view safety (ported from the retired project Global 
     mountMachineJobs(invoke as unknown as LoopsBackend["invoke"]);
     await flush();
     fireEvent.click(screen.getByRole("button", { name: "Inspect Global housekeeping" }));
-    const inspector = screen.getByRole("complementary", { name: "Inspect Global housekeeping" });
+    const inspector = screen.getByRole("region", { name: "Inspect Global housekeeping" });
     fireEvent.click(within(inspector).getByRole("button", { name: "Delete Global housekeeping" }));
-    const dialog = screen.getByRole("dialog", { name: "Delete job" });
+    const dialog = screen.getByRole("dialog", { name: "Delete this job?" });
     const confirmBtn = within(dialog).getByRole("button", { name: "Delete job" });
 
     await act(async () => { notifyLoopsChanged(); await Promise.resolve(); await Promise.resolve(); });
     expect(scan).toBe(2);
-    expect(screen.queryByRole("dialog", { name: "Delete job" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Delete this job?" })).toBeNull();
     fireEvent.click(confirmBtn);
     await flush();
     expect(invoke.mock.calls.filter(([verb]) => verb === "loops_delete")).toHaveLength(0);
 
     await act(async () => { notifyLoopsChanged(); await Promise.resolve(); await Promise.resolve(); });
     expect(scan).toBe(3);
-    expect(screen.queryByRole("dialog", { name: "Delete job" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Delete this job?" })).toBeNull();
     expect(invoke.mock.calls.filter(([verb]) => verb === "loops_delete")).toHaveLength(0);
   });
 
@@ -223,20 +223,20 @@ describe("Machine-wide Jobs view safety (ported from the retired project Global 
     mountMachineJobs(invoke as unknown as LoopsBackend["invoke"]);
     await flush();
     fireEvent.click(screen.getByRole("button", { name: "Inspect Global housekeeping" }));
-    const inspector = screen.getByRole("complementary", { name: "Inspect Global housekeeping" });
+    const inspector = screen.getByRole("region", { name: "Inspect Global housekeeping" });
     fireEvent.click(within(inspector).getByRole("button", { name: "Edit" }));
-    const saveBtn = within(screen.getByRole("dialog", { name: "Edit job" })).getByRole("button", { name: "Save changes" });
+    const saveBtn = within(screen.getByRole("form", { name: "Edit job" })).getByRole("button", { name: "Save changes" });
 
     await act(async () => { notifyLoopsChanged(); await Promise.resolve(); await Promise.resolve(); });
-    expect(screen.queryByRole("dialog", { name: "Edit job" })).toBeNull();
+    expect(screen.queryByRole("form", { name: "Edit job" })).toBeNull();
     fireEvent.click(saveBtn);
     await flush();
     expect(invoke.mock.calls.filter(([verb]) => verb === "loops_save")).toHaveLength(0);
 
     fireEvent.click(screen.getByRole("button", { name: "New job" }));
-    expect(screen.getByRole("dialog", { name: "New job" })).toBeTruthy();
+    expect(screen.getByRole("form", { name: "New job" })).toBeTruthy();
     await act(async () => { notifyLoopsChanged(); await Promise.resolve(); await Promise.resolve(); });
-    expect(screen.getByRole("dialog", { name: "New job" })).toBeTruthy();
+    expect(screen.getByRole("form", { name: "New job" })).toBeTruthy();
   });
 
   it("still deletes and edits a job that is present in the current machine catalog", async () => {
@@ -248,16 +248,16 @@ describe("Machine-wide Jobs view safety (ported from the retired project Global 
 
     mountMachineJobs(invoke as unknown as LoopsBackend["invoke"]);
     fireEvent.click(await screen.findByRole("button", { name: "Inspect Global housekeeping" }));
-    const inspector = screen.getByRole("complementary", { name: "Inspect Global housekeeping" });
+    const inspector = screen.getByRole("region", { name: "Inspect Global housekeeping" });
     fireEvent.click(within(inspector).getByRole("button", { name: "Edit" }));
-    const editForm = within(screen.getByRole("dialog", { name: "Edit job" }));
+    const editForm = within(screen.getByRole("form", { name: "Edit job" }));
     fireEvent.change(editForm.getByLabelText("Name"), { target: { value: "Global housekeeping v2" } });
     fireEvent.click(editForm.getByRole("button", { name: "Save changes" }));
     await flush();
     expect(invoke).toHaveBeenCalledWith("loops_save", expect.objectContaining({ loopId: machineLoop.id }));
 
-    fireEvent.click(within(inspector).getByRole("button", { name: "Delete Global housekeeping" }));
-    fireEvent.click(within(screen.getByRole("dialog", { name: "Delete job" })).getByRole("button", { name: "Delete job" }));
+    fireEvent.click(within(await screen.findByRole("region", { name: "Inspect Global housekeeping" })).getByRole("button", { name: "Delete Global housekeeping" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Delete this job?" })).getByRole("button", { name: "Delete job" }));
     await flush();
     expect(invoke.mock.calls.filter(([verb]) => verb === "loops_delete")).toEqual([["loops_delete", { loopId: machineLoop.id }]]);
   });

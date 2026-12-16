@@ -3,7 +3,9 @@
 // demand; live updates arrive via the observe stream (P1.5) and session
 // events. Framework-free: React surfaces subscribe via `subscribe()`.
 
+import { logAgentActivityTransition } from "./agentActivity";
 import type { PluginContext } from "./plugin-api";
+import { publishTicketOwnerNames } from "@/lib/ticketOwnerNamesCache";
 import { phoneCacheActive } from "@/lib/phoneCache";
 import type {
   NexusMember,
@@ -13,6 +15,7 @@ import type {
   NexusThread,
 } from "./model";
 import { memberIdentity } from "./model";
+import { emitNexusPluginLog } from "./chatStreamLog";
 import { normalizeGatewayUrl } from "./runtimeSnapshotState";
 import { normalizeNexusSubagents } from "@/ui/features/subagents";
 import {
@@ -22,11 +25,21 @@ import {
   writeCachedFleetStatus,
 } from "./nexusStatusCache";
 
-export type NexusAvatar = {
-  kind: "identicon";
-  identity: string;
-  seed: string;
-};
+export type NexusAvatar =
+  | {
+      kind: "identicon";
+      identity: string;
+      seed: string;
+      palette?: string;
+    }
+  | {
+      kind: "image";
+      identity: string;
+      /** Fallback identicon seed so text/identicon-only surfaces stay type-safe. */
+      seed: string;
+      mime: "image/png" | "image/jpeg" | "image/webp";
+      dataUrl: string;
+    };
 
 export type NexusSnapshot = {
   status: NexusStatus | null;
@@ -810,6 +823,21 @@ export class NexusStore {
         viewerCacheKey(next.status),
       );
     }
+    if (next.members !== prev.members) {
+      const fleetOwners: Array<{ id: string; label: string }> = [];
+      const seenFleet = new Set<string>();
+      for (const m of next.members) {
+        if (m.kind === "human" || m.agent === "human") continue;
+        const id = (m.agentId ?? "").trim();
+        const label = (m.name ?? "").trim();
+        if (!id || !label || seenFleet.has(id)) continue;
+        seenFleet.add(id);
+        fleetOwners.push({ id, label });
+      }
+      if (fleetOwners.length > 0) {
+        publishTicketOwnerNames("__nexus_fleet__", fleetOwners);
+      }
+    }
     for (const listener of this.listeners) listener();
     this.notifyScopedListeners(prev, next);
   }
@@ -1138,9 +1166,10 @@ export class NexusStore {
         subagents: nextSubagents,
       });
     }
-    const matched = this.snapshot.members.some(
+    const matchedMember = this.snapshot.members.find(
       (member) => member.sessionId === event.sessionId,
     );
+    const matched = matchedMember !== undefined;
     if (!matched) {
       let runtimesChanged = false;
       const runtimes = hasSubagents
@@ -1163,8 +1192,22 @@ export class NexusStore {
       return;
     }
     this.pendingStatusSessionIds.add(event.sessionId);
+    const presenceChanged =
+      typeof presence === "string" && matchedMember.presence !== presence;
+    if (typeof presence === "string") {
+      logAgentActivityTransition({
+        sessionId: event.sessionId,
+        agent: matchedMember.name,
+        nextState: presence,
+        source: "presence",
+      });
+    }
+    const documentHidden =
+      typeof document !== "undefined" && Boolean(document.hidden);
     const now = Date.now();
     const withinWindow =
+      !presenceChanged &&
+      !documentHidden &&
       this.statusCoalesceMs > 0 &&
       this.lastStatusCommitAt > 0 &&
       now - this.lastStatusCommitAt < this.statusCoalesceMs;
@@ -1572,6 +1615,16 @@ export class NexusStore {
       }
       const raw = payload.runtimes;
       const truncated = raw.length > MAX_RUNTIME_ROWS;
+      if (truncated) {
+        emitNexusPluginLog({
+          component: "lens.nexus.fleet",
+          event: "fleet.runtimes.truncated",
+          level: "warn",
+          outcome: "ok",
+          summary: `runtimes snapshot truncated from ${raw.length} to ${MAX_RUNTIME_ROWS} rows`,
+          data: { total: raw.length, limit: MAX_RUNTIME_ROWS },
+        });
+      }
       const rows = raw
         .filter((row): row is NexusRuntime => Boolean(row) && typeof row === "object")
         .slice(0, MAX_RUNTIME_ROWS)
@@ -1583,7 +1636,14 @@ export class NexusStore {
           return rest;
         });
       return { rows, authoritative: !truncated };
-    } catch {
+    } catch (error) {
+      emitNexusPluginLog({
+        component: "lens.nexus.fleet",
+        event: "fleet.runtimes.read_failed",
+        level: "warn",
+        outcome: "fail",
+        summary: `runtimes read failed: ${error instanceof Error ? error.message : String(error)}`,
+      });
       return { rows: [], authoritative: false };
     }
   }
@@ -1759,17 +1819,45 @@ function memberRowKey(member: NexusMember): string {
   return JSON.stringify([member.agentId ?? null, member.sessionId ?? null, member.name ?? null]);
 }
 
+const SAFE_AVATAR_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const SAFE_BASE64_RE = /^[A-Za-z0-9+/]+=*$/;
+
 function buildAvatars(
   members: readonly NexusMember[],
 ): ReadonlyMap<string, NexusAvatar> {
   const avatars = new Map<string, NexusAvatar>();
   for (const member of members) {
     const identity = memberIdentity(member);
-    avatars.set(identity, {
-      kind: "identicon",
-      identity,
-      seed: identity,
-    });
+    const custom = member.avatar;
+    if (custom?.kind === "identicon" && typeof custom.seed === "string" && custom.seed.trim()) {
+      const palette = typeof custom.palette === "string" && custom.palette.trim() ? custom.palette.trim() : undefined;
+      avatars.set(identity, {
+        kind: "identicon",
+        identity,
+        seed: custom.seed.trim(),
+        ...(palette ? { palette } : {}),
+      });
+    } else if (
+      custom?.kind === "image" &&
+      SAFE_AVATAR_IMAGE_MIMES.has(custom.mime) &&
+      typeof custom.data === "string" &&
+      custom.data.length > 0 &&
+      SAFE_BASE64_RE.test(custom.data)
+    ) {
+      avatars.set(identity, {
+        kind: "image",
+        identity,
+        seed: identity,
+        mime: custom.mime,
+        dataUrl: `data:${custom.mime};base64,${custom.data}`,
+      });
+    } else {
+      avatars.set(identity, {
+        kind: "identicon",
+        identity,
+        seed: identity,
+      });
+    }
   }
   return avatars;
 }

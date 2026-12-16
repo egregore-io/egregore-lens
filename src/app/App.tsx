@@ -14,8 +14,8 @@ import { ControlRequestsHost } from "@/ui/features/chat/ControlRequests";
 import { PhoneBannerProvider } from "@/ui/features/notifications/PhoneBanner";
 import { ToastHost } from "@/ui/features/notifications/ToastHost";
 import { useHookRequestPluginActivation } from "@/plugin/registerManifestPlugins";
-import { useOpenWaitingAgentRequest } from "@/ui/extensions/projects-dashboard/waitingRequestNavigation";
 import { usePresentedWaitingAgentRequests } from "@/ui/extensions/projects-dashboard/projectWaitingRequests";
+import { NeedsYouBadge } from "@/ui/extensions/projects-dashboard/NeedsYouBadge";
 import { TooltipProvider } from "@/ui/design/primitives";
 import {
   LensRuntimeProvider,
@@ -31,8 +31,11 @@ const appTestRuntime = createAppTestRuntime();
 function WorkbenchToasts({ startBackgroundRequests = false }: { startBackgroundRequests?: boolean }) {
   useHookRequestPluginActivation(startBackgroundRequests);
   const requests = usePresentedWaitingAgentRequests();
-  const onOpenRequest = useOpenWaitingAgentRequest();
-  return <ToastHost waiting={{ requests, onOpenRequest }} />;
+  // Live agent prompts are Needs you badge items (badge v5); no separate waiting toast.
+  return <>
+    <ToastHost />
+    <NeedsYouBadge requests={requests} />
+  </>;
 }
 
 export default function App() {

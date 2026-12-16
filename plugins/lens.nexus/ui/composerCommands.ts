@@ -15,6 +15,8 @@ export type AgentSkillEntry = {
   description: string;
   source: AgentSkillSource;
   argument?: string | null;
+  allowedTools?: readonly string[];
+  requiredMcpServers?: readonly string[];
 };
 
 export type SessionSkillsResult = {

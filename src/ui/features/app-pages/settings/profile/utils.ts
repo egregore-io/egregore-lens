@@ -6,11 +6,23 @@ import type {
 } from "@/ports";
 import { DEFAULT_SCAFFOLD_PROFILE_ID } from "./constants";
 
+function isProfileUiTraceEnabled(): boolean {
+  try {
+    if ((globalThis as { __LENS_PROFILE_TRACE__?: unknown }).__LENS_PROFILE_TRACE__ === true) {
+      return true;
+    }
+    return typeof localStorage !== "undefined" && localStorage.getItem("lens:profile-trace") === "1";
+  } catch {
+    return false;
+  }
+}
+
 export function profileUiTrace(
   event: string,
   fields: Record<string, unknown> = {},
 ) {
-  console.info("[profiles:trace]", event, fields);
+  if (!isProfileUiTraceEnabled()) return;
+  console.debug("[profiles:trace]", event, fields);
 }
 
 export function effortRequiresReasoningModel(value: unknown) {

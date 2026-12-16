@@ -9,7 +9,21 @@ export type OverlayRef =
   | { kind: "ticket-popup"; taskId: string; taskRef?: string | null; version: number }
   | { kind: "reference-overlay"; seq: number }
   | { kind: "overview-decision"; decisionId: string; version: number }
-  | { kind: "usage-quick-view" };
+  | { kind: "usage-quick-view" }
+  | { kind: "chat-image-gallery"; images: readonly ChatGalleryImage[]; index: number };
+
+/** One image in a conversation's gallery (T-1619). `localPath` is what
+ * "Open in editor" opens; `src` is an already-renderable URL. */
+export type ChatGalleryImage = {
+  key: string;
+  label: string;
+  source: "media" | "attachment";
+  src?: string;
+  localPath?: string;
+  mimeType?: string | null;
+  thumbPath?: string;
+  sourceAgent?: string | null;
+};
 
 // Floating pop-outs live in LayoutStore (FloatingSurfaceLayer); OverlayHost is
 // strictly the single centralized modal host.
@@ -24,6 +38,7 @@ export function overlayBand(ref: OverlayRef): OverlayBand {
     case "reference-overlay":
     case "overview-decision":
     case "usage-quick-view":
+    case "chat-image-gallery":
       return "modal";
   }
 }
@@ -46,5 +61,7 @@ export function overlayRefKey(ref: OverlayRef): string {
       return "overview-decision";
     case "usage-quick-view":
       return "usage-quick-view";
+    case "chat-image-gallery":
+      return "chat-image-gallery";
   }
 }

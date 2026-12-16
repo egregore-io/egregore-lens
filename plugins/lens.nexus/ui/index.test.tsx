@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index";
@@ -414,7 +415,7 @@ describe("activate", () => {
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-    await screen.findByText("Gateway · g");
+    await screen.findByText("Connected · g");
 
     expect(
       resolveChatPaneBinding({
@@ -460,7 +461,7 @@ describe("activate", () => {
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-    await screen.findByText("Gateway · g");
+    await screen.findByText("Connected · g");
 
     const legacy = resolveChatPaneBinding({
       resolverId: "lens.nexus.conversation",
@@ -512,7 +513,7 @@ describe("activate", () => {
       plugin.activate(ctx);
       const Dashboard = bound.surfaces.get("nexus")!;
       render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-      await screen.findByText("Gateway · g");
+      await screen.findByText("Connected · g");
 
       window.dispatchEvent(
         new CustomEvent("lens:nexus-open-lane", {
@@ -615,7 +616,7 @@ describe("activate", () => {
       plugin.activate(ctx);
       const Dashboard = bound.surfaces.get("nexus")!;
       const dashboard = render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-      await screen.findByText("Gateway · g");
+      await screen.findByText("Connected · g");
       dashboard.unmount();
 
       render(
@@ -670,7 +671,7 @@ describe("activate", () => {
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-    await screen.findByText("Gateway · g");
+    await screen.findByText("Connected · g");
 
     const projectTarget = exactAgentSideChatTarget(
       { gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
@@ -723,8 +724,14 @@ describe("rail", () => {
 
     await screen.findByText("harbor");
     expect(screen.getByText("warden")).toBeTruthy();
+    // v5: the rail's filter button opens the Filter agents page, which
+    // shares the rail's live filter.
     fireEvent.click(screen.getByRole("button", { name: "Filter agents" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "codex" }));
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "filters" }, { title: "Nexus" });
+    const Dashboard = bound.surfaces.get("nexus")!;
+    const page = render(<Dashboard params={{ view: "filters" }} updateParams={() => {}} active />);
+    fireEvent.change(within(page.container).getByLabelText("Harness"), { target: { value: "codex" } });
+    page.unmount();
 
     expect(screen.queryByText("harbor")).toBeNull();
     expect(screen.getByText("warden")).toBeTruthy();
@@ -844,6 +851,26 @@ describe("rail", () => {
 });
 
 describe("dashboard", () => {
+  it("opens the dashboard inbox and preserves manager and channel destinations", async () => {
+    const {ctx,bound}=fakeCtx({
+      identity:{name:"Owner"},
+      responses:{...CONNECTED,threads:{threads:[{name:"core-leads",members:["owner","harbor"],lastAt:123}]}}
+    });
+    plugin.activate(ctx);
+    const Dashboard=bound.surfaces.get("nexus")!;
+    render(<Dashboard params={{}} updateParams={()=>{}} active />);
+    await screen.findByRole("button", { name: /^Online\s*1$/ });
+    fireEvent.click(screen.getByRole("button",{name:"Open inbox"}));
+    expect(screen.getByRole("region",{name:"Unread conversations"})).toBeTruthy();
+    fireEvent.click(screen.getByRole("button",{name:"Close inbox"}));
+    expect(screen.queryByRole("region",{name:"Unread conversations"})).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:/^Manager/}));
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus",{view:"manager"},{title:"Nexus"});
+    fireEvent.click(screen.getByRole("button",{name:/core-leads/}));
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-conversation",
+      expect.objectContaining({mode:"thread",target:"core-leads"}),expect.anything(),expect.anything());
+  });
+
   it("opens the global Loops view from the dashboard and the Nexus rail", async () => {
     const { ctx, bound } = fakeCtx({ identity: { name: "Owner" }, responses: { ...CONNECTED,
       loops_list: { loops: [], candidates: [], scheduler: "systemd", companion_ready: false },
@@ -852,14 +879,14 @@ describe("dashboard", () => {
     const updateParams = vi.fn();
     const Dashboard = bound.surfaces.get("nexus")!;
     const { rerender } = render(<Dashboard params={{}} updateParams={updateParams} active />);
-    fireEvent.click(await screen.findByRole("button", { name: /^Active Jobs/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Active jobs/ }));
     expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "loops" }, { title: "Nexus" });
     rerender(<Dashboard params={{ view: "loops" }} updateParams={updateParams} active />);
     expect(await screen.findByRole("button", { name: "New job" })).toBeTruthy();
     const Rail = bound.rail.get("nexus-section") as RailRender;
     rerender(<Rail />);
-    expect(await screen.findByText("Agents")).toBeTruthy();
-    expect(await screen.findByText("Channels")).toBeTruthy();
+    expect(await screen.findByText(/^Agents · \d+$/)).toBeTruthy();
+    expect(await screen.findByText(/^Channels · \d+$/)).toBeTruthy();
   });
 
   it("opens a fresh local-operator profile without a sign-in modal or credential copy", async () => {
@@ -871,7 +898,7 @@ describe("dashboard", () => {
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active />);
     expect(screen.queryByRole("dialog")).toBeNull();
-    await screen.findByText("1 on the bus · 1 online");
+    await screen.findByRole("button", { name: /^Online\s*1$/ });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByTestId("nexus-signin")).toBeNull();
     expect(invoke.mock.calls.some(([verb]) => verb === "login")).toBe(false);
@@ -887,9 +914,9 @@ describe("dashboard", () => {
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active />);
     await waitFor(() =>
-      expect(screen.getByText("1 on the bus · 1 online")).toBeTruthy(),
+      expect(screen.getByRole("button", { name: /^Online\s*1$/ })).toBeTruthy(),
     );
-    expect(screen.getByText("Channels")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Channels\s*\d+$/ })).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull(); // identity set → no wizard
   });
 
@@ -917,8 +944,9 @@ describe("dashboard", () => {
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active />);
 
-    const banner = await screen.findByTestId("nexus-signin");
-    expect(banner.textContent).toMatch(/sign in/i);
+    // v5 read-only home: "Sign in to send messages" with Sign in / Keep reading.
+    const page = await screen.findByTestId("nexus-home-read-only");
+    expect(page.textContent).toContain("Sign in to send messages");
     // No auto-modal: the affordance is a button, the wizard opens on demand
     // (the modal must never hold the app hostage — Owner, 2026-07-05).
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -957,7 +985,7 @@ describe("dashboard", () => {
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active />);
     await waitFor(() =>
-      expect(screen.getByText("1 on the bus · 1 online")).toBeTruthy(),
+      expect(screen.getByRole("button", { name: /^Online\s*1$/ })).toBeTruthy(),
     );
     expect(screen.queryByTestId("nexus-signin")).toBeNull();
   });
@@ -999,11 +1027,11 @@ describe("dashboard", () => {
     const Dashboard = makeDashboard(ui);
     const view = render(<Dashboard params={{}} updateParams={() => {}} active />);
     try {
-      await screen.findByText("1 on the bus · 1 online");
+      await screen.findByRole("button", { name: /^Online\s*1$/ });
       online = false;
       await act(async () => { await ui.store.refresh(); });
       expect(screen.getByText("Gateway offline")).toBeTruthy();
-      expect(screen.getByText("1 on the bus")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /^Online\s*—$/ })).toBeTruthy();
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.queryByLabelText("Gateway URL")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: /Channels\s*1/ }));
@@ -1011,7 +1039,7 @@ describe("dashboard", () => {
         expect.objectContaining({ mode: "thread", target: "core-leads" }), expect.anything(), expect.anything());
       online = true;
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-      await screen.findByText("1 on the bus · 1 online");
+      await screen.findByRole("button", { name: /^Online\s*1$/ });
       expect(screen.queryByText("Gateway offline")).toBeNull();
     } finally {
       view.unmount();
@@ -1019,24 +1047,30 @@ describe("dashboard", () => {
     }
   });
 
-  it("gateway down renders the loud banner, never a silent empty", async () => {
-    const { ctx, bound } = fakeCtx({
+  it("gateway down with nothing saved shows the v5 Nexus is offline page, never a silent empty", async () => {
+    let up = false;
+    const { ctx, bound, invoke } = fakeCtx({
       responses: {
-        status: {
-          configured: true,
-          connected: false,
-          gatewayUrl: "http://g",
-          error: "unreachable",
-        },
+        ...CONNECTED,
+        status: () => up
+          ? CONNECTED.status
+          : { configured: true, connected: false, gatewayUrl: "http://g", error: "unreachable" },
       },
       identity: { name: "Operator" },
     });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active />);
-    const banner = await screen.findByRole("alert");
-    expect(banner.textContent).toContain("unreachable");
-    expect(screen.getByText("Retry connection")).toBeTruthy();
+    expect((await screen.findByRole("heading", { level: 1, name: "Nexus is offline" }))).toBeTruthy();
+    expect(screen.getByText(/Your previous conversations are available/)).toBeTruthy();
+    // Try again re-reads the Gateway status and recovers to the dashboard.
+    up = true;
+    const before = invoke.mock.calls.filter(([verb]) => verb === "status").length;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(invoke.mock.calls.filter(([verb]) => verb === "status").length).toBeGreaterThan(before),
+    );
+    expect(await screen.findByTestId("nexus-dashboard")).toBeTruthy();
   });
 
   it("launches an agent from the Agents view and opens its terminal", async () => {
@@ -1050,19 +1084,27 @@ describe("dashboard", () => {
     });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
-    render(
+    const view = render(
       <Dashboard params={{ view: "agents" }} updateParams={() => {}} active />,
     );
 
     await screen.findByTestId("nexus-agents");
+    fireEvent.click(screen.getByRole("button", { name: "New agent" }));
+    // v5 New agent is its own page, opened through the canonical nav.
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus",
+      { view: "new-agent" },
+      { title: "Nexus" },
+    );
+    view.rerender(
+      <Dashboard params={{ view: "new-agent" }} updateParams={() => {}} active />,
+    );
+    await screen.findByTestId("nexus-new-agent");
     fireEvent.change(screen.getByLabelText("Harness"), {
       target: { value: "codex" },
     });
     fireEvent.change(screen.getByLabelText("Agent name"), {
       target: { value: "alpha" },
-    });
-    fireEvent.change(screen.getByLabelText("Role"), {
-      target: { value: "reviewer" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
 
@@ -1070,8 +1112,8 @@ describe("dashboard", () => {
       expect(invoke).toHaveBeenCalledWith("agent_launch", {
         kind: "codex",
         name: "alpha",
-        role: "reviewer",
         initialPrompt: "Load skills: lens-projects, nexus-bus, lens-commands",
+        headless: true,
       }),
     );
     await waitFor(() =>
@@ -1079,17 +1121,12 @@ describe("dashboard", () => {
         invoke.mock.calls.filter(([verb]) => verb === "members"),
       ).toHaveLength(2),
     );
-    expect(ctx.terminal?.open).toHaveBeenCalledWith(
-      {
-        endpoint: {
-          providerId: "lens.plugins.nexus.terminal",
-          endpointId: "alpha",
-          title: "alpha",
-          writable: true,
-          resizePty: true,
-        },
-      },
-      { title: "alpha — shared terminal", placement: "split" },
+    // v5 New agent opens the launched agent's conversation (the Brief rail comes with it).
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus-conversation",
+      expect.objectContaining({ target: "alpha" }),
+      expect.objectContaining({ moveToRegion: true }),
+      expect.anything(),
     );
   });
 
@@ -1103,11 +1140,16 @@ describe("dashboard", () => {
     });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
-    render(
+    const view = render(
       <Dashboard params={{ view: "agents" }} updateParams={() => {}} active />,
     );
 
     await screen.findByTestId("nexus-agents");
+    fireEvent.click(screen.getByRole("button", { name: "New agent" }));
+    view.rerender(
+      <Dashboard params={{ view: "new-agent" }} updateParams={() => {}} active />,
+    );
+    await screen.findByTestId("nexus-new-agent");
     fireEvent.change(screen.getByLabelText("Agent name"), {
       target: { value: "alpha" },
     });
@@ -1585,7 +1627,7 @@ describe("conversation", () => {
         }),
       ).rejects.toThrow();
     });
-    fireEvent.click(await screen.findByRole("button", { name: "Send" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Steer message" }));
 
     expect(await screen.findByRole("dialog")).toBeTruthy();
     expect(
@@ -3391,7 +3433,7 @@ describe("conversation", () => {
         active={false}
       />,
     );
-    await screen.findByText("Gateway · gateway-a");
+    await screen.findByText("Connected · gateway-a");
     fireEvent.click(screen.getByTestId("gateway-settings"));
     render(
       <Conversation
@@ -3430,10 +3472,13 @@ describe("conversation", () => {
       ),
       { target: { value: "gateway-a draft" } },
     );
-    fireEvent.change(screen.getByLabelText("Gateway URL"), {
+    fireEvent.change(screen.getByLabelText("Discovery"), {
+      target: { value: "custom" },
+    });
+    fireEvent.change(screen.getByLabelText("Gateway address"), {
       target: { value: "http://gateway-b" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
       expect(
@@ -3813,14 +3858,10 @@ describe("conversation", () => {
     fireEvent.change(input, { target: { value: "carry on" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
-    const bubble = document.querySelector(".lens-chat-user-text");
-    expect(bubble?.textContent).toBe("carry on");
-    expect(screen.getByText("Sending…")).not.toBeNull();
-    const expectSameBubble = () => {
-      const displayed = document.querySelectorAll(".lens-chat-user-text");
-      expect(displayed).toHaveLength(1);
-      expect(displayed[0]).toBe(bubble);
-    };
+    // T-1513: while pending ("sending"), the message lives ONLY in the composer aux bar,
+    // never as a transcript bubble (preventing posted + queued duplication).
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+    expect(screen.getByTestId("durable-command-queue").textContent).toContain("carry on");
     const promptCall = invoke.mock.calls.find(([verb]) => verb === "prompt");
     const clientMessageId = (promptCall?.[1] as { clientMessageId: string })
       .clientMessageId;
@@ -3831,10 +3872,9 @@ describe("conversation", () => {
     const independentReply = await screen.findByText("streaming independently");
     const independentTurn = independentReply.closest(".lens-chat-turn-assistant");
     expect(independentTurn).not.toBeNull();
-    expect(bubble?.compareDocumentPosition(independentReply)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 
-    // Gateway can echo a message before execution starts. It must not replace
-    // the optimistic DOM node or create a duplicate.
+    // Gateway can echo a message before execution starts. While still pending/queued,
+    // it stays in the aux bar and must not also appear as a transcript bubble.
     emitEvent(
       "session-stream",
       exactIntegratorStreamMutation({
@@ -3850,7 +3890,7 @@ describe("conversation", () => {
         },
       }),
     );
-    expectSameBubble();
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
 
     const transition = (
       state: "queued" | "claimed" | "started",
@@ -3880,21 +3920,30 @@ describe("conversation", () => {
 
     transition("queued", 1);
     await screen.findByLabelText("Queue state: Queued");
-    expectSameBubble();
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
 
     transition("claimed", 2);
     await screen.findByLabelText("Queue state: Queued");
     expect(screen.queryByText(/\bclaimed\b/iu)).toBeNull();
-    expectSameBubble();
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
 
     transition("started", 3);
-    // Because the message was already echoed into the transcript above,
-    // immediateSendAndDispatchClear intentionally drops the redundant
-    // "Dispatching" queue chip once execution starts.
+    // Once dispatched ("started"), the message leaves the aux bar and enters the
+    // transcript as one confirmed bubble.
     await waitFor(() =>
       expect(screen.queryByLabelText("Queue state: Dispatching")).toBeNull(),
     );
-    expectSameBubble();
+    const bubble = await waitFor(() => {
+      const displayed = document.querySelectorAll(".lens-chat-user-text");
+      expect(displayed).toHaveLength(1);
+      return displayed[0]!;
+    });
+    expect(bubble.textContent).toBe("carry on");
+    const expectSameBubble = () => {
+      const displayed = document.querySelectorAll(".lens-chat-user-text");
+      expect(displayed).toHaveLength(1);
+      expect(displayed[0]).toBe(bubble);
+    };
 
     emitEvent(
       "session-stream",
@@ -3950,7 +3999,8 @@ describe("conversation", () => {
       expect(screen.queryByTestId("durable-command-queue")).toBeNull(),
     );
     expectSameBubble();
-    expect(screen.getByText("Sent")).not.toBeNull();
+    const sentMark = screen.getByLabelText("Sent");
+    expect(sentMark.textContent?.trim()).toBe("✓");
     expect(screen.queryByText("Delivered")).toBeNull();
 
     emitEvent("session-stream", exactIntegratorStreamMutation({
@@ -4001,8 +4051,10 @@ describe("conversation", () => {
     expect(prompt.mock.calls[1]?.[0]).toMatchObject({ message: "original message", sessionId: "s_475" });
     expect(prompt.mock.calls[1]?.[0].clientMessageId).not.toBe(prompt.mock.calls[0]?.[0].clientMessageId);
     expect(input).toHaveProperty("value", "next draft stays");
-    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(1);
-    expect(document.querySelector(".lens-chat-user-text")).toBe(bubble);
+    // T-1513: once retried and queued, the pending item lives in the aux bar rather than
+    // duplicating as a transcript bubble.
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+    expect(screen.getByTestId("durable-command-queue").textContent).toContain("original message");
   });
 
   it("shows the native queue until the matching input is delivered", async () => {
@@ -4654,6 +4706,7 @@ describe("conversation", () => {
         sourceEventId: "ws-stale-active",
       }),
     );
+    await composerStop();
     fireEvent.change(input, { target: { value: "send this from Lens" } });
     await act(async () => {
       const steering = builds.mock.results.at(-1)!.value.core.composer.steer!({
@@ -4895,16 +4948,14 @@ describe("harnesses", () => {
       />,
     );
 
-    await screen.findByText("Harnesses");
+    await screen.findByRole("heading", { level: 1, name: "Harnesses" });
+    const card = () => document.querySelector<HTMLElement>('[data-nxh="claude"]')!;
     await waitFor(() =>
-      expect(
-        document.querySelector('[data-nxh="claude"]')?.textContent,
-      ).toContain("1agents"),
+      expect(within(card()).getByText("Agents").nextSibling?.textContent).toBe("1"),
     );
-    expect(screen.getByText("Claude")).toBeTruthy();
-    expect(
-      document.querySelector(".nx-harness-card .nx-harness-mark .nx-logo"),
-    ).toBeTruthy();
+    expect(within(card()).getByText("Claude Code")).toBeTruthy();
+    expect(card().querySelector(".nx-panel-head .nx-logo")).toBeTruthy();
+    expect(within(card()).getByRole("button", { name: "View status" })).toBeTruthy();
   });
 
   it("renders harness status with agent identicons, not harness logos", async () => {
@@ -4922,12 +4973,10 @@ describe("harnesses", () => {
       />,
     );
 
-    await screen.findByText("Claude status");
-    expect(await screen.findByText("harbor")).toBeTruthy();
-    expect(
-      document.querySelector(".nx-admin-agent .nx-agent-av .nx-identicon"),
-    ).toBeTruthy();
-    expect(document.querySelector(".nx-admin-agent .nx-logo")).toBeNull();
+    await screen.findByText("Harness status · Local");
+    const row = (await screen.findByText("harbor")).closest(".nx-list-row")!;
+    expect(row.querySelector(".nx-list-lead .nx-agent-av .nx-identicon")).toBeTruthy();
+    expect(row.querySelector(".nx-logo")).toBeNull();
   });
 });
 

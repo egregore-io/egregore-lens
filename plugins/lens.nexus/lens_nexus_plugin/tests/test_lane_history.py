@@ -2619,3 +2619,221 @@ def test_keep_live_stale_writer_supplement_tail_order_covers_all_returned_events
     obs_positions = [tail_order.index(k) for k in out_ids]
     assert obs_positions == sorted(obs_positions)
     assert tail_order.index("old-004") < tail_order.index("new-000")
+
+
+@pytest.mark.asyncio
+async def test_cold_open_reads_pact_directly_without_reading_or_splicing_sqlite(tmp_path, monkeypatch):
+    """T-1605: cold session_transcript(syncLatest=True, direction='before') reads
+    Gateway PACT directly with zero SQLite reads and never splices stale lane_copy
+    rows into the response, then mirrors the authoritative PACT page best-effort."""
+    from types import SimpleNamespace
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.channel_history import channel_viewer
+
+    gateway = "http://127.0.0.1:4100"
+    identity = ("owner", "default")
+    auth = NexusAuth(gateway=gateway, bearer="test")
+    recording = Recording(20)
+
+    # Seed SQLite with stale older rows [1..10] so any splicing would be visible.
+    stale_recording = Recording(10)
+    stale_page = await stale_recording.read(None, 10)
+    stale_kept = lanes.join_pages(None, stale_page, False)
+    store = lanes.LaneHistoryStore(tmp_path, gateway)
+    lane = (channel_viewer(gateway, *identity), LANE[1], LANE[2])
+    assert store.write(lane, "saved", None, lanes.page_header(stale_kept), stale_kept, lambda: True)
+
+    read_calls = 0
+    orig_read = lanes.LaneHistoryStore.read
+
+    def counting_read(self, *args, **kwargs):
+        nonlocal read_calls
+        read_calls += 1
+        return orig_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(lanes.LaneHistoryStore, "read", counting_read)
+
+    instance = NexusBackend.__new__(NexusBackend)
+    instance._host = SimpleNamespace(storage_dir=tmp_path)
+    instance._session_source_generation = "g"
+    instance._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    instance._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    instance._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        assert expected == gateway
+        return None, gateway, auth
+
+    monkeypatch.setattr(instance, "_captured_source", captured)
+    monkeypatch.setattr(instance, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(
+        instance,
+        "_gateway_session_transcript",
+        lambda body: recording.read(body.anchor_row_id, body.limit),
+    )
+
+    args = NexusSessionTranscriptArgs(
+        name="triage",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        direction="before",
+        limit=3,
+    )
+    result = await instance.session_transcript(args, None)
+    assert read_calls == 0
+    assert result["mode"] == "replace"
+    assert [r["id"] for r in result["events"]] == ["first-file-18", "first-file-19", "first-file-20"]
+    assert recording.reads == [(None, 3, [18, 19, 20])]
+
+    # Non-authoritative SQLite mirror was overwritten cleanly with the authoritative PACT page.
+    monkeypatch.setattr(lanes.LaneHistoryStore, "read", orig_read)
+    mirrored = store.read(lane, "saved")
+    assert mirrored is not None
+    assert [r["id"] for r in mirrored["events"]] == ["first-file-18", "first-file-19", "first-file-20"]
+
+
+@pytest.mark.asyncio
+async def test_warm_sync_with_anchor_root_id_reads_pact_without_sqlite(tmp_path, monkeypatch):
+    """T-1605: warm incremental sync carrying anchorRootId catches up directly
+    against Gateway PACT with zero SQLite reads even when SQLite is empty."""
+    from types import SimpleNamespace
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+
+    gateway = "http://127.0.0.1:4100"
+    identity = ("owner", "default")
+    auth = NexusAuth(gateway=gateway, bearer="test")
+    recording = Recording(6)
+
+    instance = NexusBackend.__new__(NexusBackend)
+    instance._host = SimpleNamespace(storage_dir=tmp_path)
+    instance._session_source_generation = "g"
+    instance._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    instance._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    instance._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        return None, gateway, auth
+
+    monkeypatch.setattr(instance, "_captured_source", captured)
+    monkeypatch.setattr(instance, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(
+        instance,
+        "_gateway_session_transcript",
+        lambda body: recording.read(body.anchor_row_id, body.limit),
+    )
+
+    read_calls = 0
+    orig_read = lanes.LaneHistoryStore.read
+
+    def counting_read(self, *args, **kwargs):
+        nonlocal read_calls
+        read_calls += 1
+        return orig_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(lanes.LaneHistoryStore, "read", counting_read)
+
+    # 1. Unchanged head: 1-row PACT probe, 0 SQLite reads, mode="append" with 0 events.
+    held = NexusSessionTranscriptArgs(
+        name="triage",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        direction="after",
+        anchorRowId="6:6",
+        anchorSeq=6,
+        anchorRootId="first-file",
+        limit=3,
+    )
+    unchanged = await instance.session_transcript(held, None)
+    assert read_calls == 0
+    assert unchanged["mode"] == "append"
+    assert unchanged["events"] == []
+    assert recording.reads == [(None, 1, [6])]
+
+    # 2. New revisions 7..9: direct PACT catch-up returns only 7..9 (mode="append").
+    recording.n = 9
+    delta = await instance.session_transcript(held, None)
+    assert delta["mode"] == "append"
+    assert [r["id"] for r in delta["events"]] == ["first-file-7", "first-file-8", "first-file-9"]
+
+    # 3. Replaced root_id: direct PACT returns fresh replace window.
+    recording.root = "second-file"
+    replaced = await instance.session_transcript(held, None)
+    assert replaced["mode"] == "replace"
+    assert [r["id"] for r in replaced["events"]] == ["second-file-7", "second-file-8", "second-file-9"]
+
+
+@pytest.mark.asyncio
+async def test_sqlite_failure_never_breaks_direct_pact_read(tmp_path, monkeypatch):
+    """T-1605: SQLite errors on the non-authoritative cache never fail cold or warm PACT reads."""
+    import sqlite3
+    from types import SimpleNamespace
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+
+    gateway = "http://127.0.0.1:4100"
+    identity = ("owner", "default")
+    auth = NexusAuth(gateway=gateway, bearer="test")
+    recording = Recording(8)
+
+    def broken_sqlite(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(lanes.LaneHistoryStore, "read", broken_sqlite)
+    monkeypatch.setattr(lanes.LaneHistoryStore, "write", broken_sqlite)
+
+    instance = NexusBackend.__new__(NexusBackend)
+    instance._host = SimpleNamespace(storage_dir=tmp_path)
+    instance._session_source_generation = "g"
+    instance._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    instance._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    instance._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        return None, gateway, auth
+
+    monkeypatch.setattr(instance, "_captured_source", captured)
+    monkeypatch.setattr(instance, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(
+        instance,
+        "_gateway_session_transcript",
+        lambda body: recording.read(body.anchor_row_id, body.limit),
+    )
+
+    cold = NexusSessionTranscriptArgs(
+        name="triage",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        direction="before",
+        limit=3,
+    )
+    res_cold = await instance.session_transcript(cold, None)
+    assert res_cold["mode"] == "replace"
+    assert [r["id"] for r in res_cold["events"]] == ["first-file-6", "first-file-7", "first-file-8"]
+
+    recording.n = 10
+    warm = NexusSessionTranscriptArgs(
+        name="triage",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        direction="after",
+        anchorRowId="8:8",
+        anchorSeq=8,
+        anchorRootId="first-file",
+        limit=3,
+    )
+    res_warm = await instance.session_transcript(warm, None)
+    assert res_warm["mode"] == "append"
+    assert [r["id"] for r in res_warm["events"]] == ["first-file-9", "first-file-10"]

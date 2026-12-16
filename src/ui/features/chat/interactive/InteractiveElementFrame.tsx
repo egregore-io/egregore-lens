@@ -546,6 +546,35 @@ export function InteractiveElementFrame({ instance }: { instance: InteractiveEle
   return <TypedInlineFrame key={interactiveElementIdentity(instance)} instance={instance} type={type} />;
 }
 
+function TypedStandaloneFrame({ instance, type }: { instance: InteractiveElementInstance; type: InteractiveElementType }) {
+  const { description, dismissed, pinned } = useFrameDescription(instance, type);
+  if (dismissed) {
+    return <p className="lens-interactive-fallback">{description.title} · Dismissed</p>;
+  }
+  return <FrameView instance={instance} type={type} description={description} placement="dock" pinned={pinned} />;
+}
+
+/**
+ * One element shown on its own, outside its chat (the Needs you badge): the
+ * docked frame, whatever its pin state. Its "Jump to message" goes through
+ * the nearest `ChatRowRevealContext`.
+ */
+export function InteractiveElementCard<Payload>({
+  instance,
+  type,
+}: {
+  instance: InteractiveElementInstance<Payload>;
+  type: InteractiveElementType<Payload>;
+}) {
+  return (
+    <TypedStandaloneFrame
+      key={interactiveElementIdentity(instance)}
+      instance={instance as InteractiveElementInstance}
+      type={type as InteractiveElementType}
+    />
+  );
+}
+
 /** The chat row renderer: a row whose metadata names an element of this chat. */
 export function InteractiveElementTurn({ content, metadata }: SpecialChatRowRendererProps) {
   const context = useInteractiveElements();

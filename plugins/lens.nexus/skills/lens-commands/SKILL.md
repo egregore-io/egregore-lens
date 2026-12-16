@@ -1,26 +1,26 @@
 ---
 name: lens-commands
-description: Send Lens a structured command over Nexus instead of prose. Use it to ask the operator one or several questions with options (Lens shows them as one card and sends the answers back), and to read or answer a Lens comment thread a message points you to. Later commands (file a report, record a decision) will be listed here.
+description: Send Lens a structured command over Nexus instead of prose: ask the operator questions with options, grab their attention when blocked, or read/reply to a Lens comment thread.
 ---
 
 # Lens commands
 
-One script beside this file: `lens_command.py`. Run it with `python3 -I`. It prints a command for you to send with your normal Nexus send; it never sends anything itself.
+Script beside this file: `lens_command.py` (run with `python3 -I`). It prints a command for you to send via Nexus; it never sends anything itself.
 
 | Command | Does |
 |---|---|
 | `ask` | Prints an `ask-user` command: 1-4 questions, 2-4 options each, shown as one card. |
-| `thread history <id>` | Shows a Lens comment thread (`T-63/TH-1`, `TH-7`): first the whole context (file, lines, quoted text, reply command), then each entry. Comment messages are kept short; read this when you need more. |
-| `thread reply <id> --who <you>` | Adds your reply (text on stdin) to that thread. |
+| `thread history <id>` | Shows a Lens comment thread (`T-63/TH-1`, `TH-7`) with full context and entries. |
+| `thread reply <id> --who <you>` | Adds your reply (stdin) to that thread. |
 
-Detail and every flag: `python3 -I lens_command.py <command> --help`.
+Flags: `python3 -I lens_command.py <command> --help`.
 
 ## Ask the operator
 
-1. `python3 -I <this folder>/lens_command.py ask --source <your name> --file questions.json`
-2. Send the printed line, unchanged and alone, as an ordinary message to the operator, in the conversation or channel you are working in.
+1. `python3 -I <this folder>/lens_command.py ask --source <you> --file questions.json`
+2. Send the printed line, unchanged and alone, as a normal Nexus message.
 
-`questions.json` is what the `lens_ask_user` tool takes:
+`questions.json`:
 
 ```json
 {"questions": [{"header": "Deploy", "question": "Ship the candidate tonight?",
@@ -28,20 +28,24 @@ Detail and every flag: `python3 -I lens_command.py <command> --help`.
               {"label": "Wait for review"}]}]}
 ```
 
-For one question you can skip the file: `ask --source <you> --header Deploy --question "Ship tonight?" --option "Yes (Recommended)" --option "Wait"`. Lens adds Other and Skip itself; do not.
+For one question: `ask --source <you> --header Deploy --question "Ship tonight?" --option "Yes (Recommended)" --option "Wait"` (Lens adds Other and Skip itself).
 
-Answers come back as an ordinary message whose first line is `[lens_ask_user <id> · answers]`, then one `Header: answer` line each and an `answers` JSON block keyed by question id (skipped questions are absent). `· declined` means the operator dismissed them. A message starting `[lens_ask_user <id> · question <qid>]` is the operator discussing one question: answer with a message whose first line is that same marker.
+Answers arrive as `[lens_ask_user <id> · answers]` with an `answers` JSON block (`· declined` if dismissed). A `[lens_ask_user <id> · question <qid>]` reply discusses one question; keep that marker on line 1 of your answer.
 
-## Link a Nerve Center page or report in chat
+## Request the operator's attention
 
-When linking a project plan, doc, or report in chat, use the canonical Lens URI instead of a raw `file://` path:
+When blocked on the operator (a decision, install, sign-in, or question only they can answer), call `action_board__request_attention` (or `lens attention request`) instead of only writing it in chat:
+
+- `type`: `decision` (`link` e.g. `D-<n>`), `conversation` (chat `link`, `sessionId`, `messageId`), or `action` (`command` + optional `cwd`, or `signInUrl`).
+- Pass a short `reason` and a `link` (optional `dedupeKey` for recurring checks).
+- Call `action_board__resolve_attention` (or `lens attention resolve`) once unblocked.
+
+## Link a Nerve Center page or report
+
+Use canonical Lens URIs instead of `file://` paths:
 
 ```markdown
 [Page title](lens://project/<project_id>/<kind>/<slug>)
 ```
 
-- `<project_id>`: immutable project ID (survives project renames).
-- `<kind>`: `plans`, `docs`, or `reports`.
-- `<slug>`: page slug without `.md` (survives title edits; optional `#<heading>` fragment allowed).
-
-`scripts/lens-cli projects page save` returns this canonical URI in its JSON `link` field. Lens opens it directly in the right project's Nerve Center reader on desktop and phone, including from quoted messages.
+`<kind>` is `plans`, `docs`, or `reports`; `<slug>` omits `.md` (optional `#<heading>`). `scripts/lens-cli projects page save` returns this in its JSON `link` field.

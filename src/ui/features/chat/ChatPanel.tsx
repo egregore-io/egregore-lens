@@ -198,6 +198,7 @@ export function ChatPanel({
   const trayItems = useMemo(() => phone ? [] : chatQuotes.items, [phone, chatQuotes.items]);
   const submitMessage = contract.core.composer.submit;
   const retryOutgoing = contract.core.composer.retryOutgoing;
+  const dismissOutgoing = contract.core.composer.dismissOutgoing;
   const rowActionsValue = useMemo(
     () =>
       composer != null && !contract.core.composer.readonly
@@ -205,9 +206,10 @@ export function ChatPanel({
             ...chatQuotes.rowActions,
             resendMessage: (text: string) => submitMessage({ text }),
             ...(retryOutgoing ? { retryOutgoing } : {}),
+            ...(dismissOutgoing ? { dismissOutgoing } : {}),
           }
         : INERT_CHAT_ROW_ACTIONS,
-    [chatQuotes.rowActions, composer, contract.core.composer.readonly, retryOutgoing, submitMessage],
+    [chatQuotes.rowActions, composer, contract.core.composer.readonly, dismissOutgoing, retryOutgoing, submitMessage],
   );
   const auxQuoteSlot = useChatAuxQuoteSlotState({
     chatId: contract.core.identity.chatId,

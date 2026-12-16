@@ -1,0 +1,25 @@
+{
+  "name": "invalid-data-bad-slug",
+  "folder": "lens.baddataslug",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.baddataslug",
+    "data.stores[0].slug",
+    "invalid C24 store slug"
+  ],
+  "raw": {
+    "id": "lens.baddataslug",
+    "name": "Bad Data Slug",
+    "version": "0.1.0",
+    "capabilities": ["storage:data"],
+    "data": {
+      "stores": [
+        {
+          "slug": "Bad_Slug!",
+          "durability": "product",
+          "collections": [{ "name": "items", "base": "LensRecord" }]
+        }
+      ]
+    }
+  }
+}

@@ -4,6 +4,7 @@ import {
 } from "./sessionModelState";
 import type { NexusSlashCommandPayload } from "./components/SlashCommandMarker";
 import type { RecordingEvidence } from "./recordingEvidence";
+import { emitChatStreamLog } from "./chatStreamLog";
 
 export type NexusStreamTool = {
   id: string;
@@ -2407,6 +2408,16 @@ export class NexusSessionStreamStore {
       mutation = { ...mutation, session: laneKey, laneKey };
     }
     const current = this.currentState(mutation.session);
+    const dropQueueMutation = (reason: string) => {
+      emitChatStreamLog({
+        event: "chat.queue.mutation_dropped",
+        level: "warn",
+        outcome: "skip",
+        sessionId: mutation.session,
+        summary: `dropped queue mutation (${mutation.op}: ${reason})`,
+        data: { op: mutation.op, reason },
+      });
+    };
     const inspection = mutation.op === "queue_inspection";
     if (
       inspection &&
@@ -2421,8 +2432,10 @@ export class NexusSessionStreamStore {
           this.queueOrder(mutation.session).snapshotSequence ||
         (mutation.command.sequence ?? 0) <= 0 ||
         (mutation.command.sequence ?? 0) > (mutation.queueSequence ?? 0))
-    )
+    ) {
+      dropQueueMutation("invalid_inspection");
       return;
+    }
     // Strip any caller-supplied store-internal interruptionEvidence before gating (T-1021).
     if ("interruptionEvidence" in mutation) {
       const { interruptionEvidence: _ignored, ...rest } = mutation;
@@ -2443,7 +2456,10 @@ export class NexusSessionStreamStore {
       const reverseBatch = new Map<string, string>();
       const seenCommands = new Set<string>();
       for (const command of commands) {
-        if (seenCommands.has(command.commandId)) return;
+        if (seenCommands.has(command.commandId)) {
+          dropQueueMutation("duplicate_command_id");
+          return;
+        }
         seenCommands.add(command.commandId);
         const clientId = command.clientMessageId;
         if (!clientId) continue;
@@ -2451,8 +2467,10 @@ export class NexusSessionStreamStore {
           command.sessionId &&
           current.runtimeSessionId &&
           command.sessionId !== current.runtimeSessionId
-        )
+        ) {
+          dropQueueMutation("session_id_mismatch");
           return;
+        }
         const known = [...current.queueCommands.values()].find(
           (entry) =>
             entry.state !== "saving" &&
@@ -2464,22 +2482,30 @@ export class NexusSessionStreamStore {
           known.commandId !== command.commandId &&
           command.state !== "saving" &&
           (command.sequence ?? 0) > 0
-        )
+        ) {
+          dropQueueMutation("conflicting_client_message_id");
           return;
-        if (batch.has(clientId) && batch.get(clientId) !== command.commandId)
+        }
+        if (batch.has(clientId) && batch.get(clientId) !== command.commandId) {
+          dropQueueMutation("batch_client_id_collision");
           return;
+        }
         const knownCommand = current.queueCommands.get(command.commandId);
         if (
           knownCommand?.correlationOwned === true &&
           knownCommand.clientMessageId &&
           knownCommand.clientMessageId !== clientId
-        )
+        ) {
+          dropQueueMutation("owned_command_client_id_mismatch");
           return;
+        }
         if (
           reverseBatch.has(command.commandId) &&
           reverseBatch.get(command.commandId) !== clientId
-        )
+        ) {
+          dropQueueMutation("batch_command_id_collision");
           return;
+        }
         batch.set(clientId, command.commandId);
         reverseBatch.set(command.commandId, clientId);
       }
@@ -2776,9 +2802,30 @@ export class NexusSessionStreamStore {
         const oldestKey = nextDelivery.keys().next().value;
         if (oldestKey !== undefined) nextDelivery.delete(oldestKey);
       }
+      // T-1629: once PACT confirms delivery (`in_context` / `pact_recorded`), retire
+      // any stale local (sequence=0) `queued`/`saving` entry for the same clientMessageId.
+      let nextQueueCommands = current.queueCommands;
+      if (
+        key !== "__turn_latest__" &&
+        (delivery.state === "in_context" || delivery.kind === "pact_recorded")
+      ) {
+        for (const [id, cmd] of current.queueCommands) {
+          if (
+            cmd.clientMessageId === key &&
+            (cmd.sequence ?? 0) === 0 &&
+            (cmd.state === "queued" || cmd.state === "saving")
+          ) {
+            if (nextQueueCommands === current.queueCommands) {
+              nextQueueCommands = new Map(current.queueCommands);
+            }
+            (nextQueueCommands as Map<string, NexusQueueCommand>).delete(id);
+          }
+        }
+      }
       this.commit(mutation.session, {
         ...current,
         deliveryEvents: nextDelivery,
+        ...(nextQueueCommands !== current.queueCommands ? { queueCommands: nextQueueCommands } : {}),
       });
       return;
     }
@@ -3103,16 +3150,36 @@ export class NexusSessionStreamStore {
           command.correlationOwned !== false &&
           Boolean(command.clientMessageId) &&
           (command.sessionId ?? null) === targetSessionId;
+        const pactConfirmed = Boolean(
+          command.clientMessageId &&
+            (() => {
+              const ev = current.deliveryEvents.get(command.clientMessageId);
+              return ev?.state === "in_context" || ev?.kind === "pact_recorded";
+            })(),
+        );
+        // T-1629: if a local `queued` command (sequence=0, inserted on HTTP 202)
+        // is absent from an authoritative queue_snapshot whose server sequence has
+        // strictly advanced past insertion (e.g. fast completion during a queue-lane
+        // drop/reattach), do not retain it forever as Queued.
+        const baselineSeq = ordering.localQueuedBaselineSeq.get(id);
+        const supersededQueuedWithoutSeq =
+          commandSequence === 0 &&
+          command.state === "queued" &&
+          sequence > 0 &&
+          baselineSeq !== undefined &&
+          sequence > baselineSeq;
         return (
-          commandSequence > (snapshotCommand?.sequence ?? sequence) ||
-          (commandSequence === 0 &&
-            queueEvidenceSequence(ordering, command) === 0 &&
-            !isCompletedNonNative) ||
-          retainNativeQueued ||
-          (!isCompletedNonNative &&
-            !isCompletedNativeQueued &&
-            !matchedByIncoming &&
-            dismissed)
+          !pactConfirmed &&
+          (commandSequence > (snapshotCommand?.sequence ?? sequence) ||
+            (commandSequence === 0 &&
+              queueEvidenceSequence(ordering, command) === 0 &&
+              !isCompletedNonNative &&
+              !supersededQueuedWithoutSeq) ||
+            retainNativeQueued ||
+            (!isCompletedNonNative &&
+              !isCompletedNativeQueued &&
+              !matchedByIncoming &&
+              dismissed))
         );
       };
       // Check if replaceMembership keeps current.queueCommands structurally identical
@@ -3845,6 +3912,13 @@ export class NexusSessionStreamStore {
         createdAt:
           mutation.command.createdAt || previous?.createdAt || Date.now(),
       };
+      if (sequence === 0 && updated.state === "queued") {
+        if (!ordering.localQueuedBaselineSeq.has(updated.commandId)) {
+          ordering.localQueuedBaselineSeq.set(updated.commandId, current.queueSequence);
+        }
+      } else if (sequence > 0) {
+        ordering.localQueuedBaselineSeq.delete(updated.commandId);
+      }
       const preservedReceiptOnlyNativeQueued =
         mutation.terminalReceiptOnly === true
           ? applyReceiptOnlyCompletionProvenance(
@@ -4186,6 +4260,7 @@ export class NexusSessionStreamStore {
         activityRevision: 0,
         commands: new Map(),
         receiptOnlyCompletions: new Map(),
+        localQueuedBaselineSeq: new Map(),
         handledSendNow: null,
       };
       this.queueOrdering.set(session, ordering);
@@ -5008,6 +5083,7 @@ type QueueOrdering = {
   activityRevision: number;
   commands: Map<string, QueueEvidence>;
   receiptOnlyCompletions: Map<string, ReceiptOnlyCompletion>;
+  localQueuedBaselineSeq: Map<string, number>;
   handledSendNow: { sessionId: string; owner?: string; seq: number } | null;
 };
 

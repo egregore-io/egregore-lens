@@ -37,7 +37,6 @@ export function LaunchAgentForm({
       ),
     ),
   );
-  const [role, setRole] = useState("");
   const [cwd, setCwd] = useState("");
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,7 +47,6 @@ export function LaunchAgentForm({
     const body = {
       kind,
       ...(name.trim() ? { name: name.trim() } : {}),
-      ...(role.trim() ? { role: role.trim() } : {}),
       ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
       // R-012: the one boot line naming the skills to load, nothing else.
       initialPrompt: launchBootLine(null),
@@ -93,15 +91,6 @@ export function LaunchAgentForm({
             aria-label="Agent name"
             value={name}
             onChange={(event) => setName(event.target.value)}
-            placeholder="optional"
-          />
-        </label>
-        <label className="nx-launch-field">
-          <span>Role</span>
-          <input
-            aria-label="Role"
-            value={role}
-            onChange={(event) => setRole(event.target.value)}
             placeholder="optional"
           />
         </label>

@@ -462,8 +462,10 @@ class InvokeScheduler:
 def _consume_task_result(task: asyncio.Task[Any]) -> None:
     try:
         task.result()
-    except (asyncio.CancelledError, Exception):
+    except asyncio.CancelledError:
         pass
+    except Exception as exc:
+        logger.error("[bridge.stdin.task_failed] unhandled electron bridge task error: %s", exc, exc_info=True)
 
 
 async def read_stdin(app_handle: ElectronAppHandle) -> None:
@@ -476,7 +478,17 @@ async def read_stdin(app_handle: ElectronAppHandle) -> None:
         while True:
             try:
                 line = sys.stdin.readline()
-            except Exception:
+            except Exception as exc:
+                logger.error("[bridge.stdin.read_failed] electron bridge stdin read failed: %s", exc)
+                from lens.trace_context import emit_lens_nexus_event
+
+                emit_lens_nexus_event(
+                    event="bridge.stdin.read_failed",
+                    level="error",
+                    component="lens.electron_bridge",
+                    outcome="fail",
+                    summary=f"electron bridge stdin read failed: {exc}",
+                )
                 line = ""
             try:
                 loop.call_soon_threadsafe(line_queue.put_nowait, line)
@@ -505,6 +517,19 @@ async def read_stdin(app_handle: ElectronAppHandle) -> None:
                 scheduler.submit(message)
             elif message.get("type") == "cancelRead":
                 scheduler.cancel_read(message.get("id"))
+            else:
+                msg_type = message.get("type") if isinstance(message, dict) else type(message).__name__
+                logger.warning("[bridge.stdin.unknown_message_type] ignoring unknown bridge message type=%r", msg_type)
+                from lens.trace_context import emit_lens_nexus_event
+
+                emit_lens_nexus_event(
+                    event="bridge.stdin.unknown_message_type",
+                    level="warn",
+                    component="lens.electron_bridge",
+                    outcome="skip",
+                    summary=f"ignored unknown electron bridge message type={msg_type!r}",
+                    data={"type": str(msg_type)},
+                )
     finally:
         await scheduler.close()
 
@@ -531,6 +556,12 @@ async def main() -> None:
     _maybe_trim_allocator(force=True)
     logger.info("[electron-bridge] ready — %d commands registered", len(_REGISTRY))
     app_handle = ElectronAppHandle()
+    try:
+        from lens.domains.projects.role_skills import ensure_default_team_rules
+
+        ensure_default_team_rules()
+    except Exception:  # noqa: BLE001 - starter rules seed is best-effort
+        logger.warning("[electron-bridge] could not seed default team-rules.md", exc_info=True)
     await _start_comment_reply_door(app_handle)
     await _start_mcp_hub_providers(app_handle)
     stdin_task = asyncio.create_task(read_stdin(app_handle), name="electron-bridge-stdin")

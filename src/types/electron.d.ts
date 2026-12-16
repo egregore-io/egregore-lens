@@ -152,6 +152,7 @@ declare global {
         endpointId: string;
         attachId: string;
       }): Promise<TerminalRunResult>;
+      onBrowserAddressShortcut?(callback: (guestId: number) => void): () => void;
       browserResolveGuest?(input: {
         surfaceId: string;
         binding: {

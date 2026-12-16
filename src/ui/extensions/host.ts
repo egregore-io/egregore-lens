@@ -44,6 +44,13 @@ export {
   currentActionItemsVisit,
   updateActionItem,
   deleteActionItem,
+  checkActionItemDuplicates,
+  archiveActionItem,
+  restoreActionItem,
+  listArchivedActionItems,
+  runActionDedupeSweep,
+  getActionDedupeSweepSchedule,
+  setActionDedupeSweepSchedule,
   listActionItemAssociations,
   addActionItemDocument,
   removeActionItemDocument,
@@ -183,12 +190,15 @@ export {
 } from "@/stores/actionColumns";
 export { surfaceUserActionError } from "@/stores/userActions";
 export { registerAgentHealthSource, useAgentHealthAlerts, useWaitingAgentRequests } from "@/stores/attention";
-export { AgentHealthGroup, NeedsYouGroupHeading, WaitingAgentGroup, WaitingAgentToast } from "@/ui/features/attention";
+export { AgentHealthGroup, NeedsYouGroupHeading, WaitingAgentGroup } from "@/ui/features/attention";
 export { AuthoredMarkdown } from "@/ui/features/chat/rendering/AuthoredMarkdown";
 export { AssistantMarkdown, type AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 // The Markdown link that opens a local path in a Files tab (and a web link in
 // the in-app browser), for a renderer that handles some links itself.
 export { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
+// T-1632: analytics usage blocks shown on the ticket and Project Statistics.
+export { TicketUsageFold } from "@/ui/features/analytics/TicketUsageFold";
+export { ProjectModelUsage } from "@/ui/features/analytics/ProjectModelUsage";
 // A local path parsed the way MarkdownPathLink parses it, and opened in a Files tab: for a
 // surface that draws its own row for a file (a ticket's Documents) instead of the file chip.
 export { parseLocalFileLink } from "@/ui/features/chat/rendering/localFileLink";
@@ -264,6 +274,9 @@ export {
   sendComment,
   resolveCommentRecipients,
   allTargetsOf,
+  CommentRecipientPicker,
+  useCommentMentions,
+  mentionTargetsOf,
   FileChangeLog,
   FileCommentPanel,
   FileOwnerChip,
@@ -542,12 +555,19 @@ export {
   planRoleSwitch,
   readProjectRoles,
   removeBaseSkill,
+  hydrateProjectRoles,
+  readGlobalRoleDefaultsCache,
+  removeRoleHubGrant,
   removeRoleJob,
+  removeRoleMcpServer,
   removeRoleSkill,
   resetProjectRolesStoreForTest,
   roleSetup,
   roleSkillFile,
+  setRoleHubGrant,
+  skillWarningWrite,
   setRoleJobRun,
+  setRoleMcpServer,
   skillsLoadedFor,
   switchAgentRole,
   useProjectRoles,
@@ -555,20 +575,35 @@ export {
   type ProjectJobRow,
   type ProjectRoleSetup,
   type ProjectRolesState,
+  type RoleAgentAccessSummaryResult,
+  type RoleAgentConfigLibraryResult,
+  type RoleAgentConfigReadResult,
+  type RoleAgentConfigScope,
+  type RoleAgentConfigSetScopeInput,
   type RoleAgentDriver,
   type RoleAgentRef,
+  type RoleInstructionsSource,
   type RoleJob,
   type RoleJobKind,
   type RoleJobRun,
+  type RoleMcpServerEntry,
+  type RoleMcpServerSpec,
+  type RoleMemberAccountSummary,
+  type RoleMemberInstructionsMeta,
+  type RoleMemberInstructionsVersion,
   type RoleSkillEntry,
+  type RoleSkillWarning,
 } from "@/stores/roles";
-// Skill files reach extensions through the Projects runtime port.
+// Skill files & global team-rules reach extensions through the Projects runtime port.
 export {
+  readTeamRulesFile,
+  saveTeamRulesFile,
   readProjectSkillFile,
   readProjectSkillFileVersion,
+  readProjectRolePolicy,
   saveProjectSkillFile,
 } from "@/stores/extensions/extensionRuntime";
-export type { ProjectSkillFile } from "@/runtime/types/projects";
+export type { ProjectSkillFile, TeamRulesFile } from "@/runtime/types/projects";
 
 // Iteration 6 Nerve Center pages (T-808): search inside a project's pages,
 // sections, templates, create a page, Mark read and decision backlinks. A

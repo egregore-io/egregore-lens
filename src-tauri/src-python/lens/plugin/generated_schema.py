@@ -24,7 +24,7 @@ PLUGIN_OPEN_CAP_PATTERN = re.compile(PLUGIN_OPEN_CAP_PATTERN_SOURCE)
 RUNTIME_LINK_KIND_PATTERN_SOURCE = "^[a-z0-9][a-z0-9._-]{0,63}$"
 RUNTIME_LINK_KIND_PATTERN = re.compile(RUNTIME_LINK_KIND_PATTERN_SOURCE)
 
-KNOWN_CAPABILITIES: frozenset[str] = frozenset(("storage", "plugins:discover", "plugins:invoke", "events:session", "events:nav", "events:turn", "events:fleet", "events:terminal", "events:pact", "events:session-stream", "events:hook-requests", "events:runtime-snapshot", "bus:transport", "agent:tools", "agent:scaffolds", "mcp:tools", "network:localhost", "network:internet", "sidecar", "kernel:chat-plane", "kernel:editor-plane", "kernel:sessions:read", "kernel:terminal"))
+KNOWN_CAPABILITIES: frozenset[str] = frozenset(("storage", "storage:data", "plugins:discover", "plugins:invoke", "events:session", "events:nav", "events:turn", "events:fleet", "events:terminal", "events:pact", "events:session-stream", "events:hook-requests", "events:runtime-snapshot", "bus:transport", "agent:tools", "agent:scaffolds", "mcp:tools", "network:localhost", "network:internet", "sidecar", "kernel:chat-plane", "kernel:editor-plane", "kernel:sessions:read", "kernel:terminal"))
 PLUGIN_SLOTS = ("main", "left", "right", "bottom")
 PLUGIN_CHROMES = ("main", "inspector", "rail")
 SURFACE_HEADER_INSETS = ("offset", "under")
@@ -34,7 +34,7 @@ RAIL_BEHAVIORS = ("available", "follow", "dedicated")
 REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
-TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "logo", "kernel", "interop", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "uses", "lanes", "laneUses"))
+TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "logo", "kernel", "interop", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "requires", "data", "uses", "lanes", "laneUses"))
 CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrations", "agentTools", "settings", "panePicker", "referenceKinds", "fileEditors"))
 SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "header", "presentation", "restorableParams", "listed", "railBehavior", "regionClaim", "companionOf", "cardinality", "initialState"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
@@ -77,6 +77,17 @@ BACKEND_PROCESS_FIELDS = frozenset(("kind", "command"))
 SIDECAR_FIELDS = frozenset(("id", "command", "health", "restart", "env"))
 HEALTH_FIELDS = frozenset(("kind", "url"))
 FRONTEND_FIELDS = frozenset(("entry",))
+DATA_FIELDS = frozenset(("stores", "extensions"))
+DATA_STORE_FIELDS = frozenset(("slug", "durability", "collections", "exports"))
+DATA_COLLECTION_FIELDS = frozenset(("name", "base", "extensible", "indexes", "writableBy", "immutableDeleteKinds"))
+DATA_EXPORT_FIELDS = frozenset(("name", "collection", "mode", "allow"))
+DATA_EXTENSION_FIELDS = frozenset(("targetPlugin", "targetCollection", "targetStore", "indexPaths"))
+DATA_STORE_SLUG_PATTERN = re.compile("^[a-z][a-z0-9-]{0,63}$")
+DATA_COLLECTION_NAME_PATTERN = re.compile("^[a-z][a-z0-9_]{0,63}$")
+DATA_FIELD_NAME_PATTERN = re.compile("^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
+DATA_EXPORT_NAME_PATTERN = re.compile("^[a-z][a-z0-9_.-]{0,63}$")
+DATA_DURABILITIES = frozenset(("product", "rebuildable"))
+DATA_BASES = frozenset(("LensRecord", "LensLink", "LensEvent", "LensKV"))
 
 GATE_FIXES = {
   "interopInvalid": {
@@ -568,6 +579,138 @@ GATE_FIXES = {
   "activationArray": {
     "violation": "activation must be an array of strings",
     "fix": "Use activation event strings"
+  },
+  "requiresArray": {
+    "violation": "requires must be an array of plugin ids",
+    "fix": "Use a JSON array of reverse-DNS plugin ids, e.g. [\"lens.action-board\"]"
+  },
+  "requiresInvalid": {
+    "violation": "invalid plugin id in requires",
+    "fix": "Use reverse-DNS plugin ids in requires, e.g. \"lens.action-board\""
+  },
+  "dataObject": {
+    "violation": "data must be a JSON object",
+    "fix": "Use { \"stores\": [...], \"extensions\": [...] }"
+  },
+  "dataCapability": {
+    "violation": "data block declared without \"storage:data\" capability",
+    "fix": "Add \"storage:data\" to capabilities in lens-plugin.json"
+  },
+  "dataStoresArray": {
+    "violation": "data.stores must be a JSON array",
+    "fix": "Provide an array of store declarations under data.stores"
+  },
+  "dataStoreObject": {
+    "violation": "store declaration must be an object",
+    "fix": "Use a JSON object for each store"
+  },
+  "dataStoreSlugInvalid": {
+    "violation": "invalid C24 store slug",
+    "fix": "Use a lowercase slug matching ^[a-z][a-z0-9-]{0,63}$"
+  },
+  "dataStoreSlugDuplicate": {
+    "violation": "duplicate store slug",
+    "fix": "Store slugs must be unique within a plugin"
+  },
+  "dataStoreDurabilityInvalid": {
+    "violation": "invalid durability",
+    "fix": "Set durability to \"product\" or \"rebuildable\""
+  },
+  "dataStoreCollectionsInvalid": {
+    "violation": "store must declare at least one collection",
+    "fix": "Add one or more collection entries to data.stores[].collections"
+  },
+  "dataCollectionObject": {
+    "violation": "collection must be an object",
+    "fix": "Use a JSON object for each collection"
+  },
+  "dataCollectionNameInvalid": {
+    "violation": "invalid collection name",
+    "fix": "Use lowercase snake_case matching ^[a-z][a-z0-9_]{0,63}$"
+  },
+  "dataCollectionNameDuplicate": {
+    "violation": "duplicate collection name in store",
+    "fix": "Collection names must be unique within a store"
+  },
+  "dataCollectionBaseInvalid": {
+    "violation": "unknown base datatype",
+    "fix": "Use one of: \"LensRecord\", \"LensLink\", \"LensEvent\", \"LensKV\""
+  },
+  "dataCollectionExtensibleInvalid": {
+    "violation": "extensible must be a boolean",
+    "fix": "Use true or false"
+  },
+  "dataCollectionKvExtensible": {
+    "violation": "LensKV collections cannot be extensible",
+    "fix": "Set extensible to false or use LensRecord / LensLink / LensEvent"
+  },
+  "dataCollectionIndexesInvalid": {
+    "violation": "invalid indexes declaration",
+    "fix": "Use an array of non-empty arrays of valid field identifier strings"
+  },
+  "dataCollectionWritableByInvalid": {
+    "violation": "writableBy must be an array of plugin ids or \"*\"",
+    "fix": "Use e.g. [\"*\"] or [\"lens.project\"]"
+  },
+  "dataCollectionImmutableDeleteKindsInvalid": {
+    "violation": "immutableDeleteKinds must be an array of non-empty strings",
+    "fix": "List event kind strings that cannot be deleted"
+  },
+  "dataExportsArray": {
+    "violation": "exports must be an array",
+    "fix": "Use an array of export declarations"
+  },
+  "dataExportObject": {
+    "violation": "export must be an object",
+    "fix": "Use a JSON object for each export"
+  },
+  "dataExportNameInvalid": {
+    "violation": "invalid export name",
+    "fix": "Use an export name matching ^[a-z][a-z0-9_.-]{0,63}$"
+  },
+  "dataExportNameDuplicate": {
+    "violation": "duplicate export name",
+    "fix": "Export names must be unique per store"
+  },
+  "dataExportCollectionUnknown": {
+    "violation": "export references undeclared collection",
+    "fix": "Reference a collection declared in the same store"
+  },
+  "dataExportModeInvalid": {
+    "violation": "unsupported export mode",
+    "fix": "Set export mode to \"read\""
+  },
+  "dataExportAllowInvalid": {
+    "violation": "allow must be a non-empty array of plugin ids or \"*\"",
+    "fix": "Use [\"*\"] or list allowed plugin ids"
+  },
+  "dataExtensionsArray": {
+    "violation": "data.extensions must be a JSON array",
+    "fix": "Provide an array of extension declarations under data.extensions"
+  },
+  "dataExtensionObject": {
+    "violation": "extension declaration must be an object",
+    "fix": "Use a JSON object for each extension"
+  },
+  "dataExtensionTargetPluginInvalid": {
+    "violation": "invalid targetPlugin",
+    "fix": "Use a valid reverse-DNS plugin id"
+  },
+  "dataExtensionRequiresMissing": {
+    "violation": "extension targets a plugin not listed in requires",
+    "fix": "Add the target plugin id to requires in lens-plugin.json"
+  },
+  "dataExtensionTargetCollectionInvalid": {
+    "violation": "invalid targetCollection",
+    "fix": "Use a valid collection name matching ^[a-z][a-z0-9_]{0,63}$"
+  },
+  "dataExtensionTargetStoreInvalid": {
+    "violation": "invalid targetStore",
+    "fix": "Use a valid C24 store slug or omit targetStore"
+  },
+  "dataExtensionIndexPathsInvalid": {
+    "violation": "indexPaths must be an array of field identifier strings",
+    "fix": "Use e.g. [\"projectId\", \"trackId\"]"
   }
 }
 
@@ -798,6 +941,8 @@ class PluginManifest(_Model):
     sidecars: list[SidecarDecl] = Field(default_factory=list)
     activation: list[str] = Field(default_factory=list)
     data_spaces: list["DataSpaceDecl"] = Field(default_factory=list, alias="dataSpaces")
+    requires: list[str] = Field(default_factory=list)
+    data: dict | None = None
     uses: list[str] = Field(default_factory=list)
     # T-1170 lanes: validated with the gate error contract by lens.bus.declarations.
     lanes: list[dict] = Field(default_factory=list)
@@ -1565,5 +1710,157 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
     activation = raw.get("activation")
     if activation is not None and not _string_list(activation):
         return _gate(folder, "lens-plugin.json#activation", "activationArray")
+
+    requires_list: list[str] = []
+    if "requires" in raw:
+        raw_requires = raw.get("requires")
+        if not isinstance(raw_requires, list):
+            return _gate(folder, "lens-plugin.json#requires", "requiresArray")
+        for r_idx, req_id in enumerate(raw_requires):
+            if not isinstance(req_id, str) or not PLUGIN_ID_PATTERN.match(req_id):
+                return _gate(folder, f"lens-plugin.json#requires[{r_idx}]", "requiresInvalid")
+            requires_list.append(req_id)
+
+    if "data" in raw and raw.get("data") is not None:
+        data_record = _record(raw.get("data"))
+        if data_record is None:
+            return _gate(folder, "lens-plugin.json#data", "dataObject")
+        if "storage:data" not in capabilities:
+            return _gate(folder, "lens-plugin.json#data", "dataCapability")
+        extra_data = _extra_key(data_record, DATA_FIELDS)
+        if extra_data:
+            return _gate(folder, f"lens-plugin.json#data.{extra_data}", "extraField")
+
+        stores = data_record.get("stores", [])
+        if not isinstance(stores, list):
+            return _gate(folder, "lens-plugin.json#data.stores", "dataStoresArray")
+        seen_slugs: set[str] = set()
+        for s_idx, store in enumerate(stores):
+            s_locus = f"lens-plugin.json#data.stores[{s_idx}]"
+            store_rec = _record(store)
+            if store_rec is None:
+                return _gate(folder, s_locus, "dataStoreObject")
+            extra_store = _extra_key(store_rec, DATA_STORE_FIELDS)
+            if extra_store:
+                return _gate(folder, f"{s_locus}.{extra_store}", "extraField")
+            slug = store_rec.get("slug")
+            if not isinstance(slug, str) or not DATA_STORE_SLUG_PATTERN.match(slug):
+                return _gate(folder, f"{s_locus}.slug", "dataStoreSlugInvalid")
+            if slug in seen_slugs:
+                return _gate(folder, f"{s_locus}.slug", "dataStoreSlugDuplicate")
+            seen_slugs.add(slug)
+            if store_rec.get("durability") not in DATA_DURABILITIES:
+                return _gate(folder, f"{s_locus}.durability", "dataStoreDurabilityInvalid")
+            cols = store_rec.get("collections")
+            if not isinstance(cols, list) or len(cols) == 0:
+                return _gate(folder, f"{s_locus}.collections", "dataStoreCollectionsInvalid")
+            seen_cols: set[str] = set()
+            for c_idx, col in enumerate(cols):
+                c_locus = f"{s_locus}.collections[{c_idx}]"
+                col_rec = _record(col)
+                if col_rec is None:
+                    return _gate(folder, c_locus, "dataCollectionObject")
+                extra_col = _extra_key(col_rec, DATA_COLLECTION_FIELDS)
+                if extra_col:
+                    return _gate(folder, f"{c_locus}.{extra_col}", "extraField")
+                col_name = col_rec.get("name")
+                if not isinstance(col_name, str) or not DATA_COLLECTION_NAME_PATTERN.match(col_name):
+                    return _gate(folder, f"{c_locus}.name", "dataCollectionNameInvalid")
+                if col_name in seen_cols:
+                    return _gate(folder, f"{c_locus}.name", "dataCollectionNameDuplicate")
+                seen_cols.add(col_name)
+                col_base = col_rec.get("base")
+                if col_base not in DATA_BASES:
+                    return _gate(folder, f"{c_locus}.base", "dataCollectionBaseInvalid")
+                if "extensible" in col_rec and not isinstance(col_rec["extensible"], bool):
+                    return _gate(folder, f"{c_locus}.extensible", "dataCollectionExtensibleInvalid")
+                if col_rec.get("extensible") is True and col_base == "LensKV":
+                    return _gate(folder, f"{c_locus}.extensible", "dataCollectionKvExtensible")
+                if "indexes" in col_rec:
+                    idxs = col_rec["indexes"]
+                    if not isinstance(idxs, list):
+                        return _gate(folder, f"{c_locus}.indexes", "dataCollectionIndexesInvalid")
+                    for idx_spec in idxs:
+                        if (
+                            not isinstance(idx_spec, list)
+                            or len(idx_spec) == 0
+                            or not all(isinstance(f, str) and DATA_FIELD_NAME_PATTERN.match(f) for f in idx_spec)
+                        ):
+                            return _gate(folder, f"{c_locus}.indexes", "dataCollectionIndexesInvalid")
+                if "writableBy" in col_rec:
+                    wb = col_rec["writableBy"]
+                    if not isinstance(wb, list) or not all(
+                        isinstance(v, str) and (v == "*" or PLUGIN_ID_PATTERN.match(v)) for v in wb
+                    ):
+                        return _gate(folder, f"{c_locus}.writableBy", "dataCollectionWritableByInvalid")
+                if "immutableDeleteKinds" in col_rec:
+                    ik = col_rec["immutableDeleteKinds"]
+                    if not isinstance(ik, list) or not all(isinstance(v, str) and v.strip() for v in ik):
+                        return _gate(
+                            folder,
+                            f"{c_locus}.immutableDeleteKinds",
+                            "dataCollectionImmutableDeleteKindsInvalid",
+                        )
+            exports = store_rec.get("exports", [])
+            if not isinstance(exports, list):
+                return _gate(folder, f"{s_locus}.exports", "dataExportsArray")
+            seen_exports: set[str] = set()
+            for e_idx, exp in enumerate(exports):
+                e_locus = f"{s_locus}.exports[{e_idx}]"
+                exp_rec = _record(exp)
+                if exp_rec is None:
+                    return _gate(folder, e_locus, "dataExportObject")
+                extra_exp = _extra_key(exp_rec, DATA_EXPORT_FIELDS)
+                if extra_exp:
+                    return _gate(folder, f"{e_locus}.{extra_exp}", "extraField")
+                exp_name = exp_rec.get("name")
+                if not isinstance(exp_name, str) or not DATA_EXPORT_NAME_PATTERN.match(exp_name):
+                    return _gate(folder, f"{e_locus}.name", "dataExportNameInvalid")
+                if exp_name in seen_exports:
+                    return _gate(folder, f"{e_locus}.name", "dataExportNameDuplicate")
+                seen_exports.add(exp_name)
+                exp_col = exp_rec.get("collection")
+                if not isinstance(exp_col, str) or exp_col not in seen_cols:
+                    return _gate(folder, f"{e_locus}.collection", "dataExportCollectionUnknown")
+                if "mode" in exp_rec and exp_rec["mode"] != "read":
+                    return _gate(folder, f"{e_locus}.mode", "dataExportModeInvalid")
+                if "allow" in exp_rec:
+                    allow = exp_rec["allow"]
+                    if (
+                        not isinstance(allow, list)
+                        or len(allow) == 0
+                        or not all(isinstance(v, str) and (v == "*" or PLUGIN_ID_PATTERN.match(v)) for v in allow)
+                    ):
+                        return _gate(folder, f"{e_locus}.allow", "dataExportAllowInvalid")
+
+        extensions = data_record.get("extensions", [])
+        if not isinstance(extensions, list):
+            return _gate(folder, "lens-plugin.json#data.extensions", "dataExtensionsArray")
+        for x_idx, ext in enumerate(extensions):
+            x_locus = f"lens-plugin.json#data.extensions[{x_idx}]"
+            ext_rec = _record(ext)
+            if ext_rec is None:
+                return _gate(folder, x_locus, "dataExtensionObject")
+            extra_ext = _extra_key(ext_rec, DATA_EXTENSION_FIELDS)
+            if extra_ext:
+                return _gate(folder, f"{x_locus}.{extra_ext}", "extraField")
+            target_plugin = ext_rec.get("targetPlugin")
+            if not isinstance(target_plugin, str) or not PLUGIN_ID_PATTERN.match(target_plugin):
+                return _gate(folder, f"{x_locus}.targetPlugin", "dataExtensionTargetPluginInvalid")
+            if target_plugin != plugin_id and target_plugin not in requires_list:
+                return _gate(folder, f"{x_locus}.targetPlugin", "dataExtensionRequiresMissing")
+            target_col = ext_rec.get("targetCollection")
+            if not isinstance(target_col, str) or not DATA_COLLECTION_NAME_PATTERN.match(target_col):
+                return _gate(folder, f"{x_locus}.targetCollection", "dataExtensionTargetCollectionInvalid")
+            if "targetStore" in ext_rec and ext_rec["targetStore"] is not None:
+                ts = ext_rec["targetStore"]
+                if not isinstance(ts, str) or not DATA_STORE_SLUG_PATTERN.match(ts):
+                    return _gate(folder, f"{x_locus}.targetStore", "dataExtensionTargetStoreInvalid")
+            if "indexPaths" in ext_rec:
+                ip = ext_rec["indexPaths"]
+                if not isinstance(ip, list) or not all(
+                    isinstance(p, str) and DATA_FIELD_NAME_PATTERN.match(p) for p in ip
+                ):
+                    return _gate(folder, f"{x_locus}.indexPaths", "dataExtensionIndexPathsInvalid")
 
     return None

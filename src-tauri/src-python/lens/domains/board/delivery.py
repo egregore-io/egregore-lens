@@ -184,5 +184,14 @@ async def collect_nexus_runtime_facts_async(app_handle: Any) -> dict[str, dict[s
             if name and name != aid:
                 facts[name] = facts[aid]
     except Exception as exc:  # noqa: BLE001
-        logger.debug("collect_nexus_runtime_facts failed closed: %s", exc)
+        logger.warning("[board.runtime_facts.fetch_failed] collect_nexus_runtime_facts failed closed: %s", exc)
+        from lens.trace_context import emit_lens_nexus_event
+
+        emit_lens_nexus_event(
+            event="board.runtime_facts.fetch_failed",
+            level="warn",
+            component="lens.board.delivery",
+            outcome="fail",
+            summary=f"collect_nexus_runtime_facts failed closed: {exc}",
+        )
     return facts

@@ -7,7 +7,8 @@ import { formatActorDisplay, formatUpdateSummary, type ActionItem } from "./acti
 import { readActionBoardItems, useActionItemUpdates } from "./actionBoardStore";
 import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "./ticketOwnerNames";
 import { useBoardActivity, useBoardEvents } from "./ticketHistory";
-import { activityGroup, filters, ticketEventKindLabel, ticketEvents, type TicketEvent } from "./ticketEvents";
+import { activityGroup, filters, statusChangeOf, ticketEventKindLabel, ticketEvents, type TicketEvent } from "./ticketEvents";
+import { StatusBadge } from "./ActionBoardShared";
 import "./ticketHistory.css";
 
 const NON_FOLLOWUP_KINDS = new Set([
@@ -35,6 +36,8 @@ function ActivityRow({ event, item }: { event: TicketEvent; item: ActionItem }) 
     !event.auto &&
     !NON_FOLLOWUP_KINDS.has(event.kind);
   const { testTotals, durationMs, exitCode } = event;
+  const scope = projectId ?? "";
+  const change = event.kind === "status_change" ? statusChangeOf(line.text, scope) : null;
   return <li className="lens-ticket-event">
     <div className="lens-ticket-event-meta">
       {event.agentId && (syntheticActor
@@ -43,7 +46,12 @@ function ActivityRow({ event, item }: { event: TicketEvent; item: ActionItem }) 
       <span>{kindLabel}</span>
       <time title={new Date(event.timestampMs).toLocaleString()}>{formatRelativeTime(event.timestampMs)}</time>
     </div>
-    <div title={line.title}><ReferenceText text={line.text} projectId={projectId || null} /></div>
+    {change
+      ? <div className="lens-ticket-status-change" role="group" aria-label={line.text}>
+        {change.from ? <><StatusBadge status={change.from} scope={scope} /><span aria-hidden="true">→</span></> : <span>Moved to</span>}
+        <StatusBadge status={change.to} scope={scope} />
+      </div>
+      : <div title={line.title}><ReferenceText text={line.text} projectId={projectId || null} /></div>}
     {allowFollowUp &&
       <FileFollowUp
         item={item}

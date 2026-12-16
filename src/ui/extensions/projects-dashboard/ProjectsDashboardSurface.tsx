@@ -1429,6 +1429,8 @@ function DashboardSurface({
                   onBrowse={browseFolder} onDetach={resourceId => void detachFolder(resourceId)}
                   onLinkPath={linkFolder} showEmptyLinkLabel />}
                 board={Boolean(actionItemsSource)} go={chooseDashboardTab}
+                tickets={boardUnavailable || loadedActionSource !== actionItemsSource ? null : scopedActions}
+                openTicket={id => openProjectTicket(id)}
                 onSaved={project => setDetailState(current => current.detail?.project.id === project.id
                   ? { ...current, detail: { ...current.detail, project } } : current)}>
                 <ProjectRolesTab projectId={scope.projectId} projectName={selectedProject?.name} />

@@ -1,0 +1,226 @@
+// @vitest-environment jsdom
+// T-1661 scripts-v6: script system identities on the existing Nexus > Jobs rows and job page.
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LoopsPage } from "./LoopsPage";
+import { resetLoopsCacheForTest, type LoopCandidate, type LoopRow, type LoopsBackend } from "./loopsApi";
+import { attachIdentities, scriptsCli, seenAgo, seenText, type SystemIdentity } from "./systemIdentities";
+
+afterEach(() => {
+  cleanup();
+  resetLoopsCacheForTest();
+});
+
+const NOW = Date.now();
+const MIN = 60_000;
+
+const digest: LoopRow = {
+  id: "0123456789abcdef0123456789abcdef", name: "Nightly digest", kind: "script", command: "python3 /home/e/bin/nightly_digest.py",
+  target: "agent:triage", delivery: "quiet", schedule: "Daily at 00:00", project: "lens", owner_kind: "agent", owner_id: "triage",
+  scheduler: "systemd", unit: "lens-nexus-loop-1.timer", origin: "managed", enabled: true, made_by: "You",
+  result: "success", last_run: null, next_run: null, attention: null, changed_at: null, allowed_actors: [],
+};
+const found = (name: string): LoopCandidate => ({
+  id: `systemd:${name}.timer`, name, kind: "script", target: null, schedule: "Every 5 minutes", unit: `${name}.timer`,
+  enabled: true, last_run: null, next_run: null, result: null, attention: null, origin: "systemd",
+});
+
+const identity = (name: string, extra: Partial<SystemIdentity> = {}): SystemIdentity => ({
+  agentId: `a_${name}`, name, owner: "Owner", state: "active",
+  fingerprint: { path: `/home/e/bin/${name}.py`, sha256: "9c2e41d7aa55" }, lastSeenAt: NOW - 2 * MIN, createdAt: NOW - 20 * 86_400_000,
+  activity: [{ event: "created", at: NOW - 20 * 86_400_000 }], ...extra,
+});
+
+function setup(options: { unavailable?: boolean } = {}) {
+  let identities: SystemIdentity[] = [
+    identity("pm-notice", { activity: [{ event: "created", at: NOW - 20 * 86_400_000 },
+      { event: "fingerprint_changed", at: NOW - 3 * 3_600_000, from: { path: "/home/e/bin/pm-notice.py", sha256: "a1f30b52ffee" } }] }),
+    identity("stuck-watch"),
+    identity("nightly-digest", { state: "revoked", fingerprint: { path: "/home/e/bin/nightly_digest.py", sha256: "77aa" } }),
+    identity("/home/e/bin/orphan.py"),
+  ];
+  const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+    if (verb === "loops_list") return { loops: [digest], candidates: [found("pm-notice"), found("nexus-stuck-watch")], scheduler: "systemd", companion_ready: true };
+    if (verb === "loops_history") return { entries: [] };
+    if (verb === "system_identities_list") return options.unavailable ? { available: false } : { available: true, identities: identities.map(({ activity: _, ...row }) => row) };
+    if (verb === "system_identity_show") {
+      const row = identities.find(i => i.name === args?.name);
+      return row ? { available: true, identity: row } : { available: false };
+    }
+    if (verb === "system_identity_revoke" || verb === "system_identity_restore") {
+      const state = verb === "system_identity_revoke" ? "revoked" : "active";
+      identities = identities.map(i => i.name === args?.name ? { ...i, state } : i);
+      return { name: args?.name, state };
+    }
+    throw new Error(`unexpected ${verb}`);
+  });
+  render(<LoopsPage backend={{ invoke } as LoopsBackend} />);
+  return { invoke };
+}
+
+const foundPanel = () => within(screen.getByRole("heading", { name: /Found on this machine/ }).closest("section")!);
+
+describe("script identities: helpers", () => {
+  it("attaches each identity to one job by name, unit suffix or script path, and keeps the rest", () => {
+    const ids = [identity("pm-notice"), identity("stuck-watch"), identity("x", { fingerprint: { path: "/home/e/bin/nightly_digest.py", sha256: "1" } }), identity("loose")];
+    const { byJob, unattached } = attachIdentities([digest, found("pm-notice"), found("nexus-stuck-watch")], ids);
+    expect(byJob.get("systemd:pm-notice.timer")?.name).toBe("pm-notice");
+    expect(byJob.get("systemd:nexus-stuck-watch.timer")?.name).toBe("stuck-watch");
+    expect(byJob.get(digest.id)?.name).toBe("x");
+    expect(unattached.map(i => i.name)).toEqual(["loose"]);
+  });
+
+  it("words the CLI as nexus admin scripts and the last seen time", () => {
+    expect(scriptsCli("list")).toBe("nexus admin scripts list");
+    expect(scriptsCli("revoke", "pm-notice")).toBe("nexus admin scripts revoke pm-notice");
+    expect(scriptsCli("show", "my script")).toBe("nexus admin scripts show 'my script'");
+    expect(seenAgo(NOW - 2 * MIN, NOW)).toBe("2 min");
+    expect(seenAgo(NOW - 3 * 3_600_000, NOW)).toBe("3 h");
+    expect(seenAgo(null, NOW)).toBe("Not seen yet");
+    expect(seenText(null, NOW)).toBe("Not seen yet");
+    expect(seenText(NOW - 2 * MIN, NOW)).toBe("Seen 2 min");
+  });
+});
+
+describe("script identities: Jobs page", () => {
+  it("renders identities from real data on the table and found rows, with Changed, Revoked and loose scripts", async () => {
+    setup();
+    const row = await screen.findByRole("button", { name: "Inspect Nightly digest" });
+    await waitFor(() => expect(within(row).getByText("Script · nightly-digest · System")).toBeTruthy());
+    expect(within(row).getByText("Revoked")).toBeTruthy();
+    const panel = foundPanel();
+    expect(panel.getByText("stuck-watch · System")).toBeTruthy();
+    expect(panel.getAllByText("Owned by Owner · Seen 2 min").length).toBeGreaterThan(0);
+    expect(panel.getByText("Changed")).toBeTruthy();
+    expect(panel.getByText("/home/e/bin/orphan.py")).toBeTruthy();
+    expect(panel.getByRole("button", { name: "Revoke pm-notice" })).toBeTruthy();
+    expect(panel.getByRole("button", { name: "Adopt PM notice" })).toBeTruthy();
+  });
+
+  it("Revoke confirms with the CLI command, calls the real command and updates the row to Restore", async () => {
+    const { invoke } = setup();
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke pm-notice" }));
+    const page = within(await screen.findByRole("dialog", { name: "Revoke pm-notice?" }));
+    expect(page.getByText("nexus admin scripts revoke pm-notice")).toBeTruthy();
+    expect(page.getByText(/The timer keeps firing/)).toBeTruthy();
+    fireEvent.click(page.getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("system_identity_revoke", { name: "pm-notice" }));
+    expect(await screen.findByRole("button", { name: "Restore pm-notice" })).toBeTruthy();
+    expect(screen.getByText("Revoked pm-notice.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Restore pm-notice" }));
+    const restore = within(await screen.findByRole("dialog", { name: "Restore pm-notice?" }));
+    expect(restore.getByText("nexus admin scripts restore pm-notice")).toBeTruthy();
+    fireEvent.click(restore.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("system_identity_restore", { name: "pm-notice" }));
+    expect(await screen.findByRole("button", { name: "Revoke pm-notice" })).toBeTruthy();
+  });
+
+  it("Keep leaves the identity alone", async () => {
+    const { invoke } = setup();
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke stuck-watch" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Revoke stuck-watch?" })).getByRole("button", { name: "Keep" }));
+    expect(await screen.findByRole("button", { name: "Revoke stuck-watch" })).toBeTruthy();
+    expect(invoke).not.toHaveBeenCalledWith("system_identity_revoke", expect.anything());
+  });
+
+  it("search finds a script by its identity name, and Needs attention keeps changed and revoked scripts", async () => {
+    setup();
+    await screen.findByText("stuck-watch · System");
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search jobs" }), { target: { value: "stuck-watch" } });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Inspect Nightly digest" })).toBeNull());
+    expect(screen.getByRole("button", { name: "Inspect Stuck watch" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Inspect PM notice" })).toBeNull();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search jobs" }), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: /Needs attention/ }));
+    expect(screen.getByRole("button", { name: "Inspect Nightly digest" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Inspect PM notice" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Inspect Stuck watch" })).toBeNull();
+  });
+
+  it("the job page shows the identity, CLI, fingerprint history and activity; Use elsewhere is not available yet", async () => {
+    setup();
+    await screen.findByText("Changed");
+    fireEvent.click(screen.getByRole("button", { name: "Inspect PM notice" }));
+    const page = within(await screen.findByRole("region", { name: "Inspect PM notice" }));
+    expect(page.getByText("Seen 2 min", { exact: false })).toBeTruthy();
+    const elsewhere = page.getByRole("button", { name: "Use elsewhere" }) as HTMLButtonElement;
+    expect(elsewhere.disabled).toBe(true);
+    expect(elsewhere.title).toBe("Not available yet");
+    fireEvent.click(page.getAllByRole("button", { name: "CLI" })[0]!);
+    expect(page.getByText("nexus admin scripts show pm-notice")).toBeTruthy();
+    expect(page.getByText("/home/e/bin/pm-notice.py")).toBeTruthy();
+    expect(page.getByText("9c2e41d7…")).toBeTruthy();
+    expect(page.getByText("a1f30b52…")).toBeTruthy();
+    expect(page.getByText("Script changed")).toBeTruthy();
+    expect(page.getByText("First run")).toBeTruthy();
+    expect(page.getByRole("button", { name: "Revoke pm-notice" })).toBeTruthy();
+  });
+
+  it("the masthead CLI shows nexus admin scripts list", async () => {
+    setup();
+    fireEvent.click(await screen.findByRole("button", { name: "CLI" }));
+    expect(screen.getByText("nexus admin scripts list")).toBeTruthy();
+  });
+
+  it("a Nexus without script identities says so and offers no Revoke", async () => {
+    setup({ unavailable: true });
+    expect(await screen.findByText("Script identities: Not available yet on this Nexus.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Revoke / })).toBeNull();
+    expect(screen.queryByText(/· System/)).toBeNull();
+  });
+
+  it("search filters the scheduled and machine lists together, with one empty state only when both are empty", async () => {
+    setup();
+    await screen.findByText("Changed");
+    const search = screen.getByRole("searchbox", { name: "Search jobs" });
+    fireEvent.change(search, { target: { value: "pm" } });
+    expect(screen.getByRole("button", { name: "Inspect PM notice" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Inspect Stuck watch" })).toBeNull();
+    expect(screen.queryByText("No jobs match.")).toBeNull();
+    expect(screen.queryByRole("list", { name: "Scheduled jobs" })).toBeNull();
+    fireEvent.change(search, { target: { value: "zzzz" } });
+    expect(screen.getAllByText("No jobs match.")).toHaveLength(1);
+    expect(screen.queryByRole("heading", { name: /Found on this machine/ })).toBeNull();
+  });
+
+  it("counts machine scripts in the type strip and the Scripts type hides watchers", async () => {
+    setup();
+    await screen.findByText("Changed");
+    const strip = within(screen.getByRole("group", { name: "Filter by kind" }));
+    fireEvent.click(strip.getByRole("button", { name: "Scripts 3" }));
+    expect(screen.getByRole("button", { name: "Inspect Nightly digest" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Inspect PM notice" })).toBeTruthy();
+  });
+
+  it("Needs attention with no matching scheduled job still says No jobs match, not No jobs yet", async () => {
+    let calls = 0;
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "loops_list") return { loops: [{ ...digest, attention: null }], candidates: [], scheduler: "systemd", companion_ready: true };
+      if (verb === "loops_history") return { entries: [] };
+      if (verb === "system_identities_list") return { available: true, identities: [identity("orphan", { state: "revoked" })] };
+      if (verb === "system_identity_show") return { available: false };
+      calls += 1;
+      return {};
+    });
+    render(<LoopsPage backend={{ invoke } as LoopsBackend} />);
+    await screen.findByText("orphan");
+    fireEvent.click(screen.getByRole("button", { name: /Needs attention/ }));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search jobs" }), { target: { value: "digest" } });
+    expect(screen.getByText("No jobs match.")).toBeTruthy();
+    expect(screen.queryByText("No jobs yet.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByRole("button", { name: "Inspect Nightly digest" })).toBeTruthy();
+    expect(calls).toBe(0);
+  });
+
+  it("opens the inspector beside the list and the row menu offers Revoke", async () => {
+    const { invoke } = setup();
+    await screen.findByText("Changed");
+    fireEvent.click(screen.getByRole("button", { name: "Inspect Nightly digest" }));
+    expect(await screen.findByRole("region", { name: "Inspect Nightly digest" })).toBeTruthy();
+    expect(screen.getByRole("list", { name: "Scheduled jobs" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close inspector" }));
+    expect(screen.queryByRole("region", { name: "Inspect Nightly digest" })).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("system_identity_revoke", expect.anything());
+  });
+});

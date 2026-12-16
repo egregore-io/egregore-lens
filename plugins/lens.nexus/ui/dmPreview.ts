@@ -1,0 +1,89 @@
+// Recent direct messages for the Agent Brief's Overview: the last few rows of
+// the operator's DM with one agent, read through the same dm_history verb the
+// conversation uses. Real messages only; anything short of a reading keeps an
+// honest state ("unavailable") instead of a placeholder.
+import { useEffect, useState, useSyncExternalStore } from "react";
+import type { NexusUi } from "./runtime";
+
+export type DmPreviewMessage = Readonly<{ key: string; from: string; when: number; body: string }>;
+
+export type DmPreview =
+  | Readonly<{ state: "loading" }>
+  | Readonly<{ state: "unavailable" }>
+  | Readonly<{ state: "ready"; messages: readonly DmPreviewMessage[] }>;
+
+/** How many recent messages the Overview shows. */
+export const DM_PREVIEW_COUNT = 2;
+const READ_LIMIT = 6;
+
+type WireEntry = { messageId?: string | null; from?: unknown; when?: unknown; body?: unknown; summary?: unknown };
+
+/** The newest readable messages, oldest first, without blanks or duplicates. */
+export function recentDmMessages(entries: readonly WireEntry[], count = DM_PREVIEW_COUNT): DmPreviewMessage[] {
+  const seen = new Set<string>();
+  const rows: DmPreviewMessage[] = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry.from !== "string" || typeof entry.when !== "number" || !Number.isFinite(entry.when)) continue;
+    const body = typeof entry.body === "string" && entry.body.trim()
+      ? entry.body
+      : typeof entry.summary === "string" ? entry.summary : "";
+    if (!body.trim()) continue;
+    const key = entry.messageId || JSON.stringify([entry.from, entry.when, body]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push({ key, from: entry.from, when: entry.when, body });
+  }
+  rows.sort((a, b) => a.when - b.when);
+  return rows.slice(-count);
+}
+
+export function useDmPreview(
+  ui: NexusUi,
+  { name, enabled, gatewayUrl }: { name: string; enabled: boolean; gatewayUrl: string | null },
+): DmPreview {
+  const [preview, setPreview] = useState<DmPreview>({ state: "loading" });
+  // A different agent or Gateway starts from "loading": never show A's DMs on B.
+  // A revision bump (a new DM) keeps the current rows until the re-read lands.
+  const target = `${gatewayUrl ?? ""}\u0000${name}`;
+  const [shownFor, setShownFor] = useState(target);
+  if (shownFor !== target) {
+    setShownFor(target);
+    setPreview({ state: "loading" });
+  }
+  // A new DM bumps the conversation revision; re-read then, not on a timer.
+  const revision = useSyncExternalStore(
+    ui.store.subscribe,
+    () => ui.store.getSnapshot().conversationRevisions?.[`dm:${name}`] ?? 0,
+    () => 0,
+  );
+  useEffect(() => {
+    if (!enabled || !gatewayUrl || typeof ui.ctx.backend?.invoke !== "function") {
+      setPreview({ state: "unavailable" });
+      return;
+    }
+    let live = true;
+    Promise.resolve(
+      ui.ctx.backend.invoke<{ entries?: WireEntry[] }>(
+        "dm_history",
+        { name, limit: READ_LIMIT, expectedGatewayUrl: gatewayUrl },
+        { read: true },
+      ),
+    ).then(
+      (result) => {
+        if (!live) return;
+        setPreview(
+          Array.isArray(result?.entries)
+            ? { state: "ready", messages: recentDmMessages(result.entries) }
+            : { state: "unavailable" },
+        );
+      },
+      () => {
+        if (live) setPreview({ state: "unavailable" });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [ui, name, enabled, gatewayUrl, revision]);
+  return preview;
+}

@@ -157,7 +157,8 @@ describe("a channel kept by Lens", () => {
     await act(async () => fireEvent.keyDown(composer, { key: "Enter" }));
     expect(posts).toHaveLength(1);
     const row = screen.getByText(text).closest<HTMLElement>(".lens-copilot__turn")!;
-    expect(within(row).getByRole("status").textContent).toBe("Sent");
+    expect(within(row).getByRole("status").textContent?.trim()).toBe("✓");
+    expect(within(row).getByLabelText("Sent")).not.toBeNull();
     const paragraph = await waitFor(() => {
       const visible = screen.getByText(text);
       expect(visible.tagName).toBe("P");
@@ -223,7 +224,8 @@ describe("a channel kept by Lens", () => {
     }];
     await push(ui);
     expect(screen.getAllByText(text)).toHaveLength(2);
-    expect(within(outgoing).getByRole("status").textContent).toBe("Sent");
+    expect(within(outgoing).getByRole("status").textContent?.trim()).toBe("✓");
+    expect(within(outgoing).getByLabelText("Sent")).not.toBeNull();
   });
 
   it("appends a pushed message without reloading the window or remounting shown rows", async () => {

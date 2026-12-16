@@ -2,6 +2,7 @@ import { useCallback, useEffect } from "react";
 import type { LensRuntimeContract } from "@/runtime";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import { useSubscribe } from "@/lib/useSubscribe";
+import { reportRendererFailure } from "@/lib/rendererLog";
 import {
   forgetRememberedActiveSessionId,
   rememberActiveSessionId,
@@ -221,9 +222,24 @@ export function useActiveSessionSync(deps: Deps) {
         void refreshChatFromPactStream(
           cur.id,
           "sessions-changed-current",
-        ).catch(() => false);
+        ).catch((error: unknown) => {
+          reportRendererFailure(
+            "session.sync.list_failed",
+            "lens.session.sync",
+            "sessions_changed PACT stream refresh failed",
+            { error, session_id: cur.id },
+          );
+          return false;
+        });
       })
-      .catch(() => {});
+      .catch((error: unknown) => {
+        reportRendererFailure(
+          "session.sync.list_failed",
+          "lens.session.sync",
+          "sessions_changed list reload failed",
+          { error },
+        );
+      });
   });
 
   useEffect(() => {
@@ -281,7 +297,13 @@ export function useActiveSessionSync(deps: Deps) {
         }
 
         clearActiveTurnFromSessionState(activeSessionId, activeTaskId);
-      } catch {
+      } catch (error) {
+        reportRendererFailure(
+          "session.turn.reconcile_failed",
+          "lens.session.sync",
+          "stale-turn reconcile loop failed",
+          { error, session_id: activeSessionId },
+        );
         staleTurnNotRunningCountRef.current = 0;
       }
     };

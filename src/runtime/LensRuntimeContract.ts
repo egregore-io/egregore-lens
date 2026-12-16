@@ -2,6 +2,7 @@ import type { UsageTransport } from "./types/usage";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type * as Ipc from "./implementations/tauriCommands";
 import type * as Domain from "./implementations/tauriDomains";
+import type * as Analytics from "./implementations/tauriAnalytics";
 import type * as SkillFiles from "./implementations/projectSkillFiles";
 import type * as ProjectDocs from "./implementations/projectDocs";
 import type * as ArtifactServer from "./transports/electronArtifactServer";
@@ -141,8 +142,13 @@ export interface LensProjectsRuntime {
   decisionBacklinks: typeof ProjectDocs.readProjectDecisionBacklinks;
   readDashboardLayout: typeof Domain.readProjectDashboardLayout;
   writeDashboardLayout: typeof Domain.writeProjectDashboardLayout;
+  /** Single-copy global team rules `.md` file on disk (`team-rules.md`, D-115). */
+  readTeamRulesFile?: typeof SkillFiles.readTeamRulesFile;
+  saveTeamRulesFile?: typeof SkillFiles.saveTeamRulesFile;
   /** A project's skill file (lens-projects or role-<role id>) with its versions (T-646). */
   readSkillFile: typeof SkillFiles.readProjectSkillFile;
+  /** The project's role policy (idle alerts per role). */
+  readRolePolicy?: typeof SkillFiles.readProjectRolePolicy;
   readSkillFileVersion: typeof SkillFiles.readProjectSkillFileVersion;
   /** Saves a new version; a save from an old version is refused. */
   saveSkillFile: typeof SkillFiles.saveProjectSkillFile;
@@ -194,6 +200,13 @@ export interface LensActionItemsRuntime {
   reorderTodo?: typeof Domain.reorderBoardTodo;
   update: typeof Domain.updateActionItem;
   delete: typeof Domain.deleteActionItem;
+  checkDuplicates?: typeof Domain.checkActionItemDuplicates;
+  archive?: typeof Domain.archiveActionItem;
+  restore?: typeof Domain.restoreActionItem;
+  listArchived?: typeof Domain.listArchivedActionItems;
+  runDedupeSweep?: typeof Domain.runActionDedupeSweep;
+  getDedupeSweepSchedule?: typeof Domain.getActionDedupeSweepSchedule;
+  setDedupeSweepSchedule?: typeof Domain.setActionDedupeSweepSchedule;
   listAssociations: typeof Domain.listActionItemAssociations;
   addDocument: typeof Domain.addActionItemDocument;
   removeDocument: typeof Domain.removeActionItemDocument;
@@ -246,6 +259,11 @@ export interface LensActionItemsRuntime {
   reopenDecision: typeof Domain.reopenActionDecision;
   withdrawDecision: typeof Domain.withdrawActionDecision;
   listDecisionEvents: typeof Domain.listActionDecisionEvents;
+  /** Cross-project Needs-you attention queue (T-1638). */
+  listNeedsYou?: typeof Domain.listNeedsYou;
+  requestNeedsYou?: typeof Domain.requestNeedsYou;
+  resolveNeedsYou?: typeof Domain.resolveNeedsYou;
+  clearNeedsYouForReply?: typeof Domain.clearNeedsYouForReply;
 }
 
 /** Core comment threads (wire domain `comments`). */
@@ -351,6 +369,15 @@ export interface LensDisplayRuntime {
   recordLayoutMeasurements: typeof Ipc.recordLayoutMeasurements;
 }
 
+export interface LensAnalyticsRuntime {
+  summary: typeof Analytics.getAnalyticsSummary;
+  agentUsage: typeof Analytics.getAnalyticsAgentUsage;
+  ticketUsage: typeof Analytics.getAnalyticsTicketUsage;
+  requestLog: typeof Analytics.getAnalyticsRequestLog;
+  getConfig: typeof Analytics.getAnalyticsConfig;
+  setConfig: typeof Analytics.setAnalyticsConfig;
+}
+
 export interface LensLogsRuntime {
   sources: typeof Domain.listLogSources;
   ingest: typeof Domain.ingestLogs;
@@ -432,6 +459,7 @@ export interface LensRuntimeContract {
   workspace: LensWorkspaceRuntime;
   display: LensDisplayRuntime;
   logs: LensLogsRuntime;
+  analytics?: LensAnalyticsRuntime;
   windows: LensWindowsRuntime;
   artifacts: LensArtifactsRuntime;
   plugins: LensPluginsRuntime;

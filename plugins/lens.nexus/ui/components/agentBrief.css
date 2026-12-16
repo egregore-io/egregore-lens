@@ -1,0 +1,559 @@
+/* Agent Brief (agent-brief-v9). The hero, tabs, sections, key-value rows,
+   library and Access come from agentProfile.css; this file holds only what
+   the brief adds: the summary grid, messages, artifact rows, readings and the
+   live-turn chart. Lens tokens only; type follows the v9 mock-up. */
+/* Keep the compact scale local to the brief. The profile shares its markup. */
+.nx-page.nx-ab {
+  --nx-ab-label: 0.8125rem;
+  font-size: var(--lens-text-xs);
+  line-height: 1.48;
+  letter-spacing: -0.005em;
+}
+.nx-ab .nx-ap-hero h1 {
+  font-size: var(--lens-text-xl);
+  font-weight: 590;
+  letter-spacing: -0.03em;
+}
+.nx-page.nx-ab .nx-ap-buttons .lens-button,
+.nx-ab .nx-ap-tabs button,
+.nx-ab .nx-ap-detail,
+.nx-ab .nx-ap-notice,
+.nx-ab .nx-ap-kv > :is(span, strong),
+.nx-ab .nx-ab-rowtext > span {
+  font-size: var(--nx-ab-label);
+}
+.nx-ab .nx-ap-kv > strong,
+.nx-ab .nx-ab-rowtext > span {
+  font-weight: 500;
+}
+.nx-ab :is(.nx-pill, .nx-ap-count, .nx-ap-tag, .nx-ap-source, small) {
+  font-size: var(--lens-text-micro);
+  letter-spacing: 0;
+}
+.nx-ab .nx-ap-tabs {
+  margin-block: 0;
+}
+.nx-ab .nx-ap-kv {
+  min-height: 2.75rem;
+  padding: 0.625rem 0;
+}
+.nx-ab .nx-ap-title {
+  margin-bottom: 0.5rem;
+}
+.nx-ab .nx-ap-title h2 {
+  font-size: var(--lens-text-sm);
+  font-weight: 570;
+  letter-spacing: -0.015em;
+}
+.nx-ab .nx-ap-notice {
+  line-height: 1.5;
+}
+.nx-ab-pair {
+  grid-template-columns: minmax(0, 1.23fr) minmax(0, 1fr);
+  align-items: start;
+}
+.nx-ab-stack {
+  display: grid;
+  gap: var(--nx-ap-gap);
+  min-width: 0;
+}
+.nx-ab-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+  padding: 0.375rem 0.4375rem;
+  border: 0;
+  border-radius: var(--lens-radius-control);
+  background: none;
+  color: var(--nx-ap-dim);
+  font: inherit;
+  font-size: var(--lens-text-micro);
+  font-weight: 520;
+  cursor: pointer;
+}
+.nx-ab-end:hover {
+  color: var(--lens-text-primary);
+  background: var(--nx-ap-hi);
+}
+.nx-ab-subtle {
+  margin: 0;
+  color: var(--nx-ap-dim);
+  font-size: var(--nx-ab-label);
+  line-height: 1.6;
+}
+.nx-ab-subtle + .nx-ab-subtle {
+  margin-top: 0.75rem;
+}
+.nx-ab-harness {
+  padding: 0.25rem 0.375rem;
+  margin: -0.25rem -0.375rem;
+  border: 0;
+  border-radius: var(--lens-radius-control);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.nx-ab-harness:hover {
+  color: var(--lens-text-primary);
+  background: var(--nx-ap-hi);
+}
+/* Session → Runtime: Identity opens the agent's profile. */
+.nx-ab-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.125rem;
+  margin: -0.25rem -0.375rem -0.25rem 0;
+  padding: 0 0.375rem;
+  border: 0;
+  border-radius: var(--lens-radius-control);
+  background: none;
+  color: var(--lens-text-primary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.nx-ab-identity > svg {
+  color: var(--lens-text-muted);
+}
+.nx-ab-identity:hover,
+.nx-ab-identity:focus-visible {
+  background: var(--lens-bg-hover);
+}
+.nx-ab-idmark {
+  flex: none;
+  width: 1.3125rem;
+  height: 1.3125rem;
+  overflow: hidden;
+  border-radius: var(--lens-radius-md);
+}
+.nx-ab-idmark svg,
+.nx-ab-idmark img,
+.nx-ab-idmark .nx-identicon {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.nx-ab-footnote {
+  display: block;
+  margin-top: 0.875rem;
+}
+small.nx-ab-footnote {
+  color: var(--nx-ap-dim);
+  font-size: var(--lens-text-micro);
+}
+.nx-ab-link {
+  margin-top: 0.5rem;
+  padding: 0.375rem;
+  border: 0;
+  border-radius: var(--lens-radius-control);
+  background: none;
+  color: var(--nx-ap-dim);
+  font: inherit;
+  font-size: var(--nx-ab-label);
+  cursor: pointer;
+  justify-self: start;
+}
+.nx-ab-link:hover:not(:disabled) {
+  color: var(--lens-text-primary);
+  background: var(--nx-ap-hi);
+}
+.nx-ab-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5625rem;
+}
+.nx-ab-inline .nx-harness-glyph,
+.nx-ab .nx-ap-detail .nx-harness-glyph {
+  filter: grayscale(1) brightness(1.35);
+}
+.nx-ab-sep {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4375rem;
+}
+
+/* Direct messages */
+.nx-ab-msg {
+  display: flex;
+  gap: 0.8125rem;
+  padding: 0.75rem 0;
+}
+.nx-ab-msg:first-of-type {
+  padding-top: 0.25rem;
+}
+.nx-ab-msg:last-child {
+  padding-bottom: 3px;
+}
+.nx-ab-msg + .nx-ab-msg {
+  border-top: 1px solid var(--nx-ap-line);
+}
+.nx-ab-msg > div {
+  flex: 1;
+  min-width: 0;
+}
+.nx-ab-msgav {
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  overflow: hidden;
+  border-radius: var(--lens-radius-control);
+}
+.nx-ab-msgav svg,
+.nx-ab-msgav img,
+.nx-ab-msgav .nx-identicon {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.nx-ab-msg b {
+  color: var(--lens-text-primary);
+  font-size: var(--nx-ab-label);
+  font-weight: 575;
+}
+.nx-ab-msg time {
+  margin-left: 0.5625rem;
+  color: var(--nx-ap-dim);
+  font-size: var(--lens-text-micro);
+}
+.nx-ab-msg p {
+  display: -webkit-box;
+  margin: 0.3125rem 0 0;
+  overflow: hidden;
+  font-size: var(--lens-text-xs);
+  line-height: var(--lens-line-normal);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+/* Artifact rows */
+.nx-ab-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.75rem 0;
+  border: 0;
+  background: none;
+  color: var(--lens-text-secondary);
+  font: inherit;
+  font-weight: 520;
+  text-align: left;
+  cursor: pointer;
+}
+.nx-ab-row + .nx-ab-row {
+  border-top: 1px solid var(--nx-ap-line);
+}
+.nx-ab-row:last-child {
+  padding-bottom: 3px;
+}
+.nx-ab-row:disabled {
+  cursor: default;
+}
+.nx-ab-row:not(:disabled):hover {
+  color: var(--lens-text-primary);
+}
+.nx-ab-row > svg {
+  flex: none;
+  color: var(--nx-ap-dim);
+}
+.nx-ab-block {
+  display: grid;
+  flex: none;
+  place-items: center;
+  padding: 0.5625rem;
+  border-radius: var(--lens-radius-lg);
+  background: var(--nx-ap-tile);
+  color: var(--nx-ap-dim);
+}
+.nx-ab-rowtext {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.nx-ab-rowtext small {
+  margin-top: 3px;
+  color: var(--nx-ap-dim);
+  font-size: var(--lens-text-micro);
+  font-weight: 400;
+}
+.nx-ab-artifacts .nx-ap-bar {
+  margin-bottom: 0.875rem;
+}
+
+/* Live turn */
+.nx-ab-task {
+  margin-bottom: 0.3125rem;
+  color: var(--lens-text-primary);
+  font-size: var(--lens-text-base);
+  font-weight: 540;
+  line-height: 1.36;
+  letter-spacing: -0.012em;
+  overflow-wrap: anywhere;
+}
+.nx-page .nx-ab-chart {
+  display: flex;
+  align-items: end;
+  gap: 3px;
+  height: 2.75rem;
+  margin: 1.25rem 0 0.5rem;
+}
+.nx-page .nx-ab-chart i {
+  flex: 1;
+  min-height: 2px;
+  border-radius: var(--lens-radius-xs);
+  background: var(--lens-text-primary);
+}
+.nx-ab-axis {
+  display: flex;
+  justify-content: space-between;
+  color: var(--nx-ap-dim);
+  font-size: var(--lens-text-micro);
+}
+
+.nx-ab-subagents {
+  display: grid;
+  gap: 0.375rem;
+  margin-top: 0.875rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--lens-radius-lg);
+  background: var(--nx-ap-tile);
+}
+.nx-ab-subagents > small {
+  color: var(--nx-ap-dim);
+  font-size: var(--lens-text-micro);
+}
+.nx-ab-subagent {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5625rem;
+  font-size: var(--nx-ab-label);
+}
+.nx-ab-subagent b {
+  color: var(--lens-text-primary);
+  font-weight: 560;
+}
+.nx-ab-subagent span {
+  color: var(--nx-ap-dim);
+}
+
+/* Readings */
+.nx-ab-metrics {
+  display: flex;
+  gap: 1.5rem;
+  margin: 1.125rem 0 0.4375rem;
+}
+.nx-ap-title + .nx-ab-metrics {
+  margin-top: 0;
+}
+.nx-ab-metric {
+  display: grid;
+  align-content: start;
+  flex: 1;
+  min-width: 0;
+}
+.nx-ab-metric + .nx-ab-metric {
+  padding-left: 1.5rem;
+  border-left: 1px solid var(--nx-ap-line);
+}
+.nx-ab-metric small {
+  color: var(--nx-ap-dim);
+  font-size: var(--lens-text-micro);
+}
+.nx-ab-metric > small:first-child {
+  margin-bottom: 0.25rem;
+}
+.nx-ab-metric b {
+  color: var(--lens-text-primary);
+  font-size: 1.125rem;
+  font-weight: 540;
+  letter-spacing: -0.02em;
+}
+.nx-ab-metric b.nx-ab-none {
+  color: var(--nx-ap-dim);
+}
+.nx-ab-progress {
+  height: 4px;
+  margin: 0.4375rem 0;
+  overflow: hidden;
+  border-radius: var(--lens-radius-full);
+  background: var(--nx-ap-hi);
+}
+.nx-ab-progress > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--lens-text-secondary);
+}
+.nx-ab-window .nx-ap-kv {
+  border-top: 0;
+}
+.nx-ab-window + .nx-ab-window,
+.nx-ap-kv + .nx-ab-window {
+  border-top: 1px solid var(--nx-ap-line);
+}
+.nx-ab-window .nx-ab-progress {
+  margin-top: 0;
+}
+.nx-ab-window .nx-ab-footnote {
+  margin: 0 0 0.75rem;
+}
+.nx-page .nx-ab .nx-ab-compact,
+.nx-page .nx-ab-compact {
+  min-height: 2.25rem;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+  padding: 0.4375rem 0.875rem;
+  border-radius: var(--lens-radius-xl);
+  font-size: 0.94em;
+}
+.nx-ab-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5625rem;
+  margin-top: 0.75rem;
+}
+.nx-ab-actions .lens-button[data-tone="danger"] {
+  color: var(--lens-danger);
+}
+
+/* Session settings */
+.nx-ab-shortcut {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--nx-ap-line);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+}
+.nx-ab-shortcut strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+}
+.nx-ab-shortcut:hover strong {
+  color: var(--lens-text-primary);
+}
+/* The select look (chevron, fill, padding) is the shared rule in
+   agentProfile.css; the brief only bounds the width inside its rows. */
+.nx-ab .nx-ap-kv .lens-select,
+.nx-page .nx-ab-acct .lens-select {
+  min-width: 9rem;
+  max-width: 58%;
+}
+.nx-ap-acct.nx-ab-acct {
+  justify-content: space-between;
+  width: 100%;
+  margin: 0;
+  font-size: inherit;
+}
+.nx-ap-acct.nx-ab-acct > span {
+  display: block;
+}
+.nx-ab .nx-ap-acctlink.nx-ab-acct strong {
+  margin-left: auto;
+}
+
+/* Narrower panes and phones */
+@container nx-dash (max-width: 48rem) {
+  .nx-ab .nx-ap-tabs button > svg,
+  .nx-ab .nx-ap-tabs .nx-ap-count {
+    display: none;
+  }
+  .nx-ab .nx-ap-tabs {
+    gap: 2px;
+  }
+  .nx-ab .nx-ap-tabs button {
+    flex: 1;
+    justify-content: center;
+    padding: 0.5625rem 0.375rem;
+  }
+  .nx-ab-pair:not(.nx-ab-summary) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .nx-ab-summary {
+    --nx-ap-pad: 0.9375rem;
+    --nx-ap-gap: 0.75rem;
+  }
+  .nx-ab-summary :is(.nx-ap-title, .nx-ap-kv) {
+    gap: 0.375rem;
+    flex-wrap: wrap;
+  }
+}
+@container nx-dash (max-width: 40rem) {
+  .nx-ab-summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* One column: the live turn leads, then messages and artifacts. */
+  .nx-ab-summary > .nx-ab-stack {
+    display: contents;
+  }
+  .nx-ab-summary [data-testid="nexus-agent-brief-live"] {
+    order: -1;
+  }
+  .nx-page.nx-ab .nx-ap-buttons .lens-button {
+    flex: 1;
+    padding: 0.5rem 0.375rem;
+    white-space: nowrap;
+  }
+}
+@container nx-dash (max-width: 33.75rem) {
+  .nx-ab .nx-ap-tabs {
+    flex-wrap: wrap;
+  }
+  .nx-ab .nx-ap-tabs button {
+    flex: 1 0 30%;
+    min-height: 2.4375rem;
+    padding: 0.5rem 0.25rem;
+  }
+  .nx-ab .nx-ap-face {
+    width: 3.0625rem;
+  }
+  .nx-ab .nx-ap-hero {
+    padding: 1rem;
+  }
+  .nx-ab-msg {
+    gap: 0.625rem;
+  }
+  .nx-ab-msgav {
+    width: 1.75rem;
+    height: 1.75rem;
+  }
+  .nx-ab-metrics {
+    gap: 0.875rem;
+  }
+  .nx-ab-metric + .nx-ab-metric {
+    padding-left: 0.875rem;
+  }
+  .nx-ab-row {
+    gap: 0.5625rem;
+  }
+  .nx-ab .nx-ap-kv {
+    gap: 0.5625rem;
+  }
+  .nx-ab .nx-ap-kv > strong {
+    max-width: 62%;
+  }
+  .nx-ab .nx-ap-notice {
+    align-items: start;
+  }
+}
+@container nx-dash (max-width: 26.25rem) {
+  .nx-page.nx-ab .nx-ap-buttons .lens-button,
+  .nx-ab .nx-ap-tabs button {
+    font-size: var(--lens-text-micro);
+  }
+}
+@container nx-dash (max-width: 23.25rem) {
+  .nx-page.nx-ab .nx-ap-buttons .lens-button svg {
+    display: none;
+  }
+}

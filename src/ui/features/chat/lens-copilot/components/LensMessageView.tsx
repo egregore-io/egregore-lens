@@ -102,6 +102,8 @@ export function LensMessageView({
 
   const virtualize = shouldVirtualizeTurns(turns.length, scrollEl);
   const flatTurns = virtualize ? [] : flatTurnsToRender(turns, scrollEl);
+  const rowsCountRef = useRef(viewModel.rows.length);
+  rowsCountRef.current = viewModel.rows.length;
   const virtualizer = useVirtualizer({
     count: virtualize ? turns.length : 0,
     getScrollElement: () => scrollEl,
@@ -111,16 +113,28 @@ export function LensMessageView({
     measureElement: (el) => el?.getBoundingClientRect().height ?? 0,
     getItemKey: (index) => turns[index]?.key ?? index,
   });
+  // While pinned to the bottom, scrollToBottom() owns scrollTop; letting
+  // TanStack Virtual adjust scrollTop when overscan items above the viewport
+  // change from their 240px estimate mutates scrollTop without updating
+  // lastScrollTop and falsely detaches the reader on cold refresh.
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+    if (pinnedRef.current) return false;
+    return (
+      item.start < (instance.scrollOffset ?? 0) &&
+      (!instance.itemSizeCache.has(item.key) || instance.scrollDirection !== "backward")
+    );
+  };
   const virtualizerRef = useRef(virtualizer);
   virtualizerRef.current = virtualizer;
+  const virtualTotalSize = virtualize ? virtualizer.getTotalSize() : 0;
 
   const scrollToBottom = useCallback(() => {
-    if (!scrollEl || turns.length === 0) return;
+    if (!scrollEl || viewModel.rows.length === 0) return;
     // Both paths have a full-height wrapper. A virtual scrollToIndex would
     // keep reconciling on later frames, even after a reader scrolled away.
     scrollEl.scrollTop = scrollEl.scrollHeight;
     lastScrollTop.current = scrollEl.scrollTop;
-  }, [scrollEl, turns.length]);
+  }, [scrollEl, viewModel.rows.length]);
 
   // Responsive content width for renderCodexTurn — measure the centered reading
   // column, not the full scroll pane, so turns lay out at the width the user sees
@@ -164,10 +178,12 @@ export function LensMessageView({
     const onScroll = () => {
       const pagination = viewModel.pagination;
       if (
+        viewModel.rows.length === 0 ||
         !paginationReadyRef.current ||
         !pagination?.hasBefore ||
         pagination.loadingBefore ||
         paginationRequestRef.current ||
+        (pinnedRef.current && scrollEl.scrollHeight > scrollEl.clientHeight) ||
         scrollEl.scrollTop > LOAD_BEFORE_PX
       ) {
         return;
@@ -200,7 +216,7 @@ export function LensMessageView({
       }
       scrollEl.removeEventListener("scroll", onScroll);
     };
-  }, [scrollEl, turns.length, viewModel.pagination]);
+  }, [scrollEl, turns.length, viewModel.pagination, viewModel.rows.length]);
 
   // Land at the bottom when the THREAD identity changes (new session/chat), not
   // on every row-key change — two sessions can share a first-row shape, and
@@ -257,6 +273,10 @@ export function LensMessageView({
       if (wasHiddenRef.current) {
         // Browsers reset scrollTop to 0 while hidden via display: none; let the
         // reveal ResizeObserver re-measure and restore the pinned bottom.
+        return;
+      }
+      if (rowsCountRef.current === 0) {
+        lastScrollTop.current = scrollTop;
         return;
       }
       // Browser scroll events can arrive after the content has already
@@ -335,13 +355,35 @@ export function LensMessageView({
     // so different threads never reuse a key; measure() guarantees no stale cache.
     virtualizer.measure();
     scrollToBottom();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threadKey, scrollEl]);
+
+  // Do not arm top-edge pagination while the transcript is still empty on cold
+  // refresh (chatRowsToRenderableTurns still emits 1 placeholder turn when
+  // viewModel.rows is empty); otherwise the first hydrated page arrives at
+  // scrollTop=0 with paginationReady=true, fires a spurious loadBefore(), and
+  // hoists the viewport to the top of the hydrated page once loadBefore settles.
+  const hasRows = viewModel.rows.length > 0;
+  useLayoutEffect(() => {
+    paginationReadyRef.current = false;
+    if (!scrollEl || !hasRows) return;
+    if (pinnedRef.current) scrollToBottom();
     const frame = window.requestAnimationFrame(() => {
       paginationReadyRef.current = true;
       checkPaginationRef.current?.();
     });
     return () => window.cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threadKey, scrollEl]);
+  }, [threadKey, scrollEl, hasRows]);
+
+  // Keep a pinned virtualized scroller clamped to the bottom synchronously
+  // whenever measured item heights grow or shrink total size, updating
+  // lastScrollTop before the browser dispatches a shrink-clamp scroll event.
+  useLayoutEffect(() => {
+    if (virtualize && pinnedRef.current && hasRows) {
+      scrollToBottom();
+    }
+  }, [hasRows, scrollToBottom, virtualTotalSize, virtualize]);
 
   // Hydrated transcripts can replace an entire virtual window at the same
   // row count, and Markdown/tool renderers can expand after the first ref
@@ -393,14 +435,25 @@ export function LensMessageView({
     ) {
       return;
     }
+    if (pinnedRef.current) {
+      pendingPrependRef.current = null;
+      scrollToBottom();
+      return;
+    }
     virtualizer.measure();
     const frame = window.requestAnimationFrame(() => {
+      if (pinnedRef.current) {
+        pendingPrependRef.current = null;
+        scrollToBottom();
+        return;
+      }
       scrollEl.scrollTop =
         pending.scrollTop + (scrollEl.scrollHeight - pending.scrollHeight);
+      lastScrollTop.current = scrollEl.scrollTop;
       pendingPrependRef.current = null;
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [scrollEl, turns.length, viewModel.pagination?.loadingBefore, virtualizer]);
+  }, [scrollEl, scrollToBottom, turns.length, viewModel.pagination?.loadingBefore, virtualizer]);
 
   // "Jump to message": scroll the turn holding the row into view and stop
   // following the tail, so the jump is not undone by the next growth.

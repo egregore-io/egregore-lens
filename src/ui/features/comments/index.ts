@@ -42,5 +42,7 @@ export { sendComment, resolveCommentRecipients, allTargetsOf } from "./sendComme
 export { blockForLine, blockPlacement, selectionPlacement, sourceLines, threadInBlock } from "./fileComments";
 export { documentNoteMentionsFor } from "./DocumentNote";
 export { useCommentVoice } from "./commentVoice";
-export type { CommentMentionControl } from "./CommentMentions";
+export { CommentRecipientPicker, type CommentRecipientPickerProps } from "./CommentRecipientPicker";
+export { useCommentMentions, type CommentMentionControl } from "./CommentMentions";
+export { mentionTargetsOf } from "./recipientDecision";
 export { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";

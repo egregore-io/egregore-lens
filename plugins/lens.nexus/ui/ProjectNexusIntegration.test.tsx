@@ -146,7 +146,8 @@ describe("Fleet row hover", () => {
     // The agent row's hover is its details card (T-638), not the reference peek.
     const card = await screen.findByRole("region", { name: "Alpha details" }, { timeout: 2000 });
     await waitFor(() => expect(card.textContent).toContain("Review the design notes."));
-    expect(card.textContent).toMatch(/Ada.*codex.*online/i);
+    // v5 preview: name, status pill, current work, harness.
+    expect(card.textContent).toMatch(/Ada.*Idle.*Codex/);
     fireEvent.click(row);
     expect(onSelect).toHaveBeenCalledWith(link.id);
   });
@@ -168,10 +169,10 @@ describe("Fleet row hover", () => {
       fireEvent.pointerMove(row, { pointerType: "mouse" });
       // The agent row's hover is its details card (T-638), not the reference peek.
       const card = await screen.findByRole("region", { name: "Alpha details" }, { timeout: 2000 });
-      await waitFor(() => expect(card.querySelector('.nx-adp-dot[data-state="waiting"]')).toBeTruthy());
-      expect(card.querySelector(".nx-adp-state-label")?.textContent).toBe("Waiting on you (2)");
+      await waitFor(() => expect(card.querySelector('.nx-adp-state[data-state="waiting"]')).toBeTruthy());
+      expect(card.querySelector(".nx-adp-state")?.textContent).toBe("Waiting on you (2)");
       act(() => settle?.());
-      expect(card.querySelector('.nx-adp-dot[data-state="waiting"]')).toBeNull();
+      expect(card.querySelector('.nx-adp-state[data-state="waiting"]')).toBeNull();
       expect(card.textContent).not.toContain("Waiting on you");
       expect(row.querySelector(".nx-agent-waiting-mark")).toBeNull();
     } finally {
@@ -1147,8 +1148,8 @@ describe("Nexus project integration: compact rows", () => {
     fireEvent.pointerEnter(projectAgentButton, { pointerType: "mouse" });
     fireEvent.pointerMove(projectAgentButton, { pointerType: "mouse" });
     const card = await screen.findByRole("region", { name: "prism details" }, { timeout: 2000 });
-    expect(card.querySelector(".nx-adp-dot")?.getAttribute("data-state")).toBe("online");
-    expect(card.querySelector(".nx-adp-state-label")?.textContent).toBe("Online");
+    expect(card.querySelector(".nx-adp-state")?.getAttribute("data-state")).toBe("online");
+    expect(card.querySelector(".nx-adp-state")?.textContent).toBe("Idle");
     const ray = screen.getByRole("button", { name: "ray, offline" });
     expect(ray.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("offline");
     expect(visibleText(ray)).toBe("ray");

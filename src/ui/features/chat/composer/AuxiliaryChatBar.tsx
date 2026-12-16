@@ -931,7 +931,7 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
     if (!nativeSending && inProgressCount > 0) {
       parts.push(`${inProgressCount} in progress`);
     }
-    queueSummary = parts.join(" · ") || `${queuedCount} queued · sent when this turn ends`;
+    queueSummary = parts.join(" · ") || `${queuedCount} queued`;
   } else {
     queueSummary =
       attentionCount > 0
@@ -943,7 +943,7 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
         : queuedCount > 0
           ? inProgressCount > 0
             ? `${queuedCount} queued · ${inProgressCount} in progress`
-            : `${queuedCount} queued · sent when this turn ends`
+            : `${queuedCount} queued`
           : `${inProgressCount} ${inProgressCount === 1 ? "message" : "messages"} in progress`;
   }
   const sendNowActive = sending || nativeSending;
@@ -1613,6 +1613,7 @@ export function WaitingControlRequest({
   alwaysAction,
   submitLabel,
   answerSingleChoice,
+  layout,
 }: {
   request: ControlRequestContract;
   pressGuard: ControlPressGuard;
@@ -1621,6 +1622,9 @@ export function WaitingControlRequest({
   alwaysAction?: ReactNode;
   submitLabel?: string;
   answerSingleChoice?: boolean;
+  /** "composer": draw the row exactly as the chat composer bar does (header, collapsed
+   * one-line preview, its own labels and icons), for the Needs you badge. */
+  layout?: "composer";
 }) {
   return (
     <ControlRequestRow
@@ -1630,7 +1634,7 @@ export function WaitingControlRequest({
       respond={request.respond}
       pressGuard={pressGuard}
       transcriptOpen={false}
-      waitingView={{ quickActions, approvalActions, alwaysAction, submitLabel, answerSingleChoice }}
+      waitingView={{ quickActions, approvalActions, alwaysAction, submitLabel, answerSingleChoice, layout }}
     />
   );
 }
@@ -1708,8 +1712,13 @@ function ControlRequestRow({
     alwaysAction?: ReactNode;
     submitLabel?: string;
     answerSingleChoice?: boolean;
+    layout?: "composer";
   };
 }) {
+  // The composer layout keeps the waiting row's safety (no global shortcuts) but its
+  // presentation is the chat composer bar's own.
+  const composerLayout = waitingView?.layout === "composer";
+  const waitingChrome = Boolean(waitingView) && !composerLayout;
   const rowRef = useRef<HTMLDivElement | null>(null);
   const fieldsRef = useRef<HTMLDivElement | null>(null);
   const pendingQuestionPagerFocusRef = useRef<"prev" | "next" | null>(null);
@@ -1722,24 +1731,24 @@ function ControlRequestRow({
     open: boolean;
   }>(() => ({
     requestIdentity,
-    open: Boolean(waitingView),
+    open: waitingChrome,
   }));
   const detailsOpen =
     detailsState.requestIdentity === requestIdentity
       ? detailsState.open
-      : Boolean(waitingView);
+      : waitingChrome;
   const setDetailsOpen = useCallback(
     (next: boolean | ((open: boolean) => boolean)) => {
       setDetailsState((prev) => {
         const current =
           prev.requestIdentity === requestIdentity
             ? prev.open
-            : Boolean(waitingView);
+            : waitingChrome;
         const open = typeof next === "function" ? next(current) : next;
         return { requestIdentity, open };
       });
     },
-    [requestIdentity, waitingView],
+    [requestIdentity, waitingChrome],
   );
   const [signInState, setSignInState] = useState<{
     requestIdentity: string;
@@ -1805,7 +1814,7 @@ function ControlRequestRow({
     },
     [maxQuestionPage, requestIdentity],
   );
-  const deadlineAtMs = waitingView ? undefined : presentation?.deadlineAtMs;
+  const deadlineAtMs = waitingChrome ? undefined : presentation?.deadlineAtMs;
   const deadlineMs = presentation?.deadlineMs;
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -2078,7 +2087,7 @@ function ControlRequestRow({
     const approved = waitingView?.quickActions ?? waitingView?.approvalActions;
     const allow = approved?.allow === action;
     const deny = approved?.deny === action;
-    const label = customLabel ?? (allow ? "Allow once" : deny ? "Deny" : fmt.label);
+    const label = customLabel ?? (composerLayout ? fmt.label : allow ? "Allow once" : deny ? "Deny" : fmt.label);
     const tone = fmt.tone ?? (allow ? "primary" : deny ? "danger" : defaultTone);
     const shortcut = waitingView ? undefined : fmt.shortcut;
     return (
@@ -2183,7 +2192,7 @@ function ControlRequestRow({
   const KickerIcon = kind === "form" ? MessageSquare : Shield;
   const formFields = presentation?.formPrompt?.fields ?? [];
   const { allow, deny } = waitingView?.approvalActions ?? {};
-  const approvedRowActions = allow && deny && entry.allowedActions.includes(allow) && entry.allowedActions.includes(deny)
+  const approvedRowActions = !composerLayout && allow && deny && entry.allowedActions.includes(allow) && entry.allowedActions.includes(deny)
     ? { allow, deny }
     : null;
 
@@ -2302,7 +2311,7 @@ function ControlRequestRow({
       trailingClassName="lens-composer-auxbar-perm-meta u-row u-shrink-0"
       data-request-key={entry.key}
       data-request-kind={kind}
-      showHeader={!waitingView}
+      showHeader={!waitingChrome}
       expanded
       leading={
         <span className="lens-composer-auxbar-control-kicker u-shrink-0">
@@ -2396,7 +2405,7 @@ function ControlRequestRow({
         >
           <div className="lens-composer-auxbar-details-inner u-min-h-0">
             <div className="lens-composer-auxbar-perm-detail-body">
-              {!waitingView && details?.path && !details.formattedArgs && (
+              {!waitingChrome && details?.path && !details.formattedArgs && (
                 <div className="lens-composer-auxbar-perm-path u-row">
                   <FileText
                     className="lens-composer-icon-sm u-shrink-0"
@@ -2412,7 +2421,7 @@ function ControlRequestRow({
                     ? details.diffLines.map((line, index) => (
                         <span
                           key={index}
-                          data-diff-line={waitingView ? line.kind : undefined}
+                          data-diff-line={waitingChrome ? line.kind : undefined}
                           className={
                             line.kind === "add"
                               ? "lens-composer-auxbar-diff-add"
@@ -2422,12 +2431,12 @@ function ControlRequestRow({
                           }
                         >
                           {line.text}
-                          {!waitingView && index < details.diffLines!.length - 1 ? "\n" : ""}
+                          {!waitingChrome && index < details.diffLines!.length - 1 ? "\n" : ""}
                         </span>
                       ))
                     : (
                       <>
-                        {waitingView && details?.command && <span className="lens-waiting-command-prompt">$ </span>}
+                        {waitingChrome && details?.command && <span className="lens-waiting-command-prompt">$ </span>}
                         {details?.command ?? ""}
                       </>
                     )}
@@ -2771,7 +2780,7 @@ function ControlRequestRow({
           ) : (
             <span className="lens-composer-auxbar-perm-spacer" />
           )}
-          <div className={cn("lens-composer-auxbar-control-actions u-row u-shrink-0", waitingView && "lens-composer-auxbar-answer-actions")}>
+          <div className={cn("lens-composer-auxbar-control-actions u-row u-shrink-0", waitingChrome && "lens-composer-auxbar-answer-actions")}>
             {approvedRowActions ? (
               <>
                 {renderActionButtons([approvedRowActions.allow])}

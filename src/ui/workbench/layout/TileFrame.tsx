@@ -175,7 +175,7 @@ export function TileFrame({
           <CompanionControls port={port} splitId={companionOf} surfaceId={surface.id} />
         ) : undefined
       }
-      beforeRow={tabStrip}
+      tabStrip={tabStrip}
       // Work-area panes only: the rail keeps today's rows until story 5.
       identityFallback={paneRow ? rowExtras?.identityFallback?.(surface) : undefined}
       extraTools={paneRow ? rowExtras?.extraTools?.(surface) : undefined}

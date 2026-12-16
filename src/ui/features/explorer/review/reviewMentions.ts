@@ -17,10 +17,27 @@ export function reviewMentionCandidates(
   targets: readonly CommentDeliveryTarget[],
   projectManagerLinkId: string | null = null,
 ): MentionCandidate[] {
+  const usable = targets.filter((target) => !target.shadowedByRoster && target.state !== "unresolved");
+  const byLabel = (left: CommentDeliveryTarget, right: CommentDeliveryTarget) =>
+    left.label.localeCompare(right.label, undefined, { sensitivity: "base" });
+  const projectTargets = usable.filter((target) => !target.direct && !target.unlinked);
+  const pmTargets = projectManagerLinkId
+    ? projectTargets.filter((target) => target.linkId === projectManagerLinkId)
+    : [];
+  const otherProjectTargets = projectTargets
+    .filter((target) => !projectManagerLinkId || target.linkId !== projectManagerLinkId)
+    .sort(byLabel);
+  const nexusTargets = usable
+    .filter((target) => Boolean(target.direct) || Boolean(target.unlinked))
+    .sort(byLabel);
+  const ordered = [
+    ...pmTargets.map((target) => ({ target, section: "project" as const })),
+    ...otherProjectTargets.map((target) => ({ target, section: "project" as const })),
+    ...nexusTargets.map((target) => ({ target, section: "nexus" as const })),
+  ];
   const seen = new Set<string>();
   const out: MentionCandidate[] = [];
-  for (const target of targets) {
-    if (target.shadowedByRoster || target.state === "unresolved") continue;
+  for (const { target, section } of ordered) {
     const label = target.label.trim();
     if (!label) continue;
     const key = label.toLowerCase();
@@ -29,9 +46,12 @@ export function reviewMentionCandidates(
     out.push({
       key: target.linkId,
       label,
-      seed: target.recipient.targetId || label,
-      pm: Boolean(projectManagerLinkId && target.linkId === projectManagerLinkId),
-      projectId: target.recipient.projectId || null,
+      seed: target.direct?.agentId ?? (target.recipient.targetId || label),
+      pm: section === "project" && Boolean(projectManagerLinkId && target.linkId === projectManagerLinkId),
+      projectId: section === "project" ? target.recipient.projectId || null : null,
+      section,
+      ...(target.memberKind ? { memberKind: target.memberKind } : {}),
+      note: target.memberKind === "human" ? "Human" : null,
     });
   }
   return out;

@@ -300,7 +300,7 @@ it("appends newer records while retaining the oldest pinned before cursor", asyn
   await vi.advanceTimersByTimeAsync(32);
   expect(ui.sessionConversationRows("one", "me", authority).filter(row => row.evidence).map(row => row.key)).toEqual(["e3", "e4", "e5", "e6", "e7"]);
   expect(ui.sessionStream.getSnapshot(key).beforeCursor).toEqual(before);
-  expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1]).toEqual({ name: "one", ...authority, expectedGatewayUrl: binding.gateway, direction: "after", limit: 80, syncLatest: true, anchorRowId: "snapshot6:after6", anchorSeq: 6 });
+  expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1]).toEqual({ name: "one", ...authority, expectedGatewayUrl: binding.gateway, direction: "after", limit: 80, syncLatest: true, anchorRowId: "snapshot6:after6", anchorSeq: 6, anchorRootId: "file" });
   release(); ui.dispose();
 });
 

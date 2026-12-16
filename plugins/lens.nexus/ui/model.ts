@@ -34,6 +34,18 @@ export type NexusThread = {
   lastAt: number | null;
 };
 
+export type NexusAgentAvatarMetadata =
+  | Readonly<{
+      kind: "identicon";
+      seed: string;
+      palette?: string | null;
+    }>
+  | Readonly<{
+      kind: "image";
+      mime: "image/png" | "image/jpeg" | "image/webp";
+      data: string;
+    }>;
+
 export type NexusMember = {
   /** Durable a_* identity from the gateway (sessions.agent_id). NEVER
    * derived from sessionId — later sessions keep the FIRST session's id, so
@@ -49,6 +61,8 @@ export type NexusMember = {
   role: string | null;
   project?: string | null;
   jobRole?: string | null;
+  /** Optional custom avatar metadata stored on static Nexus agent identity (D-118a, T-1615). */
+  avatar?: NexusAgentAvatarMetadata | null;
   tier?: string | null;
   presence: string;
   currentWork: string | null;
@@ -287,6 +301,8 @@ export type NexusStatus = {
   offlineGatewayUrl?: string | null;
   capabilitiesVersion?: number | null;
   sendNowAvailable?: boolean;
+  /** True only when Gateway `/api/v1/capabilities` advertises `features.agentAvatar === true` (T-1645). */
+  agentAvatarAvailable?: boolean;
   error?: string | null;
   /** Send-readiness, NOT connectivity: true iff the backend holds the
    * (nexus_human + nexus_csrf) pair or a bearer for the CURRENT gateway.
@@ -376,7 +392,6 @@ export type NexusAgentLaunchArgs = {
   expectedSourceGeneration?: string;
   kind: LaunchableHarness;
   name?: string;
-  role?: string;
   initialPrompt?: string;
   cwd?: string;
   /** Lens project affordance persisted as agent metadata.lens.project. */
@@ -390,9 +405,12 @@ export type NexusAgentLaunchResult = {
   sessionId: string;
 };
 
-export type AgentRailHarnessFilter = "all" | "claude" | "codex" | "opencode";
-export type AgentRailPresenceFilter = "all" | "online";
-export type AgentRailSort = "az" | "za";
+/** "all" or one harness kind (any kind the roster reports). */
+export type AgentRailHarnessFilter = "all" | HarnessKind;
+/** Everyone, Working (busy), Online (live) or Idle (live, not busy). */
+export type AgentRailPresenceFilter = "all" | "busy" | "online" | "idle";
+/** Recent activity (latest heartbeat first) or by name. */
+export type AgentRailSort = "recent" | "az" | "za";
 
 export type AgentRailFilter = {
   harness: AgentRailHarnessFilter;
@@ -435,7 +453,8 @@ const HARNESS_LABEL: Readonly<Partial<Record<HarnessKind, string>>> = {
 
 export function harnessLabel(harness: string): string {
   const name = harness.trim();
-  return HARNESS_LABEL[harnessKind(name)] ?? name;
+  const normalized = name.toLowerCase() === "antigravity" ? "agy" : name;
+  return HARNESS_LABEL[harnessKind(normalized)] ?? name;
 }
 
 /** Attach is INFERRED from transport until the declared capabilities[]
@@ -469,6 +488,7 @@ export function visibleMembers(members: readonly NexusMember[]): NexusMember[] {
 export function filterAndSortMembers(
   members: readonly NexusMember[],
   filter: AgentRailFilter,
+  runtimes: readonly NexusRuntime[] = [],
 ): NexusMember[] {
   const visible = visibleMembers(members).filter((member) => {
     if (
@@ -477,21 +497,31 @@ export function filterAndSortMembers(
     ) {
       return false;
     }
-    if (filter.presence === "online" && !isLivePresence(member.presence)) {
-      return false;
-    }
+    const live = isLivePresence(member.presence);
+    if (filter.presence === "online" && !live) return false;
+    if (filter.presence === "busy" && member.presence !== "busy") return false;
+    if (filter.presence === "idle" && (!live || member.presence === "busy")) return false;
     return true;
   });
+  const lastSeen = (member: NexusMember) => {
+    const runtime = runtimeForMember(member, runtimes);
+    const stamp = runtime?.lastHeartbeat ?? runtime?.startedAt ?? 0;
+    return stamp < 1e11 ? stamp * 1000 : stamp;
+  };
   return [...visible].sort((left, right) => {
     // Decision 5 (Plank remote-talk v1): keep all agents in the one Agents list,
     // with local agents first and remote agents after them.
     const leftRemote = isRemoteMember(left) ? 1 : 0;
     const rightRemote = isRemoteMember(right) ? 1 : 0;
     if (leftRemote !== rightRemote) return leftRemote - rightRemote;
+    if (filter.sort === "recent") {
+      const recent = lastSeen(right) - lastSeen(left);
+      if (recent !== 0) return recent;
+    }
     const result = left.name.localeCompare(right.name, undefined, {
       sensitivity: "base",
     });
-    return filter.sort === "az" ? result : -result;
+    return filter.sort === "za" ? -result : result;
   });
 }
 

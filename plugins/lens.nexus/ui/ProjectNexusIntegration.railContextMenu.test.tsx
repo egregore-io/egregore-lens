@@ -1286,15 +1286,19 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
     );
 
     // 1. Pre-dispatch rejection surfaces visibly on the Projects-rail row (never swallowed).
+    // Restart asks first (v5 "Restart rover?"); Restart now dispatches.
     fireEvent.contextMenu(screen.getByRole("button", { name: /^rook/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Restart agent" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Restart now" }));
     const alertBadge = await screen.findByTestId("projects-fleet-lifecycle-a_rover");
     expect(alertBadge.getAttribute("role")).toBe("alert");
     expect(alertBadge.textContent).toContain("Roster is refreshing");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     // 2. Active waiting_for_idle Restart renders visible progress + wait reason in the invoking row.
     fireEvent.contextMenu(screen.getByRole("button", { name: /^rook/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Restart agent" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Restart now" }));
     await waitFor(() => {
       const badge = screen.getByTestId("projects-fleet-lifecycle-a_rover");
       expect(badge.textContent).toBe("Restarting…");

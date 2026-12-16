@@ -1,4 +1,5 @@
 import {
+  activateSurfaceInTree,
   closeLeaf,
   createDefaultLeftRailPanes,
   createIdFactory,
@@ -217,12 +218,21 @@ function withoutSessionShellProjections(state: WorkbenchLayoutState): WorkbenchL
     const region = regions[id];
     const tree = prune(region.tree);
     const previousTree = region.previousTree ? prune(region.previousTree) : region.previousTree;
-    if (tree === region.tree && previousTree === region.previousTree) continue;
+    const previousActiveSurfaceId =
+      region.previousActiveSurfaceId !== undefined
+        ? survivingSelection(previousTree ?? null, region.previousActiveSurfaceId)
+        : undefined;
+    if (
+      tree === region.tree &&
+      previousTree === region.previousTree &&
+      previousActiveSurfaceId === region.previousActiveSurfaceId
+    ) continue;
     regions[id] = {
       ...region,
       ...(region.tree && !tree && (id === "bottom" || id === "right") ? { mode: "closed" as const } : {}),
       tree,
       ...(previousTree === undefined ? {} : { previousTree }),
+      ...(previousActiveSurfaceId === undefined ? {} : { previousActiveSurfaceId }),
       activeSurfaceId: survivingSelection(tree, region.activeSurfaceId),
     };
   }
@@ -501,7 +511,13 @@ function normalizePersistedLayout(
       ? {
           ...withTree,
           mode: "closed" as const,
-          previousTree: withTree.tree ?? withTree.previousTree ?? null,
+          previousTree:
+            withTree.tree && withTree.activeSurfaceId
+              ? activateSurfaceInTree(withTree.tree, withTree.activeSurfaceId)
+              : withTree.tree ?? withTree.previousTree ?? null,
+          previousActiveSurfaceId: withTree.tree
+            ? withTree.activeSurfaceId ?? leaves(withTree.tree)[0]?.surfaceId ?? null
+            : withTree.previousActiveSurfaceId ?? null,
           tree: null,
           activeSurfaceId: null,
         }
@@ -690,7 +706,11 @@ function normalizeLegacyOpenShellBottom(
   return {
     ...bottom,
     mode: "closed",
-    previousTree: bottom.tree,
+    previousTree: bottom.activeSurfaceId
+      ? activateSurfaceInTree(bottom.tree, bottom.activeSurfaceId)
+      : bottom.tree,
+    previousActiveSurfaceId:
+      bottom.activeSurfaceId ?? leaves(bottom.tree)[0]?.surfaceId ?? null,
     tree: null,
     activeSurfaceId: null,
   };

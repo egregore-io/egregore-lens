@@ -8,13 +8,14 @@ remote agents. Never imports or depends on kernel modules.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import islice
 import os
 from pathlib import Path
 import re
 import stat
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 SkillSource = Literal["project", "user", "plugin"]
@@ -27,6 +28,8 @@ MAX_DIR_ENTRIES = 512
 MAX_ANCESTOR_DEPTH = 64
 MAX_DESCRIPTION_CHARS = 160
 MAX_ARGUMENT_CHARS = 120
+MAX_ALLOWED_TOOLS = 64
+MAX_TOOL_TOKEN_CHARS = 160
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _HARNESS_ALIASES = {
@@ -39,6 +42,17 @@ _HARNESS_ALIASES = {
 }
 _FRONTMATTER_KEY_RE = re.compile(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$")
 _BLOCK_INDICATORS = frozenset({"|", "|-", "|+", ">", ">-", ">+"})
+_MCP_SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_LIST_PRESERVING_KEYS = frozenset({"allowed-tools", "allowedtools"})
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedSkillMetadata:
+    name: str
+    description: str
+    argument: str | None = None
+    allowed_tools: tuple[str, ...] = ()
+    required_mcp_servers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,15 +61,21 @@ class DiscoveredSkill:
     description: str
     source: SkillSource
     argument: str | None = None
+    allowed_tools: tuple[str, ...] = ()
+    required_mcp_servers: tuple[str, ...] = ()
 
-    def to_dict(self) -> dict[str, str]:
-        payload: dict[str, str] = {
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "name": self.name,
             "description": self.description,
             "source": self.source,
         }
         if self.argument:
             payload["argument"] = self.argument
+        if self.allowed_tools:
+            payload["allowedTools"] = list(self.allowed_tools)
+        if self.required_mcp_servers:
+            payload["requiredMcpServers"] = list(self.required_mcp_servers)
         return payload
 
 
@@ -171,7 +191,10 @@ def _parse_frontmatter(lines: list[str]) -> dict[str, str]:
                     i += 1
                 else:
                     break
-            result[key] = " ".join(parts)
+            if key.lower() in _LIST_PRESERVING_KEYS:
+                result[key] = "\n".join(parts)
+            else:
+                result[key] = " ".join(parts)
             continue
 
         if raw_val[0] in ('"', "'"):
@@ -221,8 +244,104 @@ def _parse_frontmatter(lines: list[str]) -> dict[str, str]:
     return result
 
 
-def parse_skill_markdown(text: str, fallback_name: str) -> tuple[str, str, str | None]:
-    """Parse frontmatter and fallback metadata from a bounded markdown snippet."""
+def _split_top_level_tokens(raw: str) -> list[str]:
+    """Split an `allowed-tools` value on top-level commas or newlines, preserving parentheses and quotes."""
+    tokens: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    quote: str | None = None
+    escaped = False
+
+    def flush() -> None:
+        item = "".join(buf).strip()
+        buf.clear()
+        if not item:
+            return
+        if item.startswith("- "):
+            item = item[2:].strip()
+        elif item == "-":
+            return
+        item = _unquote_scalar(item).strip()
+        if item:
+            tokens.append(item[:MAX_TOOL_TOKEN_CHARS])
+
+    for ch in raw:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if quote is not None:
+            buf.append(ch)
+            if ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch in ("(", "["):
+            depth += 1
+            buf.append(ch)
+            continue
+        if ch in (")", "]"):
+            if depth > 0:
+                depth -= 1
+            buf.append(ch)
+            continue
+        if depth == 0 and ch in (",", "\n"):
+            flush()
+            continue
+        buf.append(ch)
+    flush()
+    return tokens
+
+
+def parse_allowed_tools(raw: str | None) -> tuple[str, ...]:
+    """Parse skill frontmatter `allowed-tools` (comma string, `[...]` flow list, or YAML bullet list)."""
+    if not isinstance(raw, str):
+        return ()
+    trimmed = raw.strip()
+    if not trimmed:
+        return ()
+    if trimmed.startswith("[") and trimmed.endswith("]"):
+        trimmed = trimmed[1:-1].strip()
+    if not trimmed:
+        return ()
+    seen: set[str] = set()
+    out: list[str] = []
+    for token in _split_top_level_tokens(trimmed):
+        cleaned = _collapse_ws(token)
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        out.append(cleaned)
+        if len(out) >= MAX_ALLOWED_TOOLS:
+            break
+    return tuple(out)
+
+
+def extract_required_mcp_servers(allowed_tools: Iterable[str]) -> tuple[str, ...]:
+    """Extract unique MCP server names referenced as `mcp__<server>__<tool>` (or `mcp__<server>`)."""
+    servers: set[str] = set()
+    for raw_tool in allowed_tools:
+        if not isinstance(raw_tool, str):
+            continue
+        token = raw_tool.strip()
+        if not token.startswith("mcp__"):
+            continue
+        rest = token[5:]
+        if not rest:
+            continue
+        server = rest.split("__", 1)[0].split("(", 1)[0].strip()
+        if server and _MCP_SERVER_NAME_RE.fullmatch(server):
+            servers.add(server)
+    return tuple(sorted(servers))
+
+
+def parse_skill_metadata(text: str, fallback_name: str) -> ParsedSkillMetadata:
+    """Parse frontmatter metadata (name, description, argument, allowed-tools, required MCP servers)."""
     cleaned = text.lstrip("\ufeff")
     lines = cleaned.splitlines()
     meta: dict[str, str] = {}
@@ -250,7 +369,23 @@ def parse_skill_markdown(text: str, fallback_name: str) -> tuple[str, str, str |
 
     raw_arg = (meta.get("argument-hint") or meta.get("argumentHint") or "").strip()
     argument = _truncate(raw_arg, MAX_ARGUMENT_CHARS) if raw_arg else None
-    return name, description, argument
+
+    raw_allowed = meta.get("allowed-tools") or meta.get("allowedTools")
+    allowed_tools = parse_allowed_tools(raw_allowed)
+    required_mcp_servers = extract_required_mcp_servers(allowed_tools)
+    return ParsedSkillMetadata(
+        name=name,
+        description=description,
+        argument=argument,
+        allowed_tools=allowed_tools,
+        required_mcp_servers=required_mcp_servers,
+    )
+
+
+def parse_skill_markdown(text: str, fallback_name: str) -> tuple[str, str, str | None]:
+    """Parse frontmatter and fallback metadata from a bounded markdown snippet."""
+    parsed = parse_skill_metadata(text, fallback_name)
+    return parsed.name, parsed.description, parsed.argument
 
 
 def _safe_read_bounded(
@@ -291,19 +426,21 @@ def _record_skill(
     content = _safe_read_bounded(file_path, root_real, seen_inodes)
     if content is None:
         return
-    name, description, argument = parse_skill_markdown(content, fallback_name)
-    if not name:
+    parsed = parse_skill_metadata(content, fallback_name)
+    if not parsed.name:
         return
-    key = name.lower()
+    key = parsed.name.lower()
     if key in seen_names:
         return
     seen_names.add(key)
     out.append(
         DiscoveredSkill(
-            name=name,
-            description=description,
+            name=parsed.name,
+            description=parsed.description,
             source=source,
-            argument=argument,
+            argument=parsed.argument,
+            allowed_tools=parsed.allowed_tools,
+            required_mcp_servers=parsed.required_mcp_servers,
         )
     )
 

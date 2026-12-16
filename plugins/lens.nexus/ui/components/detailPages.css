@@ -1,0 +1,359 @@
+/* v5 detail pages: forms, agent brief card, memory, restart review.
+   Lens tokens only; the darker panel comes from .nx-home. */
+
+/* Forms inside panels */
+.nx-form-panel {
+  display: grid;
+  gap: var(--lens-space-3);
+  align-content: start;
+}
+.nx-form-panel > .nx-panel-head {
+  margin-bottom: 0;
+}
+.nx-page .lens-form-field {
+  display: grid;
+  gap: 0.4375rem;
+  font-weight: 500;
+  color: var(--lens-text-primary);
+}
+.nx-page .lens-form-field .lens-form-field-label {
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--lens-text-primary);
+}
+.nx-page .lens-form-field .lens-input,
+.nx-page .lens-form-field .lens-select,
+.nx-page .lens-form-field .lens-textarea,
+.nx-page .lens-form-field textarea {
+  width: 100%;
+  min-height: 2.625rem;
+  border-color: var(--lens-border-strong);
+  border-radius: var(--lens-radius-lg);
+  padding-inline: var(--lens-space-3);
+  font-size: var(--lens-text-xs);
+  font-weight: 400;
+}
+.nx-page .lens-form-field .lens-select {
+  appearance: auto;
+}
+.nx-page .lens-form-field textarea {
+  min-height: 5.5rem;
+  padding-block: var(--lens-space-3);
+  resize: vertical;
+}
+.nx-form-pair {
+  display: grid;
+  gap: var(--lens-space-3);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+/* New agent: channels to join on boot, compact boxes in the field style. */
+.nx-join-channels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lens-space-2);
+}
+.nx-join-channel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  min-height: 2.25rem;
+  padding: 0 var(--lens-space-3);
+  border: 1px solid var(--lens-border-strong);
+  border-radius: var(--lens-radius-lg);
+  font-size: var(--lens-text-xs);
+  font-weight: 400;
+  color: var(--lens-text-primary);
+  cursor: pointer;
+}
+.nx-join-channel:has(input:checked) {
+  background: color-mix(in srgb, var(--lens-text-primary) 7%, transparent);
+}
+.nx-form-error {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--lens-danger);
+}
+.nx-inline-field {
+  padding: 0 0 var(--lens-space-3) 2.125rem;
+}
+.nx-page .lens-button.nx-wide-btn {
+  width: 100%;
+  justify-content: center;
+}
+.nx-panel-head h2 .nx-harness-mark,
+.nx-panel-head h2 svg {
+  flex: none;
+}
+
+/* Agent actions */
+.nx-related {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-5);
+  flex-wrap: wrap;
+  padding-top: var(--lens-space-5);
+  border-top: 1px solid var(--lens-border-subtle);
+  font-size: var(--lens-text-micro);
+  color: var(--lens-text-secondary);
+}
+.nx-related button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--lens-text-primary);
+  cursor: pointer;
+}
+.nx-related button:disabled {
+  color: var(--lens-text-secondary);
+  cursor: default;
+}
+
+/* Session controls: the narrower single column */
+.nx-session-controls {
+  display: grid;
+  gap: var(--lens-space-4);
+}
+.nx-session-controls .nx-page-before {
+  margin-bottom: var(--lens-space-3);
+}
+
+/* Restart review dialog */
+.nx-restart-dialog.nx-home {
+  width: min(33rem, calc(100vw - 2rem));
+  max-width: none;
+  background: var(--nx-panel, var(--lens-bg-primary));
+  border: 1px solid var(--nx-edge, var(--lens-border-subtle));
+  border-radius: var(--lens-radius-xl);
+}
+.nx-restart-dialog.nx-home {
+  position: relative;
+}
+.nx-restart-close {
+  position: absolute;
+  top: var(--lens-space-3);
+  right: var(--lens-space-3);
+}
+.nx-restart-body {
+  display: grid;
+  gap: var(--lens-space-3);
+  padding: var(--lens-space-4);
+}
+.nx-restart-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 3.25rem;
+  height: 3.25rem;
+  border-radius: var(--lens-radius-lg);
+  background: color-mix(in srgb, var(--lens-text-primary) 6%, var(--lens-bg-tertiary));
+  color: var(--lens-text-primary);
+}
+.nx-restart-body h1 {
+  margin: var(--lens-space-2) 0 0;
+  font-size: 1.875rem;
+  font-weight: 570;
+  letter-spacing: -0.04em;
+  line-height: 1.15;
+  color: var(--lens-text-primary);
+}
+.nx-restart-body > p {
+  margin: 0;
+  font-size: var(--lens-text-xs);
+  line-height: 1.55;
+  color: var(--lens-text-secondary);
+}
+.nx-restart-body .nx-agent-av {
+  display: inline-flex;
+  width: 2.125rem;
+  height: 2.125rem;
+  overflow: hidden;
+  border-radius: var(--lens-radius-full);
+  background: color-mix(in srgb, var(--lens-text-primary) 6%, var(--lens-bg-tertiary));
+}
+.nx-restart-body .nx-agent-av svg {
+  width: 100%;
+  height: 100%;
+}
+.nx-restart-body > p.nx-restart-usage {
+  padding-bottom: var(--lens-space-3);
+  border-bottom: 1px solid var(--lens-border-strong);
+}
+.nx-restart-actions {
+  justify-content: flex-end;
+}
+.nx-restart-body .lens-button {
+  border-radius: var(--lens-radius-full);
+  min-height: 2.3rem;
+  padding-inline: var(--lens-space-3);
+  font-size: var(--lens-text-micro);
+  font-weight: 500;
+}
+
+/* Agent memory */
+.nx-reading {
+  display: grid;
+  gap: var(--lens-space-1);
+  padding-bottom: var(--lens-space-3);
+  border-bottom: 1px solid var(--lens-border-strong);
+}
+.nx-reading strong {
+  font-size: 2.25rem;
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  line-height: 1.15;
+  color: var(--lens-text-secondary);
+}
+.nx-reading small {
+  font-size: 0.8125rem;
+  color: var(--lens-text-secondary);
+}
+.nx-reading + .nx-kv {
+  border-top: 0;
+}
+.nx-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 var(--lens-space-5);
+  border-left: 1px solid var(--lens-border-strong);
+}
+.nx-timeline li {
+  position: relative;
+  display: grid;
+  gap: var(--lens-space-1);
+  padding: var(--lens-space-2) 0 var(--lens-space-3);
+}
+.nx-timeline li::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--lens-space-5) - 0.25rem);
+  top: 1rem;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-good);
+}
+.nx-timeline small {
+  font-size: var(--lens-text-micro);
+  color: var(--lens-text-secondary);
+}
+.nx-timeline span {
+  color: var(--lens-text-primary);
+}
+
+/* Settings · Memory & restarts headline */
+.nx-page .nx-panel.nx-mem-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--lens-space-5);
+  padding: var(--lens-space-6);
+}
+.nx-page .nx-panel.nx-mem-hero {
+  background:
+    linear-gradient(160deg, color-mix(in srgb, var(--lens-text-primary) 5%, transparent), transparent 70%),
+    var(--nx-panel);
+}
+.nx-settings .nx-tabs {
+  margin: var(--lens-space-5) 0 var(--lens-space-4);
+}
+.nx-settings .nx-split {
+  align-items: stretch;
+}
+.nx-mem-hero h2 {
+  margin: 0;
+  font-size: 1.625rem;
+  font-weight: 560;
+  letter-spacing: -0.035em;
+  color: var(--lens-text-primary);
+}
+.nx-mem-hero p {
+  margin: var(--lens-space-3) 0 0;
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-secondary);
+}
+.nx-mem-chart {
+  display: grid;
+  gap: var(--lens-space-2);
+}
+.nx-mem-chart-empty {
+  display: grid;
+  place-items: center;
+  min-height: 5rem;
+  border-bottom: 1px dashed var(--lens-border-strong);
+  font-size: var(--lens-text-micro);
+  color: var(--lens-text-secondary);
+}
+.nx-mem-axis {
+  display: flex;
+  justify-content: space-between;
+  font: 400 var(--lens-text-micro) / 1.4 var(--lens-font-mono);
+  color: var(--lens-text-secondary);
+}
+.nx-inspect-row {
+  padding-top: var(--lens-space-2);
+}
+
+/* New agent */
+.nx-launch-ident {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-3);
+  padding-bottom: var(--lens-space-2);
+}
+.nx-launch-ident .nx-agent-av {
+  width: 2.75rem;
+  height: 2.75rem;
+}
+.nx-launch-ident .nx-agent-av svg {
+  width: 100%;
+  height: 100%;
+}
+.nx-launch-ident strong {
+  font-size: 1.125rem;
+  font-weight: 560;
+  letter-spacing: -0.02em;
+  color: var(--lens-text-primary);
+}
+.nx-page .nx-launch-accounts {
+  padding-inline: 0;
+}
+
+.nx-meter {
+  height: 0.375rem;
+  margin: var(--lens-space-1) 0 var(--lens-space-3);
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-border-strong);
+  overflow: hidden;
+}
+.nx-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--lens-text-primary);
+}
+.nx-kv + .nx-meter + .nx-kv {
+  border-top: 0;
+}
+@container nx-dash (max-width: 45rem) {
+  .nx-form-pair,
+  .nx-page .nx-panel.nx-mem-hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .nx-page .nx-panel.nx-mem-hero {
+    padding: var(--lens-space-5);
+  }
+}
+
+/* Memory in use today (T-1526): the Settings headline chart. */
+.nx-mem-chart .nx-mem-bars {
+  height: 5rem;
+  gap: 2px;
+}
+.nx-reading-live strong {
+  color: var(--lens-text-primary);
+}

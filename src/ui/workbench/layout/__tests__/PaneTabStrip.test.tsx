@@ -92,17 +92,19 @@ const tabsIn = (strip: HTMLElement) =>
   Array.from(strip.querySelectorAll<HTMLElement>('[role="tab"]'));
 
 describe("the pane tab strip", () => {
-  it("shows the pane's tabs in order above its row, with the shown tab selected", () => {
+  it("shows the pane's tabs in order inside its row, with the shown tab selected", () => {
     const harness = mount(["Agents", "Board"]);
     const [strip] = strips(harness.view.container);
     expect(strip).toBeDefined();
     const tabs = tabsIn(strip!);
     expect(tabs.map((tab) => tab.textContent)).toEqual(["New conversation", "Agents", "Board"]);
     expect(tabs.map((tab) => tab.getAttribute("aria-selected"))).toEqual(["false", "false", "true"]);
-    // Strip, then the tab's own row, then the body (main-v3).
     const frame = strip!.closest("[data-surface-frame]")!;
-    expect(frame.firstElementChild).toBe(strip);
-    expect(strip!.nextElementSibling?.matches("[data-surface-frame-row]")).toBe(true);
+    const row = strip!.closest("[data-surface-frame-row]")!;
+    expect(frame.firstElementChild).toBe(row);
+    expect(row.querySelector("[data-frame-identity]")).toBeNull();
+    expect(row.querySelector("[data-frame-general]")).not.toBeNull();
+    expect(row.nextElementSibling?.matches(".lens-surface-frame-body")).toBe(true);
     // The lone main pane's row is no longer seated in the app header.
     expect(frame.getAttribute("data-frame-seat")).toBe("tile");
   });
@@ -139,7 +141,7 @@ describe("the pane tab strip", () => {
 
   it("folds tabs that do not fit into '⋯ n more', keeping the shown tab visible (narrow-v3)", () => {
     rects = (element) => {
-      if (element.classList.contains("lens-pane-tabs-scroll")) return { width: 330 };
+      if (element.classList.contains("lens-pane-tabs")) return { width: 330 };
       if (element.classList.contains("lens-pane-tab")) return { width: 100 };
       return null;
     };

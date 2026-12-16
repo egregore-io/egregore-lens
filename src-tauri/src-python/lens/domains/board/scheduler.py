@@ -213,6 +213,7 @@ class BoardScheduler:
         from lens.domains.board import delivery as board_delivery
         from lens.domains.board import hooks as board_hooks
         from lens.domains.board import inbox as board_inbox
+        from lens.trace_context import emit_lens_nexus_event
 
         ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
         gateway_url = os.environ.get("LENS_NEXUS_GATEWAY_URL") or None
@@ -228,7 +229,14 @@ class BoardScheduler:
             try:
                 facts = board_delivery.run_async(board_delivery.collect_nexus_runtime_facts_async(None))
             except Exception as exc:  # noqa: BLE001
-                logger.debug("board scheduler runtime_facts failed closed: %s", exc)
+                logger.warning("[board.runtime_facts.fetch_failed] board scheduler runtime_facts failed closed: %s", exc)
+                emit_lens_nexus_event(
+                    event="board.runtime_facts.fetch_failed",
+                    level="warn",
+                    component="lens.board.scheduler",
+                    outcome="fail",
+                    summary=f"board scheduler runtime_facts failed closed: {exc}",
+                )
                 facts = {}
 
         flushed = board_hooks.flush_due_intents(sender=sender, now_ms=ts_ms)
@@ -265,6 +273,9 @@ class BoardScheduler:
             nerve_center_root=nc_root,
             now_ms=ts_ms,
         )
+        from lens.domains.projects import action_dedupe_sweep
+
+        dedupe_sweep_res = action_dedupe_sweep.maybe_run_scheduled_dedupe_sweep(now_ms=ts_ms)
         with self._mu:
             self._tick_count += 1
             self._last_tick_ms = ts_ms
@@ -276,6 +287,7 @@ class BoardScheduler:
             "spool": spool_res,
             "pactGit": pact_git_res,
             "audit": audit_res,
+            "dedupeSweep": dedupe_sweep_res,
         }
 
     def _run_loop(self) -> None:
@@ -289,7 +301,16 @@ class BoardScheduler:
             except Exception as exc:  # noqa: BLE001
                 with self._mu:
                     self._last_error = str(exc)
-                logger.debug("board scheduler tick error: %s", exc)
+                logger.error("[board.scheduler.tick_failed] board scheduler tick error: %s", exc)
+                from lens.trace_context import emit_lens_nexus_event
+
+                emit_lens_nexus_event(
+                    event="board.scheduler.tick_failed",
+                    level="error",
+                    component="lens.board.scheduler",
+                    outcome="fail",
+                    summary=f"board scheduler tick error: {exc}",
+                )
 
 
 _GLOBAL_LOCK = threading.RLock()

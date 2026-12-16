@@ -207,14 +207,16 @@ describe("explicit unsupported model switch and compact in chat", () => {
       <Dashboard params={{ view: "harness-status", harness: "opencode" }} active updateParams={() => {}} />,
     );
     expect(screen.getByTestId("nexus-harness-controls")).toBeTruthy();
-    expect(screen.getByTestId("nexus-harness-control-compact-headed").textContent).toContain("Unsupported");
+    // v5 wording: Ready / When offered by session / Not available.
+    expect(screen.getByTestId("nexus-harness-control-compact-headed").textContent).toContain("Not available");
     expect(screen.getByTestId("nexus-harness-control-compact-headed").getAttribute("data-support")).toBe("unsupported");
 
     rerender(
       <Dashboard params={{ view: "harness-status", harness: "claude" }} active updateParams={() => {}} />,
     );
-    expect(screen.getByTestId("nexus-harness-control-compact-headed").textContent).toContain("Supported");
-    expect(screen.getByTestId("nexus-harness-control-model-headless").textContent).toContain("Supported");
+    expect(screen.getByTestId("nexus-harness-control-compact-headed").textContent).toContain("Ready");
+    expect(screen.getByTestId("nexus-harness-control-compact-headed").getAttribute("data-support")).toBe("supported");
+    expect(screen.getByTestId("nexus-harness-control-model-headless").textContent).toContain("Ready");
 
     // Verify agy entry exists in the shared per-harness support descriptor too.
     const agy = harnessControlSupport("agy");

@@ -34,17 +34,33 @@ export function ownerOf(delivery: CommentDelivery | null | undefined): CommentDe
 /** One agent a comment can @mention: its chip candidate and the target it routes to. */
 export type MentionTarget = { candidate: MentionCandidate; target: CommentDeliveryTarget };
 
+function compareByLabel(left: CommentDeliveryTarget, right: CommentDeliveryTarget): number {
+  return left.label.localeCompare(right.label, undefined, { sensitivity: "base" });
+}
+
+function sortProjectTargets(
+  targets: readonly CommentDeliveryTarget[],
+  projectManagerLinkId: string | null,
+): CommentDeliveryTarget[] {
+  const ordered = targetsInPickerOrder(targets, projectManagerLinkId);
+  const manager = ordered.filter((target) => projectManagerLinkId !== null && target.linkId === projectManagerLinkId);
+  const rest = ordered
+    .filter((target) => projectManagerLinkId === null || target.linkId !== projectManagerLinkId)
+    .sort(compareByLabel);
+  return [...manager, ...rest];
+}
+
 /**
- * The agents a comment can @mention (A-137 to A-140; T-1073 / T-1055 / T-978), shared by the
- * panel and the decision note sender so both read a mention as the same agent: linked
- * project agents first (the project manager first), then unlinked live Gateway agents
- * (`rosterTargets`), so @mentions route even when an agent is not linked to the project or
- * there is no project. Same-name targets are deduped to the single best live identity.
+ * The agents and people a comment can @mention (A-137 to A-140; T-1073 / T-1055 / T-978 / T-1536),
+ * split into two sections:
+ * 1. "In this project" — linked project agents (project manager first, then alphabetical)
+ * 2. "Everyone on Nexus" — all other agents and humans on the live Gateway roster (alphabetical)
+ * Same-name targets are deduped to the single best live identity.
  */
 export function mentionTargetsOf(delivery: CommentDelivery): MentionTarget[] {
   const targets = delivery.targets;
   const rosterTargets = delivery.rosterTargets ?? [];
-  const projectManager = delivery.projectManagerLinkId ?? null;
+  const projectManager = delivery.projectManagerLinkId ?? delivery.displayProjectManagerLinkId ?? null;
   const ownerId = delivery.ownerLinkId ?? null;
   const stateScore = (state: CommentDeliveryTarget["state"]): number => {
     if (state === "online") return 100;
@@ -60,14 +76,22 @@ export function mentionTargetsOf(delivery: CommentDelivery): MentionTarget[] {
     if (!isDirect) score += 10;
     return score;
   };
-  const ordered: Array<{ target: CommentDeliveryTarget; isDirect: boolean }> = [
-    ...targetsInPickerOrder(targets, projectManager)
-      .filter((target) => !target.shadowedByRoster || target.linkId === ownerId)
-      .map((target) => ({ target, isDirect: Boolean(target.direct) })),
-    ...rosterTargets.map((target) => ({ target, isDirect: true })),
+  const projectLinked = sortProjectTargets(
+    targets.filter(
+      (target) => !target.direct && !target.unlinked && (!target.shadowedByRoster || target.linkId === ownerId),
+    ),
+    projectManager,
+  );
+  const directInTargets = targets.filter(
+    (target) => (Boolean(target.direct) || Boolean(target.unlinked)) && (!target.shadowedByRoster || target.linkId === ownerId),
+  );
+  const nexusRoster = [...directInTargets, ...rosterTargets].sort(compareByLabel);
+  const ordered: Array<{ target: CommentDeliveryTarget; isDirect: boolean; section: "project" | "nexus" }> = [
+    ...projectLinked.map((target) => ({ target, isDirect: false, section: "project" as const })),
+    ...nexusRoster.map((target) => ({ target, isDirect: true, section: "nexus" as const })),
   ];
   const bestByName = new Map<string, { index: number; score: number }>();
-  const deduped: Array<{ target: CommentDeliveryTarget; isDirect: boolean }> = [];
+  const deduped: Array<{ target: CommentDeliveryTarget; isDirect: boolean; section: "project" | "nexus" }> = [];
   for (const item of ordered) {
     const nameKey = item.target.label.replace(/^@/, "").trim().toLowerCase();
     if (!nameKey) {
@@ -84,15 +108,23 @@ export function mentionTargetsOf(delivery: CommentDelivery): MentionTarget[] {
       bestByName.set(nameKey, { index: prev.index, score });
     }
   }
-  return deduped.map(({ target, isDirect }) => ({
+  // Keep "In this project" grouped first and "Everyone on Nexus" strictly A-Z even
+  // when a live Nexus target replaces an unavailable project link.
+  const projectItems = deduped.filter((item) => item.section === "project");
+  const nexusItems = deduped
+    .filter((item) => item.section === "nexus")
+    .sort((left, right) => compareByLabel(left.target, right.target));
+  return [...projectItems, ...nexusItems].map(({ target, isDirect, section }) => ({
     target,
     candidate: {
       key: target.linkId,
       label: target.label,
       seed: target.direct?.agentId ?? target.recipient.targetId,
-      pm: !isDirect && target.linkId === projectManager,
+      pm: section === "project" && target.linkId === projectManager,
       projectId: isDirect ? null : target.recipient.projectId,
-      note: isDirect && targets.some((candidate) => !candidate.direct) ? "direct · not in project" : null,
+      section,
+      ...(target.memberKind ? { memberKind: target.memberKind } : {}),
+      note: target.memberKind === "human" ? "Human" : null,
     },
   }));
 }

@@ -654,6 +654,8 @@ export type ChatComposerContract = {
   steer?(input: ChatInput): Promise<void> | void;
   /** Retry a proved failed outgoing row in place; the source owns its exact identity and admission. */
   retryOutgoing?(rowId: string): Promise<void> | void;
+  /** Dismiss a failed or unconfirmed local outgoing row from the transcript. */
+  dismissOutgoing?(rowId: string): Promise<void> | void;
   /** Honest adapter semantics for the immediate active-turn action. */
   redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   sendQueued?(ids?: string[]): Promise<void> | void;

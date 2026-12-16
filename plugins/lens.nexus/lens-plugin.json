@@ -16,7 +16,11 @@
         "restorableParams": [
           "view",
           "section",
-          "harness"
+          "harness",
+          "agentId",
+          "sessionId",
+          "gatewayUrl",
+          "node"
         ]
       },
       {

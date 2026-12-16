@@ -1,46 +1,39 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import "./nexusAccess.css";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  AlertCircle,
-  Check,
   ChevronRight,
-  Clock,
-  Copy,
+  Clock4,
+  Cloud,
   Eye,
+  Fingerprint,
+  Focus,
   Globe,
   Info,
   KeyRound,
   Laptop,
-  Link2,
   MessageSquare,
   Monitor,
-  MoreHorizontal,
   Network,
   Plus,
+  Radio,
   RadioTower,
-  RefreshCw,
+  ScanLine,
   Server,
+  Settings,
   Shield,
+  SlidersHorizontal,
   Smartphone,
-  X,
+  Trash2,
+  UserRound,
 } from "lucide-react";
-import { Button, IconButton } from "@/ui/design/primitives/controls";
-import { Spinner } from "@/ui/design/primitives/display";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-  Tooltip,
-  TooltipProvider,
-} from "@/ui/design/primitives/overlays";
-import { EmptyState, SectionHeader } from "@/ui/design/patterns";
+import { Button, Input } from "@/ui/design/primitives/controls";
+import { Tooltip, TooltipProvider } from "@/ui/design/primitives/overlays";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
 import {
   displayHost,
   formatDeviceError,
   formatDeviceKindLabel,
-  formatRelativeTimestamp,
   formatTunnelError,
   pairingSupported,
   prefillRelayUrl,
@@ -63,9 +56,37 @@ import {
 } from "../ownerAuthPolicy";
 import { usePeerLinks } from "../linksApi";
 import { DeviceIcon } from "./DeviceIcon";
-import { OwnerSignupModal, type PasskeyStepState } from "./OwnerSignupModal";
-import { PairDeviceModal } from "./PairDeviceModal";
+import {
+  OwnerSignupPage,
+  PhonePasskeyPage,
+  type PasskeyStepState,
+} from "./OwnerSignupModal";
+import {
+  approveWithAccess,
+  CompareCodeStep,
+  DEVICE_SCOPE_CHOICES,
+  PairDevicePage,
+} from "./PairDeviceModal";
 import { GatewayOfflineMark } from "./StatusBanner";
+import {
+  DetailPage,
+  ListRow,
+  PageHeader,
+  Panel,
+  StatePanel,
+  StatusPill,
+} from "./kit";
+import {
+  AccessLead,
+  AccessTabs,
+  BackButton,
+  ConfirmCard,
+  countWord,
+  InsetBox,
+  NodeDiagram,
+  type AccessTab,
+  ChoiceLine,
+} from "./access/AccessKit";
 
 /** Access shown per device. Operate exists on the wire but is not offered here yet. */
 const SHOWN_SCOPES: ReadonlyArray<{ scope: DeviceScope; label: string; Icon: typeof Eye }> = [
@@ -120,11 +141,6 @@ const EGREGORE_RELAY_HOST = displayHost(OPT_IN_EGREGORE_RELAY_URL);
 function shortKey(key: string): string {
   const clean = key.replace(/\s+/g, "");
   return clean.length > 12 ? `${clean.slice(0, 4)}…${clean.slice(-4)}` : clean;
-}
-
-function ownerInitial(name: string): string {
-  const clean = name.trim();
-  return clean ? clean.charAt(0).toUpperCase() : "O";
 }
 
 function bufferToBase64(input: ArrayBuffer | Uint8Array): string {
@@ -240,18 +256,95 @@ export function throughLabel(policy: RemoteAccessPolicy | null | undefined): {
   };
 }
 
+/** The Access pages the Devices view can show (v5 rows 82–86, 91–95, 97). */
+export type DevicesPage =
+  | { kind: "devices" }
+  | { kind: "reach" }
+  | { kind: "pair" }
+  | { kind: "confirm"; enrollmentId: string }
+  | { kind: "device"; deviceId: string }
+  | { kind: "owner" }
+  | { kind: "machine" }
+  | { kind: "waiting" }
+  | { kind: "signup"; fromPairing?: boolean }
+  | { kind: "passkey" };
+
+/** Read a page from surface params: page=device&device=<id>, page=confirm&enrollment=<id>… */
+export function devicesPageFromParams(params: Record<string, unknown> | undefined): DevicesPage {
+  const page = typeof params?.page === "string" ? params.page : "";
+  const id = (key: string) =>
+    typeof params?.[key] === "string" ? (params[key] as string).trim() : "";
+  if (page === "reach" || params?.view === "reach") return { kind: "reach" };
+  if (page === "pair") return { kind: "pair" };
+  if (page === "confirm" && id("enrollment")) return { kind: "confirm", enrollmentId: id("enrollment") };
+  if (page === "device" && id("device")) return { kind: "device", deviceId: id("device") };
+  if (page === "owner") return { kind: "owner" };
+  if (page === "machine") return { kind: "machine" };
+  if (page === "waiting") return { kind: "waiting" };
+  if (page === "signup") return { kind: "signup" };
+  if (page === "passkey") return { kind: "passkey" };
+  return { kind: "devices" };
+}
+
 export type DevicesRemoteAccessViewProps = {
   ui: NexusUi;
   embedded?: boolean;
+  /** The page to open first (deep links from other Nexus pages). */
+  initialPage?: DevicesPage;
   onBack: () => void;
   onOpenPeerLinks?: () => void;
+  /** Open Nexus settings (All Nexus settings, Local connection). */
+  onOpenSettings?: (section?: string) => void;
 };
+
+/** A paired device counts as online when it was seen in the last few minutes. */
+const ONLINE_WINDOW_MS = 5 * 60_000;
+
+function deviceOnline(device: OwnerDevice, remoteOn: boolean, now = Date.now()): boolean {
+  return Boolean(
+    remoteOn && device.lastSeenAt && now - device.lastSeenAt < ONLINE_WINDOW_MS,
+  );
+}
+
+function lastActive(device: OwnerDevice): string {
+  const seen = formatSeenWords(device.lastSeenAt);
+  if (seen) return `Last active ${seen}`;
+  const paired = formatSeenWords(device.approvedAt);
+  return paired ? `Paired ${paired}` : "Paired";
+}
+
+/** "just now", "5 minutes ago", "yesterday at 18:25", "12 December". */
+export function formatSeenWords(at: number | null | undefined, now = Date.now()): string | null {
+  if (typeof at !== "number" || !Number.isFinite(at) || at <= 0) return null;
+  const delta = Math.max(0, now - at);
+  const mins = Math.floor(delta / 60_000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} minute${mins === 1 ? "" : "s"} ago`;
+  const then = new Date(at);
+  const today = new Date(now);
+  const time = then.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  if (then.toDateString() === today.toDateString()) return `today at ${time}`;
+  const yesterday = new Date(now - 86_400_000);
+  if (then.toDateString() === yesterday.toDateString()) return `yesterday at ${time}`;
+  return then.toLocaleDateString(undefined, { day: "numeric", month: "long" });
+}
+
+function formatDay(at: number | null | undefined): string | null {
+  if (typeof at !== "number" || !Number.isFinite(at) || at <= 0) return null;
+  return new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long" });
+}
+
+function capitalize(text: string): string {
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}
 
 export function DevicesRemoteAccessView({
   ui,
   embedded = false,
-  onBack,
+  initialPage,
+  onBack: _onBack,
   onOpenPeerLinks,
+  onOpenSettings,
 }: DevicesRemoteAccessViewProps) {
   const snapshot = useNexusSnapshot(ui.store);
   const gatewayUrl = snapshot.status?.connected
@@ -266,7 +359,7 @@ export function DevicesRemoteAccessView({
     ui.store.cacheAuthority ?? "",
   ].join("\0");
 
-  const { scopeId, overview, ownerAuth, loading, error, ready, api, refresh } =
+  const { scopeId, overview, ownerAuth, error, ready, api, refresh } =
     useDevicesOverview(ui.ctx.backend, gatewayUrl, scopeKey);
   const peerState = usePeerLinks(ui.ctx.backend, gatewayUrl, scopeKey);
 
@@ -274,7 +367,7 @@ export function DevicesRemoteAccessView({
   const scopeReady = Boolean(gatewayUrl) && ready && scopeId === expectedScopeId;
 
   // Last good overview for this scope: a failed refresh keeps the page on screen
-  // (read-only, actions disabled) and says so next to Refresh.
+  // (read-only, actions disabled) and says so.
   const [lastGood, setLastGood] = useState<{
     scopeId: string;
     overview: DevicesOverview;
@@ -289,22 +382,21 @@ export function DevicesRemoteAccessView({
         ? lastGood.overview
         : null;
 
-  const [pairModalOpen, setPairModalOpen] = useState(false);
-  const [pairReturnFocusTo, setPairReturnFocusTo] = useState<HTMLElement | null>(null);
-  const [signupModalOpen, setSignupModalOpen] = useState(false);
+  const [page, setPage] = useState<DevicesPage>(initialPage ?? { kind: "devices" });
+  const initialPageKey = JSON.stringify(initialPage ?? { kind: "devices" });
+  useEffect(() => {
+    setPage(initialPage ?? { kind: "devices" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialPageKey]);
   const [signupStep, setSignupStep] = useState<PasskeyStepState>({ kind: "intro" });
-  const [signupReturnFocusTo, setSignupReturnFocusTo] = useState<HTMLElement | null>(null);
   const [signupFromPairing, setSignupFromPairing] = useState(false);
-  const [confirmRevokeNode, setConfirmRevokeNode] = useState<string | null>(null);
   const [confirmedRemoteAccess, setConfirmedRemoteAccess] = useState<{
     scopeId: string;
     policy: RemoteAccessSettingsResult;
   } | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [switchError, setSwitchError] = useState<string | null>(null);
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
-  const [reachOpen, setReachOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [declined, setDeclined] = useState<string | null>(null);
 
   const mountedScopeRef = useRef(expectedScopeId);
   const latestScopeRef = useRef(expectedScopeId);
@@ -313,17 +405,12 @@ export function DevicesRemoteAccessView({
   useEffect(() => {
     if (mountedScopeRef.current === expectedScopeId) return;
     mountedScopeRef.current = expectedScopeId;
-    setPairModalOpen(false);
-    setPairReturnFocusTo(null);
-    setSignupModalOpen(false);
-    setSignupReturnFocusTo(null);
+    setPage({ kind: "devices" });
     setSignupFromPairing(false);
-    setConfirmRevokeNode(null);
     setConfirmedRemoteAccess(null);
     setBusyKey(null);
-    setSwitchError(null);
     setRowErrors({});
-    setReachOpen(false);
+    setDeclined(null);
   }, [expectedScopeId]);
 
   useEffect(() => {
@@ -341,11 +428,6 @@ export function DevicesRemoteAccessView({
     scopeReady && overview
       ? overview.remoteAccess
       : confirmedPolicy ?? shown?.remoteAccess ?? null;
-  const remoteAccessState: "on" | "off" | "unknown" = remoteAccess
-    ? remoteAccess.enabled
-      ? "on"
-      : "off"
-    : "unknown";
   const nodeId = shown?.nodeId ?? confirmedPolicy?.nodeId ?? "";
   const signingFingerprint =
     shown?.signingFingerprint ?? confirmedPolicy?.signingFingerprint ?? "";
@@ -368,13 +450,6 @@ export function DevicesRemoteAccessView({
     ownerAuth?.ownerName?.trim() ||
     snapshot.status?.localOperatorName?.trim() ||
     "Owner";
-  const ownerMachines = useMemo(
-    () =>
-      peerState.ready
-        ? peerState.links.filter((link) => link.mode === "owner")
-        : [],
-    [peerState.ready, peerState.links],
-  );
   const revokedDevices = useMemo(
     () => (shown ? shown.devices.filter((d) => d.status === "revoked") : []),
     [shown],
@@ -383,13 +458,7 @@ export function DevicesRemoteAccessView({
     () => (shown ? shown.enrollments.filter((e) => e.status === "claimed") : []),
     [shown],
   );
-  const connectedPeerCount = useMemo(
-    () =>
-      peerState.ready
-        ? peerState.links.filter((link) => link.status === "connected").length
-        : 0,
-    [peerState.ready, peerState.links],
-  );
+  const linkCount = peerState.ready ? peerState.links.length : 0;
 
   const actionsDisabled = !scopeReady || busyKey !== null;
 
@@ -428,26 +497,15 @@ export function DevicesRemoteAccessView({
     }
   };
 
-  const handleToggleRemoteAccess = async () => {
-    if (!remoteAccess) return;
-    const capturedScope = expectedScopeId;
-    setSwitchError(null);
-    await runAction(
-      "toggle-ra",
-      async () => {
-        const updated = await api.updateRemoteAccess(
-          remoteAccess.enabled ? { enabled: false } : turnOnPayload(remoteAccess),
-        );
-        applyPolicy(updated, capturedScope);
-        await refresh();
-      },
-      (message) => setSwitchError(message),
-    );
+  const go = (next: DevicesPage) => {
+    setRowErrors({});
+    setDeclined(null);
+    setPage(next);
   };
 
-  const handleSaveReach = async (input: {
-    enabled?: boolean;
-    carrierMode: RemoteAccessCarrierMode;
+  const handleApplyReach = async (input: {
+    enabled: boolean;
+    carrierMode?: RemoteAccessCarrierMode;
     publicUrl?: string | null;
     relayUrl?: string | null;
     relayConsentAccepted?: boolean;
@@ -458,10 +516,7 @@ export function DevicesRemoteAccessView({
     const ok = await runAction(
       "save-ra",
       async () => {
-        const updated = await api.updateRemoteAccess({
-          ...input,
-          enabled: input.enabled ?? remoteAccess.enabled,
-        });
+        const updated = await api.updateRemoteAccess(input);
         applyPolicy(updated, capturedScope);
         await refresh();
       },
@@ -469,7 +524,6 @@ export function DevicesRemoteAccessView({
         failure = message;
       },
     );
-    if (ok) setReachOpen(false);
     return ok ? null : failure ?? "Couldn't save. Try again.";
   };
 
@@ -487,37 +541,38 @@ export function DevicesRemoteAccessView({
     await refresh();
   };
 
-  const handlePendingAction = (
-    enrollmentId: string,
-    action: "approve" | "refuse",
-    confirmationCode: string,
-  ) => {
+  const handleUpdateGrants = async (deviceId: string, scopes: DeviceScope[]) => {
+    await api.updateDeviceGrants(deviceId, scopes);
+    await refresh();
+  };
+
+  const handleDecline = (enrollmentId: string, label: string) => {
     const key = `pending:${enrollmentId}`;
     setRowError(key, null);
+    setDeclined(null);
     void runAction(
-      `${action}:${enrollmentId}`,
+      `refuse:${enrollmentId}`,
       async () => {
-        if (action === "approve") {
-          await handleApproveEnrollment(enrollmentId, confirmationCode);
-        } else {
-          await handleRefuseEnrollment(enrollmentId);
-        }
+        await handleRefuseEnrollment(enrollmentId);
+        setDeclined(label);
       },
       (message) => setRowError(key, message),
     );
   };
 
-  const handleToggleScope = (device: OwnerDevice, target: DeviceScope) => {
-    const next = new Set<DeviceScope>(device.scopes);
-    if (next.has(target)) next.delete(target);
-    else next.add(target);
+  const handleSaveGrants = async (device: OwnerDevice, wanted: DeviceScope[]) => {
+    // Keep grants this page does not offer (Operate) exactly as they are.
+    const kept = device.scopes.filter(
+      (scope) => !SHOWN_SCOPES.some((shownScope) => shownScope.scope === scope),
+    );
+    const next = new Set<DeviceScope>([...wanted, ...kept]);
     const ordered: DeviceScope[] = [
       ...SCOPE_ORDER.filter((scope) => next.has(scope)),
       ...[...next].filter((scope) => !SCOPE_ORDER.includes(scope)),
     ];
     const key = `device:${device.deviceId}`;
     setRowError(key, null);
-    void runAction(
+    await runAction(
       `grants:${device.deviceId}`,
       async () => {
         await api.updateDeviceGrants(device.deviceId, ordered);
@@ -527,10 +582,10 @@ export function DevicesRemoteAccessView({
     );
   };
 
-  const handleRemoveDevice = (device: OwnerDevice) => {
+  const handleRemoveDevice = async (device: OwnerDevice) => {
     const key = `device:${device.deviceId}`;
     setRowError(key, null);
-    void runAction(
+    const ok = await runAction(
       `revoke:${device.deviceId}`,
       async () => {
         await api.revokeDevice(device.deviceId);
@@ -538,9 +593,10 @@ export function DevicesRemoteAccessView({
       },
       (message) => setRowError(key, message),
     );
+    if (ok) go({ kind: "devices" });
   };
 
-  const handleEnableRemoteAccessFromModal = async () => {
+  const handleEnableRemoteAccessFromPairing = async () => {
     const capturedScope = expectedScopeId;
     const updated = await api.updateRemoteAccess(turnOnPayload(remoteAccess));
     applyPolicy(updated, capturedScope);
@@ -548,35 +604,24 @@ export function DevicesRemoteAccessView({
     return { policy: updated, overview };
   };
 
-  const handleIssueEnrollmentFromModal = async () => {
+  const handleIssueEnrollment = async () => {
     const issued = await api.issueEnrollment();
     await refresh();
     return issued;
   };
 
-  const openOwnerSignup = (
-    step: PasskeyStepState,
-    trigger: HTMLElement | null,
-    fromPairing = false,
-  ) => {
-    setSignupReturnFocusTo(
-      trigger ??
-        (document.activeElement instanceof HTMLElement &&
-        document.activeElement !== document.body
-          ? document.activeElement
-          : null),
-    );
-    setSignupStep(step);
-    setSignupFromPairing(fromPairing);
-    setSignupModalOpen(true);
-  };
-
   const waitingQrEnrollmentId =
-    signupModalOpen && signupStep.kind === "waiting-qr" ? signupStep.enrollmentId ?? null : null;
+    page.kind === "passkey" && signupStep.kind === "waiting-qr"
+      ? signupStep.enrollmentId ?? null
+      : null;
   const waitingQrConfirmationCode =
-    signupModalOpen && signupStep.kind === "waiting-qr" ? signupStep.confirmationCode ?? "" : "";
+    page.kind === "passkey" && signupStep.kind === "waiting-qr"
+      ? signupStep.confirmationCode ?? ""
+      : "";
   const waitingQrExpiresAt =
-    signupModalOpen && signupStep.kind === "waiting-qr" ? signupStep.expiresAt ?? 0 : 0;
+    page.kind === "passkey" && signupStep.kind === "waiting-qr"
+      ? signupStep.expiresAt ?? 0
+      : 0;
 
   useEffect(() => {
     if (!waitingQrEnrollmentId) return;
@@ -658,6 +703,7 @@ export function DevicesRemoteAccessView({
   ]);
 
   const handleStartPhoneQr = async () => {
+    setPage({ kind: "passkey" });
     const candidateBase = remoteAccess?.enabled ? reachableAddress(remoteAccess) : null;
     const reachableBase =
       candidateBase && /^https:\/\//i.test(candidateBase) ? candidateBase : null;
@@ -665,6 +711,7 @@ export function DevicesRemoteAccessView({
       setSignupStep({ kind: "qr-unreachable" });
       return;
     }
+    setSignupStep({ kind: "waiting-qr" });
     try {
       const issued = await api.issueEnrollment();
       const payloadPublicUrl = issued.qrPayload.publicUrl?.trim();
@@ -687,6 +734,7 @@ export function DevicesRemoteAccessView({
   };
 
   const handleStartMachinePasskey = async () => {
+    setPage({ kind: "signup", fromPairing: signupFromPairing });
     setSignupStep({ kind: "waiting-machine" });
     try {
       const ch = await api.ownerSignupChallenge({ ownerName: ownerDisplayName });
@@ -805,9 +853,9 @@ export function DevicesRemoteAccessView({
     }
   };
 
-  const handleRemovePasskey = (device: OwnerDevice) => {
+  const handleRemovePasskey = async (device: OwnerDevice): Promise<boolean> => {
     setRowError("owner", null);
-    void runAction(
+    return runAction(
       `owner-revoke:${device.deviceId}`,
       async () => {
         await api.revokeOwnerPasskey({
@@ -820,9 +868,9 @@ export function DevicesRemoteAccessView({
     );
   };
 
-  const handleRevokeOwnerEverywhere = () => {
+  const handleRevokeOwnerEverywhere = async (): Promise<boolean> => {
     setRowError("owner", null);
-    void runAction(
+    return runAction(
       "owner-revoke-all",
       async () => {
         await api.revokeOwnerPasskey({ scope: "everywhere" });
@@ -832,42 +880,33 @@ export function DevicesRemoteAccessView({
     );
   };
 
-  const handleRevokeMachine = (node: string) => {
-    setRowError(`machine:${node}`, null);
-    void runAction(
-      `machine-revoke:${node}`,
-      async () => {
-        await peerState.api.removeLink(node);
-        setConfirmRevokeNode(null);
-        await Promise.all([refresh(), peerState.refresh()]);
-      },
-      (message) => setRowError(`machine:${node}`, message),
-    );
+  const openSignup = (fromPairing = false) => {
+    setSignupFromPairing(fromPairing);
+    setSignupStep({ kind: "intro", fromPairing });
+    go({ kind: "signup", fromPairing });
   };
 
-  const openPair = (trigger: HTMLElement | null) => {
+  const openPair = () => {
     if (REQUIRE_SIGNUP_BEFORE_PAIRING && !ownerEnrolled) {
-      openOwnerSignup({ kind: "intro", fromPairing: true }, trigger, true);
+      openSignup(true);
       return;
     }
-    setPairReturnFocusTo(
-      trigger ??
-        (document.activeElement instanceof HTMLElement &&
-        document.activeElement !== document.body
-          ? document.activeElement
-          : null),
-    );
-    setPairModalOpen(true);
+    go({ kind: "pair" });
   };
 
-  const copyAddress = async (address: string) => {
-    try {
-      await navigator.clipboard.writeText(address);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1_600);
-    } catch {
-      setSwitchError("Couldn't copy the address.");
+  const finishSignup = () => {
+    if (signupFromPairing) {
+      setSignupFromPairing(false);
+      go({ kind: "pair" });
+      return;
     }
+    go({ kind: "devices" });
+  };
+
+  const cancelSignup = () => {
+    setSignupFromPairing(false);
+    setSignupStep({ kind: "intro" });
+    go({ kind: "devices" });
   };
 
   const address = remoteAccess?.enabled ? reachableAddress(remoteAccess) : null;
@@ -882,664 +921,650 @@ export function DevicesRemoteAccessView({
   const tunnel = remoteAccess?.enabled ? remoteAccess.tunnelStatus ?? null : null;
   const tunnelState = tunnel && tunnel.state !== "disabled" ? tunnel.state : null;
   const refreshFailed = Boolean(error && shown);
+  const remoteOn = remoteAccess?.enabled === true;
 
-  const pairButton = (testId: string) => (
-    <Button
-      variant="primary"
-      size="sm"
-      data-testid={testId}
-      disabled={actionsDisabled}
-      onClick={(event) => openPair(event.currentTarget)}
-    >
-      <Plus size={14} aria-hidden="true" />
-      Pair a device
-    </Button>
-  );
+  const route = routeSummary({
+    remoteAccess,
+    through,
+    tunnelState,
+    address,
+    machineName,
+  });
 
-  return (
-    <TooltipProvider>
-      <div
-        className={embedded ? "nx-dev-embedded" : "nx-dash nx-links-page"}
-        data-testid="nexus-devices-view"
-      >
+  const openTab = (tab: AccessTab) => {
+    if (tab === "machines") {
+      onOpenPeerLinks?.();
+      return;
+    }
+    go({ kind: tab });
+  };
+
+  const frame = (
+    body: ReactNode,
+    opts: { testId?: string; width?: "wide" | "narrow" | "solo" } = {},
+  ) => {
+    const content = (
+      <>
         {snapshot.gatewayOffline ? (
           <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
         ) : null}
+        {refreshFailed ? (
+          <p className="nx-ax-err" role="alert" data-testid="devices-refresh-error">
+            Couldn't refresh. {error}{" "}
+            <Button variant="ghost" size="sm" onClick={() => void refresh()}>
+              Try again
+            </Button>
+          </p>
+        ) : null}
+        {body}
+      </>
+    );
+    return (
+      <TooltipProvider>
+        {embedded ? (
+          <div className="nx-home nx-ax-page nx-dev-embedded" data-testid="nexus-devices-view" data-page={page.kind}>
+            {content}
+          </div>
+        ) : (
+          <DetailPage
+            width={opts.width}
+            className="nx-ax-page"
+            data-testid="nexus-devices-view"
+            data-page={page.kind}
+          >
+            {content}
+          </DetailPage>
+        )}
+      </TooltipProvider>
+    );
+  };
 
-        <div className="nx-dev-page">
-          {!embedded ? (
-            <div className="nx-crumb">
-              <button type="button" className="nx-ghostbtn" onClick={onBack}>
-                Nexus
-              </button>
-              <span>/</span>
-              <span>Devices &amp; remote access</span>
-            </div>
-          ) : null}
+  const loadState = !shown ? (
+    error ? (
+      <StatePanel
+        tone="error"
+        data-testid="devices-load-error"
+        title="Couldn't load devices"
+        body={error}
+        actions={
+          <Button variant="default" onClick={() => void refresh()}>
+            Try again
+          </Button>
+        }
+      />
+    ) : !gatewayUrl ? (
+      <StatePanel
+        tone="offline"
+        title="Gateway offline"
+        body="Devices and remote access show here once this machine's Gateway is connected."
+      />
+    ) : (
+      <StatePanel tone="loading" aria-busy="true" title="Loading…" />
+    )
+  ) : null;
 
-          <SectionHeader as="header" className="nx-dev-head">
-            <h2>Devices &amp; remote access</h2>
-            <Tooltip label="Refresh">
-              <IconButton
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Refresh"
-                disabled={loading || busyKey !== null || !gatewayUrl}
-                onClick={() => void refresh()}
-              >
-                <RefreshCw
-                  size={14}
-                  aria-hidden="true"
-                  className={loading ? "nx-dev-spin" : undefined}
-                />
-              </IconButton>
-            </Tooltip>
-          </SectionHeader>
-          {refreshFailed ? (
-            <p className="nx-dev-err" role="alert" data-testid="devices-refresh-error">
-              <AlertCircle size={14} aria-hidden="true" />
-              <span>Couldn't refresh. {error}</span>
-            </p>
-          ) : null}
+  const accessHeader = (
+    title: ReactNode,
+    subtitle: ReactNode,
+    actions?: ReactNode,
+  ) =>
+    embedded ? null : (
+      <PageHeader eyebrow="Access" title={title} subtitle={subtitle} actions={actions} />
+    );
 
-          {/* Owner */}
-          {shown ? (
-            <section className="nx-dev-sec" data-testid="devices-owner-group">
-              <h3 className="nx-dev-sec-h">
-                <span className="nx-su-av" aria-hidden="true">
-                  {ownerInitial(ownerDisplayName)}
-                </span>
-                <span>{ownerDisplayName}</span>
-                <span className="nx-dev-tag">Owner</span>
-                <span className="nx-dev-spacer" />
-                <span
-                  className={`nx-su-reach${ownerEnrolled ? " is-on" : ""}`}
-                  title="Phone · Web console · Your other machines"
-                >
-                  <Smartphone size={13} aria-hidden="true" />
-                  <Globe size={13} aria-hidden="true" />
-                  <Laptop size={13} aria-hidden="true" />
-                </span>
-                {ownerEnrolled ? (
-                  <>
-                    <span className="nx-su-auth">
-                      <Check size={13} aria-hidden="true" />
-                      Signed up
-                    </span>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <IconButton
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label="Owner options"
-                          disabled={actionsDisabled}
-                        >
-                          <MoreHorizontal size={15} aria-hidden="true" />
-                        </IconButton>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem
-                          variant="destructive"
-                          onSelect={handleRevokeOwnerEverywhere}
-                        >
-                          <X size={14} aria-hidden="true" />
-                          Revoke everywhere
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </>
-                ) : (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={actionsDisabled}
-                    onClick={(event) => openOwnerSignup({ kind: "intro" }, event.currentTarget)}
-                  >
-                    <KeyRound size={14} aria-hidden="true" />
-                    Sign up
-                  </Button>
-                )}
-              </h3>
-              <div className="nx-dev-card nx-dev-list">
-                {!ownerEnrolled ? (
-                  <div className="nx-dev-row">
-                    <div className="nx-dev-row-main">
-                      <span className="nx-su-ic" aria-hidden="true">
-                        <Monitor size={15} />
-                      </span>
-                      <div className="nx-dev-grow">
-                        <div className="nx-dev-name">Signed in on this machine</div>
-                        <div className="nx-dev-sub">Automatic. Nothing to sign in to here.</div>
-                      </div>
-                      <span className="nx-su-auth">
-                        <Check size={13} aria-hidden="true" />
-                        Signed in
-                      </span>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    {ownerPasskeys.map((pk) => {
-                      const added = formatRelativeTimestamp(pk.createdAt) ?? "today";
-                      const used = formatRelativeTimestamp(pk.lastSeenAt);
-                      return (
-                        <div
-                          key={pk.deviceId}
-                          className="nx-dev-row"
-                          data-testid={`owner-passkey-${pk.deviceId}`}
-                        >
-                          <div className="nx-dev-row-main">
-                            <span className="nx-su-ic" aria-hidden="true">
-                              {pk.deviceKind === "phone" ? (
-                                <Smartphone size={15} />
-                              ) : (
-                                <KeyRound size={15} />
-                              )}
-                            </span>
-                            <div className="nx-dev-grow">
-                              <div className="nx-dev-name">
-                                <span className="nx-dev-ellipsis">{pk.label}</span>
-                              </div>
-                              <div className="nx-dev-sub">
-                                Passkey · added {added} · {used ? `used ${used}` : "not used yet"}
-                              </div>
-                            </div>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={actionsDisabled}
-                              onClick={() => handleRemovePasskey(pk)}
-                            >
-                              Remove
-                            </Button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                    {ownerPasskeys.length === 0 ? (
-                      <div className="nx-dev-row">
-                        <div className="nx-dev-row-main">
-                          <span className="nx-su-ic" aria-hidden="true">
-                            <KeyRound size={15} />
-                          </span>
-                          <div className="nx-dev-grow">
-                            <div className="nx-dev-name">Signed up with passkey</div>
-                            <div className="nx-dev-sub">Your devices sign in with it.</div>
-                          </div>
-                        </div>
-                      </div>
-                    ) : null}
-                    {MULTI_PASSKEY_OWNER ? (
-                      <div className="nx-su-foot">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          disabled={actionsDisabled}
-                          onClick={(event) =>
-                            openOwnerSignup({ kind: "intro" }, event.currentTarget)
-                          }
-                        >
-                          <Plus size={14} aria-hidden="true" />
-                          Add a passkey
-                        </Button>
-                      </div>
-                    ) : null}
-                  </>
-                )}
-              </div>
-              {rowErrors.owner ? (
-                <p className="nx-dev-err" role="alert">
-                  {rowErrors.owner}
-                </p>
-              ) : null}
-            </section>
-          ) : null}
+  const backHeader = (title: ReactNode, subtitle: ReactNode, label = "Devices") =>
+    embedded ? (
+      <BackButton label={label} onClick={() => go({ kind: "devices" })} />
+    ) : (
+      <PageHeader
+        before={<BackButton label={label} onClick={() => go({ kind: "devices" })} />}
+        title={title}
+        subtitle={subtitle}
+      />
+    );
 
-          {/* Your machines */}
-          {shown && ownerEnrolled ? (
-            <section className="nx-dev-sec" data-testid="devices-machines-group">
-              <h3 className="nx-dev-sec-h">
-                <Laptop size={15} aria-hidden="true" className="nx-dev-muted" />
-                <span>Your machines</span>
-                <span className="nx-dev-count">{1 + ownerMachines.length}</span>
-                <span className="nx-dev-spacer" />
+  // ── Pair a device (83) and Does the code match? (84) ──────────────────────
+  if (page.kind === "pair") {
+    return frame(
+      <PairDevicePage
+        machineName={machineName}
+        throughHost={through.host ?? (displayHost(prefillRelayUrl(remoteAccess)) || null)}
+        reachState={reachState}
+        pairingSupported={pairingSupported({ remoteAccess })}
+        publicUrl={remoteAccess ? reachableAddress(remoteAccess) : null}
+        overviewError={error}
+        enrollments={shown?.enrollments ?? []}
+        onClose={() => go({ kind: "devices" })}
+        onPaired={(deviceId) => go({ kind: "device", deviceId })}
+        onEnableRemoteAccess={handleEnableRemoteAccessFromPairing}
+        onChooseAnotherWay={() => go({ kind: "reach" })}
+        onIssueEnrollment={handleIssueEnrollment}
+        onRefreshOverview={refresh}
+        onApproveEnrollment={handleApproveEnrollment}
+        onRefuseEnrollment={handleRefuseEnrollment}
+        onUpdateGrants={handleUpdateGrants}
+      />,
+      { width: "narrow" },
+    );
+  }
+
+  if (page.kind === "confirm") {
+    const enrollment = shown?.enrollments.find(
+      (item) => item.enrollmentId === page.enrollmentId,
+    );
+    if (!shown) return frame(loadState, { width: "narrow" });
+    if (!enrollment || enrollment.status !== "claimed") {
+      return frame(
+        <StatePanel
+          data-testid="devices-request-gone"
+          title="This request is no longer waiting"
+          body="It was approved, declined or expired. Ask the device to pair again."
+          actions={
+            <Button variant="default" onClick={() => go({ kind: "devices" })}>
+              Devices
+            </Button>
+          }
+        />,
+        { width: "narrow" },
+      );
+    }
+    const key = `pending:${enrollment.enrollmentId}`;
+    return frame(
+      <CompareCodeStep
+        enrollment={enrollment}
+        busy={busyKey !== null}
+        error={rowErrors[key] ?? null}
+        onCancel={() => go({ kind: "devices" })}
+        onCodesDiffer={() => {
+          setRowError(key, null);
+          void runAction(
+            `refuse:${enrollment.enrollmentId}`,
+            async () => {
+              await handleRefuseEnrollment(enrollment.enrollmentId);
+              go({ kind: "devices" });
+            },
+            (message) => setRowError(key, message),
+          );
+        }}
+        onApprove={(picked) => {
+          setRowError(key, null);
+          void runAction(
+            `approve:${enrollment.enrollmentId}`,
+            async () => {
+              const outcome = await approveWithAccess(
+                handleApproveEnrollment,
+                handleUpdateGrants,
+                enrollment,
+                picked,
+              );
+              go({ kind: "device", deviceId: outcome.deviceId });
+              if (outcome.grantsError)
+                setRowError(`device:${outcome.deviceId}`, outcome.grantsError);
+            },
+            (message) => setRowError(key, message),
+          );
+        }}
+      />,
+      { width: "narrow" },
+    );
+  }
+
+  // ── Create your passkey (92) and Set up on your phone (93) ────────────────
+  if (page.kind === "signup") {
+    return frame(
+      <OwnerSignupPage
+        ownerName={ownerDisplayName}
+        machineName={machineName}
+        step={
+          signupStep.kind === "waiting-qr" || signupStep.kind === "qr-unreachable"
+            ? { kind: "intro", fromPairing: signupFromPairing }
+            : signupStep
+        }
+        onCancel={cancelSignup}
+        onDone={finishSignup}
+        onStartMachinePasskey={handleStartMachinePasskey}
+        onStartPhoneQr={handleStartPhoneQr}
+      />,
+      { width: "narrow" },
+    );
+  }
+
+  if (page.kind === "passkey") {
+    return frame(
+      <PhonePasskeyPage
+        ownerName={ownerDisplayName}
+        machineName={machineName}
+        step={signupStep}
+        onCancel={cancelSignup}
+        onDone={finishSignup}
+        onUseThisMachine={() => void handleStartMachinePasskey()}
+        onChangeRemoteAccess={() => go({ kind: "reach" })}
+      />,
+      { width: "narrow" },
+    );
+  }
+
+  // ── Pixel · Phone (85) ────────────────────────────────────────────────────
+  if (page.kind === "device") {
+    const device = shown?.devices.find((item) => item.deviceId === page.deviceId);
+    if (!shown) return frame(loadState);
+    if (!device || device.status !== "active") {
+      return frame(
+        <>
+          {accessHeader("Device", "This device is no longer paired.")}
+          {embedded ? null : <AccessTabs value="devices" onChange={openTab} reselectable />}
+          <StatePanel
+            data-testid="devices-device-gone"
+            title="This device is no longer paired"
+            body="It was removed. Pair it again to give it access."
+            actions={
+              <Button variant="default" onClick={() => go({ kind: "devices" })}>
+                Devices
+              </Button>
+            }
+          />
+        </>,
+      );
+    }
+    return frame(
+      <DeviceDetail
+        key={device.deviceId}
+        device={device}
+        machineName={machineName}
+        remoteOn={remoteOn}
+        routeText={route.deviceRoute}
+        busy={actionsDisabled}
+        error={rowErrors[`device:${device.deviceId}`] ?? null}
+        header={accessHeader(
+          `${device.label} · ${formatDeviceKindLabel(device.deviceKind)}`,
+          `Paired with ${machineName}${formatDay(device.approvedAt) ? ` on ${formatDay(device.approvedAt)}` : ""}.`,
+        )}
+        tabs={embedded ? null : <AccessTabs value="devices" onChange={openTab} reselectable />}
+        onSave={(scopes) => void handleSaveGrants(device, scopes)}
+        onRemove={() => void handleRemoveDevice(device)}
+      />,
+    );
+  }
+
+  // ── Owner identity (94) ───────────────────────────────────────────────────
+  if (page.kind === "owner") {
+    return frame(
+      <>
+        {backHeader("Owner identity", `Review the passkeys that can approve access to ${machineName}.`)}
+        {loadState ?? (
+          <OwnerIdentityPanel
+            ownerName={ownerDisplayName}
+            machineName={machineName}
+            ownerEnrolled={ownerEnrolled}
+            passkeys={ownerPasskeys}
+            busy={actionsDisabled}
+            error={rowErrors.owner ?? null}
+            onAddPasskey={() => openSignup(false)}
+            onRemove={handleRemovePasskey}
+            onRevokeEverywhere={handleRevokeOwnerEverywhere}
+          />
+        )}
+      </>,
+      { width: "narrow" },
+    );
+  }
+
+  // ── This machine (95) ─────────────────────────────────────────────────────
+  if (page.kind === "machine") {
+    const gatewayConnected = snapshot.status?.connected === true && !snapshot.gatewayOffline;
+    return frame(
+      <>
+        {backHeader("This machine", `See where ${machineName} is reachable and manage its links.`)}
+        <Panel
+          data-testid="devices-machine-card"
+          title={
+            <>
+              <span data-testid="devices-machine-name">{machineName}</span>
+              {shown ? (
                 <Tooltip
                   className="nx-dev-tip"
                   side="bottom"
-                  label="Your identity copies itself to every machine you own. You sign in on any of them with the same passkey."
+                  label={
+                    <dl className="nx-dev-facts">
+                      <dt>Node ID</dt>
+                      <dd>{nodeId}</dd>
+                      <dt>Node key</dt>
+                      <dd>{shortKey(signingFingerprint)}</dd>
+                      <dt>Setting rev.</dt>
+                      <dd>{remoteAccess?.policyRevision ?? "—"}</dd>
+                    </dl>
+                  }
                 >
-                  <button
-                    type="button"
-                    className="nx-dev-info"
-                    aria-label="About your machines"
-                  >
+                  <button type="button" className="nx-dev-info" aria-label="About this machine">
                     <Info size={13} aria-hidden="true" />
                   </button>
                 </Tooltip>
-              </h3>
-              <div className="nx-dev-card nx-dev-list">
-                <div className="nx-dev-row" data-testid={`machine-row-${machineName}`}>
-                  <div className="nx-dev-row-main">
-                    <span className="nx-su-ic" aria-hidden="true">
-                      <Monitor size={15} />
-                    </span>
-                    <div className="nx-dev-grow">
-                      <div className="nx-dev-name">
-                        <span className="nx-dev-ellipsis">{machineName}</span>
-                      </div>
-                      <div className="nx-dev-sub">This machine · signed up here</div>
-                    </div>
-                    <span className="nx-su-auth">
-                      <Check size={13} aria-hidden="true" />
-                      Has it
-                    </span>
-                  </div>
-                </div>
-                {ownerMachines.map((link) => {
-                  const confirming = confirmRevokeNode === link.node;
-                  const connected = link.status === "connected";
-                  return (
-                    <div
-                      key={link.node}
-                      className={`nx-dev-row${confirming ? " is-confirm" : ""}`}
-                      data-testid={`machine-row-${link.node}`}
-                    >
-                      <div className="nx-dev-row-main">
-                        <span className="nx-su-ic" aria-hidden="true">
-                          <Laptop size={15} />
-                        </span>
-                        <div className="nx-dev-grow">
-                          <div className="nx-dev-name">
-                            <span className="nx-dev-ellipsis">{link.node}</span>
-                          </div>
-                          <div className="nx-dev-sub">
-                            {confirming
-                              ? "Stops knowing you at once"
-                              : connected
-                                ? "Copied · synced"
-                                : "Offline · waiting to sync"}
-                          </div>
-                        </div>
-                        {confirming ? (
-                          <div className="nx-dev-actions">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={actionsDisabled}
-                              onClick={() => setConfirmRevokeNode(null)}
-                            >
-                              Keep
-                            </Button>
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              disabled={actionsDisabled}
-                              onClick={() => handleRevokeMachine(link.node)}
-                            >
-                              Revoke
-                            </Button>
-                          </div>
-                        ) : (
-                          <>
-                            <span className={`nx-su-auth${connected ? "" : " is-bad"}`}>
-                              {connected ? (
-                                <>
-                                  <Check size={13} aria-hidden="true" />
-                                  Has it
-                                </>
-                              ) : (
-                                <>
-                                  <Clock size={13} aria-hidden="true" />
-                                  Waiting
-                                </>
-                              )}
-                            </span>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={actionsDisabled}
-                              onClick={() => setConfirmRevokeNode(link.node)}
-                            >
-                              Revoke
-                            </Button>
-                          </>
-                        )}
-                      </div>
-                      {rowErrors[`machine:${link.node}`] ? (
-                        <p className="nx-dev-err" role="alert">
-                          {rowErrors[`machine:${link.node}`]}
-                        </p>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
+              ) : null}
+            </>
+          }
+        >
+          <ListRow
+            testId="machine-local-connection"
+            leading={<Monitor size={18} aria-hidden="true" />}
+            title="Local connection"
+            subtitle={`This machine · ${gatewayConnected ? "Connected" : "Not connected"}`}
+            trailing={
+              <StatusPill tone={gatewayConnected ? "good" : "default"}>
+                {gatewayConnected ? "Online" : "Offline"}
+              </StatusPill>
+            }
+            onClick={onOpenSettings ? () => onOpenSettings("gateway") : undefined}
+          />
+          <ListRow
+            testId="machine-remote-access"
+            leading={<Radio size={18} aria-hidden="true" />}
+            title="Remote access"
+            subtitle={remoteAccess ? route.machineLine : "Loading…"}
+            chevron
+            onClick={() => go({ kind: "reach" })}
+          />
+          <ListRow
+            testId="machine-linked-machines"
+            leading={<Network size={18} aria-hidden="true" />}
+            title="Linked machines"
+            subtitle="Review invitations and permissions"
+            chevron
+            onClick={() => onOpenPeerLinks?.()}
+          />
+          <ListRow
+            testId="machine-owner-identity"
+            leading={<KeyRound size={18} aria-hidden="true" />}
+            title="Owner identity"
+            subtitle={
+              ownerEnrolled
+                ? `${ownerDisplayName} · ${countWord(ownerPasskeys.length, true)} passkey${ownerPasskeys.length === 1 ? "" : "s"}`
+                : `${ownerDisplayName} · No passkey yet`
+            }
+            chevron
+            onClick={() => go({ kind: "owner" })}
+          />
+        </Panel>
+      </>,
+      { width: "narrow" },
+    );
+  }
 
-          {/* This machine */}
-          {shown && remoteAccess ? (
-            <section className="nx-dev-card" data-testid="devices-machine-card">
-              <div className="nx-dev-machine">
-                <span className="nx-dev-avatar nx-dev-avatar-lg" aria-hidden="true">
-                  <Monitor size={20} />
-                  <span
-                    className="nx-dev-dot"
-                    data-state={remoteAccess.enabled ? "on" : "off"}
-                  />
-                </span>
-                <div className="nx-dev-grow">
-                  <div className="nx-dev-name" data-testid="devices-machine-name">
-                    <span className="nx-dev-ellipsis">{machineName}</span>
-                    <span className="nx-dev-tag">This machine</span>
-                    <Tooltip
-                      className="nx-dev-tip"
-                      side="bottom"
-                      label={
-                        <dl className="nx-dev-facts">
-                          <dt>Node ID</dt>
-                          <dd>{nodeId}</dd>
-                          <dt>Node key</dt>
-                          <dd>{shortKey(signingFingerprint)}</dd>
-                          <dt>Setting rev.</dt>
-                          <dd>{remoteAccess.policyRevision}</dd>
-                        </dl>
-                      }
-                    >
-                      <button
-                        type="button"
-                        className="nx-dev-info"
-                        aria-label="About this machine"
-                      >
-                        <Info size={13} aria-hidden="true" />
-                      </button>
-                    </Tooltip>
-                  </div>
-                  <div className="nx-dev-sub">
-                    {remoteAccess.enabled ? (
-                      address ? (
-                        <>
-                          <span className="nx-dev-ellipsis">
-                            Reachable at{" "}
-                            <span className="nx-dev-mono">{address}</span>
-                          </span>
-                          <Tooltip label={copied ? "Copied" : "Copy address"}>
-                            <IconButton
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label="Copy address"
-                              onClick={() => void copyAddress(address)}
-                            >
-                              {copied ? (
-                                <Check size={12} aria-hidden="true" />
-                              ) : (
-                                <Copy size={12} aria-hidden="true" />
-                              )}
-                            </IconButton>
-                          </Tooltip>
-                        </>
-                      ) : (
-                        <span>
-                          {through.host === null
-                            ? "Not reachable yet. Add its address under Change."
-                            : "Not reachable yet"}
-                        </span>
-                      )
-                    ) : (
-                      <span>Only reachable from this machine</span>
-                    )}
-                  </div>
-                </div>
-                <div className="nx-dev-switch-box">
-                  <span className="nx-dev-switch-label" id="devices-ra-label">
-                    Remote access
-                  </span>
-                  <Tooltip
-                    className="nx-dev-tip"
-                    label={
-                      <span>
-                        <b>On:</b> your paired phones and browsers can reach this
-                        machine's agents.
-                        <br />
-                        <b>Off:</b> they are cut off at once. Agent links between
-                        your machines keep working.
-                      </span>
-                    }
-                  >
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={remoteAccess.enabled}
-                      aria-label="Remote access"
-                      data-testid="ra-switch"
-                      data-on={remoteAccess.enabled ? "true" : undefined}
-                      className="nx-switch"
-                      disabled={actionsDisabled}
-                      onClick={() => void handleToggleRemoteAccess()}
-                    />
-                  </Tooltip>
-                </div>
-              </div>
-              {switchError ? (
-                <p className="nx-dev-err" role="alert" data-testid="ra-switch-error">
-                  <AlertCircle size={14} aria-hidden="true" />
-                  <span>{switchError}</span>
+  // ── Waiting devices (97) ──────────────────────────────────────────────────
+  if (page.kind === "waiting") {
+    return frame(
+      <>
+        {backHeader("Waiting devices", "Check each device before allowing it to connect.")}
+        {loadState ?? (
+          <div className="nx-stack">
+            <Panel
+              title={
+                claimedEnrollments.length === 0
+                  ? "No requests"
+                  : `${countWord(claimedEnrollments.length, true)} request${claimedEnrollments.length === 1 ? "" : "s"}`
+              }
+              data-testid="devices-waiting"
+            >
+              {claimedEnrollments.length === 0 ? (
+                <p className="nx-panel-note">
+                  No device is waiting. A device asks to pair after it scans your code.
                 </p>
               ) : null}
+              {claimedEnrollments.map((claim) => {
+                const key = `pending:${claim.enrollmentId}`;
+                const asked = formatSeenWords(claim.claimedAt);
+                const label = claim.label?.trim() || "New device";
+                return (
+                  <div key={claim.enrollmentId} data-testid={`pending-claim-${claim.enrollmentId}`}>
+                    <ListRow
+                      leading={<DeviceIcon kind={claim.deviceKind} size={18} />}
+                      title={label}
+                      subtitle={`${formatDeviceKindLabel(claim.deviceKind)} · ${asked ? `Requested ${asked}` : "Requested now"}`}
+                      trailing={<StatusPill tone="warning">Waiting</StatusPill>}
+                      onClick={() => go({ kind: "confirm", enrollmentId: claim.enrollmentId })}
+                    />
+                    <div className="nx-ax-actions nx-ax-pending-actions">
+                      <Button
+                        variant="default"
+                        disabled={actionsDisabled}
+                        onClick={() => handleDecline(claim.enrollmentId, label)}
+                      >
+                        Decline
+                      </Button>
+                      <Button
+                        variant="primary"
+                        disabled={actionsDisabled}
+                        onClick={() => go({ kind: "confirm", enrollmentId: claim.enrollmentId })}
+                      >
+                        <Focus size={16} aria-hidden="true" />
+                        Compare code
+                      </Button>
+                    </div>
+                    {rowErrors[key] ? (
+                      <p className="nx-ax-err" role="alert" data-testid={`pending-error-${claim.enrollmentId}`}>
+                        {rowErrors[key]}
+                      </p>
+                    ) : null}
+                  </div>
+                );
+              })}
+              {declined ? (
+                <InsetBox role="status" testId="devices-declined">
+                  <p>Request from {declined} declined.</p>
+                </InsetBox>
+              ) : null}
+            </Panel>
+            <Panel title="Your devices">
+              {nonOwnerDevices.length === 0 ? (
+                <p className="nx-panel-note">No paired devices yet.</p>
+              ) : (
+                nonOwnerDevices.map((device) => (
+                  <ListRow
+                    key={device.deviceId}
+                    leading={<DeviceIcon kind={device.deviceKind} size={18} />}
+                    title={device.label}
+                    subtitle={lastActive(device)}
+                    chevron
+                    onClick={() => go({ kind: "device", deviceId: device.deviceId })}
+                  />
+                ))
+              )}
+            </Panel>
+          </div>
+        )}
+      </>,
+      { width: "narrow" },
+    );
+  }
 
-              {reachOpen ? (
-                <ReachPanel
+  // ── Remote access (86) ────────────────────────────────────────────────────
+  if (page.kind === "reach") {
+    return frame(
+      <>
+        {accessHeader("Remote access", `Control how phones and browsers reach ${machineName}.`)}
+        {embedded ? null : <AccessTabs value="reach" onChange={openTab} />}
+        {loadState ?? (
+          <>
+            <AccessLead
+              testId="reach-lead"
+              eyebrow="Current route"
+              title={route.title}
+              body={
+                <>
+                  {route.body}
+                  {address ? (
+                    <>
+                      {" "}
+                      Reachable at <span className="nx-dev-mono">{address}</span>.
+                    </>
+                  ) : null}
+                </>
+              }
+              diagram={
+                <NodeDiagram
+                  live={route.live}
+                  label={route.title}
+                  nodes={[
+                    <Monitor key="machine" size={24} />,
+                    route.kind === "relay" ? (
+                      <Cloud key="route" size={24} />
+                    ) : (
+                      <Globe key="route" size={24} />
+                    ),
+                    <Smartphone key="phone" size={24} />,
+                  ]}
+                />
+              }
+            />
+            {tunnelState === "error" ? (
+              <p className="nx-ax-err" role="alert" data-testid="devices-tunnel-error">
+                {formatTunnelError(tunnel?.lastError)}
+              </p>
+            ) : null}
+            {remoteAccess ? (
+              <div className="nx-split">
+                <ReachForm
+                  key={`${remoteAccess.policyRevision}:${remoteAccess.enabled}`}
+                  machineName={machineName}
                   policy={remoteAccess}
                   busy={busyKey === "save-ra"}
                   disabled={actionsDisabled && busyKey !== "save-ra"}
-                  onCancel={() => setReachOpen(false)}
-                  onSave={handleSaveReach}
+                  onCancel={() => go({ kind: "devices" })}
+                  onApply={handleApplyReach}
                 />
-              ) : (
-                <div className="nx-dev-reach" data-testid="devices-machine-reach">
-                  <span className="nx-dev-muted">Through</span>
-                  <span className="nx-dev-via">
-                    <ReachIcon kind={through.kind} />
-                    <span className="nx-dev-ellipsis">
-                      {through.name}
-                      {through.host !== null ? (
-                        <>
-                          {" "}
-                          <span className="nx-dev-mono nx-dev-muted">{through.host}</span>
-                        </>
-                      ) : null}
-                    </span>
-                  </span>
-                  {through.isLocalOnly ? (
-                    <Tooltip label="No relay is on. Nothing leaves your network.">
-                      <span className="nx-dev-tag" data-testid="devices-no-relay-tag">
-                        No relay
-                      </span>
-                    </Tooltip>
-                  ) : through.host === null ? (
-                    <span
-                      className="nx-dev-tag"
-                      data-tone="wait"
-                      data-testid="devices-reach-missing"
-                    >
-                      No address yet
-                    </span>
-                  ) : null}
-                  {tunnelState ? (
-                    <span
-                      className="nx-dev-tag"
-                      data-tone={
-                        tunnelState === "connected"
-                          ? "good"
-                          : tunnelState === "error"
-                            ? "bad"
-                            : "wait"
-                      }
-                      data-testid="devices-tunnel-state"
-                    >
-                      {tunnelState === "connected"
-                        ? "Connected"
-                        : tunnelState === "connecting"
-                          ? "Connecting…"
-                          : "Not connected"}
-                    </span>
-                  ) : null}
-                  <span className="nx-dev-spacer" />
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={actionsDisabled}
-                    onClick={() => setReachOpen(true)}
-                  >
-                    Change
-                  </Button>
-                </div>
-              )}
-              {tunnelState === "error" && !reachOpen ? (
-                <p className="nx-dev-err" role="alert" data-testid="devices-tunnel-error">
-                  <AlertCircle size={14} aria-hidden="true" />
-                  <span>{formatTunnelError(tunnel?.lastError)}</span>
-                </p>
-              ) : null}
-            </section>
-          ) : error ? (
-            <section
-              className="nx-dev-card nx-dev-load-error"
-              data-testid="devices-load-error"
-              role="alert"
-            >
-              <AlertCircle size={16} aria-hidden="true" />
-              <span className="nx-dev-grow">
-                Couldn't load devices. {error}
-              </span>
-              <Button variant="default" size="sm" onClick={() => void refresh()}>
-                Try again
-              </Button>
-            </section>
-          ) : (
-            <section className="nx-dev-card nx-dev-loading" aria-busy="true">
-              <Spinner size="sm" />
-              <span>Loading…</span>
-            </section>
-          )}
-
-          {/* Waiting for you */}
-          {claimedEnrollments.length > 0 ? (
-            <section className="nx-dev-sec" aria-labelledby="devices-waiting-h">
-              <h3 className="nx-dev-sec-h" id="devices-waiting-h">
-                Waiting for you <span className="nx-dev-count">{claimedEnrollments.length}</span>
-              </h3>
-              <div className="nx-dev-card nx-dev-list">
-                {claimedEnrollments.map((claim) => {
-                  const asked = formatRelativeTimestamp(claim.claimedAt);
-                  const key = `pending:${claim.enrollmentId}`;
-                  return (
-                    <div
-                      key={claim.enrollmentId}
-                      className="nx-dev-row"
-                      data-testid={`pending-claim-${claim.enrollmentId}`}
-                    >
-                      <div className="nx-dev-row-main">
-                        <span className="nx-dev-avatar" aria-hidden="true">
-                          <DeviceIcon kind={claim.deviceKind} />
-                          <span className="nx-dev-dot" data-state="wait" />
-                        </span>
-                        <div className="nx-dev-grow">
-                          <div className="nx-dev-name">
-                            <span className="nx-dev-ellipsis">
-                              {claim.label ?? "New device"}
-                            </span>
-                          </div>
-                          <div className="nx-dev-sub">
-                            {asked ? `Asked ${asked}` : "Asking now"}
-                          </div>
-                        </div>
-                        <div className="nx-dev-actions">
-                          <Tooltip label="Approve only if the device shows the same code">
-                            <span className="nx-dev-code">{claim.confirmationCode}</span>
-                          </Tooltip>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={actionsDisabled}
-                            onClick={() =>
-                              handlePendingAction(claim.enrollmentId, "refuse", claim.confirmationCode)
-                            }
-                          >
-                            Refuse
-                          </Button>
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            disabled={actionsDisabled}
-                            onClick={() =>
-                              handlePendingAction(claim.enrollmentId, "approve", claim.confirmationCode)
-                            }
-                          >
-                            <Check size={14} aria-hidden="true" />
-                            Approve
-                          </Button>
-                        </div>
-                      </div>
-                      {rowErrors[key] ? (
-                        <p
-                          className="nx-dev-err"
-                          role="alert"
-                          data-testid={`pending-error-${claim.enrollmentId}`}
-                        >
-                          {rowErrors[key]}
-                        </p>
-                      ) : null}
-                    </div>
-                  );
-                })}
+                <Panel title="Who can connect">
+                  <ListRow
+                    leading={<Smartphone size={18} aria-hidden="true" />}
+                    title={
+                      nonOwnerDevices.length === 1
+                        ? "One paired device"
+                        : `${nonOwnerDevices.length === 0 ? "No" : nonOwnerDevices.length} paired devices`
+                    }
+                    subtitle="Manage individual permissions"
+                    chevron
+                    onClick={() => go({ kind: "devices" })}
+                  />
+                  <ListRow
+                    testId="devices-links-row"
+                    leading={<Network size={18} aria-hidden="true" />}
+                    title="Machine links"
+                    subtitle="These keep working independently"
+                    chevron
+                    onClick={() => onOpenPeerLinks?.()}
+                  />
+                  <p className="nx-ax-note">
+                    A relay forwards traffic between devices. Review the service and address
+                    before enabling it.
+                  </p>
+                </Panel>
               </div>
-            </section>
-          ) : null}
+            ) : null}
+          </>
+        )}
+      </>,
+    );
+  }
 
-          {/* Your devices */}
-          {shown ? (
-            <section className="nx-dev-sec" aria-labelledby="devices-yours-h">
-              <h3 className="nx-dev-sec-h" id="devices-yours-h">
-                Your devices
-                {nonOwnerDevices.length > 0 ? (
-                  <span className="nx-dev-count">{nonOwnerDevices.length}</span>
-                ) : null}
-                {nonOwnerDevices.length > 0 ? (
-                  <>
-                    <span className="nx-dev-spacer" />
-                    {pairButton("devices-pair-btn")}
-                  </>
-                ) : null}
-              </h3>
-              {nonOwnerDevices.length === 0 ? (
-                <EmptyState
-                  className="nx-dev-card nx-dev-empty"
+  // ── Devices & remote access (82) ──────────────────────────────────────────
+  const pendingRow =
+    claimedEnrollments.length === 0 ? null : claimedEnrollments.length === 1 ? (
+      <ListRow
+        testId={`pending-claim-${claimedEnrollments[0]!.enrollmentId}`}
+        leading={<ScanLine size={18} aria-hidden="true" />}
+        title="Pending request"
+        subtitle="Compare codes before approving"
+        chevron
+        onClick={() =>
+          go({ kind: "confirm", enrollmentId: claimedEnrollments[0]!.enrollmentId })
+        }
+      />
+    ) : (
+      <ListRow
+        testId="devices-pending-requests"
+        leading={<ScanLine size={18} aria-hidden="true" />}
+        title={`${countWord(claimedEnrollments.length, true)} pending requests`}
+        subtitle="Compare codes before approving"
+        chevron
+        onClick={() => go({ kind: "waiting" })}
+      />
+    );
+
+  return frame(
+    <>
+      {accessHeader(
+        "Devices & remote access",
+        "Manage who can reach this machine and what they can do.",
+        <Button
+          variant="primary"
+          data-testid="devices-pair-btn"
+          disabled={actionsDisabled}
+          onClick={openPair}
+        >
+          <Plus size={16} aria-hidden="true" />
+          Pair a device
+        </Button>,
+      )}
+      {embedded ? null : <AccessTabs value="devices" onChange={openTab} />}
+      {loadState ?? (
+        <>
+          <AccessLead
+            testId="devices-lead"
+            eyebrow="This machine"
+            title={<span data-testid="devices-machine-name">{machineName}</span>}
+            body={route.leadBody}
+            action={
+              <Button
+                variant="default"
+                data-testid="devices-manage-access"
+                onClick={() => go({ kind: "reach" })}
+              >
+                <SlidersHorizontal size={16} aria-hidden="true" />
+                Manage access
+              </Button>
+            }
+            diagram={
+              <NodeDiagram
+                live={route.live}
+                label={route.title}
+                nodes={[
+                  <Monitor key="machine" size={24} />,
+                  route.kind === "relay" ? (
+                    <Radio key="route" size={24} />
+                  ) : (
+                    <Globe key="route" size={24} />
+                  ),
+                  <Smartphone key="phone" size={24} />,
+                ]}
+              />
+            }
+          />
+          <div className="nx-split">
+            <Panel title="Your devices" data-testid="devices-yours">
+              {nonOwnerDevices.length === 0 && !pendingRow ? (
+                <StatePanel
                   data-testid="devices-empty"
                   title="No devices yet"
                   body="Pair your phone or a browser to check on your agents from anywhere."
-                >
-                  <span className="nx-dev-avatar nx-dev-avatar-lg" aria-hidden="true">
-                    <Smartphone size={20} />
-                  </span>
-                  {pairButton("devices-pair-btn")}
-                </EmptyState>
-              ) : (
-                <div className="nx-dev-card nx-dev-list">
-                  {nonOwnerDevices.map((device) => (
-                    <DeviceRow
-                      key={device.deviceId}
-                      device={device}
-                      remoteOn={remoteAccessState === "on"}
-                      disabled={actionsDisabled}
-                      error={rowErrors[`device:${device.deviceId}`] ?? null}
-                      onToggleScope={handleToggleScope}
-                      onRemove={handleRemoveDevice}
-                    />
-                  ))}
-                </div>
-              )}
-
+                />
+              ) : null}
+              {nonOwnerDevices.map((device) => {
+                const online = deviceOnline(device, remoteOn);
+                return (
+                  <ListRow
+                    key={device.deviceId}
+                    testId={`paired-device-${device.deviceId}`}
+                    leading={<DeviceIcon kind={device.deviceKind} size={18} />}
+                    title={`${device.label} · ${formatDeviceKindLabel(device.deviceKind)}`}
+                    subtitle={lastActive(device)}
+                    trailing={
+                      <StatusPill tone={online ? "good" : "default"}>
+                        {online ? "Online" : "Offline"}
+                      </StatusPill>
+                    }
+                    onClick={() => go({ kind: "device", deviceId: device.deviceId })}
+                  />
+                );
+              })}
+              {pendingRow}
               {revokedDevices.length > 0 ? (
                 <details className="nx-dev-fold" data-testid="devices-removed">
                   <summary>
@@ -1547,210 +1572,410 @@ export function DevicesRemoteAccessView({
                     <span>Removed</span>
                     <span className="nx-dev-muted">{revokedDevices.length}</span>
                   </summary>
-                  <div className="nx-dev-card nx-dev-list">
-                    {revokedDevices.map((device) => {
-                      const removed = formatRelativeTimestamp(device.revokedAt);
-                      return (
-                        <div
-                          key={device.deviceId}
-                          className="nx-dev-row nx-dev-row-removed"
-                          data-testid={`revoked-device-${device.deviceId}`}
-                        >
-                          <div className="nx-dev-row-main">
-                            <span className="nx-dev-avatar" aria-hidden="true">
-                              <DeviceIcon kind={device.deviceKind} />
-                            </span>
-                            <div className="nx-dev-grow">
-                              <div className="nx-dev-name">
-                                <span className="nx-dev-ellipsis">{device.label}</span>
-                              </div>
-                              <div className="nx-dev-sub">
-                                {removed ? `Removed ${removed}` : "Removed"}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                  {revokedDevices.map((device) => {
+                    const removed = formatSeenWords(device.revokedAt);
+                    return (
+                      <ListRow
+                        key={device.deviceId}
+                        className="nx-dev-row-removed"
+                        testId={`revoked-device-${device.deviceId}`}
+                        leading={<DeviceIcon kind={device.deviceKind} size={18} />}
+                        title={device.label}
+                        subtitle={removed ? `Removed ${removed}` : "Removed"}
+                      />
+                    );
+                  })}
                 </details>
               ) : null}
-            </section>
-          ) : null}
-
-          {/* Agent links */}
-          <section className="nx-dev-sec">
-            <div className="nx-dev-card nx-dev-links" data-testid="devices-links-row">
-              <Link2 size={15} aria-hidden="true" className="nx-dev-muted" />
-              <span className="nx-dev-grow nx-dev-ellipsis">
-                Agent links to your other machines
-              </span>
-              <Tooltip label="Not affected by remote access">
-                <span
-                  className="nx-dev-tag"
-                  data-tone={connectedPeerCount > 0 ? "good" : undefined}
-                >
-                  {connectedPeerCount} connected
-                </span>
-              </Tooltip>
-              {onOpenPeerLinks ? (
-                <IconButton
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Open agent links"
-                  data-testid="devices-open-peer-links"
-                  onClick={onOpenPeerLinks}
-                >
-                  <ChevronRight size={14} aria-hidden="true" />
-                </IconButton>
+            </Panel>
+            <Panel title="Owner" data-testid="devices-owner-group">
+              <ListRow
+                testId="devices-owner-row"
+                leading={<UserRound size={18} aria-hidden="true" />}
+                title={ownerDisplayName}
+                subtitle={`Signed in on ${machineName}`}
+                trailing={<StatusPill>Owner</StatusPill>}
+                onClick={() => go({ kind: "owner" })}
+              />
+              {MULTI_PASSKEY_OWNER || !ownerEnrolled ? (
+                <ListRow
+                  testId="devices-add-passkey"
+                  leading={<Fingerprint size={18} aria-hidden="true" />}
+                  title={ownerEnrolled ? "Add a passkey" : "Create your passkey"}
+                  subtitle="Phone or security key"
+                  chevron
+                  disabled={actionsDisabled}
+                  onClick={() => openSignup(false)}
+                />
               ) : null}
-            </div>
-          </section>
-        </div>
-
-        <OwnerSignupModal
-          open={signupModalOpen}
-          ownerName={ownerDisplayName}
-          machineName={machineName}
-          step={signupStep}
-          returnFocusTo={signupReturnFocusTo}
-          onClose={() => {
-            setSignupModalOpen(false);
-            setSignupFromPairing(false);
-          }}
-          onDone={() => {
-            if (signupFromPairing) {
-              setSignupFromPairing(false);
-              setPairModalOpen(true);
-            }
-          }}
-          onStartPhoneQr={handleStartPhoneQr}
-          onStartMachinePasskey={handleStartMachinePasskey}
-          onOpenReachSettings={() => {
-            setSignupModalOpen(false);
-            setSignupFromPairing(false);
-            setReachOpen(true);
-          }}
-        />
-
-        <PairDeviceModal
-          open={pairModalOpen}
-          machineName={machineName}
-          throughHost={through.host ?? (displayHost(prefillRelayUrl(remoteAccess)) || null)}
-          reachState={reachState}
-          pairingSupported={pairingSupported({ remoteAccess })}
-          publicUrl={remoteAccess ? reachableAddress(remoteAccess) : null}
-          overviewError={error}
-          enrollments={shown?.enrollments ?? []}
-          returnFocusTo={pairReturnFocusTo}
-          onClose={() => setPairModalOpen(false)}
-          onEnableRemoteAccess={handleEnableRemoteAccessFromModal}
-          onChooseAnotherWay={() => {
-            setPairModalOpen(false);
-            setReachOpen(true);
-          }}
-          onIssueEnrollment={handleIssueEnrollmentFromModal}
-          onRefreshOverview={refresh}
-          onApproveEnrollment={handleApproveEnrollment}
-          onRefuseEnrollment={handleRefuseEnrollment}
-          onUpdateGrants={async (deviceId, scopes) => {
-            await api.updateDeviceGrants(deviceId, scopes);
-            await refresh();
-          }}
-        />
-      </div>
-    </TooltipProvider>
+              <ListRow
+                testId="devices-open-peer-links"
+                leading={<Network size={18} aria-hidden="true" />}
+                title="Your machines"
+                subtitle={
+                  linkCount === 0
+                    ? "No linked machines"
+                    : `${countWord(linkCount, true)} linked machine${linkCount === 1 ? "" : "s"}`
+                }
+                chevron
+                onClick={() => onOpenPeerLinks?.()}
+              />
+              {onOpenSettings ? (
+                <ListRow
+                  testId="devices-all-settings"
+                  leading={<Settings size={18} aria-hidden="true" />}
+                  title="All Nexus settings"
+                  subtitle="Memory, voice and Gateway"
+                  chevron
+                  onClick={() => onOpenSettings()}
+                />
+              ) : null}
+            </Panel>
+          </div>
+        </>
+      )}
+    </>,
   );
 }
 
-function ReachIcon({ kind }: { kind: ThroughKind }) {
-  const Icon =
-    kind === "relay" ? RadioTower : kind === "proxy" ? Network : Globe;
-  return <Icon size={15} aria-hidden="true" className="nx-dev-muted" />;
+/** What the route says on the lead cards, the device page and This machine. */
+function routeSummary({
+  remoteAccess,
+  through,
+  tunnelState,
+  address,
+  machineName,
+}: {
+  remoteAccess: RemoteAccessPolicy | null;
+  through: ReturnType<typeof throughLabel>;
+  tunnelState: string | null;
+  address: string | null;
+  machineName: string;
+}): {
+  kind: ThroughKind;
+  live: boolean;
+  title: string;
+  body: string;
+  leadBody: string;
+  deviceRoute: string;
+  machineLine: string;
+} {
+  const on = remoteAccess?.enabled === true;
+  const relay = through.kind === "relay";
+  const via = relay
+    ? "through a relay"
+    : through.isLocalOnly
+      ? "on your network only"
+      : `through ${through.host ?? "your address"}`;
+  if (!on) {
+    return {
+      kind: through.kind,
+      live: false,
+      title: "Remote access is off",
+      body: `Paired devices can't reach ${machineName} until you turn remote access on.`,
+      leadBody: "Remote access is off, so paired devices can't connect. You can turn it on here.",
+      deviceRoute: "Remote access is off",
+      machineLine: "Off",
+    };
+  }
+  const title = relay
+    ? tunnelState === "connected"
+      ? "Relay connected"
+      : tunnelState === "connecting"
+        ? "Relay connecting"
+        : tunnelState === "error"
+          ? "Relay not connected"
+          : "Relay"
+    : through.isLocalOnly
+      ? "Your network only"
+      : address
+        ? `${through.name} connected`
+        : `${through.name}: no address yet`;
+  const live = Boolean(address) || through.isLocalOnly;
+  return {
+    kind: through.kind,
+    live,
+    title,
+    body: through.isLocalOnly
+      ? `Only devices on your network can reach ${machineName}.`
+      : address
+        ? `Paired devices can reach ${machineName} while this machine is online.`
+        : `${machineName} has no address phones can use yet.`,
+    leadBody: `Your paired devices connect ${via}. You can turn access off here.`,
+    deviceRoute: relay
+      ? "Through your relay"
+      : through.isLocalOnly
+        ? "On your network"
+        : `Through ${through.host ?? through.name}`,
+    machineLine: `${relay ? "Relay" : through.name} · Enrolled devices only`,
+  };
 }
 
-function DeviceRow({
+/** v5 device page: what it can do (staged), device information, remove. */
+function DeviceDetail({
   device,
+  machineName,
   remoteOn,
-  disabled,
+  routeText,
+  busy,
   error,
-  onToggleScope,
+  header,
+  tabs,
+  onSave,
   onRemove,
 }: {
   device: OwnerDevice;
+  machineName: string;
   remoteOn: boolean;
-  disabled: boolean;
+  routeText: string;
+  busy: boolean;
   error: string | null;
-  onToggleScope: (device: OwnerDevice, scope: DeviceScope) => void;
-  onRemove: (device: OwnerDevice) => void;
+  header: ReactNode;
+  tabs: ReactNode;
+  onSave: (scopes: DeviceScope[]) => void;
+  onRemove: () => void;
 }) {
-  const seen = formatRelativeTimestamp(device.lastSeenAt);
-  const paired = formatRelativeTimestamp(device.approvedAt);
-  const when = seen ? `active ${seen}` : paired ? `paired ${paired}` : "paired";
+  const shownScopes = (scopes: readonly DeviceScope[]) =>
+    SHOWN_SCOPES.map(({ scope }) => scope).filter((scope) => scopes.includes(scope));
+  const [picked, setPicked] = useState<DeviceScope[]>(() => shownScopes(device.scopes));
+  const savedKey = shownScopes(device.scopes).join(",");
+  useEffect(() => {
+    setPicked(shownScopes(device.scopes));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedKey]);
+  const [confirming, setConfirming] = useState(false);
+  const changed = shownScopes(picked).join(",") !== savedKey;
+  const online = deviceOnline(device, remoteOn);
+  const seen = formatSeenWords(device.lastSeenAt);
   return (
-    <div className="nx-dev-row" data-testid={`paired-device-${device.deviceId}`}>
-      <div className="nx-dev-row-main">
-        <Tooltip
-          label={remoteOn ? "Can connect (remote access is on)" : "Cut off (remote access is off)"}
-        >
-          <span className="nx-dev-avatar" tabIndex={-1}>
-            <DeviceIcon kind={device.deviceKind} />
-            <span className="nx-dev-dot" data-state={remoteOn ? "on" : "off"} />
-          </span>
-        </Tooltip>
-        <div className="nx-dev-grow">
-          <div className="nx-dev-name">
-            <span className="nx-dev-ellipsis">{device.label}</span>
+    <>
+      {header}
+      {tabs}
+      <div className="nx-split" data-testid={`device-detail-${device.deviceId}`}>
+        <Panel title="What it can do">
+          <div role="group" aria-label="What it can do">
+            {DEVICE_SCOPE_CHOICES.map(({ scope, label, description }) => (
+              <ChoiceLine
+                key={scope}
+                type="checkbox"
+                title={label}
+                description={description}
+                checked={picked.includes(scope)}
+                disabled={busy}
+                testId={`device-scope-${scope}`}
+                onChange={(on) =>
+                  setPicked((prev) =>
+                    on ? [...prev.filter((s) => s !== scope), scope] : prev.filter((s) => s !== scope),
+                  )
+                }
+              />
+            ))}
           </div>
-          <div className="nx-dev-sub">
-            {formatDeviceKindLabel(device.deviceKind)} · {when}
-          </div>
-        </div>
-        <div className="nx-dev-access" role="group" aria-label="Access">
-          {SHOWN_SCOPES.map(({ scope, label, Icon }) => {
-            const on = device.scopes.includes(scope);
-            return (
-              <Tooltip key={scope} label={on ? label : `${label} (off)`}>
-                <button
-                  type="button"
-                  className="nx-dev-access-btn"
-                  aria-label={label}
-                  aria-pressed={on}
-                  data-on={on ? "true" : undefined}
-                  disabled={disabled}
-                  onClick={() => onToggleScope(device, scope)}
-                >
-                  <Icon size={14} aria-hidden="true" />
-                </button>
-              </Tooltip>
-            );
-          })}
-        </div>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <IconButton
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`More for ${device.label}`}
-              disabled={disabled}
-            >
-              <MoreHorizontal size={15} aria-hidden="true" />
-            </IconButton>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem variant="destructive" onSelect={() => onRemove(device)}>
-              <X size={14} aria-hidden="true" />
-              Remove this device
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+          <Button
+            variant="primary"
+            className="nx-ax-panel-action"
+            disabled={busy || !changed}
+            data-testid="device-save-access"
+            onClick={() => onSave(shownScopes(picked))}
+          >
+            Save access
+          </Button>
+        </Panel>
+        <Panel title="Device information">
+          <ListRow
+            leading={<Radio size={18} aria-hidden="true" />}
+            title={online ? "Connected" : "Not connected"}
+            subtitle={routeText}
+            trailing={
+              <StatusPill tone={online ? "good" : "default"}>
+                {online ? "Online" : "Offline"}
+              </StatusPill>
+            }
+          />
+          <ListRow
+            leading={<Clock4 size={18} aria-hidden="true" />}
+            title="Last seen"
+            subtitle={seen ? capitalize(seen) : "Not seen yet"}
+          />
+          <Button
+            variant="default"
+            className="nx-ax-panel-action"
+            disabled={busy}
+            aria-expanded={confirming}
+            data-testid="device-remove"
+            onClick={() => setConfirming((open) => !open)}
+          >
+            <Trash2 size={16} aria-hidden="true" />
+            Remove this device
+          </Button>
+          {confirming ? (
+            <InsetBox testId="device-remove-confirm">
+              <p>
+                Disconnect this {formatDeviceKindLabel(device.deviceKind).toLowerCase()} from{" "}
+                {machineName}?
+              </p>
+              <Button
+                variant="default"
+                disabled={busy}
+                data-testid="device-confirm-removal"
+                onClick={onRemove}
+              >
+                Confirm removal
+              </Button>
+            </InsetBox>
+          ) : null}
+        </Panel>
       </div>
       {error ? (
-        <p
-          className="nx-dev-err"
-          role="alert"
-          data-testid={`device-error-${device.deviceId}`}
-        >
+        <p className="nx-ax-err" role="alert" data-testid={`device-error-${device.deviceId}`}>
+          {error}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+/** v5 owner identity: the owner's passkeys, each removable after a confirm. */
+function OwnerIdentityPanel({
+  ownerName,
+  machineName,
+  ownerEnrolled,
+  passkeys,
+  busy,
+  error,
+  onAddPasskey,
+  onRemove,
+  onRevokeEverywhere,
+}: {
+  ownerName: string;
+  machineName: string;
+  ownerEnrolled: boolean;
+  passkeys: OwnerDevice[];
+  busy: boolean;
+  error: string | null;
+  onAddPasskey: () => void;
+  onRemove: (device: OwnerDevice) => Promise<boolean>;
+  onRevokeEverywhere: () => Promise<boolean>;
+}) {
+  const [confirm, setConfirm] = useState<string | "everywhere" | null>(null);
+  const target = passkeys.find((pk) => pk.deviceId === confirm) ?? null;
+  return (
+    <div className="nx-stack">
+      <Panel
+        title={ownerName}
+        data-testid="devices-owner-passkeys"
+        action={
+          MULTI_PASSKEY_OWNER || !ownerEnrolled ? (
+            <Button variant="default" size="sm" disabled={busy} onClick={onAddPasskey}>
+              <Plus size={16} aria-hidden="true" />
+              Add passkey
+            </Button>
+          ) : null
+        }
+      >
+        {!ownerEnrolled ? (
+          <ListRow
+            leading={<Monitor size={18} aria-hidden="true" />}
+            title="Signed in on this machine"
+            subtitle="Automatic. Nothing to sign in to here."
+          />
+        ) : passkeys.length === 0 ? (
+          <ListRow
+            leading={<KeyRound size={18} aria-hidden="true" />}
+            title="Signed up with passkey"
+            subtitle="Your devices sign in with it."
+          />
+        ) : (
+          passkeys.map((pk) => {
+            const created = formatDay(pk.createdAt);
+            const used = formatSeenWords(pk.lastSeenAt);
+            return (
+              <ListRow
+                key={pk.deviceId}
+                testId={`owner-passkey-${pk.deviceId}`}
+                leading={
+                  pk.deviceKind === "phone" ? (
+                    <Smartphone size={18} aria-hidden="true" />
+                  ) : (
+                    <Laptop size={18} aria-hidden="true" />
+                  )
+                }
+                title={pk.label}
+                subtitle={`${created ? `Created ${created}` : "Created"} · ${used ? `Last used ${used}` : "Not used yet"}`}
+                chevron
+                disabled={busy}
+                onClick={() => setConfirm(pk.deviceId)}
+              />
+            );
+          })
+        )}
+        {ownerEnrolled ? (
+          <Button
+            variant="ghost"
+            className="nx-ax-panel-action"
+            disabled={busy}
+            data-testid="owner-revoke-everywhere"
+            onClick={() => setConfirm("everywhere")}
+          >
+            Revoke everywhere
+          </Button>
+        ) : null}
+      </Panel>
+      {target ? (
+        <ConfirmCard
+          testId="owner-remove-confirm"
+          icon={<KeyRound size={24} />}
+          title={`Remove ${target.label}?`}
+          body="This passkey will no longer approve a connection. Your other passkeys will still work."
+          actions={
+            <>
+              <Button variant="default" disabled={busy} onClick={() => setConfirm(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                disabled={busy}
+                data-testid="owner-confirm-remove"
+                onClick={() =>
+                  void onRemove(target).then((ok) => {
+                    if (ok) setConfirm(null);
+                  })
+                }
+              >
+                Remove
+              </Button>
+            </>
+          }
+        />
+      ) : confirm === "everywhere" ? (
+        <ConfirmCard
+          testId="owner-revoke-everywhere-confirm"
+          icon={<KeyRound size={24} />}
+          title="Revoke every passkey?"
+          body={`No passkey will approve a connection to ${machineName} or your other machines until you sign up again.`}
+          actions={
+            <>
+              <Button variant="default" disabled={busy} onClick={() => setConfirm(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                disabled={busy}
+                data-testid="owner-confirm-revoke-everywhere"
+                onClick={() =>
+                  void onRevokeEverywhere().then((ok) => {
+                    if (ok) setConfirm(null);
+                  })
+                }
+              >
+                Revoke everywhere
+              </Button>
+            </>
+          }
+        />
+      ) : null}
+      {error ? (
+        <p className="nx-ax-err" role="alert" data-testid="owner-error">
           {error}
         </p>
       ) : null}
@@ -1758,26 +1983,31 @@ function DeviceRow({
   );
 }
 
-function ReachPanel({
+/** v5 Reach panel: remote access on/off and the route, applied together. */
+function ReachForm({
+  machineName,
   policy,
   busy,
   disabled,
   onCancel,
-  onSave,
+  onApply,
 }: {
+  machineName: string;
   policy: RemoteAccessPolicy;
   busy: boolean;
   disabled: boolean;
   onCancel: () => void;
-  onSave: (input: {
-    enabled?: boolean;
-    carrierMode: RemoteAccessCarrierMode;
+  onApply: (input: {
+    enabled: boolean;
+    carrierMode?: RemoteAccessCarrierMode;
     publicUrl?: string | null;
     relayUrl?: string | null;
     relayConsentAccepted?: boolean;
   }) => Promise<string | null>;
 }) {
-  const [choice, setChoice] = useState<ReachOptionKind>(() => reachOptionOf(policy));
+  const savedChoice = reachOptionOf(policy);
+  const [enabled, setEnabled] = useState(policy.enabled);
+  const [choice, setChoice] = useState<ReachOptionKind>(savedChoice);
   const [relayUrl, setRelayUrl] = useState(() => {
     const existing = prefillRelayUrl(policy);
     return existing && existing !== OPT_IN_EGREGORE_RELAY_URL ? existing : "";
@@ -1791,132 +2021,120 @@ function ReachPanel({
     choice === "self_hosted_relay" || choice === "proxy" || choice === "direct";
   const localError = touched && needsInput ? checkAddress(choice, value) : null;
   const fieldError = localError ?? serverError;
-  const canSave = !busy && !disabled && (!needsInput || checkAddress(choice, value) === null);
+  const savedValue =
+    savedChoice === "self_hosted_relay" ? prefillRelayUrl(policy) ?? "" : policy.publicUrl ?? "";
+  const changed =
+    enabled !== policy.enabled ||
+    choice !== savedChoice ||
+    (needsInput && value.trim() !== savedValue.trim());
+  const canApply =
+    !busy && !disabled && changed && (!needsInput || checkAddress(choice, value) === null);
 
-  const pick = (next: ReachOptionKind) => {
-    setChoice(next);
-    setServerError(null);
-    setTouched(false);
-  };
-
-  const save = async () => {
+  const apply = async () => {
     setTouched(true);
     if (needsInput && checkAddress(choice, value) !== null) return;
     setServerError(null);
-    let payload: Parameters<typeof onSave>[0];
+    let payload: Parameters<typeof onApply>[0];
     if (choice === "none") {
-      payload = { carrierMode: "direct", publicUrl: null, relayUrl: null };
+      payload = { enabled, carrierMode: "direct", publicUrl: null, relayUrl: null };
     } else if (choice === "egregore_relay") {
       payload = {
-        enabled: true,
+        enabled,
         carrierMode: "relay",
         publicUrl: null,
         relayUrl: OPT_IN_EGREGORE_RELAY_URL,
         relayConsentAccepted: true,
       };
     } else if (choice === "self_hosted_relay") {
-      payload = {
-        enabled: true,
-        carrierMode: "relay",
-        publicUrl: null,
-        relayUrl: relayUrl.trim(),
-      };
+      payload = { enabled, carrierMode: "relay", publicUrl: null, relayUrl: relayUrl.trim() };
     } else {
-      payload = { carrierMode: choice, publicUrl: publicUrl.trim() };
+      payload = { enabled, carrierMode: choice, publicUrl: publicUrl.trim() };
     }
-    const failure = await onSave(payload);
+    if (choice === savedChoice && !needsInput && enabled !== policy.enabled && choice !== "egregore_relay") {
+      // Only the switch changed: keep the saved route exactly as it is.
+      payload = enabled ? turnOnPayload(policy) : { enabled: false };
+    }
+    const failure = await onApply(payload);
     if (failure) setServerError(failure);
   };
 
-  const saveLabel = busy
-    ? "Saving…"
-    : choice === "egregore_relay"
-      ? "Agree and turn on"
-      : choice === "self_hosted_relay"
-        ? "Use this relay"
-        : "Save";
-
   return (
-    <div className="nx-dev-reach-panel" data-testid="devices-reach-panel">
-      <div className="nx-dev-reach">
-        <span className="nx-dev-reach-title">How phones and browsers reach this machine</span>
-        <span className="nx-dev-spacer" />
-        <IconButton variant="ghost" size="icon-xs" aria-label="Close" onClick={onCancel}>
-          <X size={13} aria-hidden="true" />
-        </IconButton>
+    <Panel title={`Reach ${machineName}`} data-testid="devices-reach-panel">
+      <ChoiceLine
+        type="checkbox"
+        title="Remote access"
+        description="Turn off to disconnect phones and browsers immediately."
+        checked={enabled}
+        disabled={busy || disabled}
+        testId="ra-switch"
+        onChange={setEnabled}
+      />
+      <div role="radiogroup" aria-label="How phones and browsers reach this machine">
+        {REACH_OPTIONS.map(({ value: optValue, label, hint }) => (
+          <ChoiceLine
+            key={optValue}
+            type="radio"
+            name="nx-reach-route"
+            title={label}
+            description={hint}
+            checked={choice === optValue}
+            disabled={busy || disabled}
+            testId={`reach-option-${optValue}`}
+            onChange={() => {
+              setChoice(optValue);
+              setServerError(null);
+              setTouched(false);
+            }}
+          />
+        ))}
       </div>
-      <div className="nx-dev-opts" role="radiogroup" aria-label="How phones and browsers reach this machine">
-        {REACH_OPTIONS.map(({ value: optValue, label, hint, Icon }) => {
-          const selected = choice === optValue;
-          const fieldLabel =
-            optValue === "self_hosted_relay" ? "Relay address" : "Public address";
-          return (
-            <div key={optValue} className="nx-dev-opt" data-selected={selected ? "true" : undefined}>
-              <label className="nx-dev-opt-head">
-                <input
-                  type="radio"
-                  name="nx-dev-reach"
-                  value={optValue}
-                  checked={selected}
-                  aria-label={label}
-                  onChange={() => pick(optValue)}
-                />
-                <Icon size={15} aria-hidden="true" className="nx-dev-muted" />
-                <span className="nx-dev-grow">
-                  <span className="nx-dev-opt-title">{label}</span>
-                  <span className="nx-dev-sub">{hint}</span>
-                </span>
-              </label>
-              {selected && optValue === "egregore_relay" ? (
-                <div className="nx-su-line is-warn">
-                  <Shield size={14} aria-hidden="true" />
-                  <span>{RELAY_CONSENT_WORDING}</span>
-                  <Tooltip className="nx-dev-tip" side="bottom" label={RELAY_CONSENT_DETAIL}>
-                    <button
-                      type="button"
-                      className="nx-dev-info"
-                      aria-label="What Egregore counts"
-                    >
-                      <Info size={13} aria-hidden="true" />
-                    </button>
-                  </Tooltip>
-                </div>
-              ) : null}
-              {selected && (optValue === "self_hosted_relay" || optValue === "proxy" || optValue === "direct") ? (
-                <div className="nx-dev-field">
-                  <input
-                    className="lens-input nx-dev-mono"
-                    aria-label={fieldLabel}
-                    aria-invalid={fieldError ? true : undefined}
-                    value={value}
-                    placeholder="https://"
-                    spellCheck={false}
-                    onChange={(event) => {
-                      setTouched(true);
-                      setServerError(null);
-                      if (optValue === "self_hosted_relay") setRelayUrl(event.target.value);
-                      else setPublicUrl(event.target.value);
-                    }}
-                  />
-                  {fieldError ? (
-                    <span className="nx-dev-field-err" role="alert" data-testid="reach-field-error">
-                      {fieldError}
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
-        <div className="nx-dev-opt-foot">
-          <Button variant="ghost" size="sm" onClick={onCancel}>
-            Cancel
-          </Button>
-          <Button variant="primary" size="sm" disabled={!canSave} onClick={() => void save()}>
-            {saveLabel}
-          </Button>
-        </div>
+      {choice === "egregore_relay" ? (
+        <InsetBox>
+          <Shield size={14} aria-hidden="true" />
+          <p>{RELAY_CONSENT_WORDING}</p>
+          <Tooltip className="nx-dev-tip" side="bottom" label={RELAY_CONSENT_DETAIL}>
+            <button type="button" className="nx-dev-info" aria-label="What Egregore counts">
+              <Info size={13} aria-hidden="true" />
+            </button>
+          </Tooltip>
+        </InsetBox>
+      ) : null}
+      {needsInput ? (
+        <label className="nx-ax-field">
+          HTTPS address
+          <Input
+            className="nx-dev-mono"
+            aria-invalid={fieldError ? true : undefined}
+            value={value}
+            placeholder="https://"
+            spellCheck={false}
+            onChange={(event) => {
+              setTouched(true);
+              setServerError(null);
+              if (choice === "self_hosted_relay") setRelayUrl(event.target.value);
+              else setPublicUrl(event.target.value);
+            }}
+          />
+        </label>
+      ) : null}
+      {fieldError ? (
+        <p className="nx-ax-err" role="alert" data-testid="reach-field-error">
+          {fieldError}
+        </p>
+      ) : null}
+      <div className="nx-ax-actions">
+        <Button variant="default" disabled={busy} onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button
+          variant="primary"
+          disabled={!canApply}
+          data-testid="reach-apply"
+          onClick={() => void apply()}
+        >
+          {busy ? "Applying…" : "Apply changes"}
+        </Button>
       </div>
-    </div>
+    </Panel>
   );
 }

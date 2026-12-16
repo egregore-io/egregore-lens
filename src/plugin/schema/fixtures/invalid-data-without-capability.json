@@ -1,0 +1,25 @@
+{
+  "name": "invalid-data-without-capability",
+  "folder": "lens.baddatacap",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.baddatacap",
+    "data",
+    "storage:data"
+  ],
+  "raw": {
+    "id": "lens.baddatacap",
+    "name": "Bad Data Cap",
+    "version": "0.1.0",
+    "capabilities": ["storage"],
+    "data": {
+      "stores": [
+        {
+          "slug": "main",
+          "durability": "product",
+          "collections": [{ "name": "items", "base": "LensRecord" }]
+        }
+      ]
+    }
+  }
+}

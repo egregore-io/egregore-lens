@@ -111,6 +111,9 @@ class NexusStatusResult(_Camel):
     send_now_available: bool = Field(
         default=False, alias="sendNowAvailable", exclude_if=lambda value: not value
     )
+    agent_avatar_available: bool = Field(
+        default=False, alias="agentAvatarAvailable", exclude_if=lambda value: not value
+    )
     capabilities_version: int | None = Field(
         default=None, alias="capabilitiesVersion"
     )
@@ -246,6 +249,26 @@ class NexusHistoryResult(_Camel):
 NexusSubagent = Subagent
 
 
+class NexusAgentAvatar(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    kind: Literal["identicon", "image"]
+    seed: StrictStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    palette: StrictStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    mime: Literal["image/png", "image/jpeg", "image/webp"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    data: StrictStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
 class NexusMember(_Camel):
     # Live gateway (re-pinned 2026-07-03) has no agentId on member rows;
     # derived from sessionId when absent. kind/tier are new live fields.
@@ -265,6 +288,9 @@ class NexusMember(_Camel):
     project: str | None = None
     job_role: str | None = Field(
         default=None, alias="jobRole", exclude_if=lambda value: value is None
+    )
+    avatar: NexusAgentAvatar | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
     presence: str
     current_work: str | None = Field(default=None, alias="currentWork")
@@ -309,11 +335,37 @@ class NexusAgent(_Camel):
     job_role: str | None = Field(
         default=None, alias="jobRole", exclude_if=lambda value: value is None
     )
+    avatar: NexusAgentAvatar | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class NexusSetAgentAvatarArgs(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    agent_ref: StrictStr = Field(alias="agentRef", min_length=1, max_length=256)
+    avatar: NexusAgentAvatar | None = None
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", max_length=4096
+    )
+
+
+class NexusSetAgentAvatarResult(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    ok: bool = True
+    agent_ref: StrictStr = Field(alias="agentRef")
+    avatar: NexusAgentAvatar | None = None
 
 
 class NexusSetAgentJobRoleArgs(_Camel):
     agent_ref: str = Field(alias="agentRef")
     job_role: str | None = Field(default=None, alias="jobRole")
+    project: str | None = None
     expected_gateway_url: str | None = Field(
         default=None, alias="expectedGatewayUrl"
     )
@@ -1273,6 +1325,16 @@ class NexusAgentSkill(_Camel):
     argument: StrictStr | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    allowed_tools: list[StrictStr] = Field(
+        default_factory=list,
+        alias="allowedTools",
+        exclude_if=lambda value: not value,
+    )
+    required_mcp_servers: list[StrictStr] = Field(
+        default_factory=list,
+        alias="requiredMcpServers",
+        exclude_if=lambda value: not value,
+    )
 
 
 class NexusSessionSkillsResult(_Camel):
@@ -1321,6 +1383,7 @@ class NexusAgentLaunchArgs(_GatewaySelectorArgs):
     # headless → "not found: Pi").
     kind: Literal["claude", "codex", "opencode", "hermes"]
     name: str | None = None
+    agent_id: str | None = Field(default=None, alias="agentId")
     #: Lens presentation label stored under agent metadata.lens.role.
     role: str | None = None
     initial_prompt: str | None = Field(default=None, alias="initialPrompt")
@@ -1356,10 +1419,191 @@ class NexusAgentConfigReadArgs(_Camel):
         populate_by_name=True, serialize_by_alias=True, extra="forbid"
     )
 
-    harness: Literal["claude", "agy", "codex", "opencode"] = "claude"
+    harness: Literal["claude", "agy", "codex", "opencode", "hermes"] = "claude"
     project: str | None = None
+    role: str | None = None
     group_ids: list[str] | None = Field(default=None, alias="groupIds")
     agent_id: str | None = Field(default=None, alias="agentId")
+    cwd: StrictStr | None = Field(default=None, max_length=4096)
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", max_length=4096
+    )
+
+
+class NexusAgentConfigLibraryArgs(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    harness: Literal["claude", "agy", "codex", "opencode", "hermes"] = "claude"
+    cwd: StrictStr | None = Field(default=None, max_length=4096)
+    project: str | None = None
+    agent_id: str | None = Field(default=None, alias="agentId")
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", max_length=4096
+    )
+
+
+class NexusLibrarySkillEntry(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    name: StrictStr
+    description: StrictStr = ""
+    source: Literal["project", "user", "plugin", "scope", "role"]
+    argument: StrictStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    locked: bool = False
+    allowed_tools: list[StrictStr] = Field(default_factory=list, alias="allowedTools")
+    required_mcp_servers: list[StrictStr] = Field(
+        default_factory=list, alias="requiredMcpServers"
+    )
+
+
+class NexusLibraryHubToolEntry(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    name: StrictStr
+    description: StrictStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class NexusLibraryHubProviderEntry(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    id: StrictStr
+    label: StrictStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    connected: bool = False
+    locked: bool = False
+    tools: list[NexusLibraryHubToolEntry] = Field(default_factory=list)
+
+
+class NexusLibraryCustomMcpEntry(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    name: StrictStr
+    type: Literal["stdio", "http"]
+    summary: StrictStr = ""
+    defined_in_scopes: list[StrictStr] = Field(
+        default_factory=list, alias="definedInScopes"
+    )
+    locked: bool = False
+    tools: list[NexusLibraryHubToolEntry] = Field(default_factory=list)
+
+
+class NexusAgentConfigLibraryResult(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    harness: str
+    skills: list[NexusLibrarySkillEntry] = Field(default_factory=list)
+    hub_providers: list[NexusLibraryHubProviderEntry] = Field(
+        default_factory=list, alias="hubProviders"
+    )
+    custom_mcp_servers: list[NexusLibraryCustomMcpEntry] = Field(
+        default_factory=list, alias="customMcpServers"
+    )
+
+
+class NexusAgentAccessSummaryArgs(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
+    harness: Literal["claude", "agy", "codex", "opencode", "hermes"] | None = None
+    cwd: StrictStr | None = Field(default=None, max_length=4096)
+    project: StrictStr | None = Field(default=None, max_length=256)
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", max_length=4096
+    )
+
+
+class NexusAgentAccessFolder(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    path: StrictStr
+    label: StrictStr
+    mode: Literal["r", "rw"]
+    kind: Literal["session_workdir", "workspace", "additional_dir"]
+    source: Literal["nexus", "runtime", "agent_config", "harness_default"]
+    locked: bool = True
+    note: StrictStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class NexusAgentAccessPermissions(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    mode: StrictStr
+    mode_label: StrictStr = Field(alias="modeLabel")
+    sandbox_mode: StrictStr | None = Field(default=None, alias="sandboxMode")
+    approval_policy: StrictStr | None = Field(default=None, alias="approvalPolicy")
+    network: Literal["unrestricted", "sandboxed", "unreported"]
+    network_note: StrictStr | None = Field(
+        default=None, alias="networkNote", exclude_if=lambda value: value is None
+    )
+    auto_approve: bool | None = Field(default=None, alias="autoApprove")
+    source: Literal["nexus_harness", "agent_config", "unreported"]
+    note: StrictStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class NexusAgentAccessBridgeHook(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    name: StrictStr
+    source: Literal["nexus"] = "nexus"
+    locked: bool = True
+
+
+class NexusAgentAccessCapabilities(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    read_only_folders: bool = Field(default=False, alias="readOnlyFolders")
+    custom_folders: bool = Field(default=False, alias="customFolders")
+    network_rules: bool = Field(default=False, alias="networkRules")
+    permission_mode_edit: bool = Field(default=False, alias="permissionModeEdit")
+    auto_approve_toggle: bool = Field(default=False, alias="autoApproveToggle")
+
+
+class NexusAgentAccessSummaryResult(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    agent_id: StrictStr = Field(alias="agentId")
+    harness: StrictStr
+    read_only: bool = Field(default=True, alias="readOnly")
+    enforced_notice: StrictStr = Field(alias="enforcedNotice")
+    folders: list[NexusAgentAccessFolder] = Field(default_factory=list)
+    permissions: NexusAgentAccessPermissions
+    bridge_hooks: list[NexusAgentAccessBridgeHook] = Field(
+        default_factory=list, alias="bridgeHooks"
+    )
+    capabilities: NexusAgentAccessCapabilities
 
 
 class NexusAgentConfigReadResult(_Camel):
@@ -1371,6 +1615,15 @@ class NexusAgentConfigReadResult(_Camel):
     multi_group_mode: bool = Field(alias="multiGroupMode")
     groups: dict[str, dict[str, Any]]
     agent_groups: dict[str, list[str]] = Field(alias="agentGroups")
+    agent_roles: dict[str, str] = Field(default_factory=dict, alias="agentRoles")
+    agent_projects: dict[str, str] = Field(default_factory=dict, alias="agentProjects")
+    project_members: dict[str, dict[str, dict[str, Any]]] = Field(
+        default_factory=dict, alias="projectMembers"
+    )
+    agent_default_project: dict[str, str] = Field(
+        default_factory=dict, alias="agentDefaultProject"
+    )
+    migrations: dict[str, Any] = Field(default_factory=dict)
     scopes: dict[str, dict[str, Any]]
     effective: dict[str, Any]
 
@@ -1387,6 +1640,12 @@ class NexusAgentConfigSetScopeArgs(_Camel):
     )
     hub_grants: dict[str, str | None] | None = Field(default=None, alias="hubGrants")
     skills: dict[str, dict[str, Any] | None] | None = None
+    instructions: str | None = None
+    clear_instructions: bool = Field(default=False, alias="clearInstructions")
+    instructions_author: str | None = Field(default=None, alias="instructionsAuthor")
+    expected_instructions_version: str | None = Field(
+        default=None, alias="expectedInstructionsVersion"
+    )
     reset: bool = False
 
 
@@ -1402,15 +1661,38 @@ class NexusAgentConfigSetGroupsArgs(_Camel):
     group_ids: list[str] | None = Field(default=None, alias="groupIds")
 
 
+class NexusAgentConfigSetProjectMemberArgs(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    project_id: str = Field(alias="projectId")
+    agent_id: str = Field(alias="agentId")
+    role_id: str | None = Field(default=None, alias="roleId")
+    set_default_project: bool = Field(default=False, alias="setDefaultProject")
+    remove: bool = False
+    clear_overrides: bool = Field(default=False, alias="clearOverrides")
+
+
 class NexusAgentConfigMutationResult(_Camel):
     model_config = ConfigDict(
         populate_by_name=True, serialize_by_alias=True, extra="forbid"
     )
 
     ok: bool = True
+    version: int = 2
     multi_group_mode: bool = Field(alias="multiGroupMode")
     groups: dict[str, dict[str, Any]]
     agent_groups: dict[str, list[str]] = Field(alias="agentGroups")
+    agent_roles: dict[str, str] = Field(default_factory=dict, alias="agentRoles")
+    agent_projects: dict[str, str] = Field(default_factory=dict, alias="agentProjects")
+    project_members: dict[str, dict[str, dict[str, Any]]] = Field(
+        default_factory=dict, alias="projectMembers"
+    )
+    agent_default_project: dict[str, str] = Field(
+        default_factory=dict, alias="agentDefaultProject"
+    )
+    migrations: dict[str, Any] = Field(default_factory=dict)
     scopes: dict[str, dict[str, Any]]
 
 
@@ -1721,6 +2003,7 @@ class NexusSessionTranscriptArgs(_Camel):
     expected_gateway_url: StrictStr | None = Field(default=None, alias="expectedGatewayUrl", min_length=1, max_length=4096)
     anchor_row_id: str | None = Field(default=None, alias="anchorRowId")
     anchor_seq: int | None = Field(default=None, alias="anchorSeq")
+    anchor_root_id: StrictStr | None = Field(default=None, alias="anchorRootId", min_length=1, max_length=256)
     direction: Literal["before", "after"] = "before"
     limit: int = 80
 
@@ -1841,6 +2124,7 @@ class NexusAgentLifecycleSubmitArgs(_Camel):
     node: StrictStr | None = None
     harness: StrictStr | None = Field(default=None, min_length=1, max_length=64)
     project: StrictStr | None = Field(default=None, min_length=1, max_length=256)
+    role: StrictStr | None = Field(default=None, min_length=1, max_length=128)
     idempotency_key: StrictStr | None = Field(
         default=None, alias="idempotencyKey", min_length=1, max_length=256
     )

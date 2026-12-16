@@ -186,17 +186,42 @@ class AgentsResource(Resource):
         }
         if clean_node is not None:
             request_body["node"] = clean_node
-        # Gateway's POST /api/v1/agents/:id/lifecycle uses a strict schema
-        # ({ sessionId, action } + optional remote node); never send launchConfig
-        # here or Nexus 8.3.17 rejects the request with 400 Unrecognized key.
-        _ = launch_config
+        # Only next-boot lifecycle actions (resume/restart) may carry launchConfig
+        # (never stop or recover). If an older Nexus Gateway rejects launchConfig
+        # with 400 Unrecognized key, fall back cleanly without launchConfig.
+        sent_launch_config = action in ("resume", "restart") and launch_config is not None
+        if sent_launch_config:
+            request_body["launchConfig"] = launch_config
         transport = await self._transport()
-        payload = await transport.post(
-            f"/api/v1/agents/{quote(exact_agent_id, safe='')}/lifecycle",
-            request_body,
-            headers=headers,
-            expected_status=202,
-        )
+        path = f"/api/v1/agents/{quote(exact_agent_id, safe='')}/lifecycle"
+        try:
+            payload = await transport.post(
+                path,
+                request_body,
+                headers=headers,
+                expected_status=202,
+            )
+        except NexusUpstreamError as error:
+            detail = (error.error_message or str(error)).lower()
+            if (
+                sent_launch_config
+                and error.status_code == 400
+                and "unrecognized key" in detail
+                and "launchconfig" in detail
+            ):
+                fallback_body = {
+                    key: value
+                    for key, value in request_body.items()
+                    if key != "launchConfig"
+                }
+                payload = await transport.post(
+                    path,
+                    fallback_body,
+                    headers=headers,
+                    expected_status=202,
+                )
+            else:
+                raise
         try:
             return RuntimeLifecycleReceipt.model_validate(payload)
         except Exception as error:

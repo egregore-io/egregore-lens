@@ -1,6 +1,9 @@
-import { useContext, useState, type MouseEvent, type ReactNode } from "react";
+import { ConversationTools } from "./components/ConversationReplies";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/design/primitives/overlays";
+import { useRef, useContext, useState, type MouseEvent, type ReactNode } from "react";
 import { Check, Copy, CornerUpLeft, Quote } from "lucide-react";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
+import { DeliveryDoubleCheck } from "@/ui/features/chat/rows/DeliveryDoubleCheck";
 import {
   NexusAttachmentCards,
   parseNexusAttachmentRefs,
@@ -58,20 +61,25 @@ export function ChannelMessageTurn({
   const outgoingStatus = role === "user" ? metadata?.outgoingStatus : undefined;
   const outgoingRowId = typeof metadata?.outgoingRowId === "string" ? metadata.outgoingRowId : null;
   const outgoingTier = typeof metadata?.outgoingTier === "string" ? metadata.outgoingTier : undefined;
-  // D-90 (a): show each active stage briefly (Sent -> Model -> checkmark when recorded).
+  // Grey checkmarks: single check (✓) = sent, one overlapping double check = in context (PACT recorded).
   const outgoingLabel = outgoingStatus === "sending" ? "Sending…"
-    : outgoingStatus === "sent" ? (outgoingTier === "proxy" ? "Model" : "Sent")
-      : outgoingStatus === "delivered" ? "Delivered"
-        : outgoingStatus === "unconfirmed" ? "Unconfirmed"
-          : outgoingStatus === "failed" ? "Failed" : null;
-  const outgoingIsCheckmark = outgoingStatus === "in_context";
+    : outgoingStatus === "delivered" ? "Delivered"
+      : outgoingStatus === "unconfirmed" ? "Unconfirmed"
+        : outgoingStatus === "failed" ? "Failed" : null;
+  const outgoingIsCheckmark = outgoingStatus === "sent" || outgoingStatus === "in_context";
+  const outgoingCheckGlyph = outgoingStatus === "in_context" ? <DeliveryDoubleCheck /> : "✓";
+  const outgoingCheckAriaLabel = outgoingStatus === "in_context"
+    ? "In context"
+    : outgoingTier === "proxy" ? "Model received" : "Sent";
   const outgoingReason = typeof metadata?.outgoingReason === "string" ? metadata.outgoingReason : undefined;
   const outgoingTooltip = outgoingReason
-    ?? (outgoingIsCheckmark
+    ?? (outgoingStatus === "in_context"
       ? `In context${outgoingTier ? ` · confirmed by ${outgoingTier}` : ""}`
       : outgoingTier
         ? `Confirmed by ${outgoingTier}`
-        : undefined);
+        : outgoingStatus === "sent"
+          ? "Sent"
+          : undefined);
   const author = chatItemAuthorFromMetadata(metadata);
   // v23 A-171: at rest channel rows show avatar, name, and time only; kind,
   // harness, and session id live in the agent hover card.
@@ -160,8 +168,8 @@ export function ChannelMessageTurn({
             title={outgoingTooltip}
           >
             {outgoingIsCheckmark ? (
-              <span className="lens-chat-user-delivery-check" aria-label="In context">
-                ✓
+              <span className="lens-chat-user-delivery-check" aria-label={outgoingCheckAriaLabel}>
+                {outgoingCheckGlyph}
               </span>
             ) : (
               <span className="lens-chat-user-delivery-label">
@@ -171,6 +179,11 @@ export function ChannelMessageTurn({
             {!readOnly && outgoingStatus === "failed" && metadata?.outgoingRetryable === true && outgoingRowId && rowActions.retryOutgoing ? (
               <button type="button" className="lens-chat-user-resend-btn" onClick={() => void rowActions.retryOutgoing?.(outgoingRowId)}>
                 Retry
+              </button>
+            ) : null}
+            {!readOnly && (outgoingStatus === "failed" || outgoingStatus === "unconfirmed") && outgoingRowId && rowActions.dismissOutgoing ? (
+              <button type="button" className="lens-chat-user-resend-btn" onClick={() => void rowActions.dismissOutgoing?.(outgoingRowId)}>
+                Dismiss
               </button>
             ) : null}
           </div>
@@ -195,6 +208,15 @@ function ChannelMessageSocial({
 }) {
   const rowActions = useContext(ChatRowActionsContext);
   const producerId = nexus.producerMessageId;
+  const tools = useContext(ConversationTools);
+  const root = useRef<HTMLDivElement>(null);
+  const rowKey = () => root.current?.closest(`[${CHAT_ROW_ATTRIBUTE}]`)?.getAttribute(CHAT_ROW_ATTRIBUTE);
+  const excerpt = parseQuotedMessage(parseReplyMessage(stripNexusAttachmentBlock(content)).body).body;
+  const openReplies = producerId && tools?.showReplies ? () => {
+    const key = rowKey();
+    tools.showReplies?.({ id: producerId, author: author?.name ?? nexus.author, text: excerpt,
+      count: nexus.replies?.count ?? 0, reply: canReply && key ? () => reply(key) : undefined });
+  } : undefined;
   const hasActions = rowActions !== INERT_CHAT_ROW_ACTIONS && !streaming;
   const canReply = hasActions && nexus.mode === "thread" &&
     rowActions.messageAction === "reply" && Boolean(producerId && nexus.target);
@@ -206,17 +228,14 @@ function ChannelMessageSocial({
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
   };
-  const handleReply = (event: MouseEvent<HTMLButtonElement>) => {
+  const reply = (rowId: string | null | undefined) => {
     if (!canReply || !producerId) return;
-    const rowId = event.currentTarget
-      .closest(`[${CHAT_ROW_ATTRIBUTE}]`)
-      ?.getAttribute(CHAT_ROW_ATTRIBUTE);
     if (!rowId) return;
     rowActions.replyToRow(rowId, {
       messageId: producerId,
       author: author?.name ?? nexus.author,
       authorKind: author?.kind === "human" ? "human" : "agent",
-      excerpt: parseQuotedMessage(parseReplyMessage(stripNexusAttachmentBlock(content)).body).body,
+      excerpt,
     });
   };
   const handleQuote = (event: MouseEvent<HTMLButtonElement>) => {
@@ -228,9 +247,9 @@ function ChannelMessageSocial({
     }
   };
   return (
-    <div className="nxw-content">
+    <div className="nxw-content" ref={root}>
       {nexus.mode === "thread" && nexus.replies ? (
-        <ReplyIndicator replies={nexus.replies} />
+        <ReplyIndicator replies={nexus.replies} open={openReplies} />
       ) : null}
       {reacted ? (
         <div className="nxw-reactbar">
@@ -247,7 +266,7 @@ function ChannelMessageSocial({
           data-nx-reply={author?.name ?? ""}
           title="Reply"
           aria-label="Reply to message"
-          onClick={handleReply}
+          onClick={() => reply(rowKey())}
         >
           <CornerUpLeft className="nxw-act-icon" aria-hidden="true" />
         </button> : null}
@@ -289,27 +308,32 @@ function ChannelMessageSocial({
         >
           +
         </button>
-        <button
-          type="button"
-          className="nxw-act"
-          data-nx-more="1"
-          title="More actions"
-          aria-label="More actions"
-        >
-          ⋯
-        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button type="button" className="nxw-act" data-nx-more="1" title="More actions" aria-label="More actions">⋯</button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {canReply && <DropdownMenuItem onSelect={() => reply(rowKey())}>Reply</DropdownMenuItem>}
+            {canQuote && <DropdownMenuItem onSelect={() => { const key = rowKey(); if (key) rowActions.quoteRow(key); }}>Quote</DropdownMenuItem>}
+            {nexus.replies && openReplies && <DropdownMenuItem onSelect={openReplies}>View replies</DropdownMenuItem>}
+            <DropdownMenuItem onSelect={() => void copyMessage()}>Copy message</DropdownMenuItem>
+            {tools?.brief && <DropdownMenuItem onSelect={tools.brief}>Open thread brief</DropdownMenuItem>}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </div>
   );
 }
 
 function ReplyIndicator({
-  replies,
+  replies, open,
 }: {
+  open?: () => void;
   replies: NexusReplyDetails;
 }) {
+  const Tag = open ? "button" : "div";
   return (
-    <div className="nxw-replies">
+    <Tag className="nxw-replies" onClick={open} type={open ? "button" : undefined}>
       <span className="nxw-replies-avs">
         {replies.repliers.map((name) => (
           <span className="nxw-replies-av" key={name}>
@@ -323,7 +347,7 @@ function ReplyIndicator({
       <span className="nxw-replies-last">
         Last reply {relativeTime(replies.lastAt)}
       </span>
-    </div>
+    </Tag>
   );
 }
 

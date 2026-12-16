@@ -351,6 +351,80 @@
             "deletedByAgentName": { "type": "string" }
           }
         }
+      },
+      {
+        "id": "request_attention",
+        "title": "Request the operator's attention (Needs you)",
+        "description": "Raise or refresh a Needs-you item (decision, conversation, or action) for the operator with dedupe and per-agent rate limits.",
+        "command": "action_board.request_attention",
+        "effect": "write",
+        "resourceScope": "mcp:action_board/attention/{projectId}",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "reason"],
+          "properties": {
+            "type": { "type": "string", "enum": ["decision", "conversation", "action"] },
+            "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "link": { "type": "string", "maxLength": 2048 },
+            "detail": { "type": "string", "maxLength": 4000 },
+            "projectId": { "type": "string", "maxLength": 128 },
+            "dedupeKey": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "versionKey": { "type": "string", "maxLength": 128 },
+            "actionKind": { "type": "string", "enum": ["command", "sign_in", "general"] },
+            "command": { "type": "string", "maxLength": 4000 },
+            "cwd": { "type": "string", "maxLength": 1024 },
+            "signInUrl": { "type": "string", "maxLength": 2048 },
+            "sessionId": { "type": "string", "maxLength": 128 },
+            "messageId": { "type": "string", "maxLength": 128 },
+            "gatewayUrl": { "type": "string", "maxLength": 512 },
+            "askUser": { "type": "object", "additionalProperties": true },
+            "askUserSetId": { "type": "string", "maxLength": 64 },
+            "metadata": { "type": "object", "additionalProperties": true }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["item", "created", "updated", "deduplicated", "superseded", "notified"],
+          "properties": {
+            "item": { "type": "object", "additionalProperties": true },
+            "created": { "type": "boolean" },
+            "updated": { "type": "boolean" },
+            "deduplicated": { "type": "boolean" },
+            "superseded": { "type": "boolean" },
+            "notified": { "type": "boolean" }
+          }
+        }
+      },
+      {
+        "id": "resolve_attention",
+        "title": "Resolve or clear a Needs-you attention item",
+        "description": "Idempotently clear an open Needs-you item by id or dedupeKey once handled.",
+        "command": "action_board.resolve_attention",
+        "effect": "write",
+        "resourceScope": "mcp:action_board/attention/{projectId}",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "dedupeKey": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "dismiss": { "type": "boolean" },
+            "resolutionReason": { "type": "string", "maxLength": 500 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cleared"],
+          "properties": {
+            "cleared": { "type": "boolean" },
+            "item": { "type": "object", "additionalProperties": true }
+          }
+        }
       }
     ]
   },

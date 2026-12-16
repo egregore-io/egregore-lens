@@ -24,10 +24,13 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
 
 - The left rail is not a container and has no frame (it opens surfaces;
   its band order stays under L6).
-- Work area (T-910): every pane in main draws, top to bottom, its tab
-  strip (one tab per open thing in the pane), the shown tab's row, then
-  the body, alone or split. The app header has no seat for main; its
-  title slot is empty.
+- Work area (T-910, T-1460): each desktop pane seats its tab strip in
+  the frame row when the strip is visible. Tabs replace the title and mark.
+  Tab items appear once. The leading control, details card, surface tools
+  and window menu remain available. Double-click the selected tab to expand
+  when available. Overflow uses the space left after controls and keeps
+  the selected tab visible. Without a strip the normal identity remains.
+  Phone and right rail retain their separate seating policies.
 - v23 rail header: the right rail's tab strip is its header. A lone rail
   pane (no pair, not expanded) has its row seated at the end of the strip,
   without its identity (the tab names it): the pane's items, then the
@@ -142,6 +145,15 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    such as Ctrl+W (byte 23) and Ctrl+K (byte 11) through its PTY.
    Double-clicking the title expands; double-clicking a rail tab keeps it
    open.
+
+## Agent session tools (T-1534)
+
+The desktop Nexus session contributes a tools trigger to its frame row.
+It opens the editable panel beneath the trigger. Pinning keeps it open during
+outside interaction. Collapse, order and hidden tools persist independently
+for each exact gateway, agent, session and optional remote node in this Lens
+profile. The panel follows the session binding. A declaration with `inlineSessionTools` seats Agent details and Session brief inside the panel, preserving the shell’s existing brief action for the same surface. The pane still owns its Inbox
+and Shell destinations. Phone keeps the bound agent sheet.
 
 ## The items API
 

@@ -33,6 +33,7 @@
 // answer recorded and kept per comment for its row. Nothing is retried,
 // frozen, admitted or retargeted here; delivery is Nexus's job.
 import { useCallback, useEffect, useReducer, useRef } from "react";
+import { reportRendererFailure } from "@/lib/rendererLog";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import {
@@ -456,6 +457,12 @@ export function useCommentThreads(
     (controller: Controller, problem: CommentsPortError) => {
       controller.refused = true;
       controller.refusalSeq += 1;
+      reportRendererFailure(
+        "comments.store.latched",
+        "lens.comments.threads",
+        `comment store latched after refusal (${problem.code})`,
+        { level: "error", details: { code: problem.code, reason: problem.message, refusalSeq: controller.refusalSeq } },
+      );
       apply(controller, (state) => ({
         ...state,
         phase: "ready",
@@ -1129,7 +1136,13 @@ export function useCommentThreads(
       let delivery: CommentDelivery | null = null;
       try {
         delivery = send.delivery();
-      } catch {
+      } catch (error) {
+        reportRendererFailure(
+          "comments.delivery.resolve_failed",
+          "lens.comments.threads",
+          "comment delivery resolver threw after save",
+          { level: "error", error, details: { threadId, entryId } },
+        );
         delivery = null;
       }
       const addressing = resolveCommentRecipients(delivery, send.typed);

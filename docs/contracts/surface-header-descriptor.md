@@ -12,6 +12,14 @@ a title, a leading mark, a subtitle and a status. It is rendered THROUGH the
 existing H0 header title seat. It is not a second header, not arbitrary
 replacement chrome, and the chrome names no surface or plugin.
 
+## Pane tab avatars (T-1535)
+
+A tab may display the verified leading avatar from its own descriptor, including
+while inactive. It shares the title seat’s registration and instance lifetime.
+A missing or invalid descriptor, a descriptor without an avatar, or an identity
+change falls back to the contribution icon until the current instance supplies
+an avatar. Tab labels, presence and close actions remain pane-owned.
+
 ## What already existed
 
 - Title text: `ctx.nav.openSurface(id, params, {title})` and a mounted

@@ -1,7 +1,7 @@
 import { Mic, Square, X } from "lucide-react";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconButton } from "@/ui/design/primitives/controls";
-import { PhoneDraftActionFallback, type CaptureDraftSelection } from "@/ui/features/chat/composer/ComposerInput";
+import { PhoneDraftActionActive, PhoneDraftActionFallback, type CaptureDraftSelection } from "@/ui/features/chat/composer/ComposerInput";
 import type { PluginContext } from "../plugin-api";
 import { dictate } from "../modelHub";
 import { subscribeRegistry } from "../modelRegistry";
@@ -18,6 +18,9 @@ type Props = {
 
 export function VoiceInput({ capture, backend, recent }: Props) {
   const fallback = useContext(PhoneDraftActionFallback);
+  const setPhoneActive = useContext(PhoneDraftActionActive);
+  const setPhoneActiveRef = useRef(setPhoneActive);
+  setPhoneActiveRef.current = setPhoneActive;
   const phone = !!fallback;
   const source = useDictationSource();
   const phoneSpeech = phone && source === "phone";
@@ -36,12 +39,14 @@ export function VoiceInput({ capture, backend, recent }: Props) {
   function cancel() {
     operation.current?.abort();
     operation.current = null;
+    setPhoneActiveRef.current?.(false);
     setFinish(null);
     setStatus("");
   }
   useLayoutEffect(() => () => {
     operation.current?.abort();
     operation.current = null;
+    setPhoneActiveRef.current?.(false);
   }, []);
   useEffect(() => {
     if (!busy) {
@@ -86,6 +91,7 @@ export function VoiceInput({ capture, backend, recent }: Props) {
       trace("cancel");
     }, {once: true});
     operation.current = controller;
+    setPhoneActiveRef.current?.(true);
     setStatus("Opening microphone…");
     try {
       const context = {
@@ -149,6 +155,7 @@ export function VoiceInput({ capture, backend, recent }: Props) {
       if (operation.current === controller) {
         edit.preview?.("");
         operation.current = null;
+        setPhoneActiveRef.current?.(false);
         setFinish(null);
       }
     }

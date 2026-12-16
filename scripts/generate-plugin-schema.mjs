@@ -95,6 +95,17 @@ const context = {
   sidecarFields: fieldNames(defs.sidecar),
   healthFields: fieldNames(defs.health),
   frontendFields: fieldNames(schema.properties.frontend),
+  dataFields: fieldNames(defs.pluginData),
+  dataStoreFields: fieldNames(defs.pluginDataStore),
+  dataCollectionFields: fieldNames(defs.pluginDataCollection),
+  dataExportFields: fieldNames(defs.pluginDataExport),
+  dataExtensionFields: fieldNames(defs.pluginDataExtension),
+  dataStoreSlugPattern: defs.pluginDataStoreSlug.pattern,
+  dataCollectionNamePattern: defs.pluginDataCollectionName.pattern,
+  dataFieldNamePattern: defs.pluginDataFieldName.pattern,
+  dataExportNamePattern: defs.pluginDataExportName.pattern,
+  dataDurabilities: enumValues("pluginDataDurability"),
+  dataBases: enumValues("pluginDataBase"),
   fixes: gate.fixes,
 };
 
@@ -176,6 +187,17 @@ const BACKEND_PROCESS_FIELDS = ${json(c.backendProcessFields)} as const;
 const SIDECAR_FIELDS = ${json(c.sidecarFields)} as const;
 const HEALTH_FIELDS = ${json(c.healthFields)} as const;
 const FRONTEND_FIELDS = ${json(c.frontendFields)} as const;
+const DATA_FIELDS = ${json(c.dataFields)} as const;
+const DATA_STORE_FIELDS = ${json(c.dataStoreFields)} as const;
+const DATA_COLLECTION_FIELDS = ${json(c.dataCollectionFields)} as const;
+const DATA_EXPORT_FIELDS = ${json(c.dataExportFields)} as const;
+const DATA_EXTENSION_FIELDS = ${json(c.dataExtensionFields)} as const;
+const DATA_STORE_SLUG_PATTERN = new RegExp(${q(c.dataStoreSlugPattern)});
+const DATA_COLLECTION_NAME_PATTERN = new RegExp(${q(c.dataCollectionNamePattern)});
+const DATA_FIELD_NAME_PATTERN = new RegExp(${q(c.dataFieldNamePattern)});
+const DATA_EXPORT_NAME_PATTERN = new RegExp(${q(c.dataExportNamePattern)});
+export const PLUGIN_DATA_DURABILITIES = ${json(c.dataDurabilities)} as const;
+export const PLUGIN_DATA_BASES = ${json(c.dataBases)} as const;
 
 const GATE_FIXES = ${json(c.fixes)} as const;
 
@@ -425,9 +447,46 @@ export interface RawPluginManifest {
   }>;
   activation?: string[];
   dataSpaces?: Array<{ slug: string; content?: string }>;
+  requires?: string[];
+  data?: PluginDataDeclaration;
   uses?: string[];
   lanes?: PluginLaneDeclaration[];
   laneUses?: PluginLaneUse[];
+}
+
+export interface PluginDataCollectionDeclaration {
+  readonly name: string;
+  readonly base: "LensRecord" | "LensLink" | "LensEvent" | "LensKV";
+  readonly extensible?: boolean;
+  readonly indexes?: ReadonlyArray<readonly string[]>;
+  readonly writableBy?: readonly string[];
+  readonly immutableDeleteKinds?: readonly string[];
+}
+
+export interface PluginDataExportDeclaration {
+  readonly name: string;
+  readonly collection: string;
+  readonly mode?: "read";
+  readonly allow?: readonly string[];
+}
+
+export interface PluginDataStoreDeclaration {
+  readonly slug: string;
+  readonly durability: "product" | "rebuildable";
+  readonly collections: readonly PluginDataCollectionDeclaration[];
+  readonly exports?: readonly PluginDataExportDeclaration[];
+}
+
+export interface PluginDataExtensionDeclaration {
+  readonly targetPlugin: string;
+  readonly targetCollection: string;
+  readonly targetStore?: string;
+  readonly indexPaths?: readonly string[];
+}
+
+export interface PluginDataDeclaration {
+  readonly stores?: readonly PluginDataStoreDeclaration[];
+  readonly extensions?: readonly PluginDataExtensionDeclaration[];
 }
 
 export interface PluginManifest {
@@ -445,6 +504,8 @@ export interface PluginManifest {
   readonly sidecars?: readonly PluginSidecarDeclaration[];
   readonly activation?: readonly ActivationEvent[];
   readonly dataSpaces?: ReadonlyArray<{ readonly slug: string; readonly content?: string }>;
+  readonly requires?: readonly PluginId[];
+  readonly data?: PluginDataDeclaration;
   readonly uses?: readonly string[];
   readonly lanes?: readonly PluginLaneDeclaration[];
   readonly laneUses?: readonly PluginLaneUse[];
@@ -1361,6 +1422,196 @@ export function validateRawPluginManifest(
     return fail(folder, "lens-plugin.json#activation", "activationArray");
   }
 
+  const requiresList: string[] = [];
+  if (raw.requires !== undefined) {
+    if (!Array.isArray(raw.requires)) {
+      return fail(folder, "lens-plugin.json#requires", "requiresArray");
+    }
+    for (const [rIdx, reqId] of (raw.requires as unknown[]).entries()) {
+      if (typeof reqId !== "string" || !PLUGIN_ID_PATTERN.test(reqId)) {
+        return fail(folder, \`lens-plugin.json#requires[\${rIdx}]\`, "requiresInvalid");
+      }
+      requiresList.push(reqId);
+    }
+  }
+
+  if (raw.data !== undefined) {
+    if (!isRecord(raw.data)) {
+      return fail(folder, "lens-plugin.json#data", "dataObject");
+    }
+    if (!(capabilities as unknown[]).includes("storage:data")) {
+      return fail(folder, "lens-plugin.json#data", "dataCapability");
+    }
+    const extraData = firstExtraKey(raw.data, DATA_FIELDS);
+    if (extraData) return fail(folder, \`lens-plugin.json#data.\${extraData}\`, "extraField");
+
+    const stores = raw.data.stores ?? [];
+    if (!Array.isArray(stores)) {
+      return fail(folder, "lens-plugin.json#data.stores", "dataStoresArray");
+    }
+    const seenSlugs = new Set<string>();
+    for (const [sIdx, store] of (stores as unknown[]).entries()) {
+      const sLocus = \`lens-plugin.json#data.stores[\${sIdx}]\`;
+      if (!isRecord(store)) return fail(folder, sLocus, "dataStoreObject");
+      const extraStore = firstExtraKey(store, DATA_STORE_FIELDS);
+      if (extraStore) return fail(folder, \`\${sLocus}.\${extraStore}\`, "extraField");
+      if (typeof store.slug !== "string" || !DATA_STORE_SLUG_PATTERN.test(store.slug)) {
+        return fail(folder, \`\${sLocus}.slug\`, "dataStoreSlugInvalid");
+      }
+      if (seenSlugs.has(store.slug)) {
+        return fail(folder, \`\${sLocus}.slug\`, "dataStoreSlugDuplicate");
+      }
+      seenSlugs.add(store.slug);
+      if (
+        typeof store.durability !== "string" ||
+        !(PLUGIN_DATA_DURABILITIES as readonly string[]).includes(store.durability)
+      ) {
+        return fail(folder, \`\${sLocus}.durability\`, "dataStoreDurabilityInvalid");
+      }
+      if (!Array.isArray(store.collections) || store.collections.length === 0) {
+        return fail(folder, \`\${sLocus}.collections\`, "dataStoreCollectionsInvalid");
+      }
+      const seenCols = new Set<string>();
+      for (const [cIdx, col] of (store.collections as unknown[]).entries()) {
+        const cLocus = \`\${sLocus}.collections[\${cIdx}]\`;
+        if (!isRecord(col)) return fail(folder, cLocus, "dataCollectionObject");
+        const extraCol = firstExtraKey(col, DATA_COLLECTION_FIELDS);
+        if (extraCol) return fail(folder, \`\${cLocus}.\${extraCol}\`, "extraField");
+        if (typeof col.name !== "string" || !DATA_COLLECTION_NAME_PATTERN.test(col.name)) {
+          return fail(folder, \`\${cLocus}.name\`, "dataCollectionNameInvalid");
+        }
+        if (seenCols.has(col.name)) {
+          return fail(folder, \`\${cLocus}.name\`, "dataCollectionNameDuplicate");
+        }
+        seenCols.add(col.name);
+        if (
+          typeof col.base !== "string" ||
+          !(PLUGIN_DATA_BASES as readonly string[]).includes(col.base)
+        ) {
+          return fail(folder, \`\${cLocus}.base\`, "dataCollectionBaseInvalid");
+        }
+        if (col.extensible !== undefined && typeof col.extensible !== "boolean") {
+          return fail(folder, \`\${cLocus}.extensible\`, "dataCollectionExtensibleInvalid");
+        }
+        if (col.extensible === true && col.base === "LensKV") {
+          return fail(folder, \`\${cLocus}.extensible\`, "dataCollectionKvExtensible");
+        }
+        if (col.indexes !== undefined) {
+          if (!Array.isArray(col.indexes)) {
+            return fail(folder, \`\${cLocus}.indexes\`, "dataCollectionIndexesInvalid");
+          }
+          for (const idxSpec of col.indexes as unknown[]) {
+            if (
+              !Array.isArray(idxSpec) ||
+              idxSpec.length === 0 ||
+              !idxSpec.every((f) => typeof f === "string" && DATA_FIELD_NAME_PATTERN.test(f))
+            ) {
+              return fail(folder, \`\${cLocus}.indexes\`, "dataCollectionIndexesInvalid");
+            }
+          }
+        }
+        if (col.writableBy !== undefined) {
+          if (
+            !Array.isArray(col.writableBy) ||
+            !(col.writableBy as unknown[]).every(
+              (v) => typeof v === "string" && (v === "*" || PLUGIN_ID_PATTERN.test(v)),
+            )
+          ) {
+            return fail(folder, \`\${cLocus}.writableBy\`, "dataCollectionWritableByInvalid");
+          }
+        }
+        if (col.immutableDeleteKinds !== undefined) {
+          if (
+            !Array.isArray(col.immutableDeleteKinds) ||
+            !(col.immutableDeleteKinds as unknown[]).every(
+              (v) => typeof v === "string" && v.trim().length > 0,
+            )
+          ) {
+            return fail(
+              folder,
+              \`\${cLocus}.immutableDeleteKinds\`,
+              "dataCollectionImmutableDeleteKindsInvalid",
+            );
+          }
+        }
+      }
+      const exportsList = store.exports ?? [];
+      if (!Array.isArray(exportsList)) {
+        return fail(folder, \`\${sLocus}.exports\`, "dataExportsArray");
+      }
+      const seenExports = new Set<string>();
+      for (const [eIdx, exp] of (exportsList as unknown[]).entries()) {
+        const eLocus = \`\${sLocus}.exports[\${eIdx}]\`;
+        if (!isRecord(exp)) return fail(folder, eLocus, "dataExportObject");
+        const extraExp = firstExtraKey(exp, DATA_EXPORT_FIELDS);
+        if (extraExp) return fail(folder, \`\${eLocus}.\${extraExp}\`, "extraField");
+        if (typeof exp.name !== "string" || !DATA_EXPORT_NAME_PATTERN.test(exp.name)) {
+          return fail(folder, \`\${eLocus}.name\`, "dataExportNameInvalid");
+        }
+        if (seenExports.has(exp.name)) {
+          return fail(folder, \`\${eLocus}.name\`, "dataExportNameDuplicate");
+        }
+        seenExports.add(exp.name);
+        if (typeof exp.collection !== "string" || !seenCols.has(exp.collection)) {
+          return fail(folder, \`\${eLocus}.collection\`, "dataExportCollectionUnknown");
+        }
+        if (exp.mode !== undefined && exp.mode !== "read") {
+          return fail(folder, \`\${eLocus}.mode\`, "dataExportModeInvalid");
+        }
+        if (exp.allow !== undefined) {
+          if (
+            !Array.isArray(exp.allow) ||
+            exp.allow.length === 0 ||
+            !(exp.allow as unknown[]).every(
+              (v) => typeof v === "string" && (v === "*" || PLUGIN_ID_PATTERN.test(v)),
+            )
+          ) {
+            return fail(folder, \`\${eLocus}.allow\`, "dataExportAllowInvalid");
+          }
+        }
+      }
+    }
+
+    const extensions = raw.data.extensions ?? [];
+    if (!Array.isArray(extensions)) {
+      return fail(folder, "lens-plugin.json#data.extensions", "dataExtensionsArray");
+    }
+    for (const [xIdx, ext] of (extensions as unknown[]).entries()) {
+      const xLocus = \`lens-plugin.json#data.extensions[\${xIdx}]\`;
+      if (!isRecord(ext)) return fail(folder, xLocus, "dataExtensionObject");
+      const extraExt = firstExtraKey(ext, DATA_EXTENSION_FIELDS);
+      if (extraExt) return fail(folder, \`\${xLocus}.\${extraExt}\`, "extraField");
+      if (typeof ext.targetPlugin !== "string" || !PLUGIN_ID_PATTERN.test(ext.targetPlugin)) {
+        return fail(folder, \`\${xLocus}.targetPlugin\`, "dataExtensionTargetPluginInvalid");
+      }
+      if (ext.targetPlugin !== id && !requiresList.includes(ext.targetPlugin)) {
+        return fail(folder, \`\${xLocus}.targetPlugin\`, "dataExtensionRequiresMissing");
+      }
+      if (
+        typeof ext.targetCollection !== "string" ||
+        !DATA_COLLECTION_NAME_PATTERN.test(ext.targetCollection)
+      ) {
+        return fail(folder, \`\${xLocus}.targetCollection\`, "dataExtensionTargetCollectionInvalid");
+      }
+      if (
+        ext.targetStore !== undefined &&
+        (typeof ext.targetStore !== "string" || !DATA_STORE_SLUG_PATTERN.test(ext.targetStore))
+      ) {
+        return fail(folder, \`\${xLocus}.targetStore\`, "dataExtensionTargetStoreInvalid");
+      }
+      if (ext.indexPaths !== undefined) {
+        if (
+          !Array.isArray(ext.indexPaths) ||
+          !(ext.indexPaths as unknown[]).every(
+            (p) => typeof p === "string" && DATA_FIELD_NAME_PATTERN.test(p),
+          )
+        ) {
+          return fail(folder, \`\${xLocus}.indexPaths\`, "dataExtensionIndexPathsInvalid");
+        }
+      }
+    }
+  }
+
   pluginNamespace(id);
   return promoted(raw);
 }
@@ -1459,6 +1710,17 @@ BACKEND_PROCESS_FIELDS = frozenset(${pyTuple(c.backendProcessFields)})
 SIDECAR_FIELDS = frozenset(${pyTuple(c.sidecarFields)})
 HEALTH_FIELDS = frozenset(${pyTuple(c.healthFields)})
 FRONTEND_FIELDS = frozenset(${pyTuple(c.frontendFields)})
+DATA_FIELDS = frozenset(${pyTuple(c.dataFields)})
+DATA_STORE_FIELDS = frozenset(${pyTuple(c.dataStoreFields)})
+DATA_COLLECTION_FIELDS = frozenset(${pyTuple(c.dataCollectionFields)})
+DATA_EXPORT_FIELDS = frozenset(${pyTuple(c.dataExportFields)})
+DATA_EXTENSION_FIELDS = frozenset(${pyTuple(c.dataExtensionFields)})
+DATA_STORE_SLUG_PATTERN = re.compile(${q(c.dataStoreSlugPattern)})
+DATA_COLLECTION_NAME_PATTERN = re.compile(${q(c.dataCollectionNamePattern)})
+DATA_FIELD_NAME_PATTERN = re.compile(${q(c.dataFieldNamePattern)})
+DATA_EXPORT_NAME_PATTERN = re.compile(${q(c.dataExportNamePattern)})
+DATA_DURABILITIES = frozenset(${pyTuple(c.dataDurabilities)})
+DATA_BASES = frozenset(${pyTuple(c.dataBases)})
 
 GATE_FIXES = ${json(c.fixes)}
 
@@ -1689,6 +1951,8 @@ class PluginManifest(_Model):
     sidecars: list[SidecarDecl] = Field(default_factory=list)
     activation: list[str] = Field(default_factory=list)
     data_spaces: list["DataSpaceDecl"] = Field(default_factory=list, alias="dataSpaces")
+    requires: list[str] = Field(default_factory=list)
+    data: dict | None = None
     uses: list[str] = Field(default_factory=list)
     # T-1170 lanes: validated with the gate error contract by lens.bus.declarations.
     lanes: list[dict] = Field(default_factory=list)
@@ -2456,6 +2720,158 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
     activation = raw.get("activation")
     if activation is not None and not _string_list(activation):
         return _gate(folder, "lens-plugin.json#activation", "activationArray")
+
+    requires_list: list[str] = []
+    if "requires" in raw:
+        raw_requires = raw.get("requires")
+        if not isinstance(raw_requires, list):
+            return _gate(folder, "lens-plugin.json#requires", "requiresArray")
+        for r_idx, req_id in enumerate(raw_requires):
+            if not isinstance(req_id, str) or not PLUGIN_ID_PATTERN.match(req_id):
+                return _gate(folder, f"lens-plugin.json#requires[{r_idx}]", "requiresInvalid")
+            requires_list.append(req_id)
+
+    if "data" in raw and raw.get("data") is not None:
+        data_record = _record(raw.get("data"))
+        if data_record is None:
+            return _gate(folder, "lens-plugin.json#data", "dataObject")
+        if "storage:data" not in capabilities:
+            return _gate(folder, "lens-plugin.json#data", "dataCapability")
+        extra_data = _extra_key(data_record, DATA_FIELDS)
+        if extra_data:
+            return _gate(folder, f"lens-plugin.json#data.{extra_data}", "extraField")
+
+        stores = data_record.get("stores", [])
+        if not isinstance(stores, list):
+            return _gate(folder, "lens-plugin.json#data.stores", "dataStoresArray")
+        seen_slugs: set[str] = set()
+        for s_idx, store in enumerate(stores):
+            s_locus = f"lens-plugin.json#data.stores[{s_idx}]"
+            store_rec = _record(store)
+            if store_rec is None:
+                return _gate(folder, s_locus, "dataStoreObject")
+            extra_store = _extra_key(store_rec, DATA_STORE_FIELDS)
+            if extra_store:
+                return _gate(folder, f"{s_locus}.{extra_store}", "extraField")
+            slug = store_rec.get("slug")
+            if not isinstance(slug, str) or not DATA_STORE_SLUG_PATTERN.match(slug):
+                return _gate(folder, f"{s_locus}.slug", "dataStoreSlugInvalid")
+            if slug in seen_slugs:
+                return _gate(folder, f"{s_locus}.slug", "dataStoreSlugDuplicate")
+            seen_slugs.add(slug)
+            if store_rec.get("durability") not in DATA_DURABILITIES:
+                return _gate(folder, f"{s_locus}.durability", "dataStoreDurabilityInvalid")
+            cols = store_rec.get("collections")
+            if not isinstance(cols, list) or len(cols) == 0:
+                return _gate(folder, f"{s_locus}.collections", "dataStoreCollectionsInvalid")
+            seen_cols: set[str] = set()
+            for c_idx, col in enumerate(cols):
+                c_locus = f"{s_locus}.collections[{c_idx}]"
+                col_rec = _record(col)
+                if col_rec is None:
+                    return _gate(folder, c_locus, "dataCollectionObject")
+                extra_col = _extra_key(col_rec, DATA_COLLECTION_FIELDS)
+                if extra_col:
+                    return _gate(folder, f"{c_locus}.{extra_col}", "extraField")
+                col_name = col_rec.get("name")
+                if not isinstance(col_name, str) or not DATA_COLLECTION_NAME_PATTERN.match(col_name):
+                    return _gate(folder, f"{c_locus}.name", "dataCollectionNameInvalid")
+                if col_name in seen_cols:
+                    return _gate(folder, f"{c_locus}.name", "dataCollectionNameDuplicate")
+                seen_cols.add(col_name)
+                col_base = col_rec.get("base")
+                if col_base not in DATA_BASES:
+                    return _gate(folder, f"{c_locus}.base", "dataCollectionBaseInvalid")
+                if "extensible" in col_rec and not isinstance(col_rec["extensible"], bool):
+                    return _gate(folder, f"{c_locus}.extensible", "dataCollectionExtensibleInvalid")
+                if col_rec.get("extensible") is True and col_base == "LensKV":
+                    return _gate(folder, f"{c_locus}.extensible", "dataCollectionKvExtensible")
+                if "indexes" in col_rec:
+                    idxs = col_rec["indexes"]
+                    if not isinstance(idxs, list):
+                        return _gate(folder, f"{c_locus}.indexes", "dataCollectionIndexesInvalid")
+                    for idx_spec in idxs:
+                        if (
+                            not isinstance(idx_spec, list)
+                            or len(idx_spec) == 0
+                            or not all(isinstance(f, str) and DATA_FIELD_NAME_PATTERN.match(f) for f in idx_spec)
+                        ):
+                            return _gate(folder, f"{c_locus}.indexes", "dataCollectionIndexesInvalid")
+                if "writableBy" in col_rec:
+                    wb = col_rec["writableBy"]
+                    if not isinstance(wb, list) or not all(
+                        isinstance(v, str) and (v == "*" or PLUGIN_ID_PATTERN.match(v)) for v in wb
+                    ):
+                        return _gate(folder, f"{c_locus}.writableBy", "dataCollectionWritableByInvalid")
+                if "immutableDeleteKinds" in col_rec:
+                    ik = col_rec["immutableDeleteKinds"]
+                    if not isinstance(ik, list) or not all(isinstance(v, str) and v.strip() for v in ik):
+                        return _gate(
+                            folder,
+                            f"{c_locus}.immutableDeleteKinds",
+                            "dataCollectionImmutableDeleteKindsInvalid",
+                        )
+            exports = store_rec.get("exports", [])
+            if not isinstance(exports, list):
+                return _gate(folder, f"{s_locus}.exports", "dataExportsArray")
+            seen_exports: set[str] = set()
+            for e_idx, exp in enumerate(exports):
+                e_locus = f"{s_locus}.exports[{e_idx}]"
+                exp_rec = _record(exp)
+                if exp_rec is None:
+                    return _gate(folder, e_locus, "dataExportObject")
+                extra_exp = _extra_key(exp_rec, DATA_EXPORT_FIELDS)
+                if extra_exp:
+                    return _gate(folder, f"{e_locus}.{extra_exp}", "extraField")
+                exp_name = exp_rec.get("name")
+                if not isinstance(exp_name, str) or not DATA_EXPORT_NAME_PATTERN.match(exp_name):
+                    return _gate(folder, f"{e_locus}.name", "dataExportNameInvalid")
+                if exp_name in seen_exports:
+                    return _gate(folder, f"{e_locus}.name", "dataExportNameDuplicate")
+                seen_exports.add(exp_name)
+                exp_col = exp_rec.get("collection")
+                if not isinstance(exp_col, str) or exp_col not in seen_cols:
+                    return _gate(folder, f"{e_locus}.collection", "dataExportCollectionUnknown")
+                if "mode" in exp_rec and exp_rec["mode"] != "read":
+                    return _gate(folder, f"{e_locus}.mode", "dataExportModeInvalid")
+                if "allow" in exp_rec:
+                    allow = exp_rec["allow"]
+                    if (
+                        not isinstance(allow, list)
+                        or len(allow) == 0
+                        or not all(isinstance(v, str) and (v == "*" or PLUGIN_ID_PATTERN.match(v)) for v in allow)
+                    ):
+                        return _gate(folder, f"{e_locus}.allow", "dataExportAllowInvalid")
+
+        extensions = data_record.get("extensions", [])
+        if not isinstance(extensions, list):
+            return _gate(folder, "lens-plugin.json#data.extensions", "dataExtensionsArray")
+        for x_idx, ext in enumerate(extensions):
+            x_locus = f"lens-plugin.json#data.extensions[{x_idx}]"
+            ext_rec = _record(ext)
+            if ext_rec is None:
+                return _gate(folder, x_locus, "dataExtensionObject")
+            extra_ext = _extra_key(ext_rec, DATA_EXTENSION_FIELDS)
+            if extra_ext:
+                return _gate(folder, f"{x_locus}.{extra_ext}", "extraField")
+            target_plugin = ext_rec.get("targetPlugin")
+            if not isinstance(target_plugin, str) or not PLUGIN_ID_PATTERN.match(target_plugin):
+                return _gate(folder, f"{x_locus}.targetPlugin", "dataExtensionTargetPluginInvalid")
+            if target_plugin != plugin_id and target_plugin not in requires_list:
+                return _gate(folder, f"{x_locus}.targetPlugin", "dataExtensionRequiresMissing")
+            target_col = ext_rec.get("targetCollection")
+            if not isinstance(target_col, str) or not DATA_COLLECTION_NAME_PATTERN.match(target_col):
+                return _gate(folder, f"{x_locus}.targetCollection", "dataExtensionTargetCollectionInvalid")
+            if "targetStore" in ext_rec and ext_rec["targetStore"] is not None:
+                ts = ext_rec["targetStore"]
+                if not isinstance(ts, str) or not DATA_STORE_SLUG_PATTERN.match(ts):
+                    return _gate(folder, f"{x_locus}.targetStore", "dataExtensionTargetStoreInvalid")
+            if "indexPaths" in ext_rec:
+                ip = ext_rec["indexPaths"]
+                if not isinstance(ip, list) or not all(
+                    isinstance(p, str) and DATA_FIELD_NAME_PATTERN.match(p) for p in ip
+                ):
+                    return _gate(folder, f"{x_locus}.indexPaths", "dataExtensionIndexPathsInvalid")
 
     return None
 `;

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from dataclasses import dataclass
 from urllib.parse import quote
@@ -13,7 +14,23 @@ import httpx
 from ..config import NexusAuth
 from ..errors import NexusProtocolError
 from ..models.hook_requests import HOOK_FRAMES, PERMISSION, SNAPSHOT, HookReceipt, HookSnapshot, parse_frame, parse_snapshot
+from .observability import emit_transport_event
 from .websocket import SessionTarget
+
+logger = logging.getLogger(__name__)
+
+
+def _emit_stream_event(event: str, summary: str, *, level: str = "warn", agent: str | None = None, session_id: str | None = None, data: dict | None = None) -> None:
+    emit_transport_event(
+        event=event,
+        level=level,
+        component="lens.nexus.stream",
+        outcome="retry" if level == "warn" else "fail",
+        agent=agent,
+        session_id=session_id,
+        summary=summary,
+        data=data,
+    )
 
 
 class HookResponseRefused(NexusProtocolError):
@@ -133,8 +150,22 @@ class HookStream:
                     async with client.ws_connect(self.target.ws_url, headers=headers, protocols=protocols,
                                                  heartbeat=20, max_msg_size=2**21) as ws:
                         await self._read(ws, emit)
-                except (aiohttp.ClientError, OSError, TimeoutError, ValueError, TypeError, RecursionError):
-                    pass  # No upstream exception or request body is published.
+                except (aiohttp.ClientError, OSError, TimeoutError, ValueError, TypeError, RecursionError) as exc:
+                    # No upstream exception or request body is published to stream listeners.
+                    err_kind = type(exc).__name__
+                    logger.warning(
+                        "[stream.hook_watch.disconnected] agent=%s session=%s error_type=%s",
+                        self.target.agent_id,
+                        self.target.session_id,
+                        err_kind,
+                    )
+                    _emit_stream_event(
+                        "stream.hook_watch.disconnected",
+                        f"hook watch disconnected ({err_kind})",
+                        agent=self.target.agent_id,
+                        session_id=self.target.session_id,
+                        data={"error_type": err_kind},
+                    )
                 if not self._closed:
                     emit({"kind": "disconnected"})
                     await asyncio.sleep(1)

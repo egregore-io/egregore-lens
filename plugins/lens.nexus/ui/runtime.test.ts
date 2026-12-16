@@ -679,8 +679,11 @@ describe("NexusUi session runtime contract", () => {
         const lane = ui.sessionLaneKey(target, authority);
         ui.beginSessionOutgoing(target, delivered.text, delivered.clientMessageId!, authority);
         ui.beginSessionOutgoing(target, stillWaiting.text, stillWaiting.clientMessageId!, authority);
-        expect(ui.sessionOutgoing.project(lane, [], "operator").map((row) => row.outgoingStatus))
-          .toEqual(["sending", "sending"]);
+        // T-1513: messages in `sending` state live in the composer aux bar only,
+        // never as transcript bubbles until confirmed sent.
+        expect(ui.sessionOutgoing.project(lane, [], "operator")).toEqual([]);
+        expect(ui.sessionOutgoing.pendingAuxMessages(lane).map((row) => row.clientMessageId))
+          .toEqual([delivered.clientMessageId, stillWaiting.clientMessageId]);
         await ui.bootstrapSession(target, authority.sessionId, true, authority);
         await ui.reconcileNativeQueued(target, authority);
         const reconcileCalls = invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued");
@@ -5149,7 +5152,7 @@ describe("NexusUi session runtime contract", () => {
       name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g",
       direction: direction === "before" ? "before" : "after", limit: 80,
       anchorRowId: "m2", anchorSeq: direction === "before" ? 2 : 1,
-      ...(direction === "latest" ? { syncLatest: true } : {}),
+      ...(direction === "latest" ? { syncLatest: true, anchorRootId: "root" } : {}),
     });
     expect(ctx.fail).not.toHaveBeenCalled();
     ui.dispose();
@@ -5747,6 +5750,7 @@ describe("NexusUi session runtime contract", () => {
         name: "harbor",
         agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g",
         direction: "after", syncLatest: true, anchorRowId: "turn-1", anchorSeq: 1,
+        anchorRootId: "root-1",
         limit: 80,
       },
       { read: true },
@@ -10632,7 +10636,20 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
           ? { sessionId: args.sessionId, sessionNotRetained: true, commands: [] }
           : { sessionId: args.sessionId, commands: [] };
       },
-      session_transcript: () => ({ events: [] }),
+      session_transcript: (args: { sessionId?: string }) => ({
+        events: [
+          {
+            id: `kept-${args.sessionId}`,
+            occurrenceId: `kept-${args.sessionId}`,
+            role: "agent",
+            when: 1,
+            text: `Kept reply from ${args.sessionId}`,
+          },
+        ],
+        head: { root_id: `file-${args.sessionId}`, revision: 1 },
+        cursors: { before: null, after: { row_id: `after-${args.sessionId}` } },
+        mode: "replace",
+      }),
       observe_tail: () => ({ events: [], live: true, turnActive: false }),
     });
     const ui = new NexusUi(ctx);

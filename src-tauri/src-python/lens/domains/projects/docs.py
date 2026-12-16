@@ -21,6 +21,7 @@ from lens.bridge_events import emit_change
 from lens.project_document_rules import (
     _document_header,
     check_page,
+    check_rename,
     slug_from_title,
     source_roots,
 )
@@ -137,7 +138,8 @@ def _page_section(kind: str, header: dict[str, Any], slug: str = "") -> str | No
     return _KIND_DEFAULT_SECTION.get(kind)
 
 
-def _slugify_project_doc_slug(value: str) -> str:
+def _normalize_existing_project_doc_slug(value: str) -> str:
+    """Normalize an existing on-disk or redirect slug without truncating legacy long names."""
     raw = str(value or "").strip()
     if raw.endswith(".md"):
         raw = raw[:-3]
@@ -145,12 +147,20 @@ def _slugify_project_doc_slug(value: str) -> str:
     slug = "-".join(part for part in slug.split("-") if part)
     if not slug:
         raise RuntimeError("project document slug cannot be empty")
+    if len(slug) > _PROJECT_DOC_LEGACY_SLUG_MAX:
+        slug = slug[:_PROJECT_DOC_LEGACY_SLUG_MAX].rstrip("-")
+    return slug
+
+
+def _slugify_project_doc_slug(value: str) -> str:
+    slug = _normalize_existing_project_doc_slug(value)
     if len(slug) > _PROJECT_DOC_SLUG_MAX:
         slug = slug[:_PROJECT_DOC_SLUG_MAX].rstrip("-")
     return slug
 
 
 _PROJECT_DOC_SLUG_MAX = 60
+_PROJECT_DOC_LEGACY_SLUG_MAX = 240
 
 
 def _suffixed_project_doc_slug(base_slug: str, index: int) -> str:
@@ -192,8 +202,15 @@ def _project_doc_dir(project_id: str, kind: str) -> Path:
     return target
 
 
-def _project_doc_path(project_id: str, kind: str, slug: str) -> Path:
-    page = _project_doc_dir(project_id, kind) / f"{_slugify_project_doc_slug(slug)}.md"
+def _project_doc_path(
+    project_id: str,
+    kind: str,
+    slug: str,
+    *,
+    allow_legacy_slug: bool = False,
+) -> Path:
+    normalizer = _normalize_existing_project_doc_slug if allow_legacy_slug else _slugify_project_doc_slug
+    page = _project_doc_dir(project_id, kind) / f"{normalizer(slug)}.md"
     if page.is_symlink() or (page.exists() and not page.is_file()):
         raise ProjectPageRefused("destination_refused", "Select a regular file inside this project.")
     return page
@@ -381,7 +398,7 @@ def _load_project_doc_redirects(project_id: str) -> dict[str, dict[str, Any]]:
         target_slug = value.get("slug")
         if isinstance(target_kind, str) and isinstance(target_slug, str) and target_kind in _PROJECT_DOC_KINDS:
             try:
-                clean_slug = _slugify_project_doc_slug(target_slug)
+                clean_slug = _normalize_existing_project_doc_slug(target_slug)
             except RuntimeError:
                 continue
             out[key] = {"kind": target_kind, "slug": clean_slug, "updated_at": int(value.get("updated_at") or 0)}
@@ -459,14 +476,14 @@ def _sync_frontmatter_redirects(
             else:
                 src_kind, src_raw_slug = kind, raw
             try:
-                src_slug = _slugify_project_doc_slug(src_raw_slug)
+                src_slug = _normalize_existing_project_doc_slug(src_raw_slug)
             except RuntimeError:
                 continue
             src_key = f"{src_kind}/{src_slug}"
             if src_key == current_key:
                 continue
             # Never shadow an active file on disk.
-            if _project_doc_path(project_id, src_kind, src_slug).exists():
+            if _project_doc_path(project_id, src_kind, src_slug, allow_legacy_slug=True).exists():
                 continue
             existing = redirects.get(src_key)
             if not existing or existing.get("kind") != kind or existing.get("slug") != slug:
@@ -497,7 +514,7 @@ def _resolve_project_doc_redirect(
             return None
         visited.add(key)
         cur_kind, cur_slug = next_kind, next_slug
-        if _project_doc_path(project_id, cur_kind, cur_slug).exists():
+        if _project_doc_path(project_id, cur_kind, cur_slug, allow_legacy_slug=True).exists():
             return cur_kind, cur_slug
     return None
 
@@ -1077,17 +1094,23 @@ async def project_doc_read_impl(
         critique_path = _impeccable_critique_path_for_slug(project_id, body.slug)
         if critique_path is not None:
             return _impeccable_critique_doc(project_id, critique_path)
-    requested_slug = _slugify_project_doc_slug(body.slug)
-    path = _project_doc_path(project_id, kind, requested_slug)
-    if path.exists():
-        return _project_doc_from_path(project_id, kind, path)
-    redirected = _resolve_project_doc_redirect(project_id, kind, requested_slug)
-    if redirected is not None:
-        target_kind, target_slug = redirected
-        target_path = _project_doc_path(project_id, target_kind, target_slug)
-        if target_path.exists():
-            doc = _project_doc_from_path(project_id, target_kind, target_path)
-            return doc.model_copy(update={"redirected_from": requested_slug})
+    requested_slug = _normalize_existing_project_doc_slug(body.slug)
+    candidates = [requested_slug]
+    if len(requested_slug) > _PROJECT_DOC_SLUG_MAX:
+        short_slug = _slugify_project_doc_slug(requested_slug)
+        if short_slug != requested_slug:
+            candidates.append(short_slug)
+    for candidate in candidates:
+        path = _project_doc_path(project_id, kind, candidate, allow_legacy_slug=True)
+        if path.exists():
+            return _project_doc_from_path(project_id, kind, path)
+        redirected = _resolve_project_doc_redirect(project_id, kind, candidate)
+        if redirected is not None:
+            target_kind, target_slug = redirected
+            target_path = _project_doc_path(project_id, target_kind, target_slug, allow_legacy_slug=True)
+            if target_path.exists():
+                doc = _project_doc_from_path(project_id, target_kind, target_path)
+                return doc.model_copy(update={"redirected_from": candidate})
     raise RuntimeError(f"project document not found: {kind}/{requested_slug}")
 
 
@@ -1095,14 +1118,22 @@ def _page_or_redirect_exists(project_id: str, kind: str, slug: str) -> bool:
     try:
         clean_pid = _validate_project_id(project_id)
         clean_kind = _validate_project_doc_kind(kind)
-        clean_slug = _slugify_project_doc_slug(slug)
+        clean_slug = _normalize_existing_project_doc_slug(slug)
     except (RuntimeError, ValueError):
         return False
     if _read_project(clean_pid) is None:
         return False
-    if _project_doc_path(clean_pid, clean_kind, clean_slug).exists():
-        return True
-    return _resolve_project_doc_redirect(clean_pid, clean_kind, clean_slug) is not None
+    candidates = [clean_slug]
+    if len(clean_slug) > _PROJECT_DOC_SLUG_MAX:
+        short_slug = _slugify_project_doc_slug(clean_slug)
+        if short_slug != clean_slug:
+            candidates.append(short_slug)
+    for candidate in candidates:
+        if _project_doc_path(clean_pid, clean_kind, candidate, allow_legacy_slug=True).exists():
+            return True
+        if _resolve_project_doc_redirect(clean_pid, clean_kind, candidate) is not None:
+            return True
+    return False
 
 
 def _validate_page_text(
@@ -1169,6 +1200,24 @@ def _validate_page_text(
         starter_id=starter_id,
         slug=slug if (enforce_slug and starter_id is None and kind in _PROJECT_DOC_INDEX_KINDS) else None,
         page_kind=kind if kind in _PROJECT_DOC_INDEX_KINDS else None,
+    )
+    errors = [issue for issue in problems if issue.level == "error"]
+    if errors:
+        raise ProjectPageRefused("bad_field", "\n".join(str(issue) for issue in errors[:10]))
+
+
+def _validate_rename_text(
+    content: str,
+    *,
+    starter_id: str | None = None,
+    kind: str | None = None,
+    slug: str | None = None,
+    enforce_slug: bool = False,
+) -> None:
+    problems = check_rename(
+        content,
+        starter_id=starter_id,
+        slug=slug if (enforce_slug and starter_id is None and kind in _PROJECT_DOC_INDEX_KINDS) else None,
     )
     errors = [issue for issue in problems if issue.level == "error"]
     if errors:
@@ -1483,7 +1532,7 @@ async def project_doc_rename_impl(
 def _rename_document(body: ProjectDocRenameArgs, app_handle: "AppHandle") -> ProjectDoc:
     project_id = _validate_project_id(body.project_id)
     kind = _validate_project_doc_kind(body.kind)
-    old_slug = _slugify_project_doc_slug(body.slug)
+    old_slug = _normalize_existing_project_doc_slug(body.slug)
     raw_new_slug = str(body.new_slug or "").strip()
     if kind == "reports" and (
         old_slug.startswith(_IMPECCABLE_CRITIQUE_SLUG_PREFIX)
@@ -1491,7 +1540,13 @@ def _rename_document(body: ProjectDocRenameArgs, app_handle: "AppHandle") -> Pro
     ):
         raise ProjectPageRefused("destination_refused", "Linked reports are read-only and cannot be renamed.")
     with _PAGE_WRITE_LOCK:
-        old_path = _project_doc_path(project_id, kind, old_slug)
+        old_path = _project_doc_path(project_id, kind, old_slug, allow_legacy_slug=True)
+        if not old_path.exists() and len(old_slug) > _PROJECT_DOC_SLUG_MAX:
+            short_old = _slugify_project_doc_slug(old_slug)
+            short_path = _project_doc_path(project_id, kind, short_old)
+            if short_path.exists():
+                old_slug = short_old
+                old_path = short_path
         if not old_path.exists():
             raise ProjectPageRefused(
                 "page_missing",
@@ -1507,6 +1562,8 @@ def _rename_document(body: ProjectDocRenameArgs, app_handle: "AppHandle") -> Pro
                 raise ProjectPageRefused("bad_field", "Provide a new title so Lens can generate the new file name.")
             new_slug = _allocate_unique_slug(project_id, kind, generated, allow_existing=old_slug)
         else:
+            if kind == "templates" and len(raw_new_slug) > 64:
+                raise ProjectPageRefused("bad_field", "Template identifier must be 64 characters or fewer.")
             new_slug = _slugify_project_doc_slug(raw_new_slug)
         if kind == "reports" and new_slug.startswith(_IMPECCABLE_CRITIQUE_SLUG_PREFIX):
             raise ProjectPageRefused("destination_refused", "Linked reports are read-only and cannot be renamed.")
@@ -1514,8 +1571,7 @@ def _rename_document(body: ProjectDocRenameArgs, app_handle: "AppHandle") -> Pro
         if new_slug != old_slug and new_path.exists():
             raise ProjectPageRefused("page_changed", "A page with this name already exists.")
         if kind in PROJECT_PAGE_KINDS or kind == "templates":
-            _validate_page_text(
-                project_id,
+            _validate_rename_text(
                 next_content,
                 starter_id=new_slug if kind == "templates" else None,
                 kind=kind,

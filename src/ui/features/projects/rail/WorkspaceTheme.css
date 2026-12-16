@@ -1,0 +1,84 @@
+/* Shared rail metrics. Only the expanded workbench owns these values. */
+.lens-rail-merged:has(.lens-ws-body) {
+  --rail-ink: var(--lens-text-primary);
+  --rail-caption: color-mix(in srgb, var(--rail-ink) 70%, transparent);
+  --rail-selection: color-mix(in srgb, var(--rail-ink) 7%, transparent);
+  --rail-line: color-mix(in srgb, var(--rail-ink) 9%, transparent);
+  --rail-row: 2.5rem;
+  --rail-caption-font: 500 .8125rem/1.4 var(--lens-font-ui);
+  --rail-row-font: 500 .875rem/1.4 var(--lens-font-ui);
+  --rail-radius: 11px;
+}
+.lens-rail-merged .lens-dock-tab:focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+.lens-rail-merged .lens-dock-tab:focus-visible {
+  outline: 2px solid var(--lens-text-secondary);
+  outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  .lens-rail-merged:has(.lens-ws-body) { --rail-row: 44px; }
+}
+.lens-ws-body {
+  & .lens-rl-row, & .lens-rail-nav-item, & .lens-projects-home-rail-row {
+    min-height: var(--rail-row);
+    padding: 4px 10px;
+    gap: 10px;
+    border-radius: var(--rail-radius);
+    color: var(--rail-ink);
+    font: var(--rail-row-font);
+  }
+  & .lens-rl-row.is-active, & .lens-styled-row[data-selected=true], & .lens-rail-nav-item[data-rail-active=true] {
+    background: var(--rail-selection);
+    color: var(--rail-ink);
+    box-shadow: none;
+  }
+  & .lens-rl-row.is-active::before, & .lens-styled-row[data-selected]::before { content: none; }
+  & .lens-rl-row > svg, & .lens-rl-row.is-active > svg { color: var(--lens-text-secondary); width: 16px; height: 16px; }
+  & .lens-projects-home-rail-row strong { color: var(--rail-ink); font-weight: 500; }
+  & .lens-home-rail-search-head { padding: 4px 0 14px; border: 0; }
+  & .lens-home-rail-search-head > strong, & .lens-rail-panel-title { display: none; }
+  & .lens-projects-home-rail-search input {
+    height: 36px;
+    padding-left: 34px;
+    border: 1px solid var(--rail-line);
+    border-radius: var(--rail-radius);
+    background: color-mix(in srgb, var(--rail-ink) 3%, transparent);
+    font-size: .875rem;
+  }
+  & .lens-projects-home-rail-search > svg { left: 12px; }
+  & .lens-home-rail-scroll { padding: 0; }
+  & .lens-home-rail-caption { margin: 14px 0 4px; }
+  & .lens-home-rail-project { padding-right: 10px; }
+  & .lens-rail-project-scope { padding: 0 9px; }
+  & .lens-rail-project-scope-card {
+    border: none;
+    border-radius: var(--rail-radius);
+    padding: 4px 10px;
+    background: color-mix(in srgb, var(--rail-ink) 4%, transparent);
+  }
+  & .lens-rail-project-scope-chip { font: var(--rail-row-font); min-height: 32px; }
+  & .lens-rail-section-body { gap: 2px; }
+  & .lens-rail-section-header, & .lens-home-rail-caption, & .lens-rail-panel-section {
+    min-height: 34px;
+    padding: 0 8px;
+  }
+  & .lens-rail-section-toggle { padding: 0; opacity: 1; }
+  & .lens-rail-section-toggle span, & .lens-home-rail-caption, & .lens-rail-panel-section {
+    font: var(--rail-caption-font);
+    letter-spacing: normal;
+    text-transform: none;
+    color: var(--rail-caption);
+  }
+  & .lens-rail-row-count, & .lens-rail-section-toggle .lens-rail-section-count {
+    color: var(--lens-text-muted);
+    font: 500 .75rem var(--lens-font-ui);
+    font-variant-numeric: tabular-nums;
+  }
+  & .lens-rail-nav { overflow: auto; }
+}
+.lens-rail-merged .lens-ws-body .lens-ws-section { margin-bottom: 16px; }
+.lens-rail-merged .lens-ws-body .lens-ws-tab { min-height: var(--rail-row); font: var(--rail-row-font); }
+.lens-rail-merged .lens-ws-body .lens-ws-tab[aria-current] { background: var(--rail-selection); }
+.lens-rail-merged .lens-ws-body .lens-ws-bar button { font: var(--rail-caption-font); color: var(--rail-caption); }

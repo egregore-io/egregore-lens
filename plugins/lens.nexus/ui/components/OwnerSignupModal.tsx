@@ -1,28 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import {
-  AlertCircle,
-  Check,
-  ExternalLink,
-  Globe,
-  Info,
-  KeyRound,
-  Laptop,
-  Loader2,
-  RefreshCw,
-  Shield,
-  Smartphone,
-} from "lucide-react";
-import { ModalDialog } from "@/ui/design/patterns/frames";
+// Owner passkey pages (v5 signup + passkey): "Create your passkey" with the
+// choice of this machine/security key or a phone, and "Set up on your phone"
+// with the QR code. The step state lives with the Devices view.
+import { useEffect, useState } from "react";
+import { Fingerprint, KeyRound, Monitor, QrCode, Smartphone } from "lucide-react";
 import { Button } from "@/ui/design/primitives/controls";
-import { Tooltip, TooltipProvider } from "@/ui/design/primitives/overlays";
-import { formatCountdownMmSs } from "../devicesApi";
+import { FIRST_PASSKEY_DEFAULT, SIGNUP_LOCAL_ONLY_LINE } from "../ownerAuthPolicy";
+import { formatCountdownPadded } from "./PairDeviceModal";
 import {
-  FIRST_PASSKEY_DEFAULT,
-  SIGNUP_LOCAL_ONLY_DETAIL,
-  SIGNUP_LOCAL_ONLY_LINE,
-} from "../ownerAuthPolicy";
-import { buildQrSvgGeometry } from "../qrSvg";
+  CenteredStepPanel,
+  ChoiceLine,
+  InsetBox,
+  NodeDiagram,
+  QrTile,
+} from "./access/AccessKit";
 
 export type PasskeyStepState =
   | { kind: "intro"; fromPairing?: boolean }
@@ -40,345 +30,227 @@ export type PasskeyStepState =
   | { kind: "error"; message: string }
   | { kind: "cancelled" };
 
-export type OwnerSignupModalProps = {
-  open: boolean;
-  ownerName: string;
-  machineName: string;
-  initialStep?: PasskeyStepState;
-  step?: PasskeyStepState;
-  returnFocusTo?: HTMLElement | null;
-  onClose: () => void;
-  onDone?: () => void;
-  onStartMachinePasskey: () => Promise<void> | void;
-  onStartPhoneQr: () => Promise<void> | void;
-  onOpenReachSettings?: () => void;
-};
+type PasskeyWhere = "machine" | "phone";
 
-function ownerInitials(name: string): string {
-  const clean = name.trim();
-  return clean ? clean.charAt(0).toUpperCase() : "O";
-}
-
-function LocalOnlyShieldLine() {
-  return (
-    <div className="nx-su-line is-good">
-      <Shield size={14} aria-hidden="true" />
-      <span>{SIGNUP_LOCAL_ONLY_LINE}</span>
-      <Tooltip className="nx-dev-tip" side="bottom" label={SIGNUP_LOCAL_ONLY_DETAIL}>
-        <button type="button" className="nx-dev-info" aria-label="Where passkeys live">
-          <Info size={13} aria-hidden="true" />
-        </button>
-      </Tooltip>
-    </div>
-  );
-}
-
-function OwnerIdentityBadge({
+function Outcome({
+  step,
   ownerName,
-  subtitle,
-  activeReach = false,
+  onDone,
 }: {
+  step: PasskeyStepState;
   ownerName: string;
-  subtitle: string;
-  activeReach?: boolean;
+  onDone: () => void;
 }) {
-  return (
-    <div className="nx-su-id">
-      <span className="nx-su-av" aria-hidden="true">
-        {ownerInitials(ownerName)}
-      </span>
-      <span className="nx-dev-grow">
-        <span className="nx-dev-name nx-dev-ellipsis">{ownerName}</span>
-        <span className="nx-dev-sub">{subtitle}</span>
-      </span>
-      <span
-        className={`nx-su-reach${activeReach ? " is-on" : ""}`}
-        title="Phone · Web console · Your other machines"
-      >
-        <Smartphone size={13} aria-hidden="true" />
-        <Globe size={13} aria-hidden="true" />
-        <Laptop size={13} aria-hidden="true" />
-      </span>
-    </div>
-  );
+  if (step.kind === "waiting-machine")
+    return (
+      <InsetBox testId="owner-signup-waiting" role="status">
+        <p>Follow the passkey prompt. Touch your security key or confirm on screen.</p>
+      </InsetBox>
+    );
+  if (step.kind === "success")
+    return (
+      <InsetBox testId="owner-signup-success" role="status">
+        <p>
+          <strong>You're signed up.</strong> {ownerName}'s passkey is on {step.label}.
+        </p>
+        <Button variant="primary" onClick={onDone}>
+          Done
+        </Button>
+      </InsetBox>
+    );
+  if (step.kind === "error")
+    return (
+      <InsetBox testId="owner-signup-error" role="alert">
+        <p>
+          <strong>The passkey wasn't saved.</strong> {step.message}
+        </p>
+      </InsetBox>
+    );
+  if (step.kind === "cancelled")
+    return (
+      <InsetBox testId="owner-signup-cancelled" role="status">
+        <p>
+          <strong>No passkey made.</strong> Nothing changed. This machine still knows you.
+        </p>
+      </InsetBox>
+    );
+  return null;
 }
 
-export function OwnerSignupModal({
-  open,
+/** v5 "Create your passkey": where to keep it, then Create passkey. */
+export function OwnerSignupPage({
   ownerName,
   machineName,
-  initialStep,
-  step: controlledStep,
-  returnFocusTo,
-  onClose,
+  step,
+  onCancel,
   onDone,
   onStartMachinePasskey,
   onStartPhoneQr,
-  onOpenReachSettings,
-}: OwnerSignupModalProps) {
-  const fallbackReturnFocusRef = useRef<HTMLElement | null>(null);
-  const [internalStep, setInternalStep] = useState<PasskeyStepState>(
-    () => controlledStep ?? initialStep ?? { kind: "intro" },
+}: {
+  ownerName: string;
+  machineName: string;
+  step: PasskeyStepState;
+  onCancel: () => void;
+  onDone: () => void;
+  onStartMachinePasskey: () => Promise<void> | void;
+  onStartPhoneQr: () => Promise<void> | void;
+}) {
+  const [where, setWhere] = useState<PasskeyWhere>(
+    FIRST_PASSKEY_DEFAULT === "qr" ? "phone" : "machine",
   );
+  const busy = step.kind === "waiting-machine";
+  const done = step.kind === "success";
+  const fromPairing = step.kind === "intro" && step.fromPairing;
+  const create = () =>
+    void (where === "phone" ? onStartPhoneQr() : onStartMachinePasskey());
+  return (
+    <CenteredStepPanel
+      testId="owner-signup-modal"
+      step={step.kind}
+      icon={<Fingerprint size={25} />}
+      title="Create your passkey"
+      note={
+        fromPairing
+          ? `Before you pair a device, choose where to keep the passkey for ${machineName}.`
+          : `Choose where to keep the passkey for ${machineName}.`
+      }
+      footer={
+        done ? null : (
+          <>
+            <Button variant="default" onClick={onCancel}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              disabled={busy}
+              data-testid="owner-signup-create"
+              onClick={create}
+            >
+              {step.kind === "error" || step.kind === "cancelled" ? "Try again" : "Create passkey"}
+            </Button>
+          </>
+        )
+      }
+    >
+      <NodeDiagram
+        nodes={[
+          <Smartphone key="phone" size={24} />,
+          <KeyRound key="key" size={24} />,
+          <Monitor key="machine" size={24} />,
+        ]}
+      />
+      <div role="radiogroup" aria-label="Where to keep the passkey">
+        <ChoiceLine
+          type="radio"
+          name="nx-passkey-where"
+          title="This machine or a security key"
+          description="Confirm on screen or touch your security key."
+          checked={where === "machine"}
+          disabled={busy || done}
+          onChange={() => setWhere("machine")}
+        />
+        <ChoiceLine
+          type="radio"
+          name="nx-passkey-where"
+          title="Use your phone"
+          description="Scan a code with your phone."
+          checked={where === "phone"}
+          disabled={busy || done}
+          onChange={() => setWhere("phone")}
+        />
+      </div>
+      <p className="nx-ax-note">You can keep using this machine without signing up.</p>
+      <p className="nx-ax-fine">{SIGNUP_LOCAL_ONLY_LINE}</p>
+      {done ? null : (
+        <Button
+          variant="default"
+          disabled={busy}
+          data-testid="owner-signup-phone-setup"
+          onClick={() => void onStartPhoneQr()}
+        >
+          <QrCode size={16} aria-hidden="true" />
+          Phone setup
+        </Button>
+      )}
+      <Outcome step={step} ownerName={ownerName} onDone={onDone} />
+    </CenteredStepPanel>
+  );
+}
+
+/** v5 "Set up on your phone": the QR code a phone scans to make the passkey. */
+export function PhonePasskeyPage({
+  ownerName,
+  machineName,
+  step,
+  onCancel,
+  onDone,
+  onUseThisMachine,
+  onChangeRemoteAccess,
+}: {
+  ownerName: string;
+  machineName: string;
+  step: PasskeyStepState;
+  onCancel: () => void;
+  onDone: () => void;
+  onUseThisMachine: () => void;
+  onChangeRemoteAccess: () => void;
+}) {
   const [now, setNow] = useState(() => Date.now());
-
+  const expiresAt = step.kind === "waiting-qr" ? step.expiresAt ?? 0 : 0;
   useEffect(() => {
-    if (!open) return;
-    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
-      fallbackReturnFocusRef.current = document.activeElement;
-    }
-    setInternalStep(controlledStep ?? initialStep ?? { kind: "intro" });
-  }, [open, initialStep, controlledStep]);
-
-  const activeStep = controlledStep ?? internalStep;
-
-  useEffect(() => {
-    if (!open || activeStep.kind !== "waiting-qr" || !activeStep.expiresAt) return;
+    if (!expiresAt) return;
     setNow(Date.now());
     const id = window.setInterval(() => setNow(Date.now()), 1_000);
     return () => window.clearInterval(id);
-  }, [open, activeStep]);
-
-  const qrGeometry = useMemo(() => {
-    if (activeStep.kind !== "waiting-qr" || !activeStep.qrUrl) return null;
-    try {
-      return buildQrSvgGeometry(activeStep.qrUrl);
-    } catch {
-      return null;
-    }
-  }, [activeStep]);
-
-  if (!open) return null;
-
-  const title =
-    activeStep.kind === "intro" && activeStep.fromPairing ? "Pair a device" : "Sign up";
-
-  const triggerPrimarySignup = () => {
-    if (FIRST_PASSKEY_DEFAULT === "qr") {
-      void onStartPhoneQr();
-    } else {
-      void onStartMachinePasskey();
-    }
-  };
-
-  let footer: React.ReactNode = null;
-  if (activeStep.kind === "intro") {
-    footer = (
-      <div className="nx-dev-modal-row">
-        <Button variant="ghost" size="sm" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button variant="primary" size="sm" onClick={triggerPrimarySignup}>
-          <KeyRound size={14} aria-hidden="true" />
-          Create passkey
-        </Button>
-      </div>
-    );
-  } else if (activeStep.kind === "waiting-qr") {
-    const countdown = activeStep.expiresAt ? formatCountdownMmSs(activeStep.expiresAt, now) : "";
-    footer = (
-      <div className="nx-su-footer-wait">
-        <span className="nx-su-wait">
-          <Loader2 size={13} aria-hidden="true" className="nx-su-spin" />
-          <span>Waiting for your phone…{countdown ? ` ${countdown}` : ""}</span>
-        </span>
-        <Button variant="ghost" size="sm" onClick={onClose}>
-          Cancel
-        </Button>
-      </div>
-    );
-  } else if (activeStep.kind === "qr-unreachable") {
-    footer = (
-      <div className="nx-dev-modal-row">
-        <Button variant="ghost" size="sm" onClick={onClose}>
-          Cancel
-        </Button>
-      </div>
-    );
-  } else if (activeStep.kind === "waiting-machine") {
-    footer = (
-      <div className="nx-dev-modal-row">
-        <Button variant="ghost" size="sm" onClick={onClose}>
-          Cancel
-        </Button>
-      </div>
-    );
-  } else if (activeStep.kind === "success") {
-    footer = (
-      <div className="nx-dev-modal-row">
-        <Button
-          variant="primary"
-          size="sm"
-          onClick={() => {
-            onDone?.();
-            onClose();
-          }}
-        >
-          Done
-        </Button>
-      </div>
-    );
-  } else if (activeStep.kind === "error") {
-    footer = (
-      <div className="nx-dev-modal-row">
-        <Button variant="ghost" size="sm" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button variant="primary" size="sm" onClick={triggerPrimarySignup}>
-          <RefreshCw size={13} aria-hidden="true" />
-          Try again
-        </Button>
-      </div>
-    );
-  } else {
-    footer = (
-      <div className="nx-dev-modal-row">
-        <Button variant="ghost" size="sm" onClick={onClose}>
-          Close
-        </Button>
-        <Button variant="primary" size="sm" onClick={triggerPrimarySignup}>
-          <RefreshCw size={13} aria-hidden="true" />
-          Try again
-        </Button>
-      </div>
-    );
-  }
-
-  const modalNode = (
-    <TooltipProvider>
-      <ModalDialog
-        open
-        title={title}
-        onClose={onClose}
-        returnFocusTo={returnFocusTo !== undefined ? returnFocusTo : fallbackReturnFocusRef.current}
-        overlayClassName="nx-modal-overlay"
-        panelClassName="nx-modal-panel nx-dev-modal-panel nx-su-dlg"
-        panelProps={{ "data-testid": "owner-signup-modal" }}
-        footer={footer}
-      >
-        <div className="nx-su-dlg-b">
-          {activeStep.kind === "intro" ? (
-            <>
-              <div className="nx-su-tile" aria-hidden="true">
-                <KeyRound size={20} />
-              </div>
-              <div className="nx-su-t">First, make your passkey</div>
-              <OwnerIdentityBadge ownerName={ownerName} subtitle={`Owner of ${machineName}`} />
-              <div className="nx-su-s">
-                One passkey, no password. Your devices sign in with it.
-              </div>
-              <LocalOnlyShieldLine />
-            </>
-          ) : activeStep.kind === "waiting-qr" ? (
-            <>
-              <div className="nx-su-s">Scan with your phone to make the passkey</div>
-              <div className="nx-su-qr">
-                {qrGeometry ? (
-                  <svg
-                    viewBox={`0 0 ${qrGeometry.total} ${qrGeometry.total}`}
-                    shapeRendering="crispEdges"
-                    role="img"
-                    aria-label="Passkey signup QR code"
-                    data-testid="owner-signup-qr-svg"
-                    data-qr-value={activeStep.qrUrl}
-                  >
-                    <path d={qrGeometry.pathData} fill="currentColor" />
-                  </svg>
-                ) : (
-                  <Loader2 size={22} aria-hidden="true" className="nx-su-spin" />
-                )}
-              </div>
-              {activeStep.webUrl ? (
-                <a
-                  className="nx-su-alt"
-                  href={activeStep.webUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <ExternalLink size={12} aria-hidden="true" />
-                  Open desktop browser link
-                </a>
-              ) : null}
-              <button
-                type="button"
-                className="nx-su-alt"
-                onClick={() => void onStartMachinePasskey()}
-              >
-                Use this machine or a security key
-              </button>
-              <LocalOnlyShieldLine />
-            </>
-          ) : activeStep.kind === "qr-unreachable" ? (
-            <>
-              <div className="nx-su-tile is-idle" aria-hidden="true">
-                <Smartphone size={20} />
-              </div>
-              <div className="nx-su-s">
-                Turn on a relay or set your HTTPS address to create a passkey on your phone — or create one on this machine below
-              </div>
-              <button
-                type="button"
-                className="nx-su-alt"
-                onClick={() => void onStartMachinePasskey()}
-              >
-                Use this machine or a security key
-              </button>
-              {onOpenReachSettings ? (
-                <button
-                  type="button"
-                  className="nx-su-alt"
-                  onClick={onOpenReachSettings}
-                >
-                  Open Reach settings
-                </button>
-              ) : null}
-              <LocalOnlyShieldLine />
-            </>
-          ) : activeStep.kind === "waiting-machine" ? (
-            <>
-              <div className="nx-su-tile" aria-hidden="true">
-                <KeyRound size={20} />
-                <span className="nx-su-ring">
-                  <Loader2 size={54} />
-                </span>
-              </div>
-              <div className="nx-su-t">Follow the passkey prompt</div>
-              <div className="nx-su-s">Touch your security key or confirm on screen.</div>
-              <LocalOnlyShieldLine />
-            </>
-          ) : activeStep.kind === "success" ? (
-            <>
-              <div className="nx-su-tile is-good" aria-hidden="true">
-                <Check size={20} />
-              </div>
-              <div className="nx-su-t">You're signed up</div>
-              <OwnerIdentityBadge
-                ownerName={ownerName}
-                subtitle={`Passkey on ${activeStep.label}`}
-                activeReach
-              />
-            </>
-          ) : activeStep.kind === "error" ? (
-            <>
-              <div className="nx-su-tile is-bad" aria-hidden="true">
-                <AlertCircle size={20} />
-              </div>
-              <div className="nx-su-t">The passkey wasn't saved</div>
-              <div className="nx-su-s">{activeStep.message}</div>
-            </>
-          ) : (
-            <>
-              <div className="nx-su-tile is-idle" aria-hidden="true">
-                <KeyRound size={20} />
-              </div>
-              <div className="nx-su-t">No passkey made</div>
-              <div className="nx-su-s">Nothing changed. This machine still knows you.</div>
-            </>
-          )}
-        </div>
-      </ModalDialog>
-    </TooltipProvider>
+  }, [expiresAt]);
+  const done = step.kind === "success";
+  return (
+    <CenteredStepPanel
+      testId="owner-signup-modal"
+      step={step.kind}
+      icon={<Fingerprint size={25} />}
+      title="Set up on your phone"
+      note="Scan the code, then follow the passkey prompt on your device."
+      footer={
+        done ? null : (
+          <Button variant="default" onClick={onCancel}>
+            Cancel
+          </Button>
+        )
+      }
+    >
+      {step.kind === "waiting-qr" && step.qrUrl ? (
+        <>
+          <QrTile
+            value={step.qrUrl}
+            label="Passkey signup QR code"
+            testId="owner-signup-qr-svg"
+          />
+          <div className="nx-ax-fine" role="status">
+            Waiting for your phone
+            {expiresAt ? ` · ${formatCountdownPadded(expiresAt, now)} remaining` : ""}
+          </div>
+        </>
+      ) : step.kind === "qr-unreachable" ? (
+        <InsetBox testId="owner-signup-unreachable">
+          <p>
+            Phones can't reach {machineName} yet. Turn on a relay or set your HTTPS
+            address in Remote access, or create the passkey on this machine.
+          </p>
+        </InsetBox>
+      ) : null}
+      <p className="nx-ax-fine">{SIGNUP_LOCAL_ONLY_LINE}</p>
+      {done ? null : (
+        <>
+          <Button variant="default" onClick={onUseThisMachine}>
+            Use this machine instead
+          </Button>
+          <Button variant="default" onClick={onChangeRemoteAccess}>
+            Change remote access
+          </Button>
+        </>
+      )}
+      <Outcome step={step} ownerName={ownerName} onDone={onDone} />
+    </CenteredStepPanel>
   );
-
-  return typeof document === "undefined" ? modalNode : createPortal(modalNode, document.body);
 }

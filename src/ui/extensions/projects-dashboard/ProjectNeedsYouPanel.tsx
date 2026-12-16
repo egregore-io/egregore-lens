@@ -786,17 +786,40 @@ function DecisionCard({
  * decisions are read, or when the decision is not open (the overlay then
  * shows its recorded answer).
  */
-export function DecisionOverlayCard({ decisionRef, projectId }: { decisionRef: string; projectId: string | null }) {
+export function DecisionOverlayCard({
+  decisionRef,
+  projectId,
+  allPages = false,
+  showStates = false,
+}: {
+  decisionRef: string;
+  projectId: string | null;
+  /** Read every page of open decisions (a queued decision may be past the first five). */
+  allPages?: boolean;
+  /** Say loading, unavailable or no-longer-open instead of drawing nothing (the Needs you badge). */
+  showStates?: boolean;
+}) {
   const baseId = useId();
   const scope = useMemo(() => (projectId ? { kind: "project" as const, projectId } : null), [projectId]);
-  const open = useProjectOpenDecisions(scope);
+  const open = useProjectOpenDecisions(scope, allPages);
   const [notice, setNotice] = useState<DecisionNotice | null>(null);
   const view = open.view;
   const decision = view.state === "current" || view.state === "stale"
     ? view.decisions.find((candidate) => candidate.ref === decisionRef) ?? null
     : null;
   if (!decision) {
-    return notice ? <p className="lens-projects-decision-notice" role="status">{notice.text}</p> : null;
+    if (notice) return <p className="lens-projects-decision-notice" role="status">{notice.text}</p>;
+    if (!showStates) return null;
+    if (view.state === "loading") {
+      return <LoadingPlaceholder className="lens-projects-decisions-note" label={`Loading ${decisionRef}…`} />;
+    }
+    return (
+      <p className="lens-projects-decision-problem" role="status">
+        {view.state === "current" || view.state === "stale"
+          ? `${decisionRef} is no longer open.`
+          : "Decisions are not available in this window."}
+      </p>
+    );
   }
   return open.answer ? (
     <ActionableDecision

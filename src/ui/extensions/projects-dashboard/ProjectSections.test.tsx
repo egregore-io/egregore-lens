@@ -19,6 +19,7 @@ vi.mock("@/ui/extensions/host", () => ({
 }));
 vi.mock("./projectWorkspaces", () => ({isWorkspaceResource: vi.fn()}));
 vi.mock("./ProjectManagerControl", () => ({ProjectManagerControl: vi.fn()}));
+vi.mock("./team/ProjectTeam", () => ({ProjectTeam: vi.fn()}));
 afterEach(() => { cleanup(); vi.resetAllMocks(); env.visit = 1; });
 
 it("reads Projects and Board separately; switching Projects never writes the Board mode", async () => {

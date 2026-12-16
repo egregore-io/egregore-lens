@@ -1,3 +1,4 @@
+import { ConversationReplies } from "./ConversationReplies";
 // The conversation surface — thread + session + dm (synthetic DM thread) modes.
 // All modes render through the house ChatPanel. Thread mode may pass a transcript
 // hero into the ChatPanel header slot; the app-header remains the only chrome
@@ -16,6 +17,7 @@ import {
 } from "react";
 import { Clock, RotateCcw, Send, TriangleAlert } from "lucide-react";
 import { humanErrorMessage } from "@/lib/humanErrors";
+import { phoneCacheActive } from "@/lib/phoneCache";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { ChatMentionsContext } from "@/ui/features/chat/composer/ChatMentions";
 import { afterChatAccepted, chatMentionControl } from "../chatMentions";
@@ -948,7 +950,7 @@ const EMPTY_SESSION_LIFECYCLE_OPS: ReadonlyMap<string, AgentLifecycleOperation> 
 const NOOP_SESSION_LIFECYCLE_SUB = () => () => {};
 
 function makeLiveConversation(ui: NexusUi) {
-  return function NexusConversation({ params, active, close, snapshot, draft }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft }) {
+  return function NexusConversation({ params, active, close, chatBinding, updateParams, snapshot, draft }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft }) {
     const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
     const needsAppHeaderInset = frameUnderAppHeader ?? true;
     // In-place sign-in (Prism, dm m_4079e6ae): the human gets blocked HERE,
@@ -1198,14 +1200,102 @@ function makeLiveConversation(ui: NexusUi) {
         snapshot.status.gatewayUrl === linkedGatewayUrl);
     useEffect(() => {
       if (!waitingForRoster || !explicitSessionAuthority) return;
-      void ui.restoreKeptSession(target, explicitSessionAuthority);
+      if (phoneCacheActive()) {
+        void ui.restoreKeptSession(target, explicitSessionAuthority);
+      }
       void ui.store.refresh();
     }, [explicitSessionAuthority, snapshot.sourceEpoch, target, ui, waitingForRoster]);
+    // T-1651 / T-1659: When an open session pane's bound sessionId is stopped,
+    // offline, or replaced on the same Gateway + (agentId, node/locality), rebind
+    // automatically to the unambiguous live successor so the composer, runtime
+    // watch, and lifecycle banner follow the active session instead of targeting
+    // a dead legacy runtime. Never cross Gateways, agentIds, or localities.
+    const canRebindStaleSession = Boolean(
+      mode === "session" &&
+        explicitSessionAuthority &&
+        !linkedSourceBlocked &&
+        status?.connected === true &&
+        !snapshot.gatewayOffline &&
+        !ui.store.replacingPublishedAuthority &&
+        rosterFromCapturedSource(
+          snapshot,
+          linkedGatewayUrl ?? status.gatewayUrl ?? "",
+        ),
+    );
+    const hasExactChatBinding =
+      classifySideChatBinding(chatBinding).kind === "exact";
+    const reboundSuccessorMember = useMemo<NexusMember | null>(() => {
+      if (
+        !canRebindStaleSession ||
+        !explicitSessionAuthority ||
+        typeof ui.liveSuccessorMemberForAgent !== "function"
+      ) {
+        return null;
+      }
+      return ui.liveSuccessorMemberForAgent(target, explicitSessionAuthority);
+    }, [
+      canRebindStaleSession,
+      explicitSessionAuthority,
+      snapshot.members,
+      snapshot.runtimes,
+      target,
+      ui,
+    ]);
+    const reboundSuccessorSessionId =
+      reboundSuccessorMember?.sessionId?.trim() ?? "";
+    const reboundSuccessorName = reboundSuccessorMember?.name?.trim() ?? "";
+    useEffect(() => {
+      // Only mutate tab params.sessionId when no exact chatBinding pins the
+      // prior sessionId (exactAgentParamsAgree would flag a binding mismatch).
+      if (
+        hasExactChatBinding ||
+        typeof updateParams !== "function" ||
+        !reboundSuccessorSessionId ||
+        !explicitSessionAuthority ||
+        reboundSuccessorSessionId === explicitSessionAuthority.sessionId
+      ) {
+        return;
+      }
+      const nextTarget =
+        reboundSuccessorName && reboundSuccessorName !== target
+          ? reboundSuccessorName
+          : undefined;
+      updateParams(
+        {
+          sessionId: reboundSuccessorSessionId,
+          ...(nextTarget ? { target: nextTarget } : {}),
+        },
+        nextTarget ? { title: conversationTitle("session", nextTarget) } : undefined,
+      );
+    }, [
+      explicitSessionAuthority,
+      hasExactChatBinding,
+      reboundSuccessorName,
+      reboundSuccessorSessionId,
+      target,
+      updateParams,
+    ]);
     const rawSessionAuthority = useMemo<
       NexusSessionLaneAuthority | undefined
     >(() => {
       if (mode !== "session" || linkedSourceBlocked) return undefined;
-      if (explicitSessionAuthority) return explicitSessionAuthority;
+      if (explicitSessionAuthority) {
+        if (reboundSuccessorMember?.agentId && reboundSuccessorSessionId) {
+          const successorNode =
+            remoteNodeOf(reboundSuccessorMember) ??
+            explicitSessionAuthority.node ??
+            undefined;
+          return {
+            agentId: reboundSuccessorMember.agentId.trim(),
+            sessionId: reboundSuccessorSessionId,
+            ...(explicitSessionAuthority.gatewayUrl
+              ? { gatewayUrl: explicitSessionAuthority.gatewayUrl }
+              : {}),
+            ...(successorNode ? { node: successorNode } : {}),
+          };
+        }
+        return explicitSessionAuthority;
+      }
       // Never resolve a linked pane by name on the connected roster.
       if (linkedGatewayUrl) return undefined;
       const member = ui.memberForAgent(target);
@@ -1213,7 +1303,17 @@ function makeLiveConversation(ui: NexusUi) {
       const sessionId = member?.sessionId?.trim() ?? "";
       const node = member?.node?.trim().toLowerCase() || undefined;
       return agentId && sessionId ? { agentId, sessionId, ...(node ? { node } : {}) } : undefined;
-    }, [explicitSessionAuthority, linkedGatewayUrl, linkedSourceBlocked, mode, snapshot.members, target, ui]);
+    }, [
+      explicitSessionAuthority,
+      linkedGatewayUrl,
+      linkedSourceBlocked,
+      mode,
+      reboundSuccessorMember,
+      reboundSuccessorSessionId,
+      snapshot.members,
+      target,
+      ui,
+    ]);
     const sessionAuthority = useStableValue(
       rawSessionAuthority,
       sameSessionAuthority,
@@ -1920,6 +2020,92 @@ function makeLiveConversation(ui: NexusUi) {
         ui.sessionStream.clearCompaction(sessionLaneKey);
       }
     }, [rawActiveCompaction, sessionLaneKey, shouldInvalidateCachedCompaction, ui.sessionStream]);
+    // T-1651: Clear "Waiting for the agent to reconnect" / "Resuming session…"
+    // immediately as soon as the live runtime is actively running a turn or
+    // delivers any new assistant/agent/tool output or streaming revision bump.
+    const lifecycleStreamRevRef = useRef<{ opKey: string; revSum: number } | null>(null);
+    useEffect(() => {
+      if (
+        mode !== "session" ||
+        linkedSourceBlocked ||
+        snapshot.gatewayOffline ||
+        status?.connected !== true ||
+        !expectedRuntimeGateway ||
+        !sessionAuthority ||
+        !sessionLifecycleOp ||
+        (sessionLifecycleOp.phase !== "resumed" &&
+          !(sessionLifecycleOp.phase === "resuming" && sessionLifecycleOp.action === "resume"))
+      ) {
+        lifecycleStreamRevRef.current = null;
+        return;
+      }
+      if (streamSnapshot.turnActive) {
+        ui.agentLifecycle?.noteLiveRuntimeDelivery(
+          expectedRuntimeGateway,
+          sessionAuthority.agentId,
+          sessionAuthority.sessionId,
+          Date.now(),
+          sessionAuthority.node,
+        );
+        return;
+      }
+      let latestDeliveryWhen = -1;
+      let nonUserRevSum = 0;
+      for (const [rowKey, row] of streamSnapshot.rows.entries()) {
+        const role = (row.role ?? "").trim().toLowerCase();
+        const isRuntimeOutput =
+          (role === "assistant" || role === "agent" || role === "tool") &&
+          ((typeof row.text === "string" && row.text.trim().length > 0) || Boolean(row.tool));
+        if (!isRuntimeOutput) continue;
+        nonUserRevSum += streamSnapshot.rowRevisions.get(rowKey) ?? 0;
+        if (
+          typeof row.when === "number" &&
+          Number.isFinite(row.when) &&
+          row.when > latestDeliveryWhen
+        ) {
+          latestDeliveryWhen = row.when;
+        }
+        if (row.continuationRecords) {
+          for (const rec of row.continuationRecords) {
+            if (
+              typeof rec.when === "number" &&
+              Number.isFinite(rec.when) &&
+              rec.when > latestDeliveryWhen
+            ) {
+              latestDeliveryWhen = rec.when;
+            }
+          }
+        }
+      }
+      const opKey = `${sessionLifecycleOp.idempotencyKey}:${sessionLifecycleOp.phase}`;
+      const prev = lifecycleStreamRevRef.current;
+      const streamingDeltaObserved = Boolean(
+        prev && prev.opKey === opKey && nonUserRevSum > prev.revSum,
+      );
+      lifecycleStreamRevRef.current = { opKey, revSum: nonUserRevSum };
+      const observedAt = streamingDeltaObserved ? Date.now() : latestDeliveryWhen;
+      if (observedAt > 0) {
+        ui.agentLifecycle?.noteLiveRuntimeDelivery(
+          expectedRuntimeGateway,
+          sessionAuthority.agentId,
+          sessionAuthority.sessionId,
+          observedAt,
+          sessionAuthority.node,
+        );
+      }
+    }, [
+      expectedRuntimeGateway,
+      linkedSourceBlocked,
+      mode,
+      sessionAuthority,
+      sessionLifecycleOp,
+      snapshot.gatewayOffline,
+      status?.connected,
+      streamSnapshot.rowRevisions,
+      streamSnapshot.rows,
+      streamSnapshot.turnActive,
+      ui.agentLifecycle,
+    ]);
     const harness = laneRuntime?.harness ?? laneMember?.agent;
     const runtimeCwd = laneRuntime?.cwd ?? null;
     const support = !allowRemoteSessionRuntime
@@ -3314,11 +3500,6 @@ function makeLiveConversation(ui: NexusUi) {
                 queueProjection?.messages.length
                   ? new Set(
                       queueProjection.messages
-                        .filter((message) =>
-                          message.deliveryEvidence === "native_queued" ||
-                          message.deliveryEvidence === "nexus_overflow" ||
-                          message.deliveryEvidence === "reconciling",
-                        )
                         .map((message) => message.clientMessageId?.trim())
                         .filter((id): id is string => Boolean(id)),
                     )
@@ -3328,10 +3509,16 @@ function makeLiveConversation(ui: NexusUi) {
           ),
           ...(outgoingScope ? {
             retryOutgoing: (rowId: string) => channelOutgoing.retry(outgoingScope, rowId, rows ?? []),
+            dismissOutgoing: (rowId: string) => {
+              channelOutgoing.dismiss(outgoingScope, rowId);
+            },
           } : mode === "session" && !viewAs && ui.sessionOutgoing ? {
             retryOutgoing: async (rowId: string) => {
               requireSendReady();
               await ui.retrySessionOutgoing(target, rowId, sessionAuthority);
+            },
+            dismissOutgoing: (rowId: string) => {
+              ui.dismissSessionOutgoing(target, rowId, sessionAuthority);
             },
           } : {}),
           ...(threadDeleted || remoteUnreachable ? { readOnly: true } : {}),
@@ -3377,7 +3564,23 @@ function makeLiveConversation(ui: NexusUi) {
                   redirectMode: queueProjection.redirectMode,
                   revision: queueProjection.revision,
                   sequence: queueProjection.sequence,
-                  pendingMessages: queueProjection.messages,
+                  pendingMessages: (() => {
+                    const existingIds = new Set(
+                      queueProjection.messages
+                        .map((message) => message.clientMessageId?.trim())
+                        .filter((id): id is string => Boolean(id)),
+                    );
+                    const pendingLocal =
+                      !linkedSourceBlocked && !sessionUnretained && !viewAs
+                        ? ui.sessionOutgoing?.pendingAuxMessages(
+                            sessionLaneKey,
+                            existingIds,
+                          ) ?? []
+                        : [];
+                    return pendingLocal.length > 0
+                      ? [...queueProjection.messages, ...pendingLocal]
+                      : queueProjection.messages;
+                  })(),
                   removeQueuedMessage: (commandId: string) => {
                     void ui
                       .dismissQueueMessage(target, commandId, sessionAuthority)
@@ -4093,12 +4296,18 @@ function makeLiveConversation(ui: NexusUi) {
     const lifecycleText =
       sessionLifecycleDisplay?.detailLabel ?? "Stopped by operator";
     const lifecycleTone = sessionLifecycleDisplay?.tone ?? "done";
+    const isReconnectingLifecycleBanner = Boolean(
+      sessionLifecycleOp &&
+        (sessionLifecycleOp.phase === "resumed" ||
+          (sessionLifecycleOp.phase === "resuming" && sessionLifecycleOp.action === "resume")),
+    );
     const lifecycleDismissible =
       showLifecycleBanner &&
-      !sessionLifecycleDisplay?.isActive &&
-      (!sessionLifecycleAvail?.isOperatorStopped ||
-        sessionLifecycleDisplay?.tone === "error" ||
-        sessionLifecycleDisplay?.tone === "warn");
+      (isReconnectingLifecycleBanner ||
+        (!sessionLifecycleDisplay?.isActive &&
+          (!sessionLifecycleAvail?.isOperatorStopped ||
+            sessionLifecycleDisplay?.tone === "error" ||
+            sessionLifecycleDisplay?.tone === "warn")));
     const lifecycleSignature = sessionLifecycleOp
       ? `${sessionLifecycleOp.idempotencyKey}\n${sessionLifecycleOp.phase}\n${sessionLifecycleOp.revision}\n${lifecycleText}`
       : sessionLifecycleSettled
@@ -4294,6 +4503,7 @@ function makeLiveConversation(ui: NexusUi) {
             showStop: boolean;
             showResume: boolean;
             showForceRestart: boolean;
+            isReconnecting: boolean;
           }
         | { kind: "thread-deleted"; text: string }
         | { kind: "signin"; text: string }
@@ -4337,7 +4547,8 @@ function makeLiveConversation(ui: NexusUi) {
           isBusyRestartConflict(sessionLifecycleOp),
       );
       const isStoppedResumeFallback = Boolean(
-        (sessionLifecycleAvail?.isOperatorStopped || showResume) &&
+        !isReconnectingLifecycleBanner &&
+          (sessionLifecycleAvail?.isOperatorStopped || showResume) &&
           activeLifecycleDismissKey &&
           dismissedBanners.has(activeLifecycleDismissKey),
       );
@@ -4359,6 +4570,7 @@ function makeLiveConversation(ui: NexusUi) {
         showStop,
         showResume,
         showForceRestart,
+        isReconnecting: isReconnectingLifecycleBanner,
         ...(!isStoppedResumeFallback && activeLifecycleDismissKey
           ? { dismissKey: activeLifecycleDismissKey }
           : {}),
@@ -4486,6 +4698,13 @@ function makeLiveConversation(ui: NexusUi) {
           <ReferenceScope value={referenceScope}>
             <ReferenceLanding landingKey={focusKey} rowKey={focusRowKey} container={mainRef} />
             <ReferenceLanding landingKey={inboxLanding?.key ?? null} rowKey={inboxLanding?.rowId ?? null} container={mainRef} />
+            <ConversationReplies
+              rows={transcriptRows}
+              brief={!linkedSourceBlocked && !threadDeleted && !viewAs && laneGateway && capturedThreadId
+                ? () => ui.openThreadBrief(target, laneGateway, capturedThreadId)
+                : undefined}
+              land={rowId => setInboxLanding({key: rowId + "#" + Date.now(), rowId})}
+            >
             <ChatMentionsContext.Provider value={mentionControl}>
             <ChatPanel
               contract={contract}
@@ -4667,6 +4886,7 @@ function makeLiveConversation(ui: NexusUi) {
                                   {dismissKeys.length > 0 ? (
                                     <button
                                       type="button"
+                                      title={banner.isReconnecting ? "Dismiss" : undefined}
                                       aria-label={
                                         banner.tone === "error"
                                           ? "Dismiss lifecycle error"
@@ -4674,15 +4894,29 @@ function makeLiveConversation(ui: NexusUi) {
                                       }
                                       onClick={(event) => {
                                         const restoreFocusToResume =
+                                          !banner.isReconnecting &&
                                           document.activeElement === event.currentTarget &&
                                           Boolean(banner.showResume);
                                         dismissBannerKeys(dismissKeys);
+                                        if (
+                                          banner.isReconnecting &&
+                                          !sessionLifecycleAvail?.isOperatorStopped &&
+                                          expectedRuntimeGateway &&
+                                          sessionAuthority
+                                        ) {
+                                          ui.agentLifecycle?.clearOperation(
+                                            expectedRuntimeGateway,
+                                            sessionAuthority.agentId,
+                                            sessionAuthority.sessionId,
+                                            sessionAuthority.node,
+                                          );
+                                        }
                                         if (restoreFocusToResume) {
                                           lifecycleResumeButtonRef.current?.focus();
                                         }
                                       }}
                                     >
-                                      Dismiss
+                                      {banner.isReconnecting ? "\u00d7" : "Dismiss"}
                                     </button>
                                   ) : null}
                                 </span>
@@ -4996,6 +5230,7 @@ function makeLiveConversation(ui: NexusUi) {
               )}
             />
             </ChatMentionsContext.Provider>
+            </ConversationReplies>
           </ReferenceScope>
         </InteractiveElementsProvider>
       </div>

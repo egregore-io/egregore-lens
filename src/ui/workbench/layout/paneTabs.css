@@ -7,15 +7,14 @@
  */
 
 .lens-pane-tabs {
-  flex: none;
+  flex: 1 1 0;
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: 3px;
-  height: 40px;
+  height: 100%;
   min-width: 0;
-  padding-inline: var(--lens-space-2) calc(var(--lens-space-1) * 1.5);
-  border-bottom: 1px solid var(--lens-border-default);
-  background: color-mix(in srgb, var(--lens-bg-secondary) 60%, transparent);
+
   position: relative;
   z-index: 3;
 }
@@ -32,28 +31,54 @@
 .lens-pane-tabs .lens-pane-tab {
   position: relative;
   flex: none;
-  max-width: 220px;
+  min-width: 0;
+  max-width: min(100%, 220px);
+  color: var(--lens-text-secondary);
 }
 
-/* Jump-to-existing (jump-v3): the accent ring pulses twice. */
+/* The active tab has the same neutral edge in both strips, including Brief. */
+.lens-pane-tabs .lens-pane-tab[data-active="true"],
+.lens-header-side-tabs .lens-button[role="tab"][aria-selected="true"] {
+  background: color-mix(in srgb, var(--lens-text-primary) 11%, var(--lens-bg-secondary));
+  color: var(--lens-text-primary);
+  border-color: color-mix(in srgb, var(--lens-text-primary) 17%, transparent);
+  box-shadow: inset 0 -1px color-mix(in srgb, var(--lens-text-primary) 42%, transparent);
+  font-weight: 600;
+}
+
+.lens-header-pane-tab-label .lens-pane-tab-avatar {
+  width: 1rem;
+  height: 1rem;
+  display: block;
+  flex: none;
+}
+
+.lens-pane-tabs .lens-pane-tab:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.lens-pane-tabs .lens-pane-tab:focus-visible,
+.lens-header-side-tabs .lens-button[role="tab"]:focus-visible {
+  box-shadow: none;
+  outline: 2px solid color-mix(in srgb, var(--lens-text-primary) 60%, var(--lens-bg-secondary));
+  outline-offset: -2px;
+}
+
+@container (max-width: 220px) {
+  .lens-pane-tabs-more span {
+    display: none;
+  }
+}
+
+/* Reveal an existing tab with a brief change in fill inside the tab. */
 .lens-pane-tabs .lens-pane-tab[data-flash="true"] {
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--lens-accent) 70%, transparent),
-    0 0 18px color-mix(in srgb, var(--lens-accent) 45%, transparent);
+  background-color: color-mix(in srgb, var(--lens-text-primary) 22%, var(--lens-bg-secondary));
   animation: lens-pane-tab-flash 800ms var(--lens-easing-standard) 2;
 }
 
 @keyframes lens-pane-tab-flash {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 2px color-mix(in srgb, var(--lens-accent) 70%, transparent),
-      0 0 18px color-mix(in srgb, var(--lens-accent) 45%, transparent);
-  }
   50% {
-    box-shadow:
-      0 0 0 2px color-mix(in srgb, var(--lens-accent) 30%, transparent),
-      0 0 4px transparent;
+    background-color: color-mix(in srgb, var(--lens-text-primary) 11%, var(--lens-bg-secondary));
   }
 }
 

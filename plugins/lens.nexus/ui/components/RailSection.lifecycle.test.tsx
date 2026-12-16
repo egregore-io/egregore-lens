@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeRailSection } from "./RailSection";
 import {
@@ -161,7 +161,10 @@ describe("RailSection operator lifecycle controls", () => {
     expect(screen.getByRole("menuitem", { name: "Stop agent" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "Resume agent" })).toBeNull();
     fireEvent.click(restartItem);
-    expect(runAgentLifecycleAction).toHaveBeenCalledWith(LIVE_MEMBER, "restart");
+    // v5: Restart asks first ("Restart rover?"); nothing runs until Restart now.
+    expect(runAgentLifecycleAction).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "Restart now" }));
+    await waitFor(() => expect(runAgentLifecycleAction).toHaveBeenCalledWith(LIVE_MEMBER, "restart"));
 
     // Stopped agent context menu -> Resume only (no Restart on cold target).
     const bishopRow = screen.getByRole("button", { name: /bishop/i });

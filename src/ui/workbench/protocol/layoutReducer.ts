@@ -1178,7 +1178,7 @@ export function openSurface(
     tree = !anchor
       ? leaf
       : input.placement === "tab"
-        ? addTabToLeaf(region.tree, anchor, surface.id)
+        ? activateSurfaceInTree(addTabToLeaf(region.tree, anchor, surface.id), surface.id)
         : splitLeaf(region.tree, anchor, "row", leaf, ids("split"));
   }
 
@@ -2627,6 +2627,7 @@ export function restoreMaximizedSurface(
         mode: "open",
         tree: activateSurfaceInTree(tree, surfaceId),
         previousTree: null,
+        previousActiveSurfaceId: null,
         activeSurfaceId: surfaceId,
       });
       next = {
@@ -3322,6 +3323,7 @@ export function cleanTransientRegions(
       mode: "closed",
       tree: null,
       previousTree: null,
+      previousActiveSurfaceId: null,
       activeSurfaceId: null,
     });
   }
@@ -3343,10 +3345,18 @@ export function closeRegion(
 ): WorkbenchLayoutState {
   const region = cloneRegion(state.regions[regionId]);
   if (region.mode === "closed") return state;
+  const savedTree =
+    region.tree && region.activeSurfaceId
+      ? activateSurfaceInTree(region.tree, region.activeSurfaceId)
+      : region.tree ?? region.previousTree ?? null;
+  const savedActiveSurfaceId = region.tree
+    ? region.activeSurfaceId ?? firstSurfaceId(region.tree)
+    : region.previousActiveSurfaceId ?? null;
   let next = withRegion(state, regionId, {
     ...region,
     mode: "closed",
-    previousTree: region.tree ?? region.previousTree ?? null,
+    previousTree: savedTree,
+    previousActiveSurfaceId: savedActiveSurfaceId,
     tree: null,
     activeSurfaceId: null,
   });
@@ -3386,9 +3396,23 @@ export function restoreRegion(
     for (const id of surfaceIdsInTree(tree)) {
       if (tree && (floating.has(id) || state.surfaces[id]?.regionAffinity !== regionId)) tree = closeLeaf(tree, id);
     }
-    if (tree) return clearOrphanMaximized(withRegion(state, regionId, {
-      ...region, mode: "open", tree, previousTree: null, activeSurfaceId: firstSurfaceId(tree),
-    }));
+    if (tree) {
+      const restoredActiveId = survivingSelection(
+        tree,
+        region.previousActiveSurfaceId ?? null,
+      );
+      const restoredTree = restoredActiveId
+        ? activateSurfaceInTree(tree, restoredActiveId)
+        : tree;
+      return clearOrphanMaximized(withRegion(state, regionId, {
+        ...region,
+        mode: "open",
+        tree: restoredTree,
+        previousTree: null,
+        previousActiveSurfaceId: null,
+        activeSurfaceId: restoredActiveId,
+      }));
+    }
   }
   if (regionId === "left") {
     return withRegion(state, regionId, { ...region, mode: "open" });
@@ -3407,6 +3431,7 @@ export function restoreRegion(
     mode: "open",
     tree: created.tree,
     previousTree: null,
+    previousActiveSurfaceId: null,
     activeSurfaceId: created.activeSurfaceId,
   });
   return clearOrphanMaximized(next);

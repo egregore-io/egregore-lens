@@ -98,6 +98,10 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
     expect(getByRole("button", { name: "Settings" })).toBeTruthy();
     expect(container.querySelector('[data-rail-footer-plugin="lens.nexus"]')).not.toBeNull();
     expect(getByText("Usage strip")).toBeTruthy();
+    const settings = getByRole("button", { name: "Settings" });
+    expect(dock().getByRole("button", { name: "Workspace" }).compareDocumentPosition(settings)
+      & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(settings.textContent).toContain("Settings");
     expect(screen.queryByRole("button", { name: "Files in center" })).toBeNull();
     const menu = launcher();
     expect(menu.getByRole("navigation", { name: "Primary" })).toBeTruthy();

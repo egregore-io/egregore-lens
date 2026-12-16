@@ -1,0 +1,56 @@
+{
+  "name": "valid-plugin-data",
+  "folder": "lens.sampledata",
+  "valid": true,
+  "raw": {
+    "id": "lens.sampledata",
+    "name": "Sample Data Plugin",
+    "version": "0.1.0",
+    "capabilities": ["storage:data"],
+    "requires": ["lens.action-board"],
+    "data": {
+      "stores": [
+        {
+          "slug": "main",
+          "durability": "product",
+          "collections": [
+            {
+              "name": "items",
+              "base": "LensRecord",
+              "extensible": true,
+              "indexes": [["status", "updated_at"]],
+              "writableBy": ["*"]
+            },
+            {
+              "name": "links",
+              "base": "LensLink"
+            },
+            {
+              "name": "events",
+              "base": "LensEvent"
+            },
+            {
+              "name": "prefs",
+              "base": "LensKV"
+            }
+          ],
+          "exports": [
+            {
+              "name": "items.by_id",
+              "collection": "items",
+              "mode": "read",
+              "allow": ["*"]
+            }
+          ]
+        }
+      ],
+      "extensions": [
+        {
+          "targetPlugin": "lens.action-board",
+          "targetCollection": "items",
+          "indexPaths": ["projectId", "trackId"]
+        }
+      ]
+    }
+  }
+}

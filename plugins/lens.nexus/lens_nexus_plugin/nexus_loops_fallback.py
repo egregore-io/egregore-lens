@@ -44,8 +44,8 @@ CREATE INDEX IF NOT EXISTS history_by_job ON history(job,id);
 """
 
 
-def next_run(schedule: str | None, after: float) -> float | None:
-    return next_run_for_schedule(schedule, after)
+def next_run(schedule: str | None, after: float, *, time_zone: str | None = None) -> float | None:
+    return next_run_for_schedule(schedule, after, time_zone=time_zone)
 
 
 def _stamp(value):
@@ -111,7 +111,7 @@ class FallbackLoopService:
         data = _validate(draft)
         if data["schedule"] is not None:
             data["schedule"] = format_plain_schedule(data["schedule"])
-        following = next_run(data["schedule"], self.clock()) if initial_enabled else None
+        following = next_run(data["schedule"], self.clock(), time_zone=data.get("time_zone")) if initial_enabled else None
         new = loop_id is None
         key = uuid.uuid4().hex if new else loop_id
         path = self._path(key)
@@ -122,7 +122,7 @@ class FallbackLoopService:
                 data = merge_preserved_fields(data, draft, old)
                 existing_job = db.execute("SELECT enabled FROM jobs WHERE id=?", (key,)).fetchone()
                 is_enabled = bool(existing_job["enabled"]) if existing_job else True
-                following = next_run(data["schedule"], self.clock()) if is_enabled else None
+                following = next_run(data["schedule"], self.clock(), time_zone=data.get("time_zone")) if is_enabled else None
             if new and path.exists():
                 raise ValueError("Loop ID already exists.")
             record = dict(**data, id=key, source=f"lens-loop-{key}", bus=bus_context(old), changed_at=now(),
@@ -179,7 +179,7 @@ class FallbackLoopService:
         with self._transaction() as db:
             record = self._record(loop_id)
             require_manage_job(record, actor)
-            following = next_run(record["schedule"], self.clock()) if enabled else None
+            following = next_run(record["schedule"], self.clock(), time_zone=record.get("time_zone")) if enabled else None
             db.execute("UPDATE jobs SET enabled=?,next_run=?,requested=0,revision=revision+1 WHERE id=?",
                        (bool(enabled), following, loop_id))
             record["changed_at"] = now()
@@ -250,7 +250,7 @@ class FallbackLoopService:
                 try:
                     record = self._record(key)
                     # Repeated early exits of an always-on command are rate limited.
-                    following = next_run(record["schedule"], at) if record["schedule"] else at + 15
+                    following = next_run(record["schedule"], at, time_zone=record.get("time_zone")) if record["schedule"] else at + 15
                     proc = self._launch(key)
                 except (ValueError, OSError):
                     self._event(db, key, at, "failed", "Could not start")

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { statisticsQuery } from "./projectStatisticsCache";
-import type { ProjectStatisticsSnapshot as Snapshot } from "@/ui/extensions/host";
+import { ProjectModelUsage, type ProjectStatisticsSnapshot as Snapshot } from "@/ui/extensions/host";
 import "./project-statistics.css";
 
 type Ticket = Snapshot["tickets"][number];
@@ -61,8 +61,9 @@ function StatisticsPeriod({ projectId, name, onBack, days, timezone, select, own
     <p>Build dates use the Board link time. Each run counts once, using its latest result linked in this period.
       Only passed and failed runs enter the pass rate.</p>
     <p><b>Nexus Proxy</b></p>
-    <p>The proxy reports cumulative requests and tokens by agent or account. It doesn’t report project totals
-      for this period or measured cost. Account balances and reservations aren’t spend.</p>
+    <p>Model usage counts proxied requests attributed to this project: by PACT episode, then the Board ticket
+      the agent was working on, then the agent’s only linked project. Unattributed usage is left out.
+      Cost is an estimate from model prices; a model without a price shows —. Account balances and reservations aren’t spend.</p>
   </>);
   return <div className="project-statistics">
     <main>
@@ -79,7 +80,8 @@ function StatisticsPeriod({ projectId, name, onBack, days, timezone, select, own
       {failed && <p role="alert">{snapshot ? "Could not refresh. Showing the previous snapshot." : "Board statistics unavailable."} <button className="link" onClick={refresh}>Retry</button></p>}
       {!snapshot ? failed ? null : <p role="status">Reading Board records…</p> : <>
           {snapshot.partial && <p role="status">Partial snapshot · the Board record limit was reached. Counts and rates cover only the records shown.</p>}
-          <StatisticsGrid name={name} snapshot={snapshot} show={show} sources={sources} />
+          <StatisticsGrid name={name} snapshot={snapshot} show={show} sources={sources}
+            projectId={projectId} period={days} timezone={timezone} />
           <footer><span>{snapshot.total} eligible {snapshot.total === 1 ? "ticket" : "tickets"} · {snapshot.missing} closed without a date excluded from trends</span>
             <span>{timezone} · Today is partial</span></footer>
         </>}
@@ -103,7 +105,9 @@ function ticketRows(tickets: Ticket[], field: "opened_ms" | "closed_ms" = "close
   </div>) : <p>None recorded.</p>;
 }
 
-function StatisticsGrid({ name, snapshot, show, sources }: { name: string; snapshot: Snapshot; show: Detail; sources(): void }) {
+function StatisticsGrid({ name, snapshot, show, sources, projectId, period, timezone }: {
+  name: string; snapshot: Snapshot; show: Detail; sources(): void; projectId: string; period: 7 | 14; timezone: string;
+}) {
   const { tickets, days, start_ms, end_ms, builds } = snapshot;
   const closed = tickets.filter(t => t.closed_ms != null);
   const opened = tickets.filter(t => t.opened_ms != null);
@@ -153,13 +157,7 @@ function StatisticsGrid({ name, snapshot, show, sources }: { name: string; snaps
         <b>{items.length}</b></button>)}
       <button className="link" onClick={() => show("All assignments", ticketRows(agents.flatMap(([, rows]) => rows)))}>All assignments <ChevronRight aria-hidden="true" size={15} /></button>
     </article>
-    <aside className="proxy">
-      <div className="row"><h2>Model usage</h2><span className="tag">Nexus Proxy</span></div>
-      <div className="figures">{["Requests", "Tokens", "Cost"].map(label =>
-        <div key={label}><small>{label}</small><strong>—</strong></div>)}</div>
-      <p>No project totals for this period. An agent may work on multiple projects, so its full usage can’t be assigned to {name}.</p>
-      <button className="link" onClick={sources}>What the proxy measures <ChevronRight aria-hidden="true" size={15} /></button>
-    </aside>
+    <ProjectModelUsage projectId={projectId} projectName={name} days={period} timezone={timezone} onSources={sources} />
     <Builds builds={builds} show={show} />
   </div>;
 }

@@ -1,6 +1,7 @@
 import type { ProjectDashboardScope } from "@/ui/extensions/host";
 import type {
   PresentationMark,
+  ProjectFleetAvatar,
   ProjectFleetCompaction,
   ProjectFleetDeclaration,
   ProjectFleetLinkActivity,
@@ -78,6 +79,8 @@ export type ProjectFleetLinkMember = {
   compacting?: ProjectFleetCompaction;
   /** Optional Lens metadata job role id or label. */
   jobRole?: string | null;
+  /** The provider's avatar for this member (T-1615). */
+  avatar?: ProjectFleetAvatar;
   /** True only for a row reported by a ready provider. */
   live: boolean;
   /** Unresolved links (no source) are listed but not opened. */
@@ -216,6 +219,7 @@ export function buildProjectFleetLinkMembers({
       const subagents = state === "online" ? readRowSubagents(row) : [];
       const compacting = state === "online" ? readCompacting(row) : undefined;
       const jobRole = readRowIdentity(row, "jobRole");
+      const avatar = readAvatar(row);
       members.push({
         ...base,
         label: boundedText(row.label) ?? stored,
@@ -227,6 +231,7 @@ export function buildProjectFleetLinkMembers({
         ...(currentWork ? { currentWork } : {}),
         ...(compacting ? { compacting } : {}),
         ...(jobRole ? { jobRole } : {}),
+        ...(avatar ? { avatar } : {}),
         statusLabel: state,
         detail: boundedText(row.detail),
         // Read once and validated inside the containment; a malformed or
@@ -264,6 +269,29 @@ function readRowIdentity(
   } catch {
     return undefined;
   }
+}
+
+const AVATAR_DATA_URL = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
+const AVATAR_DATA_URL_MAX = 2_000_000;
+
+/** A well-formed avatar, else none: a bounded seed, and an image only as a
+ *  base64 PNG, JPEG or WebP data URL. */
+function readAvatar(row: ProjectFleetLinkRow): ProjectFleetAvatar | undefined {
+  let raw: unknown;
+  try {
+    raw = (row as { avatar?: unknown }).avatar;
+  } catch {
+    return undefined;
+  }
+  if (!raw || typeof raw !== "object") return undefined;
+  const { kind, seed, dataUrl } = raw as { kind?: unknown; seed?: unknown; dataUrl?: unknown };
+  const bounded = boundedText(seed)?.trim();
+  if (!bounded) return undefined;
+  if (kind === "identicon") return { kind, seed: bounded };
+  if (kind === "image" && typeof dataUrl === "string" && dataUrl.length <= AVATAR_DATA_URL_MAX && AVATAR_DATA_URL.test(dataUrl)) {
+    return { kind, seed: bounded, dataUrl };
+  }
+  return { kind: "identicon", seed: bounded };
 }
 
 function readRowSubagents(row: ProjectFleetLinkRow): NexusSubagent[] {

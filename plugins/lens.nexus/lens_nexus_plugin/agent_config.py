@@ -1,7 +1,8 @@
-"""Lens Nexus plugin hierarchical agent launch-config store and resolver (T-1103 Phase 2).
+"""Lens Nexus plugin hierarchical agent launch-config store and resolver (T-1103 + T-1610).
 
-The Nexus plugin owns the 4-level cascade (`defaults -> project -> group(s) -> agent`), stored
-privately under `<plugin_storage_dir>/agent-config/config.json` (`0700` dir, `0600` atomic file)
+The Nexus plugin owns the v2 cascade matching Owner's layering order (later wins):
+`defaults -> role:<id> -> project:<pid>/role:<rid> -> [legacy group:<gid>] -> agent:<aid> -> project:<pid> -> project:<pid>/agent:<aid>`,
+stored privately inside `host.storage` (`storage.json`, `0700` dir, `0600` atomic file)
 without ever mutating global user harness configs (`~/.claude`, `~/.codex`, `~/.gemini`,
 `~/.config/opencode`) or shared git repositories.
 
@@ -12,23 +13,47 @@ At launch or resume, the plugin resolves one bounded `launchConfig` v1 payload m
 from __future__ import annotations
 
 import copy
+import getpass
+import hashlib
 import json
 import re
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+
+from lens_nexus_plugin.agent_skills import parse_skill_metadata
 
 # Key under the plugin's existing `host.storage` KV store (`storage.json`, locked + atomic 0600).
 AGENT_CONFIG_STORAGE_KEY = "agentConfig"
+AGENT_CONFIG_LEGACY_BACKUP_KEY = "agentConfigV1Backup"
 
+# Stored document schema version (v2: Role -> Agent -> Project layering + multi-project members).
+AGENT_CONFIG_SCHEMA_VERSION = 2
+
+# Wire `LaunchConfig` contract version handed to Nexus (remains v1; Nexus is unopinionated).
 LAUNCH_CONFIG_VERSION = 1
 MAX_LAUNCH_SETTINGS_BYTES = 64 * 1024
 MAX_LAUNCH_MCP_SERVERS = 32
 MAX_LAUNCH_HUB_GRANTS = 64
 MAX_LAUNCH_SKILLS = 32
 MAX_LAUNCH_SKILL_BYTES = 64 * 1024
+MAX_LAUNCH_INSTRUCTIONS_BYTES = 64 * 1024
+MAX_INSTRUCTIONS_HISTORY = 50
+MAX_INSTRUCTIONS_AUTHOR_LEN = 120
 
-SUPPORTED_HARNESSES = ("claude", "agy", "codex", "opencode")
+TEAM_RULES_FILENAME = "team-rules.md"
+BASE_SKILL_NAME = "lens-projects"
+GLOBAL_ROLE_DEFAULTS_FILENAME = "role-defaults.json"
+PROJECT_ROLES_FILENAME = "roles.json"
+DEFAULT_PROJECT_BASE_SKILLS = ("nexus-bus", "lens-commands")
+MAX_ROLE_BUNDLE_FILE_BYTES = 256 * 1024
+
+SUPPORTED_HARNESSES = ("claude", "agy", "codex", "opencode", "hermes")
+LOCKED_MCP_SERVERS = frozenset({"nexus-bus", "nexus_bus"})
+LOCKED_SKILLS = frozenset({"nexus-bus"})
 
 # Agent-safe defaults shipped by the plugin so Owner's global ~/.claude/settings.json
 # never needs agent-specific workarounds (T-1099).
@@ -39,6 +64,8 @@ SHIPPED_HARNESS_DEFAULTS: dict[str, dict[str, Any]] = {
 _MCP_SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _GROUP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_ROLE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_SAFE_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,96}$")
 _HUB_GRANT_TARGET_RE = re.compile(
     r"^(\*|[A-Za-z0-9_-]{1,64}(/[A-Za-z0-9_-]{1,64})?)$"
 )
@@ -47,6 +74,16 @@ _SCOPE_ID_RE = re.compile(r"^[^\s/\\\x00-\x1f\x7f-\x9f]{1,128}$")
 
 def _normalized_server_key(name: str) -> str:
     return name.strip().lower().replace("-", "_")
+
+
+def _validate_scope_segment(ident: str, label: str) -> str:
+    if (
+        not isinstance(ident, str)
+        or not _SCOPE_ID_RE.fullmatch(ident)
+        or ident in (".", "..")
+    ):
+        raise ValueError(f"invalid {label} {ident!r}")
+    return ident
 
 
 def _validate_mcp_server_name(name: str) -> None:
@@ -140,20 +177,690 @@ def _validate_settings_size(settings: dict[str, Any]) -> None:
         )
 
 
+def _validate_instructions_text(text: Any, *, field_name: str = "instructions") -> str:
+    if not isinstance(text, str):
+        raise ValueError(f"{field_name} must be a string")
+    if "\x00" in text:
+        raise ValueError(f"{field_name} cannot contain NUL bytes")
+    if len(text.encode("utf-8")) > MAX_LAUNCH_INSTRUCTIONS_BYTES:
+        raise ValueError(
+            f"{field_name} exceeds {MAX_LAUNCH_INSTRUCTIONS_BYTES} byte limit"
+        )
+    return text
+
+
+def _default_instructions_author() -> str:
+    try:
+        user = getpass.getuser().strip()
+        if user:
+            return user[:MAX_INSTRUCTIONS_AUTHOR_LEN]
+    except Exception:
+        pass
+    return "user"
+
+
+def _normalize_instructions_author(author: str | None) -> str:
+    if author is None:
+        return _default_instructions_author()
+    if not isinstance(author, str):
+        raise ValueError("instructionsAuthor must be a string")
+    cleaned = author.strip()
+    if not cleaned:
+        return _default_instructions_author()
+    if len(cleaned) > MAX_INSTRUCTIONS_AUTHOR_LEN or any(
+        ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned
+    ):
+        raise ValueError(
+            f"instructionsAuthor must be a single line up to {MAX_INSTRUCTIONS_AUTHOR_LEN} characters"
+        )
+    return cleaned
+
+
+def _normalize_instructions_history(raw: Any) -> list[dict[str, Any]]:
+    """Sanitize a stored chronological instructions version list (`{id, seq, at, by, size, body}`)."""
+    if not isinstance(raw, list):
+        return []
+    entries: list[dict[str, Any]] = []
+    last_seq = 0
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        vid = item.get("id")
+        seq = item.get("seq")
+        at = item.get("at")
+        by = item.get("by")
+        body = item.get("body")
+        if (
+            not isinstance(vid, str)
+            or not vid.strip()
+            or isinstance(seq, bool)
+            or not isinstance(seq, int)
+            or seq <= last_seq
+            or isinstance(at, bool)
+            or not isinstance(at, int)
+            or at < 0
+            or not isinstance(by, str)
+            or not by.strip()
+            or not isinstance(body, str)
+            or "\x00" in body
+        ):
+            continue
+        body_bytes = body.encode("utf-8")
+        if len(body_bytes) > MAX_LAUNCH_INSTRUCTIONS_BYTES:
+            continue
+        last_seq = seq
+        entries.append(
+            {
+                "id": vid.strip(),
+                "seq": seq,
+                "at": at,
+                "by": by.strip()[:MAX_INSTRUCTIONS_AUTHOR_LEN],
+                "size": len(body_bytes),
+                "body": body,
+            }
+        )
+    if len(entries) > MAX_INSTRUCTIONS_HISTORY:
+        entries = entries[-MAX_INSTRUCTIONS_HISTORY:]
+    return entries
+
+
+def _validate_role_id(role_id: str) -> str:
+    if not isinstance(role_id, str):
+        raise ValueError(f"invalid role id {role_id!r}")
+    clean = role_id.strip().lower()
+    if not _ROLE_ID_RE.fullmatch(clean):
+        raise ValueError(f"invalid role id {role_id!r}")
+    return clean
+
+
+def _scope_kind(scope_key: str) -> str:
+    if scope_key == "shipped":
+        return "shipped"
+    if scope_key == "defaults":
+        return "defaults"
+    if scope_key.startswith("role:"):
+        return "role"
+    if scope_key.startswith("group:"):
+        return "group"
+    if scope_key.startswith("agent:"):
+        return "agent"
+    if scope_key.startswith("project:"):
+        rest = scope_key[len("project:") :]
+        if "/role:" in rest:
+            return "project_role"
+        if "/agent:" in rest:
+            return "project_agent"
+        return "project"
+    return "unknown"
+
+
+def _is_project_override_scope(scope_key: str) -> bool:
+    return _scope_kind(scope_key) in ("project", "project_agent")
+
+
+def _scope_layer_is_empty(layer: dict[str, Any] | None) -> bool:
+    if not isinstance(layer, dict):
+        return True
+    for bucket in ("settings", "mcpServers", "hubGrants", "skills"):
+        if layer.get(bucket):
+            return False
+    inst = layer.get("instructions")
+    return not (isinstance(inst, str) and bool(inst.strip()))
+
+
+def summarize_mcp_server_spec(spec: dict[str, Any]) -> tuple[str, str]:
+    """Return `(type, muted_summary)` for a custom MCP server spec without exposing secrets,
+    env vars, headers, args, userinfo, paths, or query parameters (T-1612)."""
+    server_type = "http" if spec.get("type") == "http" or "url" in spec else "stdio"
+    if server_type == "http":
+        raw_url = spec.get("url")
+        if isinstance(raw_url, str) and raw_url.strip():
+            try:
+                parsed = urlsplit(raw_url.strip())
+                scheme = (parsed.scheme or "https").lower()
+                host = parsed.hostname or ""
+                if host:
+                    port_part = f":{parsed.port}" if parsed.port is not None else ""
+                    return "http", f"{scheme}://{host}{port_part}"
+            except ValueError:
+                pass
+        return "http", ""
+    raw_cmd = spec.get("command")
+    cmd = raw_cmd.strip() if isinstance(raw_cmd, str) else ""
+    return "stdio", cmd
+
+
+def evaluate_skill_warnings(
+    effective_view: dict[str, Any],
+    *,
+    discovered_skills: Iterable[dict[str, Any]] | None = None,
+    known_hub_providers: Iterable[str] | None = None,
+    known_custom_mcp_servers: Iterable[str] | None = None,
+    agent_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Compute non-blocking skill tool requirement warnings (D-120a, T-1612).
+
+    Inspects every effectively enabled skill's `allowed-tools` / `requiredMcpServers` and flags
+    any required MCP server that is not currently enabled, returning a structured one-click
+    `Turn on` action when the server is a known Hub provider or configured custom MCP server.
+    Never auto-enables anything silently.
+    """
+    provenance = effective_view.get("provenance") or {}
+    skills_prov: dict[str, dict[str, Any]] = provenance.get("skills") or {}
+    mcp_prov: dict[str, dict[str, Any]] = provenance.get("mcpServers") or {}
+    grants_prov: dict[str, dict[str, Any]] = provenance.get("hubGrants") or {}
+    role_bundle = effective_view.get("roleBundle") or {}
+    launch_config = effective_view.get("launchConfig") or {}
+
+    # 1. Determine effectively enabled skills (preserving canonical casing)
+    enabled_skills: dict[str, str] = {}
+    for name, info in skills_prov.items():
+        if isinstance(name, str) and isinstance(info, dict) and info.get("enabled") is True:
+            enabled_skills[name.lower()] = name
+    for name in role_bundle.get("effectiveSkills") or []:
+        if not isinstance(name, str) or not name.strip():
+            continue
+        key = name.strip().lower()
+        prov_entry = skills_prov.get(name.strip())
+        if prov_entry is not None and prov_entry.get("enabled") is False:
+            continue
+        enabled_skills.setdefault(key, name.strip())
+
+    if not enabled_skills:
+        return []
+
+    # 2. Index required MCP servers per skill from inline content and local discovered skills
+    required_by_skill: dict[str, set[str]] = {}
+    for item in launch_config.get("skills") or []:
+        if not isinstance(item, dict):
+            continue
+        sname = item.get("name")
+        content = item.get("content")
+        if isinstance(sname, str) and isinstance(content, str):
+            parsed = parse_skill_metadata(content, sname)
+            if parsed.required_mcp_servers:
+                required_by_skill.setdefault(sname.lower(), set()).update(
+                    parsed.required_mcp_servers
+                )
+
+    for item in discovered_skills or ():
+        if not isinstance(item, dict):
+            continue
+        sname = item.get("name")
+        reqs = item.get("requiredMcpServers") or ()
+        if isinstance(sname, str) and reqs:
+            bucket = required_by_skill.setdefault(sname.lower(), set())
+            for srv in reqs:
+                if isinstance(srv, str) and srv.strip():
+                    bucket.add(srv.strip())
+
+    # 3. Compute currently active servers/providers and known libraries
+    active_custom_mcp = {
+        name.lower()
+        for name, info in mcp_prov.items()
+        if isinstance(info, dict) and info.get("enabled") is True
+    }
+    hub_grant_effects = {
+        target.lower(): info.get("effect")
+        for target, info in grants_prov.items()
+        if isinstance(target, str) and isinstance(info, dict)
+    }
+    hub_wildcard_allow = hub_grant_effects.get("*") == "allow"
+
+    known_hub_map: dict[str, str] = {}
+    for pid in known_hub_providers or ():
+        if isinstance(pid, str) and pid.strip():
+            clean_pid = pid.strip().split("/", 1)[0].split("__", 1)[0].strip()
+            if clean_pid and clean_pid != "*":
+                known_hub_map[clean_pid.lower()] = clean_pid
+    for target in grants_prov:
+        if isinstance(target, str) and target.strip() and target != "*":
+            pid = target.strip().split("/", 1)[0].split("__", 1)[0].strip()
+            if pid and pid != "*":
+                known_hub_map.setdefault(pid.lower(), pid)
+
+    known_custom_map: dict[str, str] = {}
+    for cname in known_custom_mcp_servers or ():
+        if isinstance(cname, str) and cname.strip():
+            known_custom_map[cname.strip().lower()] = cname.strip()
+    for cname in mcp_prov:
+        if isinstance(cname, str) and cname.strip():
+            known_custom_map.setdefault(cname.strip().lower(), cname.strip())
+
+    eff_project = effective_view.get("projectId")
+    eff_role = effective_view.get("roleId")
+    if isinstance(eff_project, str) and eff_project and isinstance(agent_id, str) and agent_id:
+        action_scope = f"project:{eff_project}/agent:{agent_id}"
+    elif isinstance(agent_id, str) and agent_id:
+        action_scope = f"agent:{agent_id}"
+    elif isinstance(eff_role, str) and eff_role:
+        action_scope = f"role:{eff_role}"
+    else:
+        action_scope = "defaults"
+
+    def _is_server_enabled(srv_lower: str) -> bool:
+        if srv_lower in LOCKED_MCP_SERVERS:
+            return True
+        if srv_lower in active_custom_mcp:
+            return True
+        direct = hub_grant_effects.get(srv_lower)
+        if direct == "allow":
+            return True
+        if direct == "deny":
+            return False
+        if hub_grant_effects.get(f"{srv_lower}__*") == "allow":
+            return True
+        slash_prefix = f"{srv_lower}/"
+        dunder_prefix = f"{srv_lower}__"
+        if any(
+            (t.startswith(slash_prefix) or t.startswith(dunder_prefix)) and eff == "allow"
+            for t, eff in hub_grant_effects.items()
+        ):
+            return True
+        return hub_wildcard_allow
+
+    warnings: list[dict[str, Any]] = []
+    for skill_key in sorted(enabled_skills):
+        skill_name = enabled_skills[skill_key]
+        reqs = required_by_skill.get(skill_key)
+        if not reqs:
+            continue
+        for srv in sorted(reqs):
+            srv_lower = srv.lower()
+            if _is_server_enabled(srv_lower):
+                continue
+            if srv_lower in known_hub_map:
+                target_id = known_hub_map[srv_lower]
+                reason = (
+                    "denied_by_hub_grant"
+                    if hub_grant_effects.get(srv_lower) == "deny"
+                    else "not_enabled"
+                )
+                warnings.append(
+                    {
+                        "skill": skill_name,
+                        "server": target_id,
+                        "kind": "hub_provider",
+                        "reason": reason,
+                        "action": {
+                            "scope": action_scope,
+                            "field": "hubGrants",
+                            "target": target_id,
+                            "value": "allow",
+                        },
+                    }
+                )
+            elif srv_lower in known_custom_map:
+                target_name = known_custom_map[srv_lower]
+                reason = (
+                    "disabled_in_scope"
+                    if target_name in mcp_prov and mcp_prov[target_name].get("enabled") is False
+                    else "not_enabled"
+                )
+                warnings.append(
+                    {
+                        "skill": skill_name,
+                        "server": target_name,
+                        "kind": "custom_mcp",
+                        "reason": reason,
+                        "action": {
+                            "scope": action_scope,
+                            "field": "mcpServers",
+                            "target": target_name,
+                            "value": {"enabled": True},
+                        },
+                    }
+                )
+            else:
+                warnings.append(
+                    {
+                        "skill": skill_name,
+                        "server": srv,
+                        "kind": "unknown",
+                        "reason": "not_configured",
+                        "action": None,
+                    }
+                )
+    return warnings
+
+
+def _read_disk_json(path: Path) -> dict[str, Any] | None:
+    """Read one bounded JSON object from disk without following symlinks (T-1611)."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        for parent in (path.parent, path.parent.parent):
+            if parent.is_symlink():
+                return None
+        raw = path.read_bytes()
+        if len(raw) > MAX_ROLE_BUNDLE_FILE_BYTES:
+            return None
+        parsed = json.loads(raw.decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+
+def _extract_durable_role_scope(bundle: Any) -> dict[str, Any]:
+    """Extract validated MCP server and Hub grant entries from one durable role bundle."""
+    if not isinstance(bundle, dict):
+        return {}
+    out: dict[str, Any] = {}
+    raw_mcp = bundle.get("mcpServers")
+    if isinstance(raw_mcp, dict) and raw_mcp:
+        mcp_clean: dict[str, dict[str, Any]] = {}
+        for name, entry in raw_mcp.items():
+            if not isinstance(name, str) or not isinstance(entry, dict):
+                continue
+            try:
+                _validate_mcp_server_name(name)
+            except ValueError:
+                continue
+            item: dict[str, Any] = {}
+            if "enabled" in entry and isinstance(entry["enabled"], bool):
+                item["enabled"] = entry["enabled"]
+            if "spec" in entry and isinstance(entry["spec"], dict):
+                try:
+                    item["spec"] = _validate_mcp_server_spec(name, entry["spec"])
+                except ValueError:
+                    continue
+            if item:
+                mcp_clean[name] = item
+        if mcp_clean:
+            out["mcpServers"] = mcp_clean
+
+    raw_grants = bundle.get("hubGrants")
+    if isinstance(raw_grants, dict) and raw_grants:
+        grants_clean: dict[str, str] = {}
+        for target, effect in raw_grants.items():
+            if not isinstance(target, str) or effect not in ("allow", "deny"):
+                continue
+            try:
+                clean_target = _validate_hub_grant_target(target)
+            except ValueError:
+                continue
+            grants_clean[clean_target] = effect
+        if grants_clean:
+            out["hubGrants"] = grants_clean
+
+    skills_clean: dict[str, dict[str, Any]] = {}
+    for raw_name in bundle.get("disabledSkills") or []:
+        if not isinstance(raw_name, str):
+            continue
+        clean_name = raw_name.strip().lower()
+        if _SKILL_NAME_RE.fullmatch(clean_name):
+            skills_clean[clean_name] = {"enabled": False}
+    for raw_name in bundle.get("skills") or []:
+        if not isinstance(raw_name, str):
+            continue
+        clean_name = raw_name.strip().lower()
+        if _SKILL_NAME_RE.fullmatch(clean_name):
+            skills_clean[clean_name] = {"enabled": True}
+    if skills_clean:
+        out["skills"] = skills_clean
+    return out
+
+
+def _load_durable_role_bundles(
+    data_home: Path | None,
+    *,
+    project_id: str | None,
+    role_id: str | None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """Load global role defaults (`role-defaults.json`) and per-project role tailoring
+    (`projects/<pid>/roles.json`) directly from `data_home` without importing `lens.domains.projects`."""
+    durable_scopes: dict[str, dict[str, Any]] = {}
+    base_skills: list[str] = list(DEFAULT_PROJECT_BASE_SKILLS)
+    global_skills: list[str] = []
+    project_skills: list[str] = []
+    disabled_skills: list[str] = []
+    merged_jobs: dict[str, dict[str, str]] = {}
+
+    if data_home is not None:
+        home = Path(data_home)
+        if not home.is_symlink():
+            if role_id and _ROLE_ID_RE.fullmatch(role_id):
+                global_doc = _read_disk_json(home / GLOBAL_ROLE_DEFAULTS_FILENAME)
+                if isinstance(global_doc, dict) and isinstance(global_doc.get("roles"), dict):
+                    g_bundle = global_doc["roles"].get(role_id)
+                    if isinstance(g_bundle, dict):
+                        g_scope = _extract_durable_role_scope(g_bundle)
+                        if g_scope:
+                            durable_scopes[f"role:{role_id}"] = g_scope
+                        for s in g_bundle.get("skills") or []:
+                            if isinstance(s, str) and s.strip() and s.strip() not in global_skills:
+                                global_skills.append(s.strip())
+                        for j in g_bundle.get("jobs") or []:
+                            if isinstance(j, dict) and isinstance(j.get("name"), str) and j["name"].strip():
+                                jname = j["name"].strip()
+                                merged_jobs[jname] = {
+                                    "name": jname,
+                                    "run": "one" if j.get("run") == "one" else "each",
+                                }
+
+            if project_id and _SAFE_PROJECT_ID_RE.fullmatch(project_id):
+                proj_doc = _read_disk_json(home / "projects" / project_id / PROJECT_ROLES_FILENAME)
+                if isinstance(proj_doc, dict):
+                    if isinstance(proj_doc.get("baseSkills"), list):
+                        base_skills = [
+                            s.strip()
+                            for s in proj_doc["baseSkills"]
+                            if isinstance(s, str) and s.strip()
+                        ]
+                    if role_id and _ROLE_ID_RE.fullmatch(role_id) and isinstance(proj_doc.get("roles"), dict):
+                        p_bundle = proj_doc["roles"].get(role_id)
+                        if isinstance(p_bundle, dict):
+                            p_scope = _extract_durable_role_scope(p_bundle)
+                            if p_scope:
+                                durable_scopes[f"project:{project_id}/role:{role_id}"] = p_scope
+                            for s in p_bundle.get("skills") or []:
+                                if isinstance(s, str) and s.strip() and s.strip() not in project_skills:
+                                    project_skills.append(s.strip())
+                            for s in p_bundle.get("disabledSkills") or []:
+                                if isinstance(s, str) and s.strip() and s.strip() not in disabled_skills:
+                                    disabled_skills.append(s.strip())
+                            for j in p_bundle.get("jobs") or []:
+                                if isinstance(j, dict) and isinstance(j.get("name"), str) and j["name"].strip():
+                                    jname = j["name"].strip()
+                                    merged_jobs[jname] = {
+                                        "name": jname,
+                                        "run": "one" if j.get("run") == "one" else "each",
+                                    }
+
+    disabled_set = set(disabled_skills)
+    effective_skills: list[str] = []
+    for s in global_skills:
+        if s not in disabled_set and s not in effective_skills:
+            effective_skills.append(s)
+    for s in project_skills:
+        if s not in effective_skills:
+            effective_skills.append(s)
+
+    summary = {
+        "baseSkills": base_skills,
+        "globalSkills": global_skills,
+        "projectSkills": project_skills,
+        "disabledSkills": disabled_skills,
+        "effectiveSkills": effective_skills,
+        "jobs": [merged_jobs[k] for k in sorted(merged_jobs)],
+    }
+    return durable_scopes, summary
+
+
+def _read_disk_markdown(path: Path) -> tuple[str, str] | None:
+    """Read one single-copy `.md` file from disk without following symlinks (D-115)."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        for parent in (path.parent, path.parent.parent):
+            if parent.is_symlink():
+                return None
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    text = raw.decode("utf-8", errors="replace")
+    if "\x00" in text:
+        raise ValueError(f"standing instructions file {path.name!r} contains NUL bytes")
+    trimmed = text.strip()
+    if not trimmed:
+        return None
+    return trimmed, hashlib.sha256(raw).hexdigest()
+
+
+def compile_standing_instructions(
+    data_home: Path | None,
+    *,
+    project_id: str | None = None,
+    role_id: str | None = None,
+    scope_addenda: list[tuple[str, str]] | None = None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Compile standing instructions directly from single-copy `.md` files on disk (D-115)
+    plus optional per-scope/per-agent/per-member addenda (`D-116`, `T-1610`), matching Nexus
+    `LaunchConfig.instructions` v1."""
+    clean_project = project_id.strip() if isinstance(project_id, str) and project_id.strip() else None
+    clean_role = role_id.strip().lower() if isinstance(role_id, str) and role_id.strip() else None
+
+    sections: list[str] = []
+    sources: list[dict[str, Any]] = []
+
+    if data_home is not None:
+        home = Path(data_home)
+        if not home.is_symlink():
+            # Tier 1: Global Team Rules (LENS_DATA_HOME/team-rules.md)
+            team_path = home / TEAM_RULES_FILENAME
+            team_read = _read_disk_markdown(team_path)
+            if team_read is not None:
+                body, file_sha = team_read
+                sections.append(f"## Team Rules\n\n{body}")
+                sources.append(
+                    {
+                        "tier": "team_rules",
+                        "path": str(team_path),
+                        "bytes": len(body.encode("utf-8")),
+                        "sha256": file_sha[:12],
+                    }
+                )
+
+            # Tier 2: Project Base Skill (projects/<project>/skills/lens-projects/SKILL.md)
+            if clean_project and _SAFE_PROJECT_ID_RE.fullmatch(clean_project):
+                skills_root = home / "projects" / clean_project / "skills"
+                if not skills_root.is_symlink():
+                    base_path = skills_root / BASE_SKILL_NAME / "SKILL.md"
+                    base_read = _read_disk_markdown(base_path)
+                    if base_read is not None:
+                        body, file_sha = base_read
+                        sections.append(f"## Project Instructions ({clean_project})\n\n{body}")
+                        sources.append(
+                            {
+                                "tier": "project",
+                                "path": str(base_path),
+                                "bytes": len(body.encode("utf-8")),
+                                "sha256": file_sha[:12],
+                            }
+                        )
+
+                    # Tier 3: Role Skill (projects/<project>/skills/role-<role>/SKILL.md)
+                    if clean_role and _ROLE_ID_RE.fullmatch(clean_role):
+                        role_path = skills_root / f"role-{clean_role}" / "SKILL.md"
+                        role_read = _read_disk_markdown(role_path)
+                        if role_read is not None:
+                            body, file_sha = role_read
+                            sections.append(f"## Role Instructions ({clean_role})\n\n{body}")
+                            sources.append(
+                                {
+                                    "tier": "role",
+                                    "path": str(role_path),
+                                    "bytes": len(body.encode("utf-8")),
+                                    "sha256": file_sha[:12],
+                                }
+                            )
+
+    # Tier 4: Optional per-scope / per-agent / per-member standing-instructions addenda (D-116)
+    for scope_key, raw_addendum in scope_addenda or []:
+        validated = _validate_instructions_text(raw_addendum, field_name=f"{scope_key}.instructions")
+        trimmed = validated.strip()
+        if trimmed:
+            kind = _scope_kind(scope_key)
+            if kind == "project_agent":
+                tier = "project_agent_addendum"
+            elif kind == "agent":
+                tier = "agent_addendum"
+            else:
+                tier = "scope_addendum"
+            sections.append(f"## Standing Instructions Addendum ({scope_key})\n\n{trimmed}")
+            sources.append(
+                {
+                    "tier": tier,
+                    "scope": scope_key,
+                    "bytes": len(trimmed.encode("utf-8")),
+                    "sha256": hashlib.sha256(trimmed.encode("utf-8")).hexdigest()[:12],
+                }
+            )
+
+    if not sections:
+        return None, []
+
+    compiled = "\n\n".join(sections).strip()
+    compiled_bytes = compiled.encode("utf-8")
+    if len(compiled_bytes) > MAX_LAUNCH_INSTRUCTIONS_BYTES:
+        raise ValueError(
+            f"launchConfig.instructions exceeds {MAX_LAUNCH_INSTRUCTIONS_BYTES} byte limit ({len(compiled_bytes)} bytes)"
+        )
+    digest = hashlib.sha256(compiled_bytes).hexdigest()
+    payload: dict[str, Any] = {
+        "text": compiled,
+        "sha256": digest,
+        "versionTag": f"lens:{digest[:12]}",
+    }
+    if clean_role and len(clean_role) <= 128 and not any(ord(c) < 32 or ord(c) == 127 for c in clean_role):
+        payload["roleId"] = clean_role
+    if clean_project and len(clean_project) <= 128 and not any(ord(c) < 32 or ord(c) == 127 for c in clean_project):
+        payload["projectId"] = clean_project
+    return payload, sources
+
+
 def _validate_scope_key(scope: str) -> str:
+    if not isinstance(scope, str):
+        raise ValueError(f"unsupported scope {scope!r}")
     if scope == "defaults":
         return scope
-    for prefix in ("project:", "group:", "agent:"):
+    if scope.startswith("project:"):
+        rest = scope[len("project:") :]
+        if "/" in rest:
+            parts = rest.split("/")
+            if len(parts) != 2:
+                raise ValueError(f"invalid composite project scope {scope!r}")
+            project_id, sub_scope = parts
+            _validate_scope_segment(project_id, "project scope id")
+            if sub_scope.startswith("role:"):
+                role_id = sub_scope[len("role:") :]
+                if not _ROLE_ID_RE.fullmatch(role_id):
+                    raise ValueError(f"invalid project role scope id {scope!r}")
+                return scope
+            if sub_scope.startswith("agent:"):
+                agent_id = sub_scope[len("agent:") :]
+                _validate_scope_segment(agent_id, "project agent scope id")
+                return scope
+            raise ValueError(
+                f"unsupported composite project scope {scope!r}; expected 'project:<id>/role:<role>' or 'project:<id>/agent:<agent>'"
+            )
+        _validate_scope_segment(rest, "project scope id")
+        return scope
+    for prefix in ("role:", "group:", "agent:"):
         if scope.startswith(prefix):
             ident = scope[len(prefix) :]
             if prefix == "group:":
                 if not _GROUP_ID_RE.fullmatch(ident):
                     raise ValueError(f"invalid group scope id {scope!r}")
-            elif not _SCOPE_ID_RE.fullmatch(ident):
-                raise ValueError(f"invalid scope id {scope!r}")
+            elif prefix == "role:":
+                if not _ROLE_ID_RE.fullmatch(ident):
+                    raise ValueError(f"invalid role scope id {scope!r}")
+            else:
+                _validate_scope_segment(ident, "agent scope id")
             return scope
     raise ValueError(
-        f"unsupported scope {scope!r}; expected 'defaults', 'project:<id>', 'group:<id>', or 'agent:<id>'"
+        f"unsupported scope {scope!r}; expected 'defaults', 'role:<id>', 'project:<id>/role:<id>', "
+        "'group:<id>', 'agent:<id>', 'project:<id>', or 'project:<id>/agent:<id>'"
     )
 
 
@@ -168,11 +875,16 @@ def _empty_scope_layer() -> dict[str, Any]:
 
 def _default_document() -> dict[str, Any]:
     return {
-        "version": LAUNCH_CONFIG_VERSION,
+        "version": AGENT_CONFIG_SCHEMA_VERSION,
         "multiGroupMode": False,
         "groups": {},
         "agentGroups": {},
+        "agentRoles": {},
+        "agentProjects": {},
+        "projectMembers": {},
+        "agentDefaultProject": {},
         "scopes": {},
+        "migrations": {},
     }
 
 
@@ -215,35 +927,578 @@ def _merge_scope_patch(
     return merged
 
 
-def _normalize_document(raw: Any) -> dict[str, Any]:
+def _collect_settings_conflicts(
+    proj_map: dict[str, Any],
+    agent_map: dict[str, Any],
+    *,
+    prefix: str = "",
+) -> tuple[dict[str, Any], list[str]]:
+    """Return `(agent_patch_to_preserve, dotted_conflict_keys)` for keys set in both maps."""
+    preserve: dict[str, Any] = {}
+    keys: list[str] = []
+    for k, agent_val in agent_map.items():
+        if k not in proj_map:
+            continue
+        proj_val = proj_map[k]
+        dotted = f"{prefix}.{k}" if prefix else k
+        if isinstance(proj_val, dict) and isinstance(agent_val, dict):
+            sub_patch, sub_keys = _collect_settings_conflicts(proj_val, agent_val, prefix=dotted)
+            if sub_patch:
+                preserve[k] = sub_patch
+                keys.extend(sub_keys)
+        elif proj_val != agent_val:
+            preserve[k] = copy.deepcopy(agent_val)
+            keys.append(dotted)
+    return preserve, keys
+
+
+def _has_stored_legacy_data(raw: dict[str, Any]) -> bool:
+    for field in ("groups", "agentGroups", "agentRoles", "agentProjects", "scopes"):
+        val = raw.get(field)
+        if isinstance(val, dict) and len(val) > 0:
+            return True
+    return bool(raw.get("multiGroupMode", False))
+
+
+def _needs_legacy_migration(raw: Any) -> bool:
+    if not isinstance(raw, dict):
+        return False
+    raw_version = raw.get("version", 1)
+    try:
+        ver = int(raw_version)
+    except (TypeError, ValueError):
+        ver = 1
+    return ver < AGENT_CONFIG_SCHEMA_VERSION
+
+
+def _clean_account_str(value: Any, *, max_len: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > max_len:
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        return None
+    return cleaned
+
+
+def _normalize_account_harness(value: Any) -> str | None:
+    cleaned = _clean_account_str(value, max_len=32)
+    if not cleaned:
+        return None
+    lowered = cleaned.lower()
+    if lowered == "antigravity":
+        return "agy"
+    return lowered
+
+
+def project_member_account_metadata(raw_account: Any) -> dict[str, Any] | None:
+    """Project a strict non-secret metadata summary from one Nexus account object (T-1644).
+
+    Never copies credentials, tokens, cookies, env vars, manifests, or arbitrary keys.
+    """
+    if not isinstance(raw_account, dict):
+        return None
+    account_id = _clean_account_str(raw_account.get("id"), max_len=128)
+    if not account_id:
+        return None
+    harness = _normalize_account_harness(raw_account.get("harness"))
+    if not harness:
+        return None
+    label = _clean_account_str(raw_account.get("label"), max_len=128) or account_id
+    raw_mode = _clean_account_str(raw_account.get("profileMode"), max_len=32)
+    profile_mode = raw_mode if raw_mode in ("isolated", "host_default") else None
+    expected_handle = _clean_account_str(raw_account.get("expectedHandle"), max_len=160)
+    status = _clean_account_str(raw_account.get("status"), max_len=40)
+    return {
+        "id": account_id,
+        "label": label,
+        "harness": harness,
+        "profileMode": profile_mode,
+        "expectedHandle": expected_handle,
+        "status": status,
+    }
+
+
+def select_member_account(
+    accounts: Any,
+    *,
+    agent_id: str | None,
+    harness: str | None = None,
+) -> dict[str, Any] | None:
+    """Select and project the attached account metadata for `(agent_id, harness)` (T-1644).
+
+    Matches strictly by durable `attachedIdentities[].agentId` (never mutable names and
+    never unattached host-default accounts). When `harness` is provided, requires a
+    matching normalized harness (aliasing `antigravity` <-> `agy`), preferring `active`.
+    """
+    clean_agent = _clean_account_str(agent_id, max_len=128)
+    if not clean_agent or not isinstance(accounts, list):
+        return None
+    target_harness = _normalize_account_harness(harness)
+
+    attached: list[dict[str, Any]] = []
+    for raw in accounts:
+        if not isinstance(raw, dict):
+            continue
+        raw_attached = raw.get("attachedIdentities")
+        if not isinstance(raw_attached, list):
+            continue
+        is_attached = False
+        for ident in raw_attached:
+            if isinstance(ident, dict) and ident.get("agentId") == clean_agent:
+                is_attached = True
+                break
+        if not is_attached:
+            continue
+        projected = project_member_account_metadata(raw)
+        if projected is None:
+            continue
+        if target_harness and projected["harness"] != target_harness:
+            continue
+        attached.append(projected)
+
+    if not attached:
+        return None
+    for item in attached:
+        if item.get("status") == "active":
+            return item
+    return attached[0]
+
+
+def _normalize_joined_at(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def _normalize_project_members(raw: Any) -> dict[str, dict[str, dict[str, Any]]]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for pid, members in raw.items():
+        if not isinstance(pid, str) or not pid.strip() or not isinstance(members, dict):
+            continue
+        clean_members: dict[str, dict[str, Any]] = {}
+        for aid, entry in members.items():
+            if not isinstance(aid, str) or not aid.strip() or not isinstance(entry, dict):
+                continue
+            raw_role = entry.get("roleId")
+            role_id = (
+                raw_role.strip().lower()
+                if isinstance(raw_role, str) and _ROLE_ID_RE.fullmatch(raw_role.strip().lower())
+                else None
+            )
+            member_doc: dict[str, Any] = {"roleId": role_id}
+            joined_at = _normalize_joined_at(entry.get("joinedAt"))
+            if joined_at is not None:
+                member_doc["joinedAt"] = joined_at
+            clean_members[aid] = member_doc
+        if clean_members:
+            out[pid] = clean_members
+    return out
+
+
+def migrate_legacy_agent_config(
+    raw: Any,
+    *,
+    now_ms: int | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Pure, idempotent schema v1 -> v2 migrator (T-1610, D-122a).
+
+    - Preserves all existing scopes, groups, and role/project assignments.
+    - Populates `projectMembers` and `agentDefaultProject` from v1 `agentProjects` / `agentRoles`.
+    - Audits every `(project:<pid>, agent:<aid>)` conflict where v1 let `agent:<aid>` beat
+      `project:<pid>` and copies the winning `agent:<aid>` value into `project:<pid>/agent:<aid>`
+      so no live agent silently changes behavior when precedence flips to Role -> Agent -> Project.
+    - Returns `(v2_doc, report)`.
+    """
     if raw is None:
-        return _default_document()
+        doc = _default_document()
+        return doc, {
+            "migrated": False,
+            "fromVersion": AGENT_CONFIG_SCHEMA_VERSION,
+            "toVersion": AGENT_CONFIG_SCHEMA_VERSION,
+            "conflictsPreserved": [],
+            "backupKey": None,
+        }
     if not isinstance(raw, dict):
         raise ValueError("corrupt agent-config store: root must be a JSON object")
+
+    if not _needs_legacy_migration(raw):
+        doc = _normalize_document(raw)
+        existing_meta = doc.get("migrations", {}).get("v1ToV2")
+        return doc, {
+            "migrated": False,
+            "fromVersion": doc["version"],
+            "toVersion": AGENT_CONFIG_SCHEMA_VERSION,
+            "conflictsPreserved": list(existing_meta.get("conflictsPreserved", []))
+            if isinstance(existing_meta, dict)
+            else [],
+            "backupKey": existing_meta.get("backupKey") if isinstance(existing_meta, dict) else None,
+        }
+
     doc = _default_document()
     doc["multiGroupMode"] = bool(raw.get("multiGroupMode", False))
     if isinstance(raw.get("groups"), dict):
         doc["groups"] = copy.deepcopy(raw["groups"])
     if isinstance(raw.get("agentGroups"), dict):
         doc["agentGroups"] = copy.deepcopy(raw["agentGroups"])
+    if isinstance(raw.get("agentRoles"), dict):
+        doc["agentRoles"] = copy.deepcopy(raw["agentRoles"])
+    if isinstance(raw.get("agentProjects"), dict):
+        doc["agentProjects"] = copy.deepcopy(raw["agentProjects"])
     if isinstance(raw.get("scopes"), dict):
         doc["scopes"] = copy.deepcopy(raw["scopes"])
+    if isinstance(raw.get("migrations"), dict):
+        doc["migrations"] = copy.deepcopy(raw["migrations"])
+
+    # Populate multi-project membership and default project maps from v1 flat maps.
+    project_members = _normalize_project_members(raw.get("projectMembers"))
+    default_projects: dict[str, str] = {}
+    if isinstance(raw.get("agentDefaultProject"), dict):
+        for aid, pid in raw["agentDefaultProject"].items():
+            if isinstance(aid, str) and aid.strip() and isinstance(pid, str) and pid.strip():
+                default_projects[aid] = pid.strip()
+
+    for aid, pid in doc["agentProjects"].items():
+        if not isinstance(aid, str) or not aid.strip() or not isinstance(pid, str) or not pid.strip():
+            continue
+        clean_pid = pid.strip()
+        default_projects.setdefault(aid, clean_pid)
+        raw_role = doc["agentRoles"].get(aid)
+        clean_role = (
+            raw_role.strip().lower()
+            if isinstance(raw_role, str) and _ROLE_ID_RE.fullmatch(raw_role.strip().lower())
+            else None
+        )
+        project_members.setdefault(clean_pid, {}).setdefault(aid, {"roleId": clean_role})
+
+    doc["projectMembers"] = project_members
+    doc["agentDefaultProject"] = default_projects
+
+    # Audit v1 conflicts: any key where v1 post-project layers (role / group / agent) beat
+    # project:<pid> is preserved into project:<pid>/agent:<aid> (D-122a) so no existing agent
+    # silently changes behavior when precedence flips to Role -> Agent -> Project.
+    scopes = doc["scopes"]
+    project_scope_ids = sorted(
+        key[len("project:") :]
+        for key in scopes
+        if isinstance(key, str) and key.startswith("project:") and "/" not in key[len("project:") :]
+    )
+    known_agent_ids: set[str] = {
+        key[len("agent:") :]
+        for key in scopes
+        if isinstance(key, str) and key.startswith("agent:")
+    }
+    known_agent_ids.update(aid for aid in doc["agentProjects"] if isinstance(aid, str) and aid.strip())
+    known_agent_ids.update(aid for aid in doc["agentRoles"] if isinstance(aid, str) and aid.strip())
+    known_agent_ids.update(aid for aid in doc["agentGroups"] if isinstance(aid, str) and aid.strip())
+    for members in project_members.values():
+        known_agent_ids.update(members.keys())
+
+    pairs_to_audit: list[tuple[str, str]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    for aid in sorted(known_agent_ids):
+        assigned_projects: list[str] = []
+        for pid, members in project_members.items():
+            if aid in members and pid not in assigned_projects:
+                assigned_projects.append(pid)
+        default_pid = default_projects.get(aid)
+        if default_pid and default_pid not in assigned_projects:
+            assigned_projects.append(default_pid)
+        # If the agent had explicit project assignment(s), audit those; otherwise (legacy v1
+        # store before agentProjects existed), audit against every stored project:<pid> scope.
+        target_projects = assigned_projects if assigned_projects else project_scope_ids
+        for pid in sorted(target_projects):
+            if f"project:{pid}" in scopes and (pid, aid) not in seen_pairs:
+                seen_pairs.add((pid, aid))
+                pairs_to_audit.append((pid, aid))
+
+    conflicts_preserved: list[dict[str, Any]] = []
+    for pid, aid in pairs_to_audit:
+        proj_layer = scopes.get(f"project:{pid}")
+        if not isinstance(proj_layer, dict):
+            continue
+
+        # Build the combined v1 post-project overlay for (pid, aid): role -> group(s) -> agent.
+        legacy_post_scopes: list[str] = []
+        member_entry = project_members.get(pid, {}).get(aid)
+        raw_role = member_entry.get("roleId") if isinstance(member_entry, dict) else doc["agentRoles"].get(aid)
+        if isinstance(raw_role, str) and _ROLE_ID_RE.fullmatch(raw_role.strip().lower()):
+            role_key = f"role:{raw_role.strip().lower()}"
+            if role_key in scopes:
+                legacy_post_scopes.append(role_key)
+        raw_groups = list(doc["agentGroups"].get(aid, []))
+        if not doc["multiGroupMode"] and len(raw_groups) > 1:
+            raw_groups = raw_groups[:1]
+        for gid in raw_groups:
+            g_key = f"group:{gid}"
+            if g_key in scopes and g_key not in legacy_post_scopes:
+                legacy_post_scopes.append(g_key)
+        agent_key = f"agent:{aid}"
+        if agent_key in scopes:
+            legacy_post_scopes.append(agent_key)
+        if not legacy_post_scopes:
+            continue
+
+        overlay_settings: dict[str, dict[str, Any]] = {}
+        overlay_mcp: dict[str, dict[str, Any]] = {}
+        overlay_grants: dict[str, str] = {}
+        overlay_skills: dict[str, dict[str, Any]] = {}
+        for sk in legacy_post_scopes:
+            sl = scopes.get(sk)
+            if not isinstance(sl, dict):
+                continue
+            for harness, h_patch in (sl.get("settings") or {}).items():
+                if isinstance(h_patch, dict):
+                    overlay_settings[harness] = _merge_scope_patch(
+                        overlay_settings.get(harness, {}), h_patch, keep_nulls=True
+                    )
+            for name, entry in (sl.get("mcpServers") or {}).items():
+                if isinstance(entry, dict):
+                    cur = copy.deepcopy(overlay_mcp.get(name, {}))
+                    cur.update(copy.deepcopy(entry))
+                    overlay_mcp[name] = cur
+            for target, effect in (sl.get("hubGrants") or {}).items():
+                if effect in ("allow", "deny"):
+                    overlay_grants[target] = effect
+            for name, entry in (sl.get("skills") or {}).items():
+                if isinstance(entry, dict):
+                    cur = copy.deepcopy(overlay_skills.get(name, {}))
+                    cur.update(copy.deepcopy(entry))
+                    overlay_skills[name] = cur
+
+        composite_key = f"project:{pid}/agent:{aid}"
+        composite_layer = copy.deepcopy(scopes.get(composite_key, _empty_scope_layer()))
+        touched = False
+
+        # 1. Settings conflicts (per harness, leaf-level diff)
+        proj_settings = proj_layer.get("settings") or {}
+        if isinstance(proj_settings, dict):
+            for harness in sorted(set(proj_settings) & set(overlay_settings)):
+                p_h = proj_settings.get(harness)
+                a_h = overlay_settings.get(harness)
+                if not isinstance(p_h, dict) or not isinstance(a_h, dict):
+                    continue
+                patch, dotted_keys = _collect_settings_conflicts(p_h, a_h)
+                if patch:
+                    existing_h = composite_layer.setdefault("settings", {}).get(harness, {})
+                    composite_layer["settings"][harness] = _merge_scope_patch(
+                        existing_h, patch, keep_nulls=True
+                    )
+                    touched = True
+                    for dotted in dotted_keys:
+                        conflicts_preserved.append(
+                            {
+                                "projectId": pid,
+                                "agentId": aid,
+                                "category": "settings",
+                                "harness": harness,
+                                "key": dotted,
+                            }
+                        )
+
+        # 2. MCP server conflicts
+        proj_mcp = proj_layer.get("mcpServers") or {}
+        if isinstance(proj_mcp, dict):
+            for name in sorted(set(proj_mcp) & set(overlay_mcp)):
+                if proj_mcp[name] != overlay_mcp[name]:
+                    composite_layer.setdefault("mcpServers", {})[name] = copy.deepcopy(overlay_mcp[name])
+                    touched = True
+                    conflicts_preserved.append(
+                        {
+                            "projectId": pid,
+                            "agentId": aid,
+                            "category": "mcpServers",
+                            "key": name,
+                        }
+                    )
+
+        # 3. Hub grant conflicts
+        proj_grants = proj_layer.get("hubGrants") or {}
+        if isinstance(proj_grants, dict):
+            for target in sorted(set(proj_grants) & set(overlay_grants)):
+                if proj_grants[target] != overlay_grants[target]:
+                    composite_layer.setdefault("hubGrants", {})[target] = overlay_grants[target]
+                    touched = True
+                    conflicts_preserved.append(
+                        {
+                            "projectId": pid,
+                            "agentId": aid,
+                            "category": "hubGrants",
+                            "key": target,
+                        }
+                    )
+
+        # 4. Skills conflicts
+        proj_skills = proj_layer.get("skills") or {}
+        if isinstance(proj_skills, dict):
+            for name in sorted(set(proj_skills) & set(overlay_skills)):
+                if proj_skills[name] != overlay_skills[name]:
+                    composite_layer.setdefault("skills", {})[name] = copy.deepcopy(overlay_skills[name])
+                    touched = True
+                    conflicts_preserved.append(
+                        {
+                            "projectId": pid,
+                            "agentId": aid,
+                            "category": "skills",
+                            "key": name,
+                        }
+                    )
+
+        if touched:
+            scopes[composite_key] = composite_layer
+
+    ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    backup_key = AGENT_CONFIG_LEGACY_BACKUP_KEY if _has_stored_legacy_data(raw) else None
+    migration_meta = {
+        "at": ts_ms,
+        "fromVersion": int(raw.get("version", 1)) if isinstance(raw.get("version", 1), int) else 1,
+        "toVersion": AGENT_CONFIG_SCHEMA_VERSION,
+        "conflictsPreserved": conflicts_preserved,
+        "backupKey": backup_key,
+    }
+    doc["migrations"]["v1ToV2"] = migration_meta
+    return doc, {
+        "migrated": True,
+        **migration_meta,
+    }
+
+
+def _normalize_document(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return _default_document()
+    if not isinstance(raw, dict):
+        raise ValueError("corrupt agent-config store: root must be a JSON object")
+    if _needs_legacy_migration(raw):
+        migrated, _ = migrate_legacy_agent_config(raw)
+        return migrated
+    doc = _default_document()
+    doc["version"] = AGENT_CONFIG_SCHEMA_VERSION
+    doc["multiGroupMode"] = bool(raw.get("multiGroupMode", False))
+    if isinstance(raw.get("groups"), dict):
+        doc["groups"] = copy.deepcopy(raw["groups"])
+    if isinstance(raw.get("agentGroups"), dict):
+        doc["agentGroups"] = copy.deepcopy(raw["agentGroups"])
+    if isinstance(raw.get("agentRoles"), dict):
+        doc["agentRoles"] = copy.deepcopy(raw["agentRoles"])
+    if isinstance(raw.get("agentProjects"), dict):
+        doc["agentProjects"] = copy.deepcopy(raw["agentProjects"])
+    doc["projectMembers"] = _normalize_project_members(raw.get("projectMembers"))
+    if isinstance(raw.get("agentDefaultProject"), dict):
+        doc["agentDefaultProject"] = {
+            str(aid): str(pid).strip()
+            for aid, pid in raw["agentDefaultProject"].items()
+            if isinstance(aid, str) and aid.strip() and isinstance(pid, str) and pid.strip()
+        }
+    # Keep derived projectMembers/agentDefaultProject coherent if legacy compat fields exist.
+    for aid, pid in doc["agentProjects"].items():
+        if isinstance(aid, str) and aid.strip() and isinstance(pid, str) and pid.strip():
+            clean_pid = pid.strip()
+            doc["agentDefaultProject"].setdefault(aid, clean_pid)
+            raw_role = doc["agentRoles"].get(aid)
+            clean_role = (
+                raw_role.strip().lower()
+                if isinstance(raw_role, str) and _ROLE_ID_RE.fullmatch(raw_role.strip().lower())
+                else None
+            )
+            doc["projectMembers"].setdefault(clean_pid, {}).setdefault(aid, {"roleId": clean_role})
+    if isinstance(raw.get("scopes"), dict):
+        doc["scopes"] = copy.deepcopy(raw["scopes"])
+    if isinstance(raw.get("migrations"), dict):
+        doc["migrations"] = copy.deepcopy(raw["migrations"])
     return doc
 
 
+def _item_provenance_state(
+    *,
+    final_active: bool,
+    final_source: str,
+    pre_project_seen: bool,
+    pre_project_active: bool,
+    pre_agent_active: bool,
+) -> tuple[str, bool]:
+    """Compute UI provenance state and `reEnabledHere` flag matching Project Team v2 semantics."""
+    final_is_proj = _is_project_override_scope(final_source)
+    if final_is_proj:
+        if final_active:
+            if not pre_project_active:
+                re_enabled = pre_project_seen and pre_agent_active
+                return "added_here", re_enabled
+            return "inherited", False
+        else:
+            if pre_project_active:
+                return "removed_here", False
+            if pre_project_seen and pre_agent_active:
+                return "agent_off", False
+            return "disabled", False
+
+    if final_active:
+        return "inherited", False
+    if _scope_kind(final_source) == "agent" and pre_agent_active:
+        return "agent_off", False
+    return "disabled", False
+
+
 class AgentConfigStore:
-    """Plugin-owned hierarchical agent configuration store (`defaults -> project -> group(s) -> agent`),
+    """Plugin-owned hierarchical agent configuration store (schema v2, T-1610):
+    `defaults -> role:<rid> -> project:<pid>/role:<rid> -> [legacy group:<gid>] -> agent:<aid> -> project:<pid> -> project:<pid>/agent:<aid>`,
     persisted under `host.storage` key `"agentConfig"` (reusing `_Storage`'s lock and atomic 0600 writes)."""
 
-    def __init__(self, storage: Any):
+    def __init__(self, storage: Any, *, data_home: Path | None = None):
         self._storage = storage
+        self._data_home = data_home
         # Fallback lock only for lightweight test stubs lacking `storage.update(...)`.
         self._fallback_lock = threading.RLock()
 
+    def migrate_if_needed(self) -> dict[str, Any]:
+        """Idempotently migrate a stored v1 `agentConfig` to v2, writing `agentConfigV1Backup` first."""
+        raw = self._storage.get(AGENT_CONFIG_STORAGE_KEY)
+        if not _needs_legacy_migration(raw):
+            _, report = migrate_legacy_agent_config(raw)
+            return report
+
+        # Write immutable v1 backup BEFORE mutating `agentConfig` so HostStorage.update()
+        # reads a storage snapshot that already includes the backup key.
+        if _has_stored_legacy_data(raw) and self._storage.get(AGENT_CONFIG_LEGACY_BACKUP_KEY) is None:
+            self._storage.set(AGENT_CONFIG_LEGACY_BACKUP_KEY, copy.deepcopy(raw))
+
+        report_box: list[dict[str, Any]] = []
+
+        def _apply(current: Any) -> dict[str, Any]:
+            if not _needs_legacy_migration(current):
+                doc, rep = migrate_legacy_agent_config(current)
+                report_box.append(rep)
+                return doc
+            doc, rep = migrate_legacy_agent_config(current)
+            report_box.append(rep)
+            return doc
+
+        update_fn = getattr(self._storage, "update", None)
+        if callable(update_fn):
+            update_fn(AGENT_CONFIG_STORAGE_KEY, _apply, None)
+        else:
+            with self._fallback_lock:
+                updated = _apply(self._storage.get(AGENT_CONFIG_STORAGE_KEY))
+                self._storage.set(AGENT_CONFIG_STORAGE_KEY, updated)
+        return report_box[0]
+
     def _load(self) -> dict[str, Any]:
-        return _normalize_document(self._storage.get(AGENT_CONFIG_STORAGE_KEY))
+        raw = self._storage.get(AGENT_CONFIG_STORAGE_KEY)
+        if raw is None:
+            return _default_document()
+        if _needs_legacy_migration(raw):
+            self.migrate_if_needed()
+            raw = self._storage.get(AGENT_CONFIG_STORAGE_KEY)
+        return _normalize_document(raw)
 
     def _mutate(self, mutator: Callable[[dict[str, Any]], Any]) -> Any:
+        # Ensure any stored v1 snapshot is backed up and migrated before applying mutations.
+        raw_before = self._storage.get(AGENT_CONFIG_STORAGE_KEY)
+        if _needs_legacy_migration(raw_before):
+            self.migrate_if_needed()
+
         result_box: list[Any] = []
 
         def _apply(raw: Any) -> dict[str, Any]:
@@ -261,7 +1516,7 @@ class AgentConfigStore:
         return result_box[0]
 
     def snapshot(self) -> dict[str, Any]:
-        """Return a copy of the stored hierarchy document (groups, assignments, scopes, multiGroupMode)."""
+        """Return a copy of the stored v2 hierarchy document."""
         return self._load()
 
     def set_multi_group_mode(self, enabled: bool) -> dict[str, Any]:
@@ -329,8 +1584,7 @@ class AgentConfigStore:
         return self._validate_group_ids_in_doc(self._load(), group_ids)
 
     def assign_agent_groups(self, agent_id: str, group_ids: list[str]) -> list[str]:
-        if not isinstance(agent_id, str) or not _SCOPE_ID_RE.fullmatch(agent_id):
-            raise ValueError(f"invalid agentId {agent_id!r}")
+        _validate_scope_segment(agent_id, "agentId")
 
         def _mut(doc: dict[str, Any]) -> list[str]:
             deduped = self._validate_group_ids_in_doc(doc, group_ids)
@@ -342,6 +1596,146 @@ class AgentConfigStore:
 
         return self._mutate(_mut)
 
+    def set_project_member(
+        self,
+        project_id: str,
+        agent_id: str,
+        *,
+        role_id: str | None = None,
+        set_default_project: bool = False,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Assign or update one agent's membership and role inside one specific project (multi-project safe)."""
+        clean_project = _validate_scope_segment(project_id.strip() if isinstance(project_id, str) else "", "project id")
+        clean_agent = _validate_scope_segment(agent_id.strip() if isinstance(agent_id, str) else "", "agentId")
+        clean_role = _validate_role_id(role_id) if role_id is not None and role_id.strip() else None
+
+        def _mut(doc: dict[str, Any]) -> dict[str, Any]:
+            members = doc["projectMembers"].setdefault(clean_project, {})
+            existing = members.get(clean_agent)
+            member_entry: dict[str, Any] = {"roleId": clean_role}
+            if isinstance(existing, dict):
+                existing_joined = _normalize_joined_at(existing.get("joinedAt"))
+                if existing_joined is not None:
+                    member_entry["joinedAt"] = existing_joined
+            else:
+                member_entry["joinedAt"] = int((now if now is not None else time.time()) * 1000)
+            members[clean_agent] = member_entry
+            if set_default_project or clean_agent not in doc["agentDefaultProject"]:
+                doc["agentDefaultProject"][clean_agent] = clean_project
+                doc["agentProjects"][clean_agent] = clean_project
+            if doc["agentDefaultProject"].get(clean_agent) == clean_project:
+                if clean_role is not None:
+                    doc["agentRoles"][clean_agent] = clean_role
+                else:
+                    doc["agentRoles"].pop(clean_agent, None)
+            return {
+                "projectId": clean_project,
+                "agentId": clean_agent,
+                "roleId": clean_role,
+                "joinedAt": member_entry.get("joinedAt"),
+                "defaultProject": doc["agentDefaultProject"].get(clean_agent),
+            }
+
+        return self._mutate(_mut)
+
+    def remove_project_member(
+        self,
+        project_id: str,
+        agent_id: str,
+        *,
+        clear_overrides: bool = False,
+    ) -> bool:
+        """Remove an agent from one project's membership (optionally clearing `project:<pid>/agent:<aid>`)."""
+        clean_project = _validate_scope_segment(project_id.strip() if isinstance(project_id, str) else "", "project id")
+        clean_agent = _validate_scope_segment(agent_id.strip() if isinstance(agent_id, str) else "", "agentId")
+
+        def _mut(doc: dict[str, Any]) -> bool:
+            members = doc["projectMembers"].get(clean_project)
+            existed = bool(members and clean_agent in members)
+            if members and clean_agent in members:
+                members.pop(clean_agent, None)
+                if not members:
+                    doc["projectMembers"].pop(clean_project, None)
+            if clear_overrides:
+                doc["scopes"].pop(f"project:{clean_project}/agent:{clean_agent}", None)
+            if doc["agentDefaultProject"].get(clean_agent) == clean_project:
+                remaining = sorted(
+                    pid for pid, m in doc["projectMembers"].items() if clean_agent in m
+                )
+                if remaining:
+                    next_proj = remaining[0]
+                    doc["agentDefaultProject"][clean_agent] = next_proj
+                    doc["agentProjects"][clean_agent] = next_proj
+                    next_role = doc["projectMembers"][next_proj][clean_agent].get("roleId")
+                    if next_role:
+                        doc["agentRoles"][clean_agent] = next_role
+                    else:
+                        doc["agentRoles"].pop(clean_agent, None)
+                else:
+                    doc["agentDefaultProject"].pop(clean_agent, None)
+                    doc["agentProjects"].pop(clean_agent, None)
+                    doc["agentRoles"].pop(clean_agent, None)
+            return existed
+
+        return self._mutate(_mut)
+
+    def assign_agent_role(
+        self,
+        agent_id: str,
+        role_id: str | None,
+        *,
+        project: str | None = None,
+        now: float | None = None,
+    ) -> dict[str, str | None]:
+        """Persist or clear one agent's durable role (and optional project) for next-boot resolution."""
+        _validate_scope_segment(agent_id, "agentId")
+        clean_role = _validate_role_id(role_id) if role_id is not None and role_id.strip() else None
+        clean_project: str | None = None
+        if project is not None:
+            trimmed_proj = project.strip()
+            if trimmed_proj:
+                clean_project = _validate_scope_segment(trimmed_proj, "project id")
+
+        def _upsert_member(doc: dict[str, Any], target_project: str) -> None:
+            members = doc["projectMembers"].setdefault(target_project, {})
+            existing = members.get(agent_id)
+            entry: dict[str, Any] = {"roleId": clean_role}
+            if isinstance(existing, dict):
+                existing_joined = _normalize_joined_at(existing.get("joinedAt"))
+                if existing_joined is not None:
+                    entry["joinedAt"] = existing_joined
+            else:
+                entry["joinedAt"] = int((now if now is not None else time.time()) * 1000)
+            members[agent_id] = entry
+
+        def _mut(doc: dict[str, Any]) -> dict[str, str | None]:
+            if clean_role is not None:
+                doc["agentRoles"][agent_id] = clean_role
+            else:
+                doc["agentRoles"].pop(agent_id, None)
+
+            if project is not None:
+                if clean_project is not None:
+                    doc["agentProjects"][agent_id] = clean_project
+                    doc["agentDefaultProject"][agent_id] = clean_project
+                    _upsert_member(doc, clean_project)
+                else:
+                    doc["agentProjects"].pop(agent_id, None)
+                    doc["agentDefaultProject"].pop(agent_id, None)
+            else:
+                default_proj = doc["agentDefaultProject"].get(agent_id) or doc["agentProjects"].get(agent_id)
+                if default_proj:
+                    _upsert_member(doc, default_proj)
+
+            return {
+                "agentId": agent_id,
+                "role": doc["agentRoles"].get(agent_id),
+                "project": doc["agentDefaultProject"].get(agent_id) or doc["agentProjects"].get(agent_id),
+            }
+
+        return self._mutate(_mut)
+
     def set_scope(
         self,
         scope: str,
@@ -350,7 +1744,12 @@ class AgentConfigStore:
         mcp_servers: dict[str, dict[str, Any] | None] | None = None,
         hub_grants: dict[str, str | None] | None = None,
         skills: dict[str, dict[str, Any] | None] | None = None,
+        instructions: str | None = None,
+        clear_instructions: bool = False,
+        instructions_author: str | None = None,
+        expected_instructions_version: str | None = None,
         reset: bool = False,
+        now: float | None = None,
     ) -> dict[str, Any]:
         scope_key = _validate_scope_key(scope)
 
@@ -404,7 +1803,11 @@ class AgentConfigStore:
                     if "spec" in entry and entry["spec"] is not None:
                         existing_entry["spec"] = _validate_mcp_server_spec(name, entry["spec"])
                     elif "spec" not in existing_entry and existing_entry.get("enabled", True):
-                        if entry.get("enabled") is not False:
+                        # On `defaults`, enabling a brand-new server requires a spec.
+                        # On higher override scopes (e.g. `project:<pid>/agent:<aid>`), `{"enabled": True}`
+                        # is allowed without repeating `spec` so a project can re-enable an inherited server
+                        # that the agent tombstoned globally.
+                        if scope_key == "defaults" and entry.get("enabled") is not False:
                             raise ValueError(
                                 f"mcpServers.{name}.spec is required when enabling a new server"
                             )
@@ -455,27 +1858,131 @@ class AgentConfigStore:
                 if len(layer_skills) > MAX_LAUNCH_SKILLS:
                     raise ValueError(f"launchConfig.skills exceeds limit of {MAX_LAUNCH_SKILLS}")
 
+            if clear_instructions or instructions is not None:
+                history = _normalize_instructions_history(layer.get("instructionsHistory"))
+                latest_id = history[-1]["id"] if history else None
+                if expected_instructions_version is not None:
+                    expected_clean = expected_instructions_version.strip() or None
+                    if latest_id != expected_clean:
+                        raise ValueError(
+                            "instructions changed since you opened them; reload and save again"
+                        )
+                prev_raw = layer.get("instructions")
+                prev_text = prev_raw if isinstance(prev_raw, str) else ""
+                if clear_instructions:
+                    new_text = ""
+                else:
+                    validated = _validate_instructions_text(instructions)
+                    new_text = validated if validated.strip() else ""
+
+                is_noop = (
+                    new_text == prev_text
+                    and (
+                        (bool(history) and history[-1]["body"] == new_text)
+                        or (not new_text and not history)
+                    )
+                )
+                if not is_noop:
+                    author = _normalize_instructions_author(instructions_author)
+                    next_seq = (history[-1]["seq"] + 1) if history else 1
+                    body_bytes = new_text.encode("utf-8")
+                    ts_ms = int((now if now is not None else time.time()) * 1000)
+                    history.append(
+                        {
+                            "id": f"v{next_seq}-{hashlib.sha256(body_bytes).hexdigest()[:10]}",
+                            "seq": next_seq,
+                            "at": ts_ms,
+                            "by": author,
+                            "size": len(body_bytes),
+                            "body": new_text,
+                        }
+                    )
+                    if len(history) > MAX_INSTRUCTIONS_HISTORY:
+                        history = history[-MAX_INSTRUCTIONS_HISTORY:]
+                    layer["instructionsHistory"] = history
+
+                if new_text:
+                    layer["instructions"] = new_text
+                else:
+                    layer.pop("instructions", None)
+
+            has_history = bool(_normalize_instructions_history(layer.get("instructionsHistory")))
+            if scope_key != "defaults" and _scope_layer_is_empty(layer) and not has_history:
+                doc["scopes"].pop(scope_key, None)
+                return _empty_scope_layer()
+
             doc["scopes"][scope_key] = layer
             return copy.deepcopy(layer)
 
         return self._mutate(_mut)
+
+    def _effective_context(
+        self,
+        doc: dict[str, Any],
+        *,
+        project: str | None = None,
+        role: str | None = None,
+        agent_id: str | None = None,
+    ) -> tuple[str | None, str | None]:
+        eff_project = (
+            project.strip()
+            if isinstance(project, str) and project.strip()
+            else (
+                (doc["agentDefaultProject"].get(agent_id) or doc["agentProjects"].get(agent_id))
+                if agent_id
+                else None
+            )
+        )
+        if isinstance(role, str) and role.strip():
+            raw_role: str | None = role.strip().lower()
+        elif agent_id and eff_project and agent_id in doc["projectMembers"].get(eff_project, {}):
+            # Explicit membership in this project is authoritative, including unroled (`roleId=None`).
+            raw_role = doc["projectMembers"][eff_project][agent_id].get("roleId")
+        elif agent_id:
+            raw_role = doc["agentRoles"].get(agent_id)
+        else:
+            raw_role = None
+        eff_role = raw_role if raw_role and _ROLE_ID_RE.fullmatch(raw_role) else None
+        return eff_project, eff_role
 
     def _cascade_scopes(
         self,
         doc: dict[str, Any],
         *,
         project: str | None = None,
+        role: str | None = None,
         group_ids: list[str] | None = None,
         agent_id: str | None = None,
     ) -> list[str]:
+        """Build Owner's v2 resolution chain (later wins):
+        defaults -> role -> project/role -> [legacy groups] -> agent -> project -> project/agent."""
+        eff_project, eff_role = self._effective_context(
+            doc, project=project, role=role, agent_id=agent_id
+        )
+        valid_project = (
+            eff_project
+            if eff_project and _SCOPE_ID_RE.fullmatch(eff_project) and eff_project not in (".", "..")
+            else None
+        )
+        valid_agent = (
+            agent_id
+            if agent_id and _SCOPE_ID_RE.fullmatch(agent_id) and agent_id not in (".", "..")
+            else None
+        )
+
         chain = ["defaults"]
-        if project and _SCOPE_ID_RE.fullmatch(project):
-            chain.append(f"project:{project}")
+        if eff_role and _ROLE_ID_RE.fullmatch(eff_role):
+            chain.append(f"role:{eff_role}")
+            if valid_project:
+                proj_role_key = f"project:{valid_project}/role:{eff_role}"
+                if proj_role_key in doc["scopes"]:
+                    chain.append(proj_role_key)
+
         effective_groups: list[str]
         if group_ids is not None:
             effective_groups = list(group_ids)
-        elif agent_id:
-            effective_groups = list(doc["agentGroups"].get(agent_id, []))
+        elif valid_agent:
+            effective_groups = list(doc["agentGroups"].get(valid_agent, []))
         else:
             effective_groups = []
         if not doc["multiGroupMode"] and len(effective_groups) > 1:
@@ -485,52 +1992,176 @@ class AgentConfigStore:
                 scope_key = f"group:{gid}"
                 if scope_key not in chain:
                     chain.append(scope_key)
-        if agent_id and _SCOPE_ID_RE.fullmatch(agent_id):
-            chain.append(f"agent:{agent_id}")
+
+        if valid_agent:
+            chain.append(f"agent:{valid_agent}")
+        if valid_project:
+            chain.append(f"project:{valid_project}")
+        if valid_project and valid_agent:
+            chain.append(f"project:{valid_project}/agent:{valid_agent}")
         return chain
 
     def resolve_effective_view(
         self,
         *,
-        harness: str,
+        harness: str | None,
         project: str | None = None,
+        role: str | None = None,
         group_ids: list[str] | None = None,
         agent_id: str | None = None,
+        data_home: Path | None = None,
+        discovered_skills: Iterable[dict[str, Any]] | None = None,
+        known_hub_providers: Iterable[str] | None = None,
+        member_account: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Resolve both the wire `launchConfig` v1 payload and per-item cascade provenance."""
+        """Resolve both the wire `launchConfig` v1 payload and rich per-item cascade provenance."""
         doc = self._load()
-        chain = self._cascade_scopes(
-            doc, project=project, group_ids=group_ids, agent_id=agent_id
+        eff_project, eff_role = self._effective_context(
+            doc, project=project, role=role, agent_id=agent_id
         )
+        effective_data_home = data_home if data_home is not None else self._data_home
+        durable_role_scopes, role_bundle_summary = _load_durable_role_bundles(
+            effective_data_home,
+            project_id=eff_project,
+            role_id=eff_role,
+        )
+        chain = self._cascade_scopes(
+            doc, project=eff_project, role=eff_role, group_ids=group_ids, agent_id=agent_id
+        )
+        # Ensure `project:<pid>/role:<rid>` enters the cascade right after `role:<rid>`
+        # when populated via durable `projects/<pid>/roles.json` (D-117a, T-1611).
+        if eff_project and eff_role:
+            proj_role_key = f"project:{eff_project}/role:{eff_role}"
+            if proj_role_key in durable_role_scopes and proj_role_key not in chain:
+                role_key = f"role:{eff_role}"
+                if role_key in chain:
+                    chain.insert(chain.index(role_key) + 1, proj_role_key)
+
+        def _effective_scope_layer(scope_key: str) -> dict[str, Any]:
+            base_layer = durable_role_scopes.get(scope_key)
+            stored_layer = doc["scopes"].get(scope_key)
+            if not base_layer:
+                return stored_layer or {}
+            if not stored_layer:
+                return base_layer
+            merged = copy.deepcopy(base_layer)
+            for field in ("settings", "mcpServers", "hubGrants", "skills"):
+                if isinstance(stored_layer.get(field), dict) and stored_layer[field]:
+                    bucket = copy.deepcopy(merged.get(field) or {})
+                    if field in ("mcpServers", "skills"):
+                        for item_name, item_val in stored_layer[field].items():
+                            if isinstance(item_val, dict) and isinstance(bucket.get(item_name), dict):
+                                combined = copy.deepcopy(bucket[item_name])
+                                combined.update(copy.deepcopy(item_val))
+                                bucket[item_name] = combined
+                            else:
+                                bucket[item_name] = copy.deepcopy(item_val)
+                    else:
+                        bucket.update(copy.deepcopy(stored_layer[field]))
+                    merged[field] = bucket
+            if isinstance(stored_layer.get("instructions"), str):
+                merged["instructions"] = stored_layer["instructions"]
+            return merged
+
         target_scope = chain[-1]
 
-        # 1. Settings (shipped harness defaults -> cascade layers)
+        delta_added: dict[str, list[str]] = {
+            "skills": [],
+            "mcpServers": [],
+            "hubGrants": [],
+            "settings": [],
+        }
+        delta_removed: dict[str, list[str]] = {
+            "skills": [],
+            "mcpServers": [],
+            "hubGrants": [],
+            "settings": [],
+        }
+
+        # 1. Settings (shipped harness defaults -> cascade layers; skipped when harness is unknown)
         settings_val: dict[str, Any] = {}
         settings_prov: dict[str, dict[str, Any]] = {}
-        shipped = SHIPPED_HARNESS_DEFAULTS.get(harness, {})
-        for k, v in shipped.items():
-            settings_val[k] = copy.deepcopy(v)
-            settings_prov[k] = {"source": "shipped", "overridden": False}
+        if harness:
+            shipped = SHIPPED_HARNESS_DEFAULTS.get(harness, {})
+            settings_layers: dict[str, list[dict[str, Any]]] = {}
+            pre_project_settings: dict[str, tuple[bool, str | None]] = {}
+            pre_agent_settings: dict[str, bool] = {}
 
-        for scope_key in chain:
-            layer = doc["scopes"].get(scope_key, {})
-            h_patch = (layer.get("settings") or {}).get(harness)
-            if isinstance(h_patch, dict):
-                settings_val = _deep_merge_settings(settings_val, h_patch)
-                for k, v in h_patch.items():
-                    if v is None:
-                        settings_prov.pop(k, None)
-                    else:
-                        settings_prov[k] = {
-                            "source": scope_key,
-                            "overridden": scope_key == target_scope and target_scope != "defaults",
-                        }
+            for k, v in shipped.items():
+                settings_val[k] = copy.deepcopy(v)
+                settings_layers[k] = [{"scope": "shipped", "kind": "shipped", "active": True}]
+                pre_project_settings[k] = (True, "shipped")
+                pre_agent_settings[k] = True
+                settings_prov[k] = {
+                    "source": "shipped",
+                    "sourceKind": "shipped",
+                    "overridden": False,
+                    "state": "inherited",
+                    "layers": list(settings_layers[k]),
+                }
+
+            for scope_key in chain:
+                kind = _scope_kind(scope_key)
+                layer = _effective_scope_layer(scope_key)
+                h_patch = (layer.get("settings") or {}).get(harness)
+                if isinstance(h_patch, dict):
+                    settings_val = _deep_merge_settings(settings_val, h_patch)
+                    for k, v in h_patch.items():
+                        active = v is not None
+                        hist = settings_layers.setdefault(k, [])
+                        hist.append({"scope": scope_key, "kind": kind, "active": active})
+                        if kind in ("defaults", "role", "project_role", "group"):
+                            pre_agent_settings[k] = active
+                        if not _is_project_override_scope(scope_key):
+                            pre_project_settings[k] = (active, scope_key)
+
+                        if v is None:
+                            settings_prov.pop(k, None)
+                            if _is_project_override_scope(scope_key):
+                                if k in delta_added["settings"]:
+                                    delta_added["settings"].remove(k)
+                                if pre_project_settings.get(k, (False, None))[0]:
+                                    if k not in delta_removed["settings"]:
+                                        delta_removed["settings"].append(k)
+                        else:
+                            pre_seen = k in pre_project_settings
+                            pre_active, pre_src = pre_project_settings.get(k, (False, None))
+                            state, re_enabled = _item_provenance_state(
+                                final_active=True,
+                                final_source=scope_key,
+                                pre_project_seen=pre_seen,
+                                pre_project_active=pre_active,
+                                pre_agent_active=pre_agent_settings.get(k, False),
+                            )
+                            entry_prov: dict[str, Any] = {
+                                "source": scope_key,
+                                "sourceKind": kind,
+                                "overridden": scope_key == target_scope and target_scope != "defaults",
+                                "state": state,
+                                "layers": list(hist),
+                            }
+                            if pre_src is not None and _is_project_override_scope(scope_key):
+                                entry_prov["preProjectSource"] = pre_src
+                            if re_enabled:
+                                entry_prov["reEnabledHere"] = True
+                            settings_prov[k] = entry_prov
+                            if _is_project_override_scope(scope_key):
+                                if k in delta_removed["settings"]:
+                                    delta_removed["settings"].remove(k)
+                                if not pre_active and k not in delta_added["settings"]:
+                                    delta_added["settings"].append(k)
 
         # 2. Custom non-Hub MCP servers
         mcp_merged: dict[str, dict[str, Any]] = {}
         mcp_prov: dict[str, dict[str, Any]] = {}
+        mcp_layers: dict[str, list[dict[str, Any]]] = {}
+        mcp_pre_agent_active: dict[str, bool] = {}
+        mcp_pre_project: dict[str, tuple[bool, str | None]] = {}
+        mcp_origin: dict[str, str] = {}
+
         for scope_key in chain:
-            layer = doc["scopes"].get(scope_key, {})
+            kind = _scope_kind(scope_key)
+            layer = _effective_scope_layer(scope_key)
             for name, entry in (layer.get("mcpServers") or {}).items():
                 cur = copy.deepcopy(mcp_merged.get(name, {}))
                 if "spec" in entry and entry["spec"] is not None:
@@ -540,11 +2171,49 @@ class AgentConfigStore:
                 elif "enabled" not in cur:
                     cur["enabled"] = True
                 mcp_merged[name] = cur
-                mcp_prov[name] = {
-                    "source": scope_key,
-                    "overridden": scope_key == target_scope and target_scope != "defaults",
-                    "enabled": bool(cur.get("enabled", True)),
-                }
+                enabled = bool(cur.get("enabled", True))
+                if name not in mcp_origin:
+                    mcp_origin[name] = scope_key
+                hist = mcp_layers.setdefault(name, [])
+                hist.append({"scope": scope_key, "kind": kind, "enabled": enabled})
+                if kind in ("defaults", "role", "project_role", "group"):
+                    mcp_pre_agent_active[name] = enabled
+                if not _is_project_override_scope(scope_key):
+                    mcp_pre_project[name] = (enabled, scope_key)
+
+        for name in sorted(mcp_merged):
+            cur = mcp_merged[name]
+            hist = mcp_layers[name]
+            final_scope = hist[-1]["scope"]
+            final_enabled = bool(cur.get("enabled", True))
+            pre_seen = name in mcp_pre_project
+            pre_active, pre_src = mcp_pre_project.get(name, (False, None))
+            state, re_enabled = _item_provenance_state(
+                final_active=final_enabled,
+                final_source=final_scope,
+                pre_project_seen=pre_seen,
+                pre_project_active=pre_active,
+                pre_agent_active=mcp_pre_agent_active.get(name, False),
+            )
+            prov: dict[str, Any] = {
+                "source": final_scope,
+                "sourceKind": _scope_kind(final_scope),
+                "overridden": final_scope == target_scope and target_scope != "defaults",
+                "enabled": final_enabled,
+                "state": state,
+                "originSource": mcp_origin[name],
+                "layers": list(hist),
+            }
+            if pre_src is not None:
+                prov["preProjectSource"] = pre_src
+                prov["preProjectEnabled"] = pre_active
+            if re_enabled:
+                prov["reEnabledHere"] = True
+            mcp_prov[name] = prov
+            if state == "added_here":
+                delta_added["mcpServers"].append(name)
+            elif state == "removed_here":
+                delta_removed["mcpServers"].append(name)
 
         resolved_mcp: dict[str, dict[str, Any]] = {}
         for name in sorted(mcp_merged):
@@ -553,19 +2222,64 @@ class AgentConfigStore:
                 _validate_mcp_server_name(name)
                 resolved_mcp[name] = _validate_mcp_server_spec(name, entry["spec"])
 
-        # 3. Shared MCP Hub grants (higher tier wins; within same tier, deny wins over allow)
+        # 3. Shared MCP Hub grants (later tier wins; project/agent overrides agent and role)
         grants_val: dict[str, str] = {}
         grants_prov: dict[str, dict[str, Any]] = {}
+        grants_layers: dict[str, list[dict[str, Any]]] = {}
+        grants_pre_agent_active: dict[str, bool] = {}
+        grants_pre_project: dict[str, tuple[bool, str | None, str | None]] = {}
+        grants_origin: dict[str, str] = {}
+
         for scope_key in chain:
-            layer = doc["scopes"].get(scope_key, {})
+            kind = _scope_kind(scope_key)
+            layer = _effective_scope_layer(scope_key)
             for target, effect in (layer.get("hubGrants") or {}).items():
                 if effect in ("allow", "deny"):
                     grants_val[target] = effect
-                    grants_prov[target] = {
-                        "source": scope_key,
-                        "effect": effect,
-                        "overridden": scope_key == target_scope and target_scope != "defaults",
-                    }
+                    allowed = effect == "allow"
+                    if target not in grants_origin:
+                        grants_origin[target] = scope_key
+                    hist = grants_layers.setdefault(target, [])
+                    hist.append({"scope": scope_key, "kind": kind, "effect": effect})
+                    if kind in ("defaults", "role", "project_role", "group"):
+                        grants_pre_agent_active[target] = allowed
+                    if not _is_project_override_scope(scope_key):
+                        grants_pre_project[target] = (allowed, scope_key, effect)
+
+        for target in sorted(grants_val):
+            effect = grants_val[target]
+            hist = grants_layers[target]
+            final_scope = hist[-1]["scope"]
+            final_allowed = effect == "allow"
+            pre_seen = target in grants_pre_project
+            pre_active, pre_src, pre_effect = grants_pre_project.get(target, (False, None, None))
+            state, re_enabled = _item_provenance_state(
+                final_active=final_allowed,
+                final_source=final_scope,
+                pre_project_seen=pre_seen,
+                pre_project_active=pre_active,
+                pre_agent_active=grants_pre_agent_active.get(target, False),
+            )
+            prov = {
+                "source": final_scope,
+                "sourceKind": _scope_kind(final_scope),
+                "effect": effect,
+                "overridden": final_scope == target_scope and target_scope != "defaults",
+                "state": state,
+                "originSource": grants_origin[target],
+                "layers": list(hist),
+            }
+            if pre_src is not None:
+                prov["preProjectSource"] = pre_src
+                prov["preProjectEffect"] = pre_effect
+            if re_enabled:
+                prov["reEnabledHere"] = True
+            grants_prov[target] = prov
+            if state == "added_here":
+                delta_added["hubGrants"].append(target)
+            elif state == "removed_here":
+                delta_removed["hubGrants"].append(target)
+
         resolved_grants = [
             {"target": target, "effect": grants_val[target]}
             for target in sorted(grants_val)
@@ -574,8 +2288,14 @@ class AgentConfigStore:
         # 4. Launch-local skills
         skills_merged: dict[str, dict[str, Any]] = {}
         skills_prov: dict[str, dict[str, Any]] = {}
+        skills_layers: dict[str, list[dict[str, Any]]] = {}
+        skills_pre_agent_active: dict[str, bool] = {}
+        skills_pre_project: dict[str, tuple[bool, str | None]] = {}
+        skills_origin: dict[str, str] = {}
+
         for scope_key in chain:
-            layer = doc["scopes"].get(scope_key, {})
+            kind = _scope_kind(scope_key)
+            layer = _effective_scope_layer(scope_key)
             for name, entry in (layer.get("skills") or {}).items():
                 cur = copy.deepcopy(skills_merged.get(name, {}))
                 if "content" in entry and entry["content"] is not None:
@@ -585,11 +2305,49 @@ class AgentConfigStore:
                 elif "enabled" not in cur:
                     cur["enabled"] = True
                 skills_merged[name] = cur
-                skills_prov[name] = {
-                    "source": scope_key,
-                    "enabled": bool(cur.get("enabled", True)),
-                    "overridden": scope_key == target_scope and target_scope != "defaults",
-                }
+                enabled = bool(cur.get("enabled", True))
+                if name not in skills_origin:
+                    skills_origin[name] = scope_key
+                hist = skills_layers.setdefault(name, [])
+                hist.append({"scope": scope_key, "kind": kind, "enabled": enabled})
+                if kind in ("defaults", "role", "project_role", "group"):
+                    skills_pre_agent_active[name] = enabled
+                if not _is_project_override_scope(scope_key):
+                    skills_pre_project[name] = (enabled, scope_key)
+
+        for name in sorted(skills_merged):
+            cur = skills_merged[name]
+            hist = skills_layers[name]
+            final_scope = hist[-1]["scope"]
+            final_enabled = bool(cur.get("enabled", True))
+            pre_seen = name in skills_pre_project
+            pre_active, pre_src = skills_pre_project.get(name, (False, None))
+            state, re_enabled = _item_provenance_state(
+                final_active=final_enabled,
+                final_source=final_scope,
+                pre_project_seen=pre_seen,
+                pre_project_active=pre_active,
+                pre_agent_active=skills_pre_agent_active.get(name, False),
+            )
+            prov = {
+                "source": final_scope,
+                "sourceKind": _scope_kind(final_scope),
+                "enabled": final_enabled,
+                "overridden": final_scope == target_scope and target_scope != "defaults",
+                "state": state,
+                "originSource": skills_origin[name],
+                "layers": list(hist),
+            }
+            if pre_src is not None:
+                prov["preProjectSource"] = pre_src
+                prov["preProjectEnabled"] = pre_active
+            if re_enabled:
+                prov["reEnabledHere"] = True
+            skills_prov[name] = prov
+            if state == "added_here":
+                delta_added["skills"].append(name)
+            elif state == "removed_here":
+                delta_removed["skills"].append(name)
 
         resolved_skills: list[dict[str, str]] = []
         for name in sorted(skills_merged):
@@ -598,6 +2356,21 @@ class AgentConfigStore:
                 _validate_skill_name(name)
                 content = _validate_skill_content(name, entry["content"])
                 resolved_skills.append({"name": name, "content": content})
+
+        # 5. Standing instructions (single-copy .md files on disk + scope/agent/member addenda, D-115/D-116)
+        scope_addenda: list[tuple[str, str]] = []
+        for scope_key in chain:
+            layer = _effective_scope_layer(scope_key)
+            raw_inst = layer.get("instructions")
+            if isinstance(raw_inst, str) and raw_inst.strip():
+                scope_addenda.append((scope_key, raw_inst))
+
+        resolved_instructions, inst_sources = compile_standing_instructions(
+            effective_data_home,
+            project_id=eff_project,
+            role_id=eff_role,
+            scope_addenda=scope_addenda,
+        )
 
         # Fail-closed final merged bounds check (matching Phase 1 Rust/Zod).
         if settings_val:
@@ -616,7 +2389,7 @@ class AgentConfigStore:
             )
 
         launch_config: dict[str, Any] | None = None
-        if settings_val or resolved_mcp or resolved_grants or resolved_skills:
+        if settings_val or resolved_mcp or resolved_grants or resolved_skills or resolved_instructions:
             launch_config = {"version": LAUNCH_CONFIG_VERSION}
             if settings_val:
                 launch_config["settings"] = settings_val
@@ -626,31 +2399,309 @@ class AgentConfigStore:
                 launch_config["hubGrants"] = resolved_grants
             if resolved_skills:
                 launch_config["skills"] = resolved_skills
+            if resolved_instructions:
+                launch_config["instructions"] = resolved_instructions
 
-        return {
-            "harness": harness,
+        added_count = sum(len(v) for v in delta_added.values())
+        removed_count = sum(len(v) for v in delta_removed.values())
+        member_override_scope = (
+            f"project:{eff_project}/agent:{agent_id}"
+            if eff_project and agent_id
+            else None
+        )
+        member_layer = (
+            doc["scopes"].get(member_override_scope)
+            if member_override_scope
+            else None
+        )
+        has_member_overrides = bool(
+            member_override_scope and not _scope_layer_is_empty(member_layer)
+        )
+        raw_member_inst = (
+            member_layer.get("instructions")
+            if isinstance(member_layer, dict)
+            else None
+        )
+        member_instructions = (
+            raw_member_inst
+            if isinstance(raw_member_inst, str) and raw_member_inst.strip()
+            else None
+        )
+        member_inst_history_chrono = _normalize_instructions_history(
+            member_layer.get("instructionsHistory")
+            if isinstance(member_layer, dict)
+            else None
+        )
+        member_instructions_history = list(reversed(member_inst_history_chrono))
+        latest_inst = member_instructions_history[0] if member_instructions_history else None
+        member_instructions_meta = (
+            {
+                "versionId": latest_inst["id"],
+                "seq": latest_inst["seq"],
+                "at": latest_inst["at"],
+                "by": latest_inst["by"],
+                "size": latest_inst["size"],
+                "versionCount": len(member_instructions_history),
+            }
+            if latest_inst is not None
+            else None
+        )
+
+        effective_skill_names: list[str] = []
+        seen_eff_skills: set[str] = set()
+        for base_s in role_bundle_summary.get("baseSkills") or []:
+            if isinstance(base_s, str) and base_s.strip():
+                k = base_s.strip().lower()
+                if k not in seen_eff_skills:
+                    seen_eff_skills.add(k)
+                    effective_skill_names.append(base_s.strip())
+        for sname, sprov in sorted(skills_prov.items()):
+            if sprov.get("enabled") is True:
+                k = sname.lower()
+                if k not in seen_eff_skills:
+                    seen_eff_skills.add(k)
+                    effective_skill_names.append(sname)
+
+        member_since: int | None = None
+        if eff_project and agent_id:
+            member_record = (doc.get("projectMembers") or {}).get(eff_project, {}).get(agent_id)
+            if isinstance(member_record, dict):
+                member_since = _normalize_joined_at(member_record.get("joinedAt"))
+        sanitized_member_account = (
+            project_member_account_metadata(member_account)
+            if member_account is not None
+            else None
+        )
+
+        effective_view: dict[str, Any] = {
+            "harness": harness or "",
             "cascade": chain,
+            "roleId": eff_role,
+            "projectId": eff_project,
+            "memberSince": member_since,
+            "memberAccount": sanitized_member_account,
+            "hasMemberOverrides": has_member_overrides,
+            "memberInstructions": member_instructions,
+            "memberInstructionsMeta": member_instructions_meta,
+            "memberInstructionsHistory": member_instructions_history,
+            "effectiveSkillNames": effective_skill_names,
             "launchConfig": launch_config,
+            "roleBundle": role_bundle_summary,
+            "projectDelta": {
+                "added": delta_added,
+                "removed": delta_removed,
+                "addedCount": added_count,
+                "removedCount": removed_count,
+            },
             "provenance": {
                 "settings": settings_prov,
                 "mcpServers": mcp_prov,
                 "hubGrants": grants_prov,
                 "skills": skills_prov,
+                "instructions": {
+                    "sources": inst_sources,
+                    "sha256": resolved_instructions["sha256"] if resolved_instructions else None,
+                    "bytes": len(resolved_instructions["text"].encode("utf-8")) if resolved_instructions else 0,
+                    "roleId": eff_role,
+                    "projectId": eff_project,
+                    "hasMemberInstructions": bool(member_instructions),
+                },
             },
         }
+        library_meta = self.collect_library_items(
+            project=eff_project,
+            data_home=effective_data_home,
+            doc=doc,
+        )
+        all_known_hub = set(library_meta["knownHubProviders"])
+        if known_hub_providers is not None:
+            for pid in known_hub_providers:
+                if isinstance(pid, str) and pid.strip():
+                    all_known_hub.add(pid.strip())
+        all_known_custom = {
+            item["name"] for item in library_meta["customMcpServers"]
+        }
+        effective_view["skillWarnings"] = evaluate_skill_warnings(
+            effective_view,
+            discovered_skills=discovered_skills,
+            known_hub_providers=all_known_hub,
+            known_custom_mcp_servers=all_known_custom,
+            agent_id=agent_id,
+        )
+        return effective_view
+
+    def collect_library_items(
+        self,
+        *,
+        project: str | None = None,
+        data_home: Path | None = None,
+        doc: dict[str, Any] | None = None,
+        include_specs: bool = False,
+    ) -> dict[str, Any]:
+        """Collect custom MCP servers (with secret-free summaries), scope/role skills,
+        and referenced Hub providers across `agentConfig` scopes and durable role files."""
+        active_doc = doc if doc is not None else self._load()
+        effective_data_home = data_home if data_home is not None else self._data_home
+        clean_project = (
+            project.strip()
+            if isinstance(project, str) and project.strip() and _SAFE_PROJECT_ID_RE.fullmatch(project.strip())
+            else None
+        )
+
+        custom_servers: dict[str, dict[str, Any]] = {}
+        custom_specs: dict[str, dict[str, Any]] = {}
+        scope_skills: dict[str, dict[str, Any]] = {}
+        known_hub_providers: set[str] = set()
+
+        def _ingest_mcp(scope_label: str, raw_mcp: Any) -> None:
+            if not isinstance(raw_mcp, dict):
+                return
+            for name, entry in raw_mcp.items():
+                if not isinstance(name, str) or not isinstance(entry, dict):
+                    continue
+                spec = entry.get("spec")
+                if not isinstance(spec, dict):
+                    continue
+                server_type, summary = summarize_mcp_server_spec(spec)
+                if include_specs and name not in custom_specs:
+                    custom_specs[name] = copy.deepcopy(spec)
+                existing = custom_servers.get(name)
+                if existing is None:
+                    custom_servers[name] = {
+                        "name": name,
+                        "type": server_type,
+                        "summary": summary,
+                        "definedInScopes": [scope_label],
+                        "locked": name.lower() in LOCKED_MCP_SERVERS,
+                    }
+                else:
+                    if scope_label not in existing["definedInScopes"]:
+                        existing["definedInScopes"].append(scope_label)
+                    if not existing["summary"] and summary:
+                        existing["type"] = server_type
+                        existing["summary"] = summary
+
+        def _ingest_grants(raw_grants: Any) -> None:
+            if not isinstance(raw_grants, dict):
+                return
+            for target in raw_grants:
+                if not isinstance(target, str):
+                    continue
+                cleaned = target.strip()
+                if not cleaned or cleaned == "*":
+                    continue
+                provider = cleaned.split("/", 1)[0].split("__", 1)[0].strip()
+                if provider and provider != "*":
+                    known_hub_providers.add(provider)
+
+        def _ingest_skills(source_kind: str, raw_skills: Any) -> None:
+            if isinstance(raw_skills, dict):
+                for name, entry in raw_skills.items():
+                    if not isinstance(name, str) or not name.strip():
+                        continue
+                    skill_name = name.strip()
+                    key = skill_name.lower()
+                    content = entry.get("content") if isinstance(entry, dict) else None
+                    if isinstance(content, str) and content.strip():
+                        parsed = parse_skill_metadata(content, skill_name)
+                        scope_skills[key] = {
+                            "name": skill_name,
+                            "description": parsed.description,
+                            "source": source_kind,
+                            "locked": key in LOCKED_SKILLS,
+                            "allowedTools": list(parsed.allowed_tools),
+                            "requiredMcpServers": list(parsed.required_mcp_servers),
+                        }
+                    elif key not in scope_skills:
+                        scope_skills[key] = {
+                            "name": skill_name,
+                            "description": "",
+                            "source": source_kind,
+                            "locked": key in LOCKED_SKILLS,
+                            "allowedTools": [],
+                            "requiredMcpServers": [],
+                        }
+            elif isinstance(raw_skills, list):
+                for name in raw_skills:
+                    if not isinstance(name, str) or not name.strip():
+                        continue
+                    skill_name = name.strip()
+                    key = skill_name.lower()
+                    if key not in scope_skills:
+                        scope_skills[key] = {
+                            "name": skill_name,
+                            "description": "",
+                            "source": source_kind,
+                            "locked": key in LOCKED_SKILLS,
+                            "allowedTools": [],
+                            "requiredMcpServers": [],
+                        }
+
+        for scope_key in sorted(active_doc.get("scopes") or {}):
+            layer = active_doc["scopes"].get(scope_key)
+            if not isinstance(layer, dict):
+                continue
+            _ingest_mcp(scope_key, layer.get("mcpServers"))
+            _ingest_grants(layer.get("hubGrants"))
+            _ingest_skills("scope", layer.get("skills"))
+
+        if effective_data_home is not None:
+            home = Path(effective_data_home)
+            if not home.is_symlink():
+                global_doc = _read_disk_json(home / GLOBAL_ROLE_DEFAULTS_FILENAME)
+                if isinstance(global_doc, dict) and isinstance(global_doc.get("roles"), dict):
+                    for rid, bundle in sorted(global_doc["roles"].items()):
+                        if isinstance(rid, str) and isinstance(bundle, dict):
+                            _ingest_mcp(f"role:{rid}", bundle.get("mcpServers"))
+                            _ingest_grants(bundle.get("hubGrants"))
+                            _ingest_skills("role", bundle.get("skills"))
+                if clean_project:
+                    proj_doc = _read_disk_json(
+                        home / "projects" / clean_project / PROJECT_ROLES_FILENAME
+                    )
+                    if isinstance(proj_doc, dict):
+                        _ingest_skills("role", proj_doc.get("baseSkills"))
+                        if isinstance(proj_doc.get("roles"), dict):
+                            for rid, bundle in sorted(proj_doc["roles"].items()):
+                                if isinstance(rid, str) and isinstance(bundle, dict):
+                                    _ingest_mcp(
+                                        f"project:{clean_project}/role:{rid}",
+                                        bundle.get("mcpServers"),
+                                    )
+                                    _ingest_grants(bundle.get("hubGrants"))
+                                    _ingest_skills("role", bundle.get("skills"))
+
+        custom_list = []
+        for name in sorted(custom_servers):
+            item = custom_servers[name]
+            item["definedInScopes"] = sorted(item["definedInScopes"])
+            custom_list.append(item)
+
+        out: dict[str, Any] = {
+            "customMcpServers": custom_list,
+            "scopeSkills": [scope_skills[k] for k in sorted(scope_skills)],
+            "knownHubProviders": sorted(known_hub_providers),
+        }
+        if include_specs:
+            out["customMcpSpecs"] = custom_specs
+        return out
 
     def resolve_launch_config(
         self,
         *,
-        harness: str,
+        harness: str | None,
         project: str | None = None,
+        role: str | None = None,
         group_ids: list[str] | None = None,
         agent_id: str | None = None,
+        data_home: Path | None = None,
     ) -> dict[str, Any] | None:
         """Resolve one bounded wire `launchConfig` v1 dict, or `None` when empty."""
         return self.resolve_effective_view(
             harness=harness,
             project=project,
+            role=role,
             group_ids=group_ids,
             agent_id=agent_id,
+            data_home=data_home,
         )["launchConfig"]

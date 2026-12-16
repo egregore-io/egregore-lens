@@ -1,0 +1,24 @@
+{
+  "name": "invalid-data-extension-missing-requires",
+  "folder": "lens.baddataext",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.baddataext",
+    "data.extensions[0].targetPlugin",
+    "requires"
+  ],
+  "raw": {
+    "id": "lens.baddataext",
+    "name": "Bad Data Extension",
+    "version": "0.1.0",
+    "capabilities": ["storage:data"],
+    "data": {
+      "extensions": [
+        {
+          "targetPlugin": "lens.action-board",
+          "targetCollection": "items"
+        }
+      ]
+    }
+  }
+}

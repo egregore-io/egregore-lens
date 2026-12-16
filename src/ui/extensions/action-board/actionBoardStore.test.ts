@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import {
   __actionBoardStoreTest,
+  createActionBoardItem,
   hideActionBoardDetail,
   readActionBoardItems,
   refreshActionBoardItems,
   subscribeActionBoardItems,
+  updateActionBoardItem,
 } from "./actionBoardStore";
 
 const hostMocks = vi.hoisted(() => ({
@@ -384,6 +386,63 @@ describe("Action Board item cache read memoization", () => {
       );
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(door.changesSince).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+      hostMocks.door = null;
+    }
+  });
+
+  it("applies add_update dedupe reply even after target ticket was already written in this session", async () => {
+    const existing = {
+      id: "existing-1",
+      ref: "T-10",
+      title: "Fix mobile reconnect loop",
+      description: "Initial",
+      status: "todo" as const,
+      priority: "medium" as const,
+      assignee: null,
+      metadata: {},
+      createdAt: 1000,
+      updatedAt: 1000,
+      updateCount: 0,
+    };
+    const owner = {
+      list: vi.fn().mockResolvedValue({ items: [existing], headSeq: 1 }),
+      create: vi.fn(),
+      createWithLinks: vi.fn().mockResolvedValue({
+        ...existing,
+        updatedAt: 3000,
+        updateCount: 1,
+      }),
+      update: vi.fn().mockResolvedValue({
+        ...existing,
+        description: "Edited once",
+        updatedAt: 2000,
+      }),
+      delete: vi.fn(),
+    };
+    hostMocks.door = owner as unknown as { changesSince?: ReturnType<typeof vi.fn> };
+    hostMocks.listActionItems.mockResolvedValue({ items: [existing], headSeq: 1 });
+
+    const unsubscribe = subscribeActionBoardItems(() => {});
+    try {
+      await refreshActionBoardItems({ full: true });
+      // First write advances writesApplied("existing-1") to 1.
+      await updateActionBoardItem("existing-1", { description: "Edited once" });
+      expect(readActionBoardItems().find((it) => it.id === "existing-1")?.updatedAt).toBe(2000);
+
+      // Now a duplicate create resolves via add_update onto existing-1 (with a brand new temp draft id).
+      const draft = { ...existing, id: "temp-draft-99", title: "New symptom" };
+      await createActionBoardItem(
+        draft as never,
+        owner as never,
+        undefined,
+        [],
+        { action: "add_update", target_item_id: "existing-1", reason: "Same root cause" },
+      );
+      const cached = readActionBoardItems().find((it) => it.id === "existing-1");
+      expect(cached?.updatedAt).toBe(3000);
+      expect(cached?.updateCount).toBe(1);
     } finally {
       unsubscribe();
       hostMocks.door = null;

@@ -1,3 +1,6 @@
+import { resolveAgentActivity } from "./agentActivity";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { AgentTools, type AgentToolsSource } from "./AgentTools";
 // The Nexus conversation's INDIVIDUAL header (docs/contracts/surface-frame.md;
 // surface header v2, screens 2, 6 and 7). The frame draws identity, items and
 // the general controls in every placement; this file only DECLARES them:
@@ -46,10 +49,7 @@ import type { WorkbenchPane } from "@/ui/workbench/protocol";
 import {
   harnessKind,
   harnessLabel,
-  isLivePresence,
   isRemoteMember,
-  isUnreachablePresence,
-  isWaitingPresence,
   remoteNodeOf,
   runtimeCapabilities,
   type NexusMember,
@@ -77,6 +77,7 @@ import type { NexusUi } from "./runtime";
 import { ChannelMembersHeader } from "./components/ChannelMembersHeader";
 import { AgentAutoApprove, type AutoApproveScope } from "./components/AgentAutoApprove";
 import { AgentLifecycleDialog, useAgentMenuActions } from "./components/AgentContextMenu";
+import { useRestartConfirm } from "./components/RestartAgentSheet";
 import {
   agentLifecycleTargetKey,
   resolveAgentLifecycleAvailability,
@@ -136,15 +137,11 @@ export type LaneState = Readonly<{
 /** Presence words the Gateway may use for "the agent is asking you". */
 
 /** Colour and shape first; the word drops when the row is narrow. Unknown never reads as offline. */
-export function laneState(member: NexusMember | null, turnActive: boolean, attention: LaneAttention | null = null): LaneState {
-  const presence = member?.presence ?? null;
-  if (isUnreachablePresence(presence)) return { id: "unreachable", label: "unreachable", tone: "warning" };
-  if (presence === "offline") return { id: "offline", label: "offline", tone: "neutral" };
-  if (attention === "waiting" || isWaitingPresence(presence)) return { id: "waiting", label: "waiting on you", tone: "warning" };
-  if (attention === "held" || presence === "held") return { id: "held", label: "held", tone: "warning" };
-  if (turnActive || presence === "busy") return { id: "working", label: "working", tone: "positive" };
-  if (isLivePresence(presence)) return { id: "idle", label: "idle", tone: "neutral" };
-  return { id: "unknown", label: "status unknown", tone: "neutral" };
+export function laneState(member: NexusMember | null, _turnActive: boolean = false, attention: LaneAttention | null = null): LaneState {
+  return resolveAgentActivity({
+    member,
+    attention,
+  }).laneState;
 }
 
 const PHONE_AGENT_STATE_LABELS: Record<LaneState["id"], string> = {
@@ -203,6 +200,7 @@ export function buildLaneHeader({
   card,
   gatewayOffline = false,
   inboxSlotKey,
+  toolsSource,
   remoteLink,
   sessionPresence,
   onOpenMachines,
@@ -228,6 +226,7 @@ export function buildLaneHeader({
   card?: ReactNode;
   /** Keys the header's inbox seat to this tile (two tiles of one agent differ). */
   inboxSlotKey?: string;
+  toolsSource?: AgentToolsSource;
   /** Optional peer-link metadata for a remote agent session (Talk only · Dana / My machine). */
   remoteLink?: { mode: PeerLinkMode; ownerName?: string | null } | null;
   /** Active remote peer viewers watching this local agent session ("Dana is here"). */
@@ -361,7 +360,7 @@ export function buildLaneHeader({
       kind: "tool",
       display: "icon",
       icon: <Square aria-hidden="true" />,
-      fold: 3,
+      fold: toolsSource ? "always" : 3,
       onSelect: onInterrupt,
     });
   }
@@ -416,14 +415,15 @@ export function buildLaneHeader({
       });
     }
   }
-  // v23 A-002 / B-114 / B-118: centered [ >_ | inbox ] pair in wide/floating
+  // The standalone fallback keeps the original pair in wide/floating
   // chat headers (omitted in rail by SurfaceFrameRow). The old header Chat | Terminal
   // switch is retired in favor of the composer's Monitor door (A-056).
   items.push({
     id: "chat-tools",
-    label: "Shell and Inbox",
-    kind: "center",
-    content: (
+    label: "Session tools",
+    kind: toolsSource ? "tool" : "center",
+    content: toolsSource ? <AgentTools key={toolsSource.laneKey} source={toolsSource} details={card} owner={inboxSlotKey??name}
+       member={member} runtime={runtime} shellOpen={shellOpen} shellWaiting={shellWaiting} onOpenShell={onOpenShell}/> : (
       <div className="lens-surface-frame-center-pill" data-testid="nexus-lane-center-tools">
         <button
           type="button"
@@ -464,6 +464,7 @@ export function buildLaneHeader({
   ) : undefined;
 
   return {
+    ...(toolsSource ? {inlineSessionTools:true} : {}),
     identity: {
       ...(terminalLeading ? { leading: terminalLeading } : {}),
       mark: <Identicon seed={avatarSeed} className="nx-lane-avatar" />,
@@ -521,19 +522,21 @@ export function AgentAutoContinueToggle({
   }, [ui, agentKey]);
 
   return (
-    <label className="nx-auto-approve" data-testid="nexus-agent-auto-continue">
-      <input
-        type="checkbox"
-        className="nx-auto-approve-input"
-        checked={enabled}
-        onChange={(event) => {
-          const next = event.target.checked;
-          setEnabled(next);
-          ui.setAutoContinueEnabled(agentKey, next, laneKey ?? undefined);
-        }}
-      />
-      <span className="nx-auto-approve-label">Auto-continue on API error</span>
-    </label>
+    <div className="nx-auto-approve-setting">
+      <label className="nx-auto-approve-label" data-testid="nexus-agent-auto-continue">
+        <span className="nx-agent-setting-text">Auto-continue on API error</span>
+        <input
+          type="checkbox"
+          role="switch"
+          checked={enabled}
+          onChange={(event) => {
+            const next = event.target.checked;
+            setEnabled(next);
+            ui.setAutoContinueEnabled(agentKey, next, laneKey ?? undefined);
+          }}
+        />
+      </label>
+    </div>
   );
 }
 
@@ -616,20 +619,35 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
         selectors.every(key => legacy[key] === params[key]) &&
         (legacy.node ?? undefined) === (params.node ?? undefined)
       ));
-  const liveMember = target && connectedGateway && complete && agrees &&
+  const exactSelectorAuthority = hasSelectors && connectedGateway
+    ? {
+        gatewayUrl: connectedGateway,
+        agentId,
+        sessionId,
+        ...(nodeParam ? { node: nodeParam } : {}),
+      }
+    : undefined;
+  const exactLiveMember = target && connectedGateway && complete && agrees &&
     (params.me === undefined || params.me === "") && rosterFromCapturedSource(snapshot, connectedGateway)
-    ? ui.memberForAgent(
-        target,
-        hasSelectors
-          ? {
-              gatewayUrl: connectedGateway,
-              agentId,
-              sessionId,
-              ...(nodeParam ? { node: nodeParam } : {}),
-            }
-          : undefined,
-      )
+    ? ui.memberForAgent(target, exactSelectorAuthority)
     : null;
+  // T-1651 / T-1659: Keep the pane header pinned to the unambiguous live
+  // successor on the same (agentId, locality/node, gateway) if the bound
+  // sessionId is stopped, offline, or replaced.
+  const successorLiveMember =
+    target &&
+    connectedGateway &&
+    complete &&
+    agrees &&
+    exactSelectorAuthority &&
+    (params.me === undefined || params.me === "") &&
+    !snapshot.gatewayOffline &&
+    !ui.store.replacingPublishedAuthority &&
+    rosterFromCapturedSource(snapshot, connectedGateway) &&
+    typeof ui.liveSuccessorMemberForAgent === "function"
+      ? ui.liveSuccessorMemberForAgent(target, exactSelectorAuthority)
+      : null;
+  const liveMember = successorLiveMember ?? exactLiveMember;
   const memberAgentId = liveMember?.agentId;
   const memberSessionId = liveMember?.sessionId;
   const memberNode = hasSelectors ? nodeParam : (remoteNodeOf(liveMember) ?? undefined);
@@ -744,7 +762,8 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   // Legacy exact-ID pairs captured the connected Gateway on entry. Omitting
   // the URL is not a retarget; an explicitly supplied URL must still agree.
   const matchingIdentity = !cached || (hasSelectors
-    ? agentId === cached.identity.agentId && sessionId === cached.identity.sessionId &&
+    ? agentId === cached.identity.agentId &&
+      (liveAuthority?.sessionId ?? sessionId) === cached.identity.sessionId &&
       (!hasSelector("gatewayUrl") || gatewayUrl === cached.identity.gatewayUrl)
     : cached.target === target);
   if (cached && (!agrees || !matchingViewer || !matchingSource || !matchingIdentity ||
@@ -777,14 +796,15 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     (attached.identity.node ?? null) === (authority.node ?? null) && !!runtime && runtime.presence !== "offline" &&
     member?.presence !== "offline" && runtimeCapabilities(runtime).includes("attach");
   const setFace = (next: LaneFace) => setAttached(next === "terminal" && authority ? {identity:authority,owner:selectionOwner} : undefined);
-  const turnActive = useSyncExternalStore(
-    ui.sessionStream.subscribe,
-    () => (laneKey ? ui.sessionStream.getSnapshot(laneKey).turnActive : false),
-    () => false,
-  );
   const endpoint = useMemo(() => member && authority ? agentTerminalEndpoint(member.name, authority) : null, [member?.name, authority?.gatewayUrl, authority?.agentId, authority?.sessionId, authority?.node]);
   const attention = useLaneAttention(endpoint?.endpointId);
-  const state: LaneState = disconnected ? {id:"unknown",label:"Gateway offline",tone:"neutral"} : laneState(member, turnActive, attention);
+  const resolvedActivity = resolveAgentActivity({
+    member,
+    attention,
+    gatewayOffline: disconnected,
+  });
+  const turnActive = resolvedActivity.working;
+  const state: LaneState = resolvedActivity.laneState;
   const model = agentModel(ui, member, runtime);
   const avatarSeed = member ? avatarForMember(member, snapshot.avatars).seed : target;
   const headed = allowRemoteLaneTerminal && runtime
@@ -979,6 +999,20 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
       snapshot.status,
     ],
   );
+  const restartConfirm = useRestartConfirm(
+    async (target) => {
+      await ui.runAgentLifecycleAction(target, "restart");
+    },
+    (target) => {
+      const node = remoteNodeOf(target);
+      ui.openAgentSession(target.name, {
+        agentId: target.agentId ?? "",
+        sessionId: target.sessionId,
+        ...(node ? { node } : {}),
+      });
+    },
+  );
+  const requestRestart = restartConfirm.request;
   const lifecycleActions = useMemo<LaneLifecycleMenuActions | null>(() => {
     if (
       !lifecycleAvail?.authorized ||
@@ -993,9 +1027,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
       canStop: lifecycleAvail.canStop,
       canResume: lifecycleAvail.canResume,
       canKill: !lifecycleAvail.isStopped && typeof ui.killAgent === "function",
-      onRestart: () => {
-        void ui.runAgentLifecycleAction(member, "restart").catch(() => undefined);
-      },
+      onRestart: () => requestRestart(member),
       onStop: () => {
         void ui.runAgentLifecycleAction(member, "stop").catch(() => undefined);
       },
@@ -1006,11 +1038,13 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
         agentMenu.startKill(member);
       },
     };
-  }, [agentMenu, lifecycleAvail, member, ui]);
+  }, [agentMenu, lifecycleAvail, member, requestRestart, ui]);
 
+  const phone = usePhoneLayout();
   const baseHeader = member && authority && !sessionUnretained
     ? buildLaneHeader({
         inboxSlotKey: frameKey ?? undefined,
+        toolsSource: !phone && laneKey ? {ui, laneKey, offline: disconnected, openBrief: () => ui.openAgentBrief(member.name, authority)} : undefined,
         member,
         runtime,
         turnActive,

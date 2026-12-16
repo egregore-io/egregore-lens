@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import socket
+import sqlite3
 import threading
 import time
 import uuid
@@ -42,6 +43,7 @@ REQUIRED_WAIT_MS = 24 * 60 * 60 * 1000
 TOMBSTONE_KEEP_MS = 30 * 24 * 60 * 60 * 1000
 LIVE_BUFFER_BYTES = 4 * MiB
 MAINTENANCE_INTERVAL_S = 30.0
+LIMIT_ENFORCE_INTERVAL_S = 5.0
 
 EventHandler = Callable[[Envelope], None]
 GapHandler = Callable[[str], None]
@@ -120,6 +122,7 @@ class LaneBus:
         self._now: dict[str, _NowLane] = {}
         self._alarm_reason: str | None = None
         self._refusals: dict[str, int] = {}
+        self._last_limits_at: float = 0.0
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         from lens.bus.core_lanes import core_lane_declarations
@@ -420,18 +423,44 @@ class LaneBus:
         """Deliver queued events, record acks, delete what every required
         subscriber has, then enforce the wait limit, the cap and the alarm."""
         lanes = [lane] if lane else [d.full_name for d in self.registry.lanes() if d.kind == "event"]
+        pending_deletes: list[tuple[q.Store, str, int]] = []
+        run_limits = False
         with self._lock:
             for name in lanes:
                 decl = self.registry.lane(name)
                 if decl is None or decl.kind != "event":
                     continue
-                self._pump_lane(decl)
-            self._enforce_limits()
+                delete_target = self._pump_lane(decl)
+                if delete_target is not None:
+                    pending_deletes.append(delete_target)
+            now_mono = time.monotonic()
+            # In thread delivery mode, throttle cross-lane limit enforcement on
+            # single-lane wakes so bursts never hammer SQLite on every event (T-1519).
+            if (
+                lane is None
+                or self._delivery != "thread"
+                or (now_mono - self._last_limits_at) >= LIMIT_ENFORCE_INTERVAL_S
+            ):
+                self._last_limits_at = now_mono
+                run_limits = True
+        for store, del_lane, through in pending_deletes:
+            self._safe_maint_delete(store, del_lane, through)
+        if run_limits:
+            self._enforce_limits_unlocked()
+
+    def _safe_maint_delete(self, store: q.Store, lane: str, through: int) -> None:
+        try:
+            store.delete_through(lane, through, use_maint=True)
+        except sqlite3.OperationalError as err:
+            if "locked" in str(err).lower() or "busy" in str(err).lower():
+                logger.warning("bus maintenance delete deferred for %s (sqlite busy): %s", lane, err)
+                return
+            raise
 
     def pump_all(self) -> None:
         self.pump(None)
 
-    def _pump_lane(self, decl: LaneDecl) -> None:
+    def _pump_lane(self, decl: LaneDecl) -> tuple[q.Store, str, int] | None:
         store = self._store_for(decl)
         lane = decl.full_name
         required = self.registry.required_subscribers(lane)
@@ -463,7 +492,8 @@ class LaneBus:
         acks = [row[0] for row in (store.ack_row(lane, p) for p in required) if row is not None and row[1] == "active"]
         through = min(acks) if acks else delivered_through
         if through > 0:
-            store.delete_through(lane, through)
+            return (store, lane, through)
+        return None
 
     def _release_undeclared(self, store: q.Store, lane: str, required: list[str]) -> None:
         """A disabled/uninstalled plugin holds nothing; mark it expired so a
@@ -526,10 +556,28 @@ class LaneBus:
                 logger.exception("bus on_gap failed for %s", sub.owner)
 
     # -------------------------------------------------------- limits / alarm
-    def _enforce_limits(self) -> None:
+    def _enforce_limits_unlocked(self) -> None:
+        """Run tombstone pruning on the maintenance connection outside self._lock,
+        then check limits/expiries and run batched queue deletes outside self._lock."""
         now = self._clock()
-        for store in list(self._stores.values()):
-            q.prune_tombstones(store.conn, now - TOMBSTONE_KEEP_MS)
+        with self._stores_lock:
+            stores = list(self._stores.values())
+        for store in stores:
+            try:
+                store.prune_tombstones_maint(now - TOMBSTONE_KEEP_MS)
+            except sqlite3.OperationalError as err:
+                if "locked" in str(err).lower() or "busy" in str(err).lower():
+                    logger.warning("bus tombstone prune deferred (sqlite busy): %s", err)
+                else:
+                    raise
+        with self._lock:
+            self._enforce_limits(prune=False)
+
+    def _enforce_limits(self, *, prune: bool = True) -> None:
+        now = self._clock()
+        if prune:
+            for store in list(self._stores.values()):
+                store.prune_tombstones_maint(now - TOMBSTONE_KEEP_MS)
         held: list[tuple[int, str, str, q.Store]] = []    # (bytes held, lane, plugin, store)
         lag_reason = None
         for decl in self.registry.lanes():
@@ -578,11 +626,11 @@ class LaneBus:
         acks = [row[0] for row in rows if row is not None and row[1] == "active"]
         if acks:
             if min(acks) > 0:
-                store.delete_through(lane, min(acks))
+                self._safe_maint_delete(store, lane, min(acks))
         else:
             # Live subscribers were already pumped and never hold the disk queue.
             _epoch, head_seq = store.head(lane)
-            store.delete_through(lane, head_seq)
+            self._safe_maint_delete(store, lane, head_seq)
 
     def _expire(self, store: q.Store, lane: str, plugin_id: str, why: str) -> None:
         _epoch, head_seq = store.head(lane)
@@ -700,6 +748,8 @@ class LaneBus:
                     self.pump_all()
                 except Exception:
                     logger.exception("bus pump after nudge failed")
+        except OSError as exc:
+            logger.error("[bus.nudge.listener_failed] bus nudge listener failed on %s: %s", path, exc)
         finally:
             sock.close()
             try:

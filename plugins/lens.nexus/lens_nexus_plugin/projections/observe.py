@@ -16,6 +16,7 @@ from copy import deepcopy
 from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -1188,6 +1189,31 @@ class ObserveReader:
         except Exception:  # noqa: BLE001 — auth recovery hook must not kill reconnect loop
             logger.exception("nexus observe auth-error callback failed for %s", self.name)
 
+    def _emit_chat_stream_log(
+        self,
+        *,
+        event: str,
+        summary: str,
+        level: str = "info",
+        outcome: str | None = None,
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        try:
+            from lens.trace_context import LENS_NEXUS_CHAT_COMPONENT, emit_lens_nexus_event
+            emit_lens_nexus_event(
+                event=event,
+                summary=summary,
+                level=level,
+                component=LENS_NEXUS_CHAT_COMPONENT,
+                outcome=outcome,
+                agent=self.name,
+                session_id=getattr(self, "expected_session_id", None)
+                or getattr(self, "observed_session_id", None),
+                data=data,
+            )
+        except Exception:  # noqa: BLE001 — diagnostics must never disrupt observation
+            pass
+
     def _emit_mutation(self, mutation: dict[str, Any]) -> None:
         callback = getattr(self, "_on_mutation", None)
         if callback is None:
@@ -1214,6 +1240,17 @@ class ObserveReader:
             callback(payload)
         except Exception:  # noqa: BLE001 — UI observation must not kill the socket
             logger.exception("nexus stream mutation emit failed for %s", self.name)
+
+    def _cold_start_set(self) -> set[str]:
+        topics = getattr(self, "_cold_start_topics", None)
+        if topics is None:
+            topics = set()
+            self._cold_start_topics = topics
+        return topics
+
+    def snapshot_cursors(self) -> tuple[dict[str, int], str | None]:
+        """Return a copy of per-topic cursors and stream epoch for seamless topic updates."""
+        return dict(self._after_seq), self._stream_epoch
 
     def update_headers(self, headers: dict[str, str]) -> None:
         """Update WS/HTTP auth headers in place on routine token rotation and push
@@ -2393,6 +2430,13 @@ class ObserveReader:
                     "observe websocket for %s reattaching without cursor: %s",
                     self.name, err,
                 )
+                self._emit_chat_stream_log(
+                    event="chat.observe.reattach",
+                    level="warn",
+                    outcome="held",
+                    summary=f"observe websocket for {self.name} reattaching without cursor",
+                    data={"reason": "cursor_rejected", "detail": str(err)},
+                )
                 self._emit_mutation({"op": "cursor_reset"})
                 continue
             except aiohttp.WSServerHandshakeError as err:
@@ -2401,27 +2445,74 @@ class ObserveReader:
                     "observe websocket for %s dropped: %s (retry in %.0fs)",
                     self.name, err, backoff,
                 )
+                self._emit_chat_stream_log(
+                    event="chat.observe.reattach",
+                    level="warn",
+                    outcome="fail",
+                    summary=f"observe websocket handshake failed for {self.name} (HTTP {err.status})",
+                    data={"reason": "handshake_error", "status": err.status, "backoffSec": backoff},
+                )
                 if err.status == 401 and not self._stop.is_set():
                     self._notify_auth_error(getattr(self, "_last_connect_bearer", None))
             except _FatalAuthError as err:
                 self.live = False
+                last_bearer = getattr(self, "_last_connect_bearer", None)
+                current_bearer = _extract_bearer_token(getattr(self, "_headers", None))
+                already_rotated = bool(current_bearer and current_bearer != last_bearer)
+                if already_rotated:
+                    # T-1518: a proactive rotation already updated headers while the
+                    # previous bearer was failing in flight — reconnect immediately on
+                    # the fresh bearer without sleeping or triggering a duplicate refresh.
+                    logger.info(
+                        "observe websocket for %s rotating immediately onto refreshed bearer after: %s",
+                        self.name, err,
+                    )
+                    self._emit_chat_stream_log(
+                        event="chat.observe.reattach",
+                        level="info",
+                        outcome="ok",
+                        summary=f"observe websocket for {self.name} rotating immediately onto refreshed bearer",
+                        data={"reason": "bearer_rotated_immediate", "detail": str(err)},
+                    )
+                    backoff = _BACKOFF_BASE_S
+                    continue
                 logger.warning(
                     "observe websocket for %s dropped: %s (retry in %.0fs)",
                     self.name, err, backoff,
                 )
+                self._emit_chat_stream_log(
+                    event="chat.observe.reattach",
+                    level="warn",
+                    outcome="fail",
+                    summary=f"observe websocket for {self.name} dropped on auth error",
+                    data={"reason": "fatal_auth", "detail": str(err), "backoffSec": backoff},
+                )
                 if not self._stop.is_set():
-                    self._notify_auth_error(getattr(self, "_last_connect_bearer", None))
+                    self._notify_auth_error(last_bearer)
             except (aiohttp.ClientError, OSError, RuntimeError) as err:
                 self.live = False
                 logger.warning(
                     "observe websocket for %s dropped: %s (retry in %.0fs)",
                     self.name, err, backoff,
                 )
+                self._emit_chat_stream_log(
+                    event="chat.observe.reattach",
+                    level="warn",
+                    outcome="fail",
+                    summary=f"observe websocket for {self.name} dropped; reconnecting",
+                    data={"reason": "ws_error", "detail": str(err), "backoffSec": backoff},
+                )
             self.live = False
+            last_bearer = getattr(self, "_last_connect_bearer", None)
             deadline = time.monotonic() + backoff
             while not self._stop.is_set() and time.monotonic() < deadline:
+                cur_bearer = _extract_bearer_token(getattr(self, "_headers", None))
+                if cur_bearer and cur_bearer != last_bearer:
+                    backoff = _BACKOFF_BASE_S
+                    break
                 await asyncio.sleep(min(_RECORDING_RETRY_S, max(0, deadline - time.monotonic())))
-            backoff = min(backoff * 2, _BACKOFF_MAX_S)
+            else:
+                backoff = min(backoff * 2, _BACKOFF_MAX_S)
 
     async def _wait_until_stopped(self) -> None:
         while not self._stop.is_set():
@@ -8727,6 +8818,30 @@ def topic_event_from_frame(frame: Any, topics: tuple[str, ...]) -> dict[str, Any
     return event
 
 
+_COLD_START_MESSAGE_STALE_MS = 30_000
+
+
+def _event_timestamp_ms(event: dict[str, Any]) -> int | None:
+    """Return event timestamp in epoch milliseconds, or None when absent/unparseable."""
+    raw_ts = event.get("ts")
+    if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) and raw_ts > 0:
+        return int(raw_ts * 1000) if raw_ts < 10_000_000_000 else int(raw_ts)
+    for key in ("at", "occurredAt", "createdAt", "created_at"):
+        raw = event.get(key)
+        if isinstance(raw, str) and raw.strip():
+            text = raw.strip()
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            try:
+                dt = datetime.fromisoformat(text)
+            except ValueError:
+                continue
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return int(dt.timestamp() * 1000)
+    return None
+
+
 class TopicEventReader:
     """One process-wide subscriber for reserved ``sys.*`` developer events.
 
@@ -8749,13 +8864,23 @@ class TopicEventReader:
         headers: dict[str, str],
         topics: tuple[str, ...],
         emit,
+        *,
+        initial_after_seq: dict[str, int] | None = None,
+        initial_stream_epoch: str | None = None,
     ) -> None:
         self.base_url = base_url
         self.topics = topics
         self._headers = headers
         self._emit = emit
-        self._after_seq: dict[str, int] = {topic: 0 for topic in topics}
-        self._stream_epoch: str | None = None
+        self._after_seq: dict[str, int] = {
+            topic: max(0, int((initial_after_seq or {}).get(topic, 0)))
+            for topic in topics
+        }
+        self._stream_epoch: str | None = initial_stream_epoch
+        self._started_at_ms: int = int(time.time() * 1000)
+        self._cold_start_topics: set[str] = {
+            topic for topic in topics if self._after_seq.get(topic, 0) == 0
+        }
         self._push_unsupported_emitted = False
         self.push_unsupported = False
         self.push_unsupported_error: str | None = None
@@ -8781,6 +8906,17 @@ class TopicEventReader:
         self._member_headers_waiter: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
         self._member_seen_ready = False
         self._thread.start()
+
+    def _cold_start_set(self) -> set[str]:
+        topics = getattr(self, "_cold_start_topics", None)
+        if topics is None:
+            topics = set()
+            self._cold_start_topics = topics
+        return topics
+
+    def snapshot_cursors(self) -> tuple[dict[str, int], str | None]:
+        """Return a copy of per-topic cursors and stream epoch for seamless topic updates."""
+        return dict(self._after_seq), self._stream_epoch
 
     def update_headers(self, headers: dict[str, str]) -> None:
         """Rotate reconnect credentials and wake a refused member stream."""
@@ -9068,13 +9204,18 @@ class TopicEventReader:
     async def _resubscribe_from_zero(
         self, ws: Any, topics: tuple[str, ...] | list[str]
     ) -> None:
+        await self._resubscribe_from(ws, [(topic_key, 0) for topic_key in topics])
+
+    async def _resubscribe_from(
+        self, ws: Any, topic_cursors: list[tuple[str, int]] | tuple[tuple[str, int], ...]
+    ) -> None:
         if ws is None:
             return
-        for topic_key in topics:
+        for topic_key, after_seq in topic_cursors:
             frame: dict[str, Any] = {
                 "t": "subscribe",
                 "topic": topic_key,
-                "afterSeq": 0,
+                "afterSeq": max(0, int(after_seq)),
             }
             if self._stream_epoch:
                 frame["streamEpoch"] = self._stream_epoch
@@ -9118,8 +9259,11 @@ class TopicEventReader:
                     if epoch_changed:
                         topics_to_reset = list(self._after_seq.keys())
                         had_nonzero = any(seq > 0 for seq in self._after_seq.values())
+                        self._started_at_ms = int(time.time() * 1000)
+                        cold = self._cold_start_set()
                         for topic_key in topics_to_reset:
                             self._after_seq[topic_key] = 0
+                            cold.add(topic_key)
                         await self._resubscribe_from_zero(active_ws, topics_to_reset)
                         if had_nonzero:
                             for topic_key in topics_to_reset:
@@ -9136,8 +9280,17 @@ class TopicEventReader:
             if frame_type == "subscribe.gap":
                 gap_topic = frame.get("topic")
                 if isinstance(gap_topic, str) and gap_topic in self._after_seq:
-                    self._after_seq[gap_topic] = 0
-                    await self._resubscribe_from_zero(active_ws, (gap_topic,))
+                    current_seq = frame.get("currentSeq")
+                    if isinstance(current_seq, int) and current_seq > 0:
+                        # Advance to the server's current head instead of resetting to 0
+                        # and replaying the full historical backlog (T-1519).
+                        self._after_seq[gap_topic] = current_seq
+                        await self._resubscribe_from(active_ws, ((gap_topic, current_seq),))
+                    else:
+                        self._started_at_ms = int(time.time() * 1000)
+                        self._after_seq[gap_topic] = 0
+                        self._cold_start_set().add(gap_topic)
+                        await self._resubscribe_from_zero(active_ws, (gap_topic,))
                     try:
                         await self._emit({
                             "kind": "agent_lifecycle",
@@ -9223,6 +9376,20 @@ class TopicEventReader:
             and seq > self._after_seq.get(topic, 0)
         ):
             self._after_seq[topic] = seq
+        cold_topics = getattr(self, "_cold_start_topics", None)
+        if (
+            event.get("kind") == "message"
+            and isinstance(topic, str)
+            and cold_topics is not None
+            and topic in cold_topics
+        ):
+            event_ts = _event_timestamp_ms(event)
+            started_at_ms = getattr(self, "_started_at_ms", 0)
+            if event_ts is not None and started_at_ms and event_ts < (started_at_ms - _COLD_START_MESSAGE_STALE_MS):
+                # T-1519: advance cursor past historical afterSeq=0 backlog without
+                # flooding lens.nexus/messages with thousands of old notices.
+                return
+            cold_topics.discard(topic)
         try:
             await self._emit(event)
         except Exception:  # noqa: BLE001 — a dead host bridge must not kill the reader

@@ -1,0 +1,868 @@
+/* Agent profile (profile-v7). Lens tokens only; sizes follow the v7 mock-up. */
+.nx-page,
+.nx-ap-dialog {
+  --nx-ap-dim: color-mix(in srgb, var(--lens-text-muted) 82%, var(--lens-text-primary));
+  --nx-ap-line: var(--lens-border-default);
+  --nx-ap-tile: var(--lens-bg-tertiary);
+  --nx-ap-panel: var(--nx-panel, var(--lens-bg-secondary));
+  --nx-ap-hi: var(--lens-surface-selected);
+  --nx-ap-rad: clamp(1rem, 1.55cqi, 1.625rem);
+  --nx-ap-pad: clamp(1.125rem, 1.85cqi, 1.9375rem);
+  --nx-ap-gap: clamp(0.875rem, 1.3cqi, 1.375rem);
+  --nx-ap-warn: color-mix(in srgb, var(--lens-warning) 58%, var(--lens-text-primary));
+}
+.nx-ap-hero,
+.nx-ap-tabs,
+.nx-ap-notice,
+.nx-ap-pair,
+.nx-ap-bar,
+.nx-ap-issues,
+.nx-ap-dialog {
+  color: var(--lens-text-secondary);
+}
+.nx-ap-hero h1,
+.nx-ap-title h2,
+.nx-ap-dialog h2 {
+  margin: 0;
+  color: var(--lens-text-primary);
+  font-weight: 645;
+}
+.nx-ap-hero code,
+.nx-ap-pair code {
+  font: 0.94em / 1.55 var(--lens-font-mono);
+}
+.nx-ap-caption {
+  margin: 0;
+  color: var(--nx-ap-dim);
+  font-size: 0.9em;
+}
+.nx-ap-missing {
+  color: var(--lens-text-muted);
+  font-size: 0.9em;
+  font-weight: 420;
+}
+
+/* Hero */
+.nx-ap-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: clamp(1.375rem, 2.2cqi, 2.25rem);
+  border-radius: var(--nx-ap-rad);
+  background: linear-gradient(118deg, var(--lens-surface-raised), var(--nx-ap-panel) 58%);
+  box-shadow: inset 0 0 0 1px var(--nx-ap-line);
+}
+.nx-ap-hero .nx-wave {
+  width: min(68%, 55.625rem);
+  opacity: 0.55;
+  mask-image: linear-gradient(90deg, transparent, black 93%);
+}
+.nx-ap-identity,
+.nx-ap-line,
+.nx-ap-buttons {
+  display: flex;
+  align-items: center;
+  gap: 0.5625rem;
+  min-width: 0;
+}
+.nx-ap-identity {
+  gap: 1.125rem;
+}
+.nx-ap-name {
+  min-width: 0;
+}
+.nx-ap-line {
+  gap: 0.9375rem;
+}
+.nx-ap-hero h1 {
+  font-size: clamp(1.8125rem, 2.6cqi, 2.5rem);
+  line-height: 1.14;
+  letter-spacing: -0.036em;
+  overflow-wrap: anywhere;
+}
+.nx-ap-line .nx-pill {
+  flex: none;
+  white-space: nowrap;
+}
+.nx-ap-detail {
+  gap: 0.4375rem;
+  margin-top: 0.4375rem;
+  color: var(--nx-ap-dim);
+  font-size: 0.98em;
+}
+.nx-ap-detail > svg,
+.nx-ap-detail > span:first-child {
+  flex: none;
+  color: var(--nx-ap-dim);
+}
+/* Muted harness marks, as in the Agents list chips. */
+.nx-ap-detail .nx-harness-glyph,
+.nx-ap-runtime .nx-harness-glyph {
+  filter: grayscale(1) brightness(1.35);
+}
+.nx-ap-detail em {
+  flex: none;
+  width: 3px;
+  height: 3px;
+  margin-inline: 3px;
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-text-muted);
+}
+.nx-ap-face {
+  position: relative;
+  flex: none;
+  width: clamp(4.125rem, 5.7cqi, 5.125rem);
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.nx-ap-face:disabled {
+  cursor: default;
+}
+.nx-ap-avatar {
+  display: block;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 23%;
+}
+.nx-ap-avatar .nx-identicon,
+.nx-ap-avatar svg,
+.nx-ap-avimg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.nx-ap-face > i {
+  position: absolute;
+  right: 0;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: var(--lens-radius-full);
+  background: var(--nx-ap-hi);
+  box-shadow: 0 0 0 3px var(--nx-ap-tile);
+  color: var(--lens-text-secondary);
+}
+.nx-ap-face:disabled > i {
+  opacity: 0.53;
+}
+.nx-ap-face:not(:disabled):hover > i {
+  color: var(--lens-text-primary);
+}
+.nx-ap-buttons {
+  margin-top: 1.3125rem;
+}
+.nx-page .nx-ap-buttons .lens-button,
+.nx-page .nx-ap-notice .lens-button,
+.nx-ap-dialog-buttons .lens-button {
+  min-height: 2.25rem;
+  gap: 0.5rem;
+  padding: 0.4375rem 0.875rem;
+  border-radius: 0.6875rem;
+  font-size: 0.94em;
+}
+/* The Lens primary fill (bg-tertiary) is the hero's and the dialog's own
+   surface, and .nx-page buttons share one text colour, so Message and
+   "Use avatar" read the same as Brief and Cancel. Give the primary the
+   Lens raised dark-grey fill, as the Roles dialog footer does. */
+.nx-page .nx-ap-buttons .lens-button[data-lens-variant="primary"],
+.nx-ap-dialog-buttons .lens-button[data-lens-variant="primary"] {
+  border-color: color-mix(in srgb, var(--lens-text-primary) 18%, transparent);
+  background: color-mix(in srgb, var(--lens-text-primary) 14%, transparent);
+  color: var(--lens-text-primary);
+  font-weight: 520;
+}
+.nx-page .nx-ap-buttons .lens-button[data-lens-variant="primary"]:hover:not(:disabled),
+.nx-ap-dialog-buttons .lens-button[data-lens-variant="primary"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--lens-text-primary) 22%, transparent);
+}
+
+/* Tabs */
+.nx-ap-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.3125rem;
+}
+.nx-ap-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5625rem;
+  min-height: 2.5625rem;
+  padding: 0.625rem 0.9375rem;
+  border: 0;
+  border-radius: 0.6875rem;
+  background: none;
+  color: var(--nx-ap-dim);
+  font: inherit;
+  font-weight: 520;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.nx-ap-tabs button:hover {
+  color: var(--lens-text-primary);
+  background: var(--nx-ap-hi);
+}
+.nx-ap-tabs button[aria-current="page"] {
+  color: var(--lens-text-primary);
+  background: var(--lens-surface-raised);
+}
+.nx-ap-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--nx-ap-line);
+  color: var(--nx-ap-dim);
+  font-size: 0.84em;
+  font-weight: 490;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Next-start notice */
+.nx-ap-notice {
+  display: flex;
+  align-items: center;
+  gap: 0.5625rem;
+  padding: 0.625rem 0.875rem;
+  border-radius: 0.75rem;
+  background: var(--nx-ap-tile);
+  color: var(--nx-ap-dim);
+  font-size: 0.94em;
+}
+.nx-ap-notice > span {
+  flex: 1;
+}
+.nx-page .nx-ap-notice .lens-button {
+  min-height: 1.875rem;
+}
+
+/* Sections */
+.nx-ap-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
+  gap: var(--nx-ap-gap);
+}
+.nx-ap-pair[data-single="true"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.nx-ap-access,
+.nx-ap-library {
+  align-items: start;
+}
+.nx-ap-library {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 0.9375rem;
+}
+.nx-ap-sec {
+  min-width: 0;
+  padding: var(--nx-ap-pad);
+  border-radius: var(--nx-ap-rad);
+  background: var(--nx-ap-panel);
+}
+.nx-ap-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5625rem;
+  min-height: 1.8125rem;
+  margin-bottom: 0.625rem;
+  color: var(--nx-ap-dim);
+}
+.nx-ap-title > svg {
+  flex: none;
+}
+.nx-ap-title h2 {
+  font-size: 1.16em;
+  letter-spacing: -0.024em;
+}
+.nx-ap-read,
+.nx-ap-more {
+  margin-left: auto;
+}
+.nx-ap-kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 3.5625rem;
+  padding: 0.9375rem 0;
+}
+.nx-ap-kv + .nx-ap-kv {
+  border-top: 1px solid var(--nx-ap-line);
+}
+.nx-ap-kv > span {
+  color: var(--nx-ap-dim);
+}
+.nx-ap-kv > strong {
+  font-weight: 500;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+/* Overview */
+.nx-ap-runtime {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 3.875rem;
+  margin-bottom: 0.9375rem;
+}
+.nx-ap-runtime > svg,
+.nx-ap-runtime > span:first-child {
+  flex: none;
+  color: var(--lens-text-secondary);
+}
+.nx-ap-runtext {
+  display: grid;
+  min-width: 0;
+}
+.nx-ap-runtext b {
+  font-size: 1.03em;
+  font-weight: 575;
+}
+.nx-ap-runtext small,
+.nx-ap-open small,
+.nx-ap-meta {
+  display: block;
+  margin-top: 3px;
+  color: var(--nx-ap-dim);
+  font-size: 0.9em;
+}
+.nx-ap-acct {
+  display: flex;
+  align-items: center;
+  gap: 0.6875rem;
+  margin-left: auto;
+  color: var(--nx-ap-dim);
+  font-size: 0.93em;
+}
+/* The native chevron comes from core: <Select data-chevron="native">. This
+   rule only sizes and fills the profile and brief selects (the account switch
+   and any select in a key-value row); only the fill colour is set, never the
+   background shorthand. */
+.nx-page .nx-ap-acct .lens-select,
+.nx-page .nx-ap-kv .lens-select {
+  min-height: 2.25rem;
+  width: auto;
+  padding: 0.4375rem 0.625rem;
+  border-radius: 0.625rem;
+  background-color: var(--nx-ap-tile);
+  color: var(--lens-text-secondary);
+}
+.nx-ap-acctlink {
+  padding: 0.375rem 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.93em;
+  cursor: pointer;
+}
+.nx-ap-acctlink strong {
+  color: var(--lens-text-secondary);
+  font-weight: 500;
+}
+.nx-ap-session {
+  padding-top: 1.0625rem;
+  border-top: 1px solid var(--nx-ap-line);
+}
+.nx-ap-session .nx-ap-title {
+  margin-bottom: 0.25rem;
+}
+.nx-ap-open {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  width: 100%;
+  padding: 0.4375rem 0;
+  border: 0;
+  border-radius: 0.5625rem;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 520;
+  text-align: left;
+  cursor: pointer;
+}
+.nx-ap-open > svg {
+  flex: none;
+  color: var(--nx-ap-dim);
+}
+.nx-ap-open small {
+  font-weight: 400;
+}
+.nx-ap-open:hover {
+  padding-inline: 0.5rem;
+  background: var(--nx-ap-hi);
+  color: var(--lens-text-primary);
+}
+
+/* Skills and tools */
+.nx-ap-bar,
+.nx-ap-issues {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5625rem;
+}
+.nx-ap-search {
+  flex: 1 1 14rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5625rem;
+  min-height: 2.375rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.625rem;
+  background: var(--nx-ap-tile);
+  color: var(--nx-ap-dim);
+}
+.nx-ap-search:focus-within {
+  box-shadow: inset 0 0 0 1px var(--nx-ap-dim);
+}
+.nx-ap-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--lens-text-secondary);
+  font: inherit;
+}
+.nx-ap-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 0.625rem;
+  background: var(--nx-ap-tile);
+}
+.nx-ap-seg button,
+.nx-ap-only {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2rem;
+  padding: 0.3125rem 0.75rem;
+  border: 0;
+  border-radius: 0.5625rem;
+  background: none;
+  color: var(--nx-ap-dim);
+  font: inherit;
+  font-size: 0.91em;
+  font-weight: 520;
+  cursor: pointer;
+}
+.nx-ap-only {
+  min-height: 2.375rem;
+  border-radius: 0.6875rem;
+  box-shadow: inset 0 0 0 1px var(--nx-ap-line);
+}
+.nx-ap-seg button:hover,
+.nx-ap-only:hover,
+.nx-ap-seg button[aria-pressed="true"],
+.nx-ap-only[aria-pressed="true"] {
+  color: var(--lens-text-primary);
+  background: var(--nx-ap-hi);
+}
+.nx-ap-issues {
+  gap: 0.3125rem;
+  margin-top: 0.9375rem;
+}
+.nx-ap-issues button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.625rem;
+  border: 0;
+  border-radius: 0.5625rem;
+  background: color-mix(in srgb, var(--nx-ap-warn) 8%, var(--nx-ap-panel));
+  color: var(--nx-ap-warn);
+  font: inherit;
+  font-size: 0.9em;
+  font-weight: 520;
+  cursor: pointer;
+}
+.nx-ap-library .nx-ap-sec {
+  padding-block: calc(var(--nx-ap-pad) - 5px) 0.625rem;
+}
+.nx-ap-library .nx-ap-title {
+  margin: 0;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--nx-ap-line);
+}
+.nx-ap-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  padding: 0.375rem 0 0.375rem 0.375rem;
+  border: 0;
+  background: none;
+  color: var(--lens-text-secondary);
+  font: inherit;
+  font-size: 0.9em;
+  font-weight: 520;
+  cursor: pointer;
+}
+.nx-ap-more[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.nx-ap-more:hover {
+  color: var(--lens-text-primary);
+}
+.nx-ap-entry {
+  padding: 0.875rem 0;
+}
+.nx-ap-entry + .nx-ap-entry {
+  border-top: 1px solid var(--nx-ap-line);
+}
+.nx-ap-mainrow,
+.nx-ap-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5625rem;
+}
+.nx-ap-mainrow {
+  min-height: 1.4375rem;
+}
+.nx-ap-item {
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 0.4375rem;
+  min-width: 0;
+}
+.nx-ap-item b {
+  font-weight: 530;
+  overflow-wrap: anywhere;
+}
+.nx-ap-item > svg {
+  color: var(--lens-text-muted);
+}
+.nx-ap-entry[data-on="false"],
+.nx-ap-entry[data-on="false"] .nx-ap-meta {
+  color: var(--lens-text-muted);
+}
+.nx-ap-source {
+  margin-left: auto;
+  padding-right: 0.375rem;
+  color: var(--nx-ap-dim);
+  font-size: 0.83em;
+}
+.nx-ap-mainrow .nx-switch {
+  align-self: center;
+}
+.nx-ap-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3125rem;
+  margin-top: 0.375rem;
+}
+.nx-ap-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  padding: 0.1875rem 0.4375rem;
+  border: 0;
+  border-radius: 0.4375rem;
+  background: var(--lens-surface-raised);
+  color: var(--nx-ap-dim);
+  font: inherit;
+  font-size: 0.82em;
+  font-weight: 460;
+}
+.nx-ap-tag[data-off="true"] {
+  color: var(--lens-text-muted);
+}
+button.nx-ap-tag {
+  min-height: 1.9375rem;
+  cursor: pointer;
+}
+button.nx-ap-tag[aria-pressed="true"] {
+  color: var(--lens-text-secondary);
+  background: var(--lens-bg-hover);
+}
+button.nx-ap-tag:hover {
+  color: var(--lens-text-primary);
+  background: var(--nx-ap-hi);
+}
+.nx-ap-disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin-top: 3px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--nx-ap-dim);
+  font: inherit;
+  font-size: 0.9em;
+  font-weight: 420;
+  cursor: pointer;
+}
+.nx-ap-disclosure:hover {
+  color: var(--lens-text-primary);
+}
+.nx-ap-warning {
+  display: flex;
+  align-items: center;
+  gap: 0.5625rem;
+  margin-top: 0.3125rem;
+  color: var(--nx-ap-warn);
+  font-size: 0.9em;
+}
+.nx-ap-warning button {
+  min-height: 1.875rem;
+  padding: 0.1875rem 0.5625rem;
+  border: 0;
+  border-radius: 0.5625rem;
+  background: var(--nx-ap-tile);
+  box-shadow: inset 0 0 0 1px var(--nx-ap-line);
+  color: var(--nx-ap-warn);
+  font: inherit;
+  font-weight: 520;
+  cursor: pointer;
+}
+.nx-ap-warning button:hover {
+  color: var(--lens-text-primary);
+  background: var(--nx-ap-hi);
+}
+.nx-ap-empty {
+  padding: 2.125rem 0;
+  color: var(--nx-ap-dim);
+  text-align: center;
+}
+
+/* Access (read-only) */
+.nx-ap-read {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.84em;
+  cursor: help;
+}
+.nx-ap-path {
+  display: grid;
+  gap: 0.4375rem;
+  padding: 0.625rem 0 1.0625rem;
+}
+.nx-ap-path b {
+  font-weight: 575;
+}
+.nx-ap-path code {
+  color: var(--nx-ap-dim);
+  overflow-wrap: anywhere;
+}
+
+/* Avatar picker */
+.lens-modal-panel.nx-ap-dialog {
+  width: min(27.5rem, 94%);
+  padding: 1.3125rem;
+  border: 1px solid var(--nx-ap-line);
+  border-radius: 1.125rem;
+}
+.nx-ap-dialog .lens-modal-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5625rem;
+  margin-bottom: 0.9375rem;
+  padding: 0;
+  border: 0;
+}
+.nx-ap-dialog h2 {
+  font-size: 1.16em;
+  letter-spacing: -0.024em;
+}
+.nx-ap-options {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+.nx-ap-options button {
+  padding: 0.3125rem;
+  border: 0;
+  border-radius: 1.125rem;
+  background: none;
+  cursor: pointer;
+}
+.nx-ap-options button:not(:disabled):hover {
+  background: var(--lens-surface-selected);
+}
+.nx-ap-options button[aria-pressed="true"] {
+  box-shadow: 0 0 0 1px var(--lens-text-secondary);
+}
+.nx-ap-options button:disabled {
+  cursor: default;
+  opacity: 0.53;
+}
+.nx-ap-options .nx-identicon,
+.nx-ap-options svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: 23%;
+}
+.nx-ap-dialog .nx-ap-caption {
+  margin-top: 0.9375rem;
+}
+.nx-ap-dialog-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5625rem;
+  margin-top: 1.3125rem;
+}
+
+/* Phones: the avatar dialog sits outside the nx-dash container, so it
+   follows the viewport. Cancel and "Use avatar" share one wide row (v7). */
+@media (max-width: 38.75rem) {
+  .nx-ap-dialog-buttons .lens-button {
+    flex: auto;
+    min-height: 2.375rem;
+  }
+}
+
+/* Narrower panes and phones */
+@container nx-dash (max-width: 64rem) {
+  .nx-ap-runtime {
+    flex-wrap: wrap;
+  }
+  .nx-ap-acct {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .nx-ap-pair {
+    align-items: start;
+  }
+}
+@container nx-dash (max-width: 48rem) {
+  .nx-ap-pair,
+  .nx-ap-library {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .nx-ap-acct {
+    width: auto;
+  }
+  .nx-ap-acct > span {
+    display: none;
+  }
+  .nx-ap-hero .nx-wave {
+    width: 63%;
+    opacity: 0.42;
+    mask-image: linear-gradient(90deg, transparent 12%, black 85%);
+  }
+  .nx-ap-kv {
+    min-height: 3.0625rem;
+    padding: 0.75rem 0;
+  }
+}
+@container nx-dash (max-width: 37rem) {
+  .nx-ap-search {
+    flex-basis: 100%;
+  }
+  .nx-ap-seg {
+    flex: 1;
+  }
+  .nx-ap-seg button {
+    flex: 1;
+    padding: 0.3125rem 0.4375rem;
+  }
+  .nx-ap-only {
+    padding-inline: 0.625rem;
+  }
+  .nx-ap-hero {
+    padding: 1.125rem;
+  }
+  .nx-ap-hero .nx-wave {
+    width: 64%;
+    opacity: 0.36;
+    mask-image: linear-gradient(90deg, transparent 22%, black 94%);
+  }
+  .nx-ap-identity {
+    gap: 0.875rem;
+  }
+  .nx-ap-face {
+    width: 3.5rem;
+  }
+  .nx-ap-line {
+    gap: 0.625rem;
+  }
+  .nx-ap-detail {
+    gap: 0.375rem;
+    font-size: 0.87em;
+  }
+  .nx-ap-buttons {
+    gap: 0.4375rem;
+    margin-top: 1.125rem;
+  }
+  .nx-page .nx-ap-buttons .lens-button {
+    flex: auto;
+    min-height: 2.375rem;
+    gap: 0.375rem;
+    padding: 0.375rem 0.5rem;
+  }
+  .nx-ap-tabs {
+    justify-content: space-between;
+  }
+  .nx-ap-tabs button {
+    gap: 0.375rem;
+    padding: 0.5rem 0.375rem;
+    font-size: 0.94em;
+  }
+  .nx-ap-tabs button > svg {
+    width: 14px;
+  }
+  .nx-ap-entry {
+    padding: 0.9375rem 0;
+  }
+  .nx-ap-more {
+    min-height: 2.25rem;
+  }
+  .nx-ap-acct {
+    width: 100%;
+  }
+  .nx-ap-acct > span {
+    display: block;
+  }
+  .nx-ap-source {
+    padding-right: 2px;
+  }
+  .nx-ap-kv {
+    gap: 0.5rem;
+  }
+  .nx-ap-access .nx-ap-kv {
+    font-size: 0.94em;
+  }
+}
+@container nx-dash (max-width: 25rem) {
+  .nx-ap-tabs button > svg {
+    display: none;
+  }
+  .nx-ap-tabs button {
+    flex: auto;
+    justify-content: center;
+  }
+  .nx-ap-seg button {
+    padding-inline: 0.25rem;
+  }
+  .nx-page .nx-ap-buttons .lens-button {
+    font-size: 0.9em;
+  }
+  .nx-ap-more {
+    font-size: 0.75rem;
+  }
+  .nx-ap-acct {
+    font-size: 0.8125rem;
+  }
+  .nx-ap-detail {
+    font-size: 0.6875rem;
+  }
+  .nx-ap-identity .nx-ap-line {
+    gap: 0.375rem;
+  }
+}

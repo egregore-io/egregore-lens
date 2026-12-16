@@ -839,6 +839,24 @@ def flush_due_intents(
                 }
             )
         except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "[board.hooks.delivery_failed] recipient=%s item=%s keys=%d error=%s",
+                recipient_id,
+                item_id,
+                len(keys),
+                exc,
+            )
+            from lens.trace_context import emit_lens_nexus_event
+
+            emit_lens_nexus_event(
+                event="board.hooks.delivery_failed",
+                level="error",
+                component="lens.board.hooks",
+                outcome="fail",
+                agent=str(recipient_id),
+                summary=f"board hook delivery failed for {item_id}: {exc}",
+                data={"item_id": item_id, "keys": len(keys)},
+            )
             conn = _connect_ui_cache_db()
             try:
                 conn.execute("BEGIN IMMEDIATE")

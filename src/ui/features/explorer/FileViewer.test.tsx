@@ -240,6 +240,17 @@ describe("FileViewer skeleton", () => {
     expect(onCloseFile).toHaveBeenCalledExactlyOnceWith(paths[focus === "inactive file" ? 2 : 1]);
   });
 
+  it("reveals the whole selected file tab including its close button", () => {
+    const paths = ["/repo/a.ts", "/repo/a-long-file-name-for-review.pptx"];
+    const props = { ...baseProps, openPaths: paths, onNewTab: vi.fn() };
+    const view = render(<FileViewer {...props} activePath={paths[0]!} file={fileResult(paths[0]!)} />);
+    const shell = screen.getByRole("button", { name: "Close a-long-file-name-for-review.pptx" }).parentElement!;
+    const reveal = vi.fn();
+    shell.scrollIntoView = reveal;
+    view.rerender(<FileViewer {...props} activePath={paths[1]!} file={fileResult(paths[1]!)} />);
+    expect(reveal).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+  });
+
   it("keeps close controls inside active tab shells and the add action in the strip", () => {
     const files = [fileResult("/repo/a.ts"), fileResult("/repo/b.ts")];
     render(

@@ -76,15 +76,22 @@
     gap: var(--lens-space-2);
     font-size: var(--lens-text-xs);
     line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-user-delivery-check > svg { vertical-align: middle; }
+
+  .lens-chat-user-delivery-label,
+  .lens-chat-user-delivery-check {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-user-delivery-status:is([data-delivery-status="not_delivered"], [data-delivery-status="failed"]) {
     color: var(--lens-danger);
   }
 
-  .lens-chat-user-delivery-label {
+  .lens-chat-user-delivery-status:is([data-delivery-status="not_delivered"], [data-delivery-status="failed"]) .lens-chat-user-delivery-label {
     color: color-mix(in srgb, var(--lens-danger) 90%, var(--lens-text-primary));
-  }
-
-  .lens-chat-user-delivery-status:is([data-delivery-status="sent"], [data-delivery-status="delivered"], [data-delivery-status="unconfirmed"]) .lens-chat-user-delivery-label {
-    color: var(--lens-text-secondary);
   }
 
   .lens-chat-user-resend-btn {

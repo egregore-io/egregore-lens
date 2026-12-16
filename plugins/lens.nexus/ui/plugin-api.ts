@@ -260,6 +260,11 @@ export type ProjectFleetLinkRow = Readonly<{
   compacting?: ProjectFleetCompaction;
   /** Optional Lens metadata job role id or label. */
   jobRole?: string | null;
+  /** The member's avatar (T-1615): identicon seed, or an image data URL. */
+  avatar?: Readonly<
+    | { kind: "identicon"; seed: string }
+    | { kind: "image"; seed: string; dataUrl: string }
+  >;
 }>;
 
 /**
@@ -314,6 +319,7 @@ export type ProjectFileOwnerAgent = Readonly<{
   node: string | null;
   label: string;
   state: "online" | "offline" | "unavailable" | "unresolved";
+  memberKind?: "agent" | "human";
 }>;
 
 export type ProjectFileOwnerDeliveryInput = Readonly<
@@ -337,6 +343,7 @@ export type ProjectFileOwnerDeliverySource = {
 export type ProjectCommentDeliverySource = {
   send(input: ProjectCommentDeliveryInput): Promise<ProjectCommentDeliveryResult>;
   fileOwners?: ProjectFileOwnerDeliverySource;
+  roster?: ProjectFileOwnerDeliverySource;
 };
 
 export type ProjectOperatorIdentity = Readonly<{

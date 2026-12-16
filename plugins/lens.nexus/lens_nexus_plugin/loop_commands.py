@@ -1,11 +1,18 @@
 """Nexus plugin command boundary for operator-managed loops on this machine."""
 import asyncio
+import logging
+import os
+import threading
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from lens.plugin import PluginCommandError
 from .loop_platform import PlatformLoops
+from .nexus_sdk_jobs import is_durable_agent_id
+from .pending_installs import ensure_pending_installs_job
+
+logger = logging.getLogger(__name__)
 
 
 Scheduler = Literal["systemd", "in-process"]
@@ -14,7 +21,7 @@ OwnerKind = Literal["person", "agent", "system"]
 
 
 class LoopModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, populate_by_name=True)
 
 
 class LoopActor(LoopModel):
@@ -37,6 +44,8 @@ class LoopDraft(LoopModel):
     allowed_actors: list[str] | None = None
     working_dir: str | None = None
     adopted_from: str | None = None
+    time_zone: str | None = Field(default=None, alias="timeZone")
+    weekdays: list[str] | None = None
 
 
 class RunState(LoopModel):
@@ -111,6 +120,7 @@ class AdoptLoop(LoopModel):
     loop_id: str = Field(alias="loopId")
     project: str | None = None
     actor: LoopActor | None = None
+    owner_id: str | None = Field(default=None, alias="ownerId")
 
 
 class LoopReceipt(LoopModel):
@@ -138,13 +148,47 @@ def _actor_dict(actor: LoopActor | None) -> dict[str, Any] | None:
 
 
 class LoopCommands:
-    def __init__(self, local_gateway, service=None, on_changed=None):
+    def __init__(
+        self,
+        local_gateway,
+        service=None,
+        on_changed=None,
+        known_agent_ids=None,
+        *,
+        seed_builtin_jobs: bool = False,
+    ):
         self.local_gateway = local_gateway
         self.service = service or PlatformLoops()
         # T-1170 B1: loop changes go to lens.nexus/agents through the bus.
         self._on_changed = on_changed
+        self._known_agent_ids = known_agent_ids
+        self._seed_lock = threading.Lock()
+        self._builtin_seeded = False
+        self._seed_builtin_jobs = bool(
+            seed_builtin_jobs and service is None and os.environ.get("LENS_DISABLE_BUILTIN_JOBS") != "1"
+        )
+        if self._seed_builtin_jobs:
+            threading.Thread(
+                target=self._seed_builtin_jobs_sync,
+                name="lens-nexus-seed-builtin-jobs",
+                daemon=True,
+            ).start()
+
+    def _seed_builtin_jobs_sync(self) -> None:
+        if not self._seed_builtin_jobs or self._builtin_seeded:
+            return
+        with self._seed_lock:
+            if self._builtin_seeded:
+                return
+            try:
+                ensure_pending_installs_job(self.service)
+                self._builtin_seeded = True
+            except Exception as exc:
+                logger.warning("Failed to seed built-in pending-installs job: %s", exc)
 
     async def loops_list(self, body: LoopScope) -> LoopList:
+        if self._seed_builtin_jobs and not self._builtin_seeded:
+            await asyncio.to_thread(self._seed_builtin_jobs_sync)
         targets = ()
         if body.project and body.targets and body.gateway_url:
             local = self.local_gateway()
@@ -161,7 +205,9 @@ class LoopCommands:
     async def loops_save(self, body: SaveLoop, app_handle: Any = None) -> LoopReceipt:
         actor = _actor_dict(body.actor)
         kwargs = {"actor": actor} if actor is not None else {}
-        receipt = LoopReceipt.model_validate(await _call(self.service.save, body.draft.model_dump(), body.loop_id, **kwargs))
+        receipt = LoopReceipt.model_validate(
+            await _call(self.service.save, body.draft.model_dump(exclude_unset=True), body.loop_id, **kwargs)
+        )
         self._emit_changed(app_handle, receipt.id)
         return receipt
 
@@ -193,6 +239,17 @@ class LoopCommands:
             kwargs["project"] = body.project
         if actor is not None:
             kwargs["actor"] = actor
+        if body.owner_id is not None:
+            cleaned_owner = body.owner_id.strip()
+            if not is_durable_agent_id(cleaned_owner):
+                raise PluginCommandError("Owner is not a known agent")
+            if self._known_agent_ids is not None:
+                known = self._known_agent_ids()
+                if asyncio.iscoroutine(known):
+                    known = await known
+                if known is not None and cleaned_owner not in known:
+                    raise PluginCommandError("Owner is not a known agent")
+            kwargs["owner_id"] = cleaned_owner
         receipt = AdoptReceipt.model_validate(await _call(self.service.adopt, body.loop_id, **kwargs))
         self._emit_changed(app_handle, receipt.id)
         return receipt

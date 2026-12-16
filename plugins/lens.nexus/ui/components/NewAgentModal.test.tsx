@@ -171,16 +171,15 @@ describe("NewAgentModal — scenarios", () => {
     });
   });
 
-  it("project, role, and working directory ride the launch body", async () => {
+  it("project and working directory ride the launch body; no role is sent", async () => {
     const { ui, invoke } = makeUi();
     renderModal(ui);
 
+    // Nexus is unopinionated: roles live in Lens, so the launcher has no Role.
+    expect(screen.queryByLabelText(/Role/)).toBeNull();
     nameAgent("alpha");
     fireEvent.change(screen.getByLabelText(/Project/), {
       target: { value: "lens" },
-    });
-    fireEvent.change(screen.getByLabelText(/Role/), {
-      target: { value: "reviewer" },
     });
     fireEvent.change(screen.getByLabelText(/Working directory/), {
       target: { value: "/repo" },
@@ -191,12 +190,12 @@ describe("NewAgentModal — scenarios", () => {
       expect(invoke).toHaveBeenCalledWith("agent_launch", {
         kind: "claude",
         name: "alpha",
-        role: "reviewer",
         cwd: "/repo",
         project: "lens",
         initialPrompt: BOOT,
       });
     });
+    expect(invoke.mock.calls[0]![1]).not.toHaveProperty("role");
   });
 
   it("initial prompt is progressive disclosure and rides the launch after the boot line", async () => {

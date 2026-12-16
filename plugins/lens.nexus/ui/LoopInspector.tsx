@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { AlarmClock, Bell, CodeXml, Download, Hash, Inbox, Pencil, Play, Radio, RefreshCw, Repeat2, Trash2, X } from "lucide-react";
+import { AlarmClock, Bell, Check, CircleCheck, CodeXml, Hash, Inbox, Pause, Pencil, Play, Radio, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
+import { Button } from "@/ui/design/primitives/controls";
+import { DetailPage, KeyValueRow, ListRow, PageHeader, Panel, StatePanel, StatusPill } from "./components/kit";
 import { Identicon, identiconMark } from "./identicon";
+import { BackLink, JobPill, RelatedLinks, dayStamp, machineTimeZone, scheduleParts } from "./JobParts";
+import { IdentityCard, IdentityRecord } from "./ScriptIdentity";
+import type { SystemIdentity } from "./systemIdentities";
 import {
   humanEntryMessage,
   humanJobName,
   humanKind,
-  humanMadeBy,
   humanOwner,
   humanResult,
-  humanScheduler,
   humanTarget,
   loopSchedule,
-  loopTime,
   type LoopCandidate,
   type LoopEntry,
   type LoopKind,
@@ -57,87 +59,202 @@ export function Toggle({ row, busy, toggle }: { row: LoopRow; busy: boolean; tog
     disabled={busy || locked || row.enabled === null} className="nxl-toggle" data-enabled={String(row.enabled)} onClick={toggle}><span /></button>;
 }
 
-export function LoopInspector({ item, project, targetLabels, backend, busy, runUnavailable, close, edit, run, toggle, remove, adopt, logFocus, version }: {
-  item: LoopRow | LoopCandidate; project?: boolean; targetLabels?: ReadonlyMap<string, string>; backend: LoopsBackend; busy: boolean; runUnavailable: boolean; close(): void;
-  edit(): void; run(): void; toggle(): void; remove(): void; adopt?: () => void; logFocus: number; version: number;
-}) {
+type Item = LoopRow | LoopCandidate;
+
+/** Where a job runs, in the words of the v5 job page. */
+export function runsIn(item: Item): string {
+  if (item.origin === "cron") return "Scheduled task";
+  if (item.origin === "systemd") return "Background service";
+  return "Nexus";
+}
+
+const CANNED = new Set(["Run success.", "Run failed.", "Run stopped.", "Run started.", "Could not start run.", "Worker stopped during run."]);
+const okResult = (result: string) => ["success", "succeeded"].includes(result.trim().toLowerCase());
+
+/** One run as the run log and run history word it. */
+export function runWords(entry: LoopEntry) {
+  const ok = okResult(entry.result);
+  const text = humanEntryMessage(entry.message);
+  const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
+  const summary = CANNED.has(entry.message.trim()) ? "" : (lines[0] ?? "");
+  return {
+    ok,
+    headline: ok ? "Completed" : humanResult(entry.result),
+    summary,
+    detail: text,
+    log: summary || (ok ? "Completed" : humanResult(entry.result)),
+    pill: ok ? { label: "Success", tone: "good" as const } : entry.result.trim().toLowerCase() === "failed" || humanResult(entry.result) === "Failed"
+      ? { label: "Failed", tone: "danger" as const } : { label: humanResult(entry.result), tone: "warning" as const },
+  };
+}
+
+export function useRunHistory(backend: LoopsBackend, id: string, version: number) {
   const [entries, setEntries] = useState<LoopEntry[] | null>(null);
   const [error, setError] = useState(false);
   const [reload, setReload] = useState(0);
-  const log = useRef<HTMLHeadingElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (logFocus) log.current?.focus();
-    else closeRef.current?.focus();
-  }, [logFocus]);
+  const [loads, setLoads] = useState(0);
   useEffect(() => {
     let active = true;
     setError(false);
-    setEntries(null);
-    void backend.invoke<{ entries: LoopEntry[] }>("loops_history", { loopId: item.id }).then(data => {
+    void backend.invoke<{ entries: LoopEntry[] }>("loops_history", { loopId: id }).then(data => {
       if (!active) return;
-      if (Array.isArray(data?.entries)) setEntries(data.entries);
+      if (Array.isArray(data?.entries)) { setEntries(data.entries); setLoads(n => n + 1); }
       else setError(true);
     }, () => { if (active) setError(true); });
     return () => { active = false; };
-  }, [backend, item.id, version, reload]);
+  }, [backend, id, version, reload]);
+  return { entries, error, loads, refresh: () => setReload(n => n + 1) };
+}
+
+export function emptyHistory(item: Item) {
+  return item.origin === "cron" ? "Scheduled cron tasks do not keep per-job run history." : "No run history available.";
+}
+
+/** Run history (v5 job-log): every run, expandable to its output. */
+function RunHistory({ item, backend, version, back }: { item: Item; backend: LoopsBackend; version: number; back(): void }) {
+  const { entries, error, loads, refresh } = useRunHistory(backend, item.id, version);
+  const [open, setOpen] = useState<number | null>(null);
+  const [note, setNote] = useState("");
+  const newest = useRef<string | null | undefined>(undefined);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, []);
+  useEffect(() => {
+    if (!entries) return;
+    const top = entries[0]?.at ?? null;
+    if (newest.current !== undefined && note === "checking") setNote(top === newest.current ? "No newer runs." : "Newer runs loaded.");
+    newest.current = top;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loads]);
+  const title = humanJobName(item);
+  return <DetailPage width="narrow" className="nxj-page" role="region" aria-label={`Run history for ${title}`}>
+    <PageHeader before={<BackLink label="Job details" onClick={back} />} title={<span ref={heading} tabIndex={-1}>Run history</span>}
+      subtitle="Inspect the outcome of each scheduled check." />
+    <div className="nx-stack">
+      <Panel title={title} action={<Button variant="outline" onClick={() => { setNote("checking"); refresh(); }} aria-label="Refresh"><RefreshCw size={14} aria-hidden="true" />Refresh</Button>}>
+        {error ? <StatePanel tone="error" title="Could not read the log." actions={<Button variant="outline" onClick={refresh}>Retry</Button>} />
+          : entries === null ? <StatePanel tone="loading" title="Reading history…" />
+          : entries.length === 0 ? <StatePanel title={emptyHistory(item)} />
+          : <ol className="nxj-runs">{entries.map((entry, index) => {
+            const words = runWords(entry);
+            const expanded = open === index;
+            return <li key={`${entry.at}:${index}`}>
+              <ListRow onClick={() => setOpen(expanded ? null : index)} aria-expanded={expanded}
+                leading={words.ok ? <CircleCheck size={17} aria-hidden="true" /> : <TriangleAlert size={17} aria-hidden="true" />}
+                title={<><time dateTime={entry.at} title={entry.at}>{dayStamp(entry.at)}</time> · {words.headline}</>}
+                subtitle={words.summary || undefined}
+                trailing={<StatusPill tone={words.pill.tone}>{words.pill.label}</StatusPill>} />
+              {expanded && (words.ok
+                ? <pre className="nxj-output">{words.detail || "No output."}</pre>
+                : <div className="nxj-inset">{words.detail || "The run did not report a reason."}</div>)}
+            </li>;
+          })}</ol>}
+      </Panel>
+      {note && note !== "checking" && <div className="nxj-inset" role="status">{note}</div>}
+    </div>
+  </DetailPage>;
+}
+
+export function LoopInspector({ item, projectLabel, targetLabels, backend, busy, runUnavailable, close, edit, run, toggle, remove, adopt, schedule, openAgent, logFocus, version, notice, identity, changeIdentity }: {
+  item: Item; projectLabel?: string; targetLabels?: ReadonlyMap<string, string>; backend: LoopsBackend; busy: boolean; runUnavailable: boolean; close(): void;
+  edit(): void; run(): void; toggle(): void; remove(): void; adopt?: () => void; schedule?: () => void; openAgent?: (target: string) => void;
+  logFocus: number; version: number; notice?: string;
+  /** The script's system identity (T-1661), with Revoke or Restore of the whole script. */
+  identity?: SystemIdentity; changeIdentity?: (identity: SystemIdentity) => void;
+}) {
+  const [history, setHistory] = useState(Boolean(logFocus));
+  const { entries, error } = useRunHistory(backend, item.id, version);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (logFocus) setHistory(true);
+    else heading.current?.focus();
+  }, [logFocus]);
+  if (history) return <RunHistory item={item} backend={backend} version={version} back={() => setHistory(false)} />;
   const managed = item.origin === "managed";
   const canManage = managed ? item.can_manage !== false : false;
   const title = humanJobName(item);
-  const ownerLabel = humanOwner(item, targetLabels);
-  const scheduleLabel = loopSchedule(item.schedule);
-  const resultLabel = item.result ? humanResult(item.result) : (!item.last_run && managed ? "Never ran" : "No result");
-  const schedulerLabel = humanScheduler(item.origin, managed ? item.scheduler : undefined);
-  return <aside className="nxl-inspector" aria-label={`Inspect ${title}`} onKeyDown={event => {
+  const parts = scheduleParts(item.schedule);
+  const zone = machineTimeZone();
+  const owner = humanOwner(item, targetLabels);
+  const target = humanTarget(item.target, targetLabels);
+  const ownerTarget = item.owner_kind === "agent" && item.owner_id ? `agent:${item.owner_id}` : item.target;
+  const ownerIsTarget = !item.owner_kind || (item.owner_kind === "agent" && humanTarget(ownerTarget, targetLabels).label === target.label);
+  const peopleRow = (token: string | null, label: string, role: string) => {
+    const agent = humanTarget(token, targetLabels);
+    const go = openAgent && agent.kind === "agent" && token ? () => openAgent(token) : undefined;
+    return <ListRow key={role} leading={<span className="nx-agent-av"><Identicon name={agent.seed || label} /></span>} title={label} subtitle={role}
+      chevron={!!go} onClick={go} ariaLabel={go ? `Open ${label}` : undefined} />;
+  };
+  const expression = [item.schedule ?? "Always on", zone.id].join(" · ");
+  const canRun = !busy && canManage && !runUnavailable && (item.kind !== "watcher" || item.enabled === true);
+  return <DetailPage width="wide" className="nxj-page" role="region" aria-label={`Inspect ${title}`} onKeyDown={event => {
     if (event.key === "Escape" && !event.defaultPrevented) { event.stopPropagation(); close(); }
   }}>
-    <header><Repeat2 size={15} /><b>{title}</b>
-      <button type="button" ref={closeRef} className="nxl-icon" onClick={close} aria-label="Close inspector"><X size={15} /></button></header>
-    <div className="nxl-inspector-body">
-      <div className="nxl-inspector-title"><KindMark project={project} kind={item.kind} /><div><h2>{title}</h2>
-        <span className="nxl-inspector-tags"><small>{humanKind(item.kind)}</small><Target project={project} name={item.target} labels={targetLabels} />{managed && <Delivery mode={item.delivery} />}</span></div></div>
-      {managed && <div className="nxl-inspector-actions">
-        <Toggle row={item} busy={busy} toggle={toggle} /><span>{item.enabled === null ? "Unknown" : item.enabled ? "On" : "Off"}</span>
-        <button className="nxl-btn" disabled={busy || !canManage || runUnavailable || (item.kind === "watcher" && item.enabled !== true)} onClick={run}><Play size={14} />Run now</button>
-        <button className="nxl-btn" disabled={busy || !canManage} onClick={edit}><Pencil size={14} />Edit</button>
-        <button className="nxl-icon" disabled={busy || !canManage} onClick={remove} aria-label={`Delete ${title}`}><Trash2 size={14} /></button>
-      </div>}
-      {!managed && adopt && <div className="nxl-inspector-actions">
-        <button type="button" className="nxl-btn nxl-primary" disabled={busy} onClick={adopt}><Download size={14} />Adopt into Nexus</button>
-      </div>}
-      <dl className="nxl-meta">
-        <dt>Owner</dt><dd>{ownerLabel}</dd>
-        <dt>When</dt><dd>{scheduleLabel}</dd>
-        <dt>Next run</dt><dd>{loopTime(item.next_run)}</dd>
-        <dt>Last run</dt><dd>{loopTime(item.last_run)}</dd>
-        <dt>Result</dt><dd>{resultLabel}</dd>
-        <dt>Runs in</dt><dd>{schedulerLabel}</dd>
-        {!managed && <><dt>Status</dt><dd>{item.enabled === null ? "Unknown" : item.enabled ? "On" : "Off"} · Discovered on machine</dd></>}
-        {managed && <><dt>Made by</dt><dd>{humanMadeBy(item.made_by)}</dd><dt>Changed</dt><dd>{loopTime(item.changed_at)}</dd></>}
-        {managed && item.allowed_actors && item.allowed_actors.length > 0 && <><dt>Access</dt><dd>{item.allowed_actors.map(a => a === "privileged" ? "Privileged agents" : a).join(", ")}</dd></>}
-        {item.attention && <><dt>Attention</dt><dd className="nxl-warn">{item.attention}</dd></>}
-      </dl>
-      {managed && item.command && <section><h3>{item.kind === "reminder" ? "Message" : "Command"}</h3>
-        <pre className="nxl-payload">{item.command}</pre></section>}
-      <section><div className="nxl-log-head"><h3 ref={log} tabIndex={-1}>Run log</h3>
-        <button className="nxl-icon" onClick={() => setReload(n => n + 1)} aria-label="Refresh log"><RefreshCw size={14} /></button></div>
-        {error ? <p role="alert">Could not read the log.</p> : entries === null ? <p role="status">Reading history…</p> :
-          entries.length === 0 ? <p>{item.origin === "cron" ? "Scheduled cron tasks do not keep per-job run history." : "No run history available."}</p> :
-            <ol className="nxl-log">{entries.map((entry, i) => <li key={`${entry.at}:${i}`}>
-              <time dateTime={entry.at} title={entry.at}>{loopTime(entry.at)}</time>
-              <span><strong>{humanResult(entry.result)}</strong>{entry.message && <small>{humanEntryMessage(entry.message)}</small>}</span>
-            </li>)}</ol>}
-      </section>
-      <details className="nxl-tech-details">
-        <summary>Technical details</summary>
-        <dl className="nxl-meta">
-          <dt>ID</dt><dd><code>{item.id}</code></dd>
-          {item.unit && <><dt>Unit</dt><dd><code>{item.unit}</code></dd></>}
-          {title !== item.name && <><dt>Source name</dt><dd><code>{item.name}</code></dd></>}
-          {item.schedule && item.schedule !== scheduleLabel && <><dt>Schedule expression</dt><dd><code>{item.schedule}</code></dd></>}
-          {item.target && <><dt>Target ID</dt><dd><code>{item.target}</code></dd></>}
-        </dl>
-      </details>
+    <PageHeader before={<BackLink label="Jobs" onClick={close} />}
+      title={<span ref={heading} tabIndex={-1}>{title}</span>}
+      subtitle={`${projectLabel ?? (managed ? "Workspace" : "This machine")} · ${humanKind(item.kind)}`}
+      actions={managed ? <>
+        <Button variant="outline" disabled={busy || !canManage} onClick={edit}><Pencil size={15} aria-hidden="true" />Edit</Button>
+        <Button variant="primary" disabled={!canRun} onClick={run}><Play size={15} aria-hidden="true" />Run now</Button>
+      </> : adopt ? <Button variant="primary" disabled={busy} onClick={adopt}><Check size={15} aria-hidden="true" />Adopt into Nexus</Button> : undefined} />
+    {notice && <Panel role="status" className="nxj-notice">{notice}</Panel>}
+    <div className="nx-split">
+      <div className="nx-stack">
+        {identity && <IdentityCard identity={identity} busy={busy} change={() => changeIdentity?.(identity)} />}
+        <Panel title="Schedule">
+          <div className="nxj-clock-row"><strong className="nxj-clock">{parts.clock || "—"}</strong><JobPill job={item} /></div>
+          <p className="nxj-cadence">{[parts.cadence, item.schedule === null ? "" : zone.label].filter(Boolean).join(" · ")}</p>
+          <KeyValueRow label="Next run">{item.next_run ? dayStamp(item.next_run, " at ") : "—"}</KeyValueRow>
+          <KeyValueRow label="Runs in">{runsIn(item)}</KeyValueRow>
+          {item.attention && <KeyValueRow label="Attention"><span className="nxl-warn">{item.attention}</span></KeyValueRow>}
+          <div className="nxj-people">
+            {target.kind === "none" && !item.owner_kind ? peopleRow(null, "No agent", "Owner")
+              : ownerIsTarget ? peopleRow(target.kind === "none" ? null : item.target, target.kind === "none" ? owner : target.label, target.kind === "none" ? "Owner" : "Owner and recipient")
+              : <>{peopleRow(ownerTarget, owner, "Owner")}{target.kind !== "none" && peopleRow(item.target, target.label, "Recipient")}</>}
+          </div>
+        </Panel>
+        {managed && <Panel title={item.kind === "reminder" ? "Message" : "Command"}>
+          {item.kind === "reminder" ? <p className="nxj-message">{item.command}</p> : <pre className="nxj-output">{item.command}</pre>}
+          <KeyValueRow label="Delivery">{item.delivery === "wake" ? "Wake agent" : "Quiet"}</KeyValueRow>
+          <KeyValueRow label="Can edit">{["Owner and you", ...(item.allowed_actors ?? []).map(a => a === "privileged" ? "Privileged agents" : humanTarget(a, targetLabels).label)].join(", ")}</KeyValueRow>
+        </Panel>}
+      </div>
+      <div className="nx-stack">
+        {identity && <IdentityRecord identity={identity} />}
+        <Panel title="Run log">
+          {error ? <StatePanel tone="error" title="Could not read the log." />
+            : entries === null ? <StatePanel tone="loading" title="Reading history…" />
+            : entries.length === 0 ? <StatePanel title={emptyHistory(item)} />
+            : <ol className="nxj-log">{entries.slice(0, 4).map((entry, index) => {
+              const words = runWords(entry);
+              return <li key={`${entry.at}:${index}`} data-ok={words.ok}>
+                <time dateTime={entry.at} title={entry.at}>{dayStamp(entry.at)}</time>
+                <p>{words.log}</p>
+              </li>;
+            })}</ol>}
+        </Panel>
+        <Panel title="Controls">
+          {managed ? <div className="nxj-controls">
+            <Button variant="outline" disabled={busy || !canManage || item.enabled === null} onClick={toggle}
+              title={!canManage ? "Only the job owner, Earl, or an agent granted access can change this job." : undefined}>
+              {item.enabled === false ? <><Play size={15} aria-hidden="true" />Resume</> : <><Pause size={15} aria-hidden="true" />Pause</>}
+            </Button>
+            <Button variant="outline" disabled={busy || !canManage} onClick={remove} aria-label={`Delete ${title}`}><Trash2 size={15} aria-hidden="true" />Delete</Button>
+          </div> : <p className="nxj-muted">Machine jobs are read only.</p>}
+          <details className="nxj-tech">
+            <summary>Technical details</summary>
+            <div className="nxj-mono">{expression}</div>
+            <dl className="nxl-meta">
+              <dt>ID</dt><dd><code>{item.id}</code></dd>
+              {item.unit && <><dt>Unit</dt><dd><code>{item.unit}</code></dd></>}
+              {title !== item.name && <><dt>Source name</dt><dd><code>{item.name}</code></dd></>}
+              {item.schedule && item.schedule !== loopSchedule(item.schedule) && <><dt>Schedule expression</dt><dd><code>{item.schedule}</code></dd></>}
+              {item.target && <><dt>Target ID</dt><dd><code>{item.target}</code></dd></>}
+            </dl>
+          </details>
+        </Panel>
+      </div>
     </div>
-  </aside>;
+    <RelatedLinks links={[{ label: "Run history", onClick: () => setHistory(true) },
+      ...(managed && canManage && schedule && item.kind !== "watcher" ? [{ label: "Custom schedule", onClick: schedule }] : [])]} />
+  </DetailPage>;
 }

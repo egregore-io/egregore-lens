@@ -1,6 +1,7 @@
 """Action Board v2 IPC service (``board.*`` commands, T-1297)."""
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
 
 
 register_wire_domain("board", owner="lens.action-board")
+logger = logging.getLogger(__name__)
 
 # IPC commands on BoardService are only reachable from the local authenticated Lens UI
 # (operator session). Never trust client-supplied actor/actorRole for authorization.
@@ -153,9 +155,21 @@ def _project_lens_items(items_models: list[Any]) -> list[dict[str, Any]]:
                 d.setdefault("steps", [])
             out.append(d)
 
+        archived_ids: set[str] = set()
+        try:
+            acols = {r[1] for r in conn.execute("PRAGMA table_info(action_items)").fetchall()}
+            if "archived_at" in acols:
+                archived_ids = {
+                    str(r[0])
+                    for r in conn.execute("SELECT id FROM action_items WHERE archived_at IS NOT NULL").fetchall()
+                }
+        except Exception:
+            archived_ids = set()
+
         # Also include any board_items-only rows not yet mirrored in action_items so nothing is hidden
+        # (never re-inject items that were explicitly archived in action_items).
         for iid, bitem in canonical_by_id.items():
-            if iid in seen_ids:
+            if iid in seen_ids or iid in archived_ids:
                 continue
             out.append(_board_only_to_lens_dict(bitem))
         return out
@@ -186,7 +200,12 @@ def _project_lens_items_subset(conn: Any, items_models: list[Any], item_ids: set
         for row in brows:
             bitem = board_store._row_to_item(conn, row)
             canonical_by_id[bitem["id"]] = bitem
-    except Exception:
+    except Exception as exc:
+        logger.error(
+            "[board.projection.canonical_read_failed] canonical board_items read failed (count=%d): %s",
+            len(ordered),
+            exc,
+        )
         canonical_by_id = {}
 
     out: list[dict[str, Any]] = []
@@ -233,7 +252,12 @@ def _project_lens_items_subset(conn: Any, items_models: list[Any], item_ids: set
                 if not d.get("parent_id") and link_proj["parentId"]:
                     d["parent_id"] = link_proj["parentId"]
                 d["childIds"] = link_proj["childIds"]
-            except Exception:
+            except Exception as exc:
+                logger.error(
+                    "[board.projection.canonical_read_failed] fallback link projection failed (item=%s): %s",
+                    iid,
+                    exc,
+                )
                 d.setdefault("boardLinks", [])
                 d.setdefault("linkedDocs", [])
                 d.setdefault("childIds", [])
@@ -267,7 +291,7 @@ class BoardService(CommandService):
         d = body.model_dump()
         if str(d.get("projection") or "").lower() == "lens":
             from lens.domains.projects.action_items import action_item_create_impl, action_items_list_impl
-            from lens.schemas import ActionItem, ActionItemCreateArgs
+            from lens.schemas import ActionItem, ActionItemCreateArgs, ActionItemDedupeResolution
 
             raw_links = d.get("links") or []
             for raw_link in raw_links:
@@ -294,10 +318,17 @@ class BoardService(CommandService):
                 }
             if not raw_item.get("parent_id") and (d.get("parentId") or d.get("parent_id")):
                 raw_item["parent_id"] = d.get("parentId") or d.get("parent_id")
+            raw_dedupe = d.get("dedupeResolution") or d.get("dedupe_resolution")
+            dedupe_resolution = (
+                ActionItemDedupeResolution.model_validate(raw_dedupe)
+                if isinstance(raw_dedupe, dict)
+                else None
+            )
             created = await action_item_create_impl(
                 ActionItemCreateArgs(
                     item=ActionItem.model_validate(raw_item),
                     expected_parent_project_id=d.get("expectedParentProjectId") or d.get("expected_parent_project_id"),
+                    dedupe_resolution=dedupe_resolution,
                 ),
                 app_handle,
                 board_links=raw_links,

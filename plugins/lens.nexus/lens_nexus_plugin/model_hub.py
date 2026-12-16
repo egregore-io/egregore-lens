@@ -87,7 +87,7 @@ def managed(model: Model):
 
 
 def describe(model: Model):
-    return Entry(name=model.name, type=model.type, enabled=not model.keyRef,
+    return Entry(name=model.name, type=model.type, enabled=bool(model.enabled) and not model.keyRef,
                  location="colab" if managed(model) else "custom",
                  revision=hashlib.sha256(model.model_dump_json().encode()).hexdigest())
 

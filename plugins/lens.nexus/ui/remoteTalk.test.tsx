@@ -471,7 +471,7 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
     } as unknown as NexusUi;
   }
 
-  it("renders owner-only Machines list, creates/accepts owner invites with client-side preview, and unshares threads + removes link without hitting Talk-only routes", async () => {
+  it("renders owner-only Machines, creates/accepts owner invites with client-side preview, and saves staged sharing + removes link without hitting Talk-only routes", async () => {
     const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
       if (verb === "links_list") {
         return {
@@ -570,16 +570,18 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
       expect(screen.getByTestId("nexus-link-card-laptop")).toBeTruthy();
     });
     expect(screen.getByTestId("nexus-links-local-node").textContent).toContain("dev-host.example.invalid");
-    expect(screen.getByTestId("nexus-links-local-node").textContent).toContain("Owner");
-    expect(screen.getByTestId("nexus-links-local-node").textContent).toContain("nxk_112233445566");
+    expect(screen.getByTestId("nexus-links-local-node").textContent).toContain("This machine");
+    expect(screen.getByTestId("nexus-links-local-node").textContent).toContain("Local");
     expect(screen.getByTestId("nexus-link-status-laptop").textContent).toBe("Linked");
+    expect(screen.getByTestId("nexus-links-lead").textContent).toContain("dev-host.example.invalid ↔ laptop");
     // Talk-only occupancy strip and approval controls stay absent on owner-only pin
     expect(screen.queryByTestId("nexus-link-in-use-laptop")).toBeNull();
     expect(screen.queryByTestId("nexus-link-approve-laptop")).toBeNull();
     expect(screen.queryByTestId("nexus-link-refuse-laptop")).toBeNull();
 
-    // Cancel an unused invite row directly from Machines list
-    fireEvent.click(screen.getByTestId("nexus-link-revoke-invite-inv_active"));
+    // Pending invitations open the invite page, where an unused invite is cancelled
+    fireEvent.click(screen.getByTestId("nexus-links-pending-row"));
+    fireEvent.click(await screen.findByTestId("nexus-link-revoke-invite-inv_active"));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("link_invite_revoke", {
         expectedGatewayUrl: "http://127.0.0.1:8795",
@@ -587,9 +589,8 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
       });
     });
 
-    // Open Add a machine modal -> choose My machine (T-1002: Talk is the default) -> Create owner invite
-    fireEvent.click(screen.getByTestId("nexus-links-open-add"));
-    fireEvent.click(screen.getByTestId("nexus-links-invite-mode-owner"));
+    // Invite a machine -> choose My machine (T-1002: Talk is the default) -> Create owner invite
+    fireEvent.change(screen.getByTestId("nexus-links-invite-mode"), { target: { value: "owner" } });
     fireEvent.change(screen.getByPlaceholderText("e.g. laptop"), {
       target: { value: "studio" },
     });
@@ -608,8 +609,9 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
       }),
     );
 
-    // Switch to "I have an invite" tab -> verify live client-side preview before Accept (no server preview call)
-    fireEvent.click(screen.getByRole("tab", { name: "I have an invite" }));
+    // Done -> I have an invite -> verify live client-side preview before Link machine (no server preview call)
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(await screen.findByTestId("nexus-links-open-accept"));
     const validInvite = encodeInvite({
       v: 1,
       node: "studio",
@@ -634,18 +636,21 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
       });
     });
 
-    // Navigate into laptop's Machine page -> unshare thread -> Undo bar appears -> remove link
-    fireEvent.click(screen.getByTestId("nexus-link-card-laptop"));
+    // Navigate into laptop's Machine page -> stage an unshare -> Save sharing -> remove link
+    fireEvent.click(await screen.findByTestId("nexus-link-card-laptop"));
     await waitFor(() => {
       expect(screen.getByTestId("nexus-machine-detail-laptop")).toBeTruthy();
     });
     expect(screen.queryByTestId("nexus-machine-in-use")).toBeNull();
     expect(screen.queryByTestId("nexus-link-revoke-all")).toBeNull();
 
-    const threadSwitch = screen
+    const threadBox = screen
       .getByTestId("nexus-link-thread-core-leads")
-      .querySelector('[role="switch"]')!;
-    fireEvent.click(threadSwitch);
+      .querySelector('input[type="checkbox"]') as HTMLInputElement;
+    await waitFor(() => expect(threadBox.checked).toBe(true));
+    fireEvent.click(threadBox);
+    expect(invoke.mock.calls.some(([verb]) => verb === "link_thread_unshare")).toBe(false);
+    fireEvent.click(screen.getByTestId("nexus-link-save-sharing"));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("link_thread_unshare", {
         expectedGatewayUrl: "http://127.0.0.1:8795",
@@ -653,10 +658,15 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
         thread: "core-leads",
       });
     });
-    expect(screen.getByTestId("nexus-links-undo").textContent).toContain("Stopped sharing #core-leads");
 
-    // Remove link opens confirmation modal before deleting
+    // Remove link: inline confirm, then the Remove machine link page, before deleting
     fireEvent.click(screen.getByTestId("nexus-link-remove-laptop"));
+    expect(screen.getByTestId("nexus-link-unlink-laptop").textContent).toContain("Stop sharing with laptop?");
+    fireEvent.click(screen.getByTestId("nexus-link-open-remove-laptop"));
+    expect(screen.getByRole("heading", { name: "Remove machine link" })).toBeTruthy();
+    expect(screen.getByText("Disconnect dev-host.example.invalid from laptop?")).toBeTruthy();
+    expect(screen.getByText("Agents on laptop will disappear from this rail. To reconnect later, send a new invitation.")).toBeTruthy();
+    expect(invoke.mock.calls.some(([verb]) => verb === "link_remove")).toBe(false);
     fireEvent.click(screen.getByTestId("nexus-link-confirm-remove-laptop"));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("link_remove", {
@@ -2060,6 +2070,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       ctx: {
         storage: { get: (_k: string, fallback: unknown) => fallback, set: vi.fn() },
         fail: vi.fn(),
+        nav: { openSurface: vi.fn() },
         backend: {
           invoke: vi.fn(async (verb: string, args?: Record<string, unknown>) => {
             if (verb === "links_list") {
@@ -2157,17 +2168,16 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     expect(screen.getByRole("menuitem", { name: "Open agent session in rail" })).toBeTruthy();
     cleanup();
 
-    // 2. AgentsGrid: owner remote & local render "Open session", talk remote renders "Open DM"
+    // 2. AgentsGrid (v5): every card opens the agent's profile on its exact
+    // binding, remote node included; session vs DM is decided there.
     render(<AgentsGrid ui={railUi} />);
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Open session" })).toHaveLength(2));
-    expect(screen.getByRole("button", { name: "Open DM" })).toBeTruthy();
-    openAgentSession.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Open DM" }));
-    expect(openAgentSession).toHaveBeenCalledWith("alice@milan", {
-      agentId: "a_milan",
-      sessionId: "s_milan",
-      node: "milan",
-    });
+    fireEvent.click(await screen.findByRole("button", { name: "View profile for alice@milan" }));
+    expect(railUi.ctx.nav.openSurface).toHaveBeenLastCalledWith(
+      "nexus",
+      { view: "profile", gatewayUrl, agentId: "a_milan", sessionId: "s_milan", node: "milan" },
+      { title: "Nexus" },
+    );
+    expect(screen.queryByRole("button", { name: "Open DM" })).toBeNull();
     cleanup();
 
     // 3. PeerLinksView: owner remote agent "Open" opens "session", talk opens "dm"
@@ -2182,7 +2192,7 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       gatewayUrl,
       node: "laptop",
     });
-    fireEvent.click(screen.getByRole("button", { name: "Nexus / Machines" }));
+    fireEvent.click(screen.getByRole("button", { name: "Machines" }));
     await waitFor(() => expect(screen.getByTestId("nexus-link-card-milan")).toBeTruthy());
     fireEvent.click(screen.getByTestId("nexus-link-card-milan"));
     await waitFor(() => expect(screen.getByTestId("nexus-machine-detail-milan")).toBeTruthy());

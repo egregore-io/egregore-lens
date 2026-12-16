@@ -109,6 +109,27 @@ CORE_LANES = [
         },
     },
     {
+        # Cross-project Needs-you attention queue lifecycle (T-1638).
+        "name": "needs-you", "kind": "event", "key": "id",
+        "types": {
+            "needs_you.created": {
+                "type": "object",
+                "properties": {"id": _STR, "type": _STR, "reason": {"type": "string", "maxLength": 512}},
+                "required": ["id", "type"],
+            },
+            "needs_you.updated": {
+                "type": "object",
+                "properties": {"id": _STR, "type": _STR},
+                "required": ["id", "type"],
+            },
+            "needs_you.resolved": {
+                "type": "object",
+                "properties": {"id": _STR, "type": _STR},
+                "required": ["id", "type"],
+            },
+        },
+    },
+    {
         "name": "sync", "kind": "now",
         "types": {"sync.status": _OBJ},
     },

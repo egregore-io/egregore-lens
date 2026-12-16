@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentsGrid } from "./AgentsGrid";
 import { NexusSessionStreamStore } from "../sessionStreamStore";
@@ -73,6 +73,21 @@ function makeGridHarness() {
   };
   return { ui, stream, snapshot, setSnapshot };
 }
+
+it("keeps harnesses searchable and named when displayed as icons", () => {
+  const { ui } = makeGridHarness();
+  render(<AgentsGrid ui={ui} />);
+  const search = screen.getByRole("searchbox", { name: "Search agents, roles or harnesses" });
+  expect(screen.getByRole("img", { name: "Claude Code" }).getAttribute("title")).toBe("Claude Code");
+  fireEvent.change(search, { target: { value: " CODEX " } });
+  expect(screen.getByText("bravo")).toBeTruthy();
+  expect(screen.queryByText("prism")).toBeNull();
+  expect(screen.getByRole("img", { name: "Codex" })).toBeTruthy();
+  fireEvent.change(search, { target: { value: "unknown harness" } });
+  expect(screen.getByRole("status").textContent).toBe("No matching agents.");
+  fireEvent.change(search, { target: { value: "" } });
+  expect(screen.getByText("prism")).toBeTruthy();
+});
 
 describe("AgentsGrid live compaction badge", () => {
   it("renders compacting badge with spinner and waiting count on online card, and clears offline", () => {

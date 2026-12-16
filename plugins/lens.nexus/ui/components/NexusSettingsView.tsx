@@ -1,11 +1,12 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowLeft, ChevronRight, Cpu, Mic, RefreshCw, Server, Smartphone } from "lucide-react";
-import { humanErrorMessage } from "@/lib/humanErrors";
+import "./nexusAccess.css";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Activity } from "lucide-react";
+import { Button, Input, Select } from "@/ui/design/primitives/controls";
+import { FormField } from "@/ui/design/patterns/forms";
 import { VoiceSettings } from "./VoiceSettings";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
 import {
-  agentActivityLine,
   harnessKind,
   isLivePresence,
   isRemoteMember,
@@ -26,39 +27,68 @@ import {
   DEFAULT_AGENT_MEMORY_MAX,
   DEFAULT_AGY_GOGC,
   DEFAULT_AGY_GOMEMLIMIT,
-  formatLimitPair,
+  fromGbField,
   parseGoMemoryLimit,
   resolveEffectiveMemoryLimits,
   sameMemoryAuthority,
   useAgentMemorySettings,
+  toGbField,
   validateMemoryLimitPair,
   type AgentMemoryAuthority,
 } from "../memorySettingsApi";
-import { Identicon } from "../identicon";
 import { HarnessMark } from "../shared";
-import { AgentMemoryModal } from "./AgentMemoryModal";
+import { RestartAgentDialog } from "./DetailPages";
+import { gbLabel } from "./AgentMemoryPage";
+import { MemoryBars, bytesLabel, readingFor, useAdminMemory } from "./AdminMemory";
+import { Avatar, openAgentPage } from "./NexusDirectory";
 import { DevicesRemoteAccessView } from "./DevicesRemoteAccessView";
-import { GatewayForm, GatewayOfflineMark } from "./StatusBanner";
+import { GatewayOfflineMark } from "./StatusBanner";
+import { GatewaySettings } from "./GatewaySettings";
+import {
+  DetailPage,
+  ListRow,
+  PageHeader,
+  Panel,
+  SegmentedTabs,
+  StatePanel,
+  StatusPill,
+  agentStatus,
+} from "./kit";
 
 export type NexusSettingsSection = "memory" | "devices" | "gateway" | "voice";
 
 const SECTIONS: readonly {
   id: NexusSettingsSection;
   label: string;
-  Icon: typeof Cpu;
+  tab: string;
+  subtitle: string;
 }[] = [
-  { id: "memory", label: "Memory & restarts", Icon: Cpu },
-  { id: "devices", label: "Devices & remote access", Icon: Smartphone },
-  { id: "gateway", label: "Gateway", Icon: Server },
-  { id: "voice", label: "Voice", Icon: Mic },
+  {
+    id: "memory",
+    label: "Memory & restarts",
+    tab: "Memory & restarts",
+    subtitle: "Tune how agents share memory on this machine.",
+  },
+  {
+    id: "devices",
+    label: "Devices & remote access",
+    tab: "Devices",
+    subtitle: "Pair phones and reach this machine from anywhere.",
+  },
+  {
+    id: "gateway",
+    label: "Gateway",
+    tab: "Gateway",
+    subtitle: "The Nexus connection Lens uses on this machine.",
+  },
+  { id: "voice", label: "Voice", tab: "Voice", subtitle: "Dictation and read-aloud." },
 ];
 
 const EMPTY_LIFECYCLE_OPS: ReadonlyMap<string, AgentLifecycleOperation> =
   new Map();
 const NOOP_LIFECYCLE_SUB = () => () => {};
 
-type PendingRestartConfirm = {
-  rowKey: string;
+type PendingRestart = {
   agentId: string | null;
   sessionId: string | null;
   authority: AgentMemoryAuthority;
@@ -79,12 +109,14 @@ export function normalizeNexusSettingsSection(raw: unknown): NexusSettingsRoute 
 export function NexusSettingsView({
   ui,
   section,
+  voiceModel,
   onSection,
   onBack,
   onSetGateway,
 }: {
   ui: NexusUi;
   section: NexusSettingsRoute;
+  voiceModel?: string;
   onSection: (next: NexusSettingsSection) => void;
   onBack: () => void;
   onSetGateway: (url: string | null) => Promise<void>;
@@ -96,12 +128,7 @@ export function NexusSettingsView({
     () => EMPTY_LIFECYCLE_OPS,
   );
   const mem = useAgentMemorySettings(ui, snapshot);
-  const [inspectTarget, setInspectTarget] = useState<{
-    member: NexusMember;
-    authority: AgentMemoryAuthority;
-  } | null>(null);
-  const [confirmState, setConfirmState] =
-    useState<PendingRestartConfirm | null>(null);
+  const [restartTarget, setRestartTarget] = useState<PendingRestart | null>(null);
   const [lifecycleError, setLifecycleError] = useState<string | null>(null);
   const [globalHigh, setGlobalHigh] = useState(DEFAULT_AGENT_MEMORY_HIGH);
   const [globalMax, setGlobalMax] = useState(DEFAULT_AGENT_MEMORY_MAX);
@@ -114,8 +141,8 @@ export function NexusSettingsView({
   const [draftAuthority, setDraftAuthority] = useState<AgentMemoryAuthority | null>(
     null,
   );
+  const [voiceSubPage, setVoiceSubPage] = useState(false);
   const defaultsInputRef = useRef<HTMLInputElement | null>(null);
-  const idPrefix = useId();
 
   const members = visibleMembers(snapshot.members);
   const offline = Boolean(snapshot.gatewayOffline);
@@ -169,67 +196,13 @@ export function NexusSettingsView({
     setAgyError(null);
   }, [mem.settings, mem.settingsAuthority, authorityKey]);
 
-  // Retire any open restart confirmation and inspected agent modal whenever the Gateway authority changes.
+  // Retire an open restart review whenever the Gateway authority changes.
   useEffect(() => {
-    setConfirmState((prev) =>
-      prev && sameMemoryAuthority(prev.authority, currentAuthority)
-        ? prev
-        : null,
-    );
-    setInspectTarget((prev) =>
-      prev && sameMemoryAuthority(prev.authority, currentAuthority)
-        ? prev
-        : null,
+    setRestartTarget((prev) =>
+      prev && sameMemoryAuthority(prev.authority, currentAuthority) ? prev : null,
     );
     setLifecycleError(null);
   }, [authorityKey]);
-
-  // Synchronous render-time authority check so even an in-place snapshot rerender retires stale intent immediately.
-  const activeConfirm =
-    confirmState &&
-    sameMemoryAuthority(confirmState.authority, currentAuthority)
-      ? confirmState
-      : null;
-
-  const activeInspectMember =
-    inspectTarget && sameMemoryAuthority(inspectTarget.authority, currentAuthority)
-      ? inspectTarget.member
-      : null;
-
-  const liveInspectMember = activeInspectMember
-    ? (members.find(
-        (m) =>
-          (m.agentId && m.agentId === activeInspectMember.agentId) ||
-          (m.sessionId && m.sessionId === activeInspectMember.sessionId) ||
-          m.name === activeInspectMember.name,
-      ) ?? activeInspectMember)
-    : null;
-
-  const handleConfirmRestart = async (
-    member: NexusMember,
-    captured: PendingRestartConfirm,
-  ) => {
-    setConfirmState(null);
-    setLifecycleError(null);
-    const liveAuthority = captureMemoryAuthority(ui.store.getSnapshot());
-    if (
-      !sameMemoryAuthority(captured.authority, liveAuthority) ||
-      (captured.agentId ?? null) !== (member.agentId ?? null) ||
-      (captured.sessionId ?? null) !== (member.sessionId ?? null)
-    ) {
-      setLifecycleError(
-        "Gateway connection changed — please confirm the restart again.",
-      );
-      return;
-    }
-    try {
-      await ui.runAgentLifecycleAction!(member, "restart");
-    } catch (err) {
-      setLifecycleError(
-        humanErrorMessage(err, "Could not restart agent."),
-      );
-    }
-  };
 
   const handleSaveGlobalLimits = async () => {
     if (!mem.settings || !draftMatchesAuthority) return;
@@ -330,464 +303,329 @@ export function NexusSettingsView({
   const agyDirty =
     agyCap.trim() !== savedAgyCap.trim() || agyGogc !== savedAgyGogc;
 
+  const current = SECTIONS.find((item) => item.id === section);
+  const inspect = (member: NexusMember) =>
+    openAgentPage(ui, "agent-memory", member);
+  const restartMember = restartTarget
+    ? (members.find(
+        (m) => m.agentId === restartTarget.agentId && m.sessionId === restartTarget.sessionId,
+      ) ?? null)
+    : null;
+  const running = members.filter((m) => m.presence === "busy").length;
+  const live = members.filter((m) => isLivePresence(m.presence)).length;
+  const usage = useAdminMemory(ui, null, section === "memory");
+  const inUse = usage ? bytesLabel(usage.machine.currentBytes) : null;
+  const dayAgo = Date.now() - 24 * 3600_000;
+  const recentRestarts = usage
+    ? usage.restarts.filter((r) => Date.parse(r.at) >= dayAgo).length
+    : null;
+
   return (
-    <div className="nx-dash nx-settings" data-testid="nexus-settings">
+    <DetailPage className="nx-settings" data-testid="nexus-settings">
       {offline ? (
         <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
       ) : null}
 
-      <nav className="nx-crumb" aria-label="Breadcrumb">
-        <button type="button" className="nx-crumb-btn" onClick={onBack}>
-          <ArrowLeft size={13} aria-hidden="true" />
-          <span>Nexus</span>
-        </button>
-        <span className="nx-crumb-sep" aria-hidden="true">
-          /
-        </span>
-        <span className="nx-crumb-cur">Settings</span>
-      </nav>
+      {section === "voice" && voiceSubPage ? null : (
+        <>
+      <PageHeader
+        eyebrow="Settings"
+        title={current?.label ?? "Settings"}
+        subtitle={current?.subtitle ?? "Choose a section."}
+      />
+      <SegmentedTabs
+        ariaLabel="Nexus settings sections"
+        items={SECTIONS.map(({ id, tab }) => ({ id, label: tab }))}
+        value={section === "unavailable" ? ("" as NexusSettingsSection) : section}
+        onChange={onSection}
+      />
+        </>
+      )}
 
-      <header className="nx-hero">
-        <div className="nx-hero-copy">
-          <h1>Nexus settings</h1>
-          <p>
-            Settings of the Nexus plugin: how agents on the bus are run and
-            looked after.
-          </p>
-        </div>
-      </header>
-
-      <div className="nx-settings-grid">
-        <nav className="nx-settings-nav" aria-label="Nexus settings sections">
-          {SECTIONS.map(({ id, label, Icon }) => {
-            const active = section === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                className={`nx-settings-nav-item${active ? " is-active" : ""}`}
-                aria-current={active ? "page" : undefined}
-                onClick={() => onSection(id)}
-              >
-                <Icon size={14} aria-hidden="true" />
-                <span>{label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="nx-settings-body">
           {section === "memory" ? (
-            <div
-              className="nx-settings-stack"
-              data-testid="nexus-settings-memory"
-            >
-              <div className="nx-settings-head">
-                <h2>Memory &amp; restarts</h2>
-                <p className="nx-settings-note">
-                  Set memory limits for agents on this Gateway and restart an
-                  agent in place. Idle restart is not available yet.
-                </p>
-              </div>
-
+            <div className="nx-stack" data-testid="nexus-settings-memory">
+              <section className="nx-panel nx-mem-hero" aria-label="Agent memory today">
+                <div>
+                  <div className="nx-page-eyebrow">Agent memory · Today</div>
+                  <h2>{inUse ? `${inUse} in use` : "Memory in use is not available yet"}</h2>
+                  <p>
+                    {live === 0
+                      ? "No agents running."
+                      : `${live} ${live === 1 ? "agent" : "agents"} online · ${running} working.`}
+                    {recentRestarts === null
+                      ? null
+                      : recentRestarts === 0
+                        ? " No restarts in the last 24 hours."
+                        : ` ${recentRestarts} ${recentRestarts === 1 ? "restart" : "restarts"} in the last 24 hours.`}
+                  </p>
+                </div>
+                <div className="nx-mem-chart">
+                  {usage?.machine.history.length ? (
+                    <MemoryBars history={usage.machine.history} testId="nexus-settings-memory-chart" />
+                  ) : (
+                    <span className="nx-mem-chart-empty" aria-hidden="true">No readings</span>
+                  )}
+                  <div className="nx-mem-axis">
+                    <span>00:00</span>
+                    <span>12:00</span>
+                    <span>Now</span>
+                  </div>
+                </div>
+              </section>
               {mem.error ? (
-                <p className="nx-sec-err" role="alert">
+                <p className="nx-form-error" role="alert">
                   {mem.error}
                 </p>
               ) : null}
-
-              {mem.settings ? (
-                <>
-                  <section
-                    className="nx-settings-panel"
-                    aria-label="Default memory limits"
-                  >
-                    <div className="nx-settings-panel-head">
-                      <h3>Default limits</h3>
-                      <span className="nx-settings-note">
-                        Applies on each agent&apos;s next restart.
-                      </span>
-                    </div>
-                    <div className="nx-mem-fields">
-                      <label
-                        className="nx-mem-field"
-                        htmlFor={`${idPrefix}-global-high`}
-                      >
-                        <span>Slow down at</span>
-                        <input
-                          ref={defaultsInputRef}
-                          id={`${idPrefix}-global-high`}
-                          className="nx-mem-input"
-                          type="text"
-                          value={globalHigh}
-                          placeholder={DEFAULT_AGENT_MEMORY_HIGH}
-                          disabled={mem.saving || offline}
-                          onChange={(e) => {
-                            setGlobalHigh(e.target.value);
-                            setGlobalNotice(null);
-                            setGlobalError(null);
-                          }}
-                        />
-                      </label>
-                      <label
-                        className="nx-mem-field"
-                        htmlFor={`${idPrefix}-global-max`}
-                      >
-                        <span>Stop at</span>
-                        <input
-                          id={`${idPrefix}-global-max`}
-                          className="nx-mem-input"
-                          type="text"
-                          value={globalMax}
-                          placeholder={DEFAULT_AGENT_MEMORY_MAX}
-                          disabled={mem.saving || offline}
-                          onChange={(e) => {
-                            setGlobalMax(e.target.value);
-                            setGlobalNotice(null);
-                            setGlobalError(null);
-                          }}
-                        />
-                      </label>
-                    </div>
-                    {globalError ? (
-                      <p className="nx-sec-err" role="alert">
-                        {globalError}
-                      </p>
-                    ) : null}
-                    {globalNotice ? (
-                      <p className="nx-settings-note" role="status">
-                        {globalNotice}
-                      </p>
-                    ) : null}
-                    <div className="nx-mem-actions">
-                      <button
-                        type="button"
-                        className="nx-qbtn nx-qbtn-pri"
-                        disabled={
-                          mem.saving ||
-                          mem.loading ||
-                          offline ||
-                          !draftMatchesAuthority ||
-                          !globalDirty
-                        }
-                        onClick={() => void handleSaveGlobalLimits()}
-                      >
-                        {mem.saving ? "Saving…" : "Save limits"}
-                      </button>
-                    </div>
-                  </section>
-
-                  <section
-                    className="nx-settings-panel"
-                    aria-label="Antigravity memory cap"
-                  >
-                    <div className="nx-settings-panel-head">
-                      <h3>Antigravity</h3>
-                      <span className="nx-settings-note">
-                        Shared runtime memory cap for Antigravity agents.
-                      </span>
-                    </div>
-                    <div className="nx-mem-fields">
-                      <label
-                        className="nx-mem-field"
-                        htmlFor={`${idPrefix}-agy-cap`}
-                      >
-                        <span>Memory cap</span>
-                        <input
-                          id={`${idPrefix}-agy-cap`}
-                          className="nx-mem-input"
-                          type="text"
-                          value={agyCap}
-                          placeholder={DEFAULT_AGY_GOMEMLIMIT}
-                          disabled={mem.saving || offline}
-                          onChange={(e) => {
-                            setAgyCap(e.target.value);
-                            setAgyNotice(null);
-                            setAgyError(null);
-                          }}
-                        />
-                      </label>
-                      <div className="nx-mem-field">
-                        <span>Garbage collection</span>
-                        <div
-                          className="nx-seg"
-                          role="group"
-                          aria-label="Antigravity garbage collection"
-                        >
-                          <button
-                            type="button"
-                            className={`nx-seg-btn${agyGogc === "100" ? " is-active" : ""}`}
-                            aria-pressed={agyGogc === "100"}
-                            disabled={mem.saving || offline}
-                            onClick={() => {
-                              setAgyGogc("100");
-                              setAgyNotice(null);
-                            }}
-                          >
-                            Normal
-                          </button>
-                          <button
-                            type="button"
-                            className={`nx-seg-btn${agyGogc === "50" ? " is-active" : ""}`}
-                            aria-pressed={agyGogc === "50"}
-                            disabled={mem.saving || offline}
-                            onClick={() => {
-                              setAgyGogc("50");
-                              setAgyNotice(null);
-                            }}
-                          >
-                            More often
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                    <details className="nx-disclosure">
-                      <summary>
-                        <ChevronRight size={13} aria-hidden="true" />
-                        <span>What this sets</span>
-                      </summary>
-                      <dl className="nx-disclosure-dl">
-                        <dt>Memory cap</dt>
-                        <dd>
-                          <code>GOMEMLIMIT={agyCap.trim() || DEFAULT_AGY_GOMEMLIMIT}</code>
-                        </dd>
-                        <dt>Garbage collection</dt>
-                        <dd>
-                          <code>GOGC={agyGogc}</code>
-                        </dd>
-                        <dt>System limits</dt>
-                        <dd>
-                          <code>
-                            MemoryHigh={globalHigh.trim() || DEFAULT_AGENT_MEMORY_HIGH},{" "}
-                            MemoryMax={globalMax.trim() || DEFAULT_AGENT_MEMORY_MAX}
-                          </code>
-                        </dd>
-                      </dl>
-                    </details>
-                    {agyError ? (
-                      <p className="nx-sec-err" role="alert">
-                        {agyError}
-                      </p>
-                    ) : null}
-                    {agyNotice ? (
-                      <p className="nx-settings-note" role="status">
-                        {agyNotice}
-                      </p>
-                    ) : null}
-                    <div className="nx-mem-actions">
-                      <button
-                        type="button"
-                        className="nx-qbtn"
-                        disabled={
-                          mem.saving ||
-                          mem.loading ||
-                          offline ||
-                          !draftMatchesAuthority ||
-                          !agyDirty
-                        }
-                        onClick={() => void handleSaveAgyCap()}
-                      >
-                        {mem.saving ? "Saving…" : "Save Antigravity cap"}
-                      </button>
-                    </div>
-                  </section>
-                </>
-              ) : mem.unavailable ? (
-                <p className="nx-settings-note">
-                  Memory limit settings are not available on this Gateway.
-                </p>
-              ) : null}
-
-              <div className="nx-settings-subhead">
-                <h3>Agents</h3>
-                <span className="nx-settings-note">
-                  Click an agent to customise its memory limits or view restarts.
-                </span>
-              </div>
-
-              {lifecycleError ? (
-                <p className="nx-sec-err" role="alert">
-                  {lifecycleError}
-                </p>
-              ) : null}
-
-              <div className="nx-hairline-list">
-                {members.length === 0 ? (
-                  <div className="nx-empty-row">
-                    No agents registered on this Gateway yet.
-                  </div>
-                ) : (
-                  members.map((member) => {
-                    const rowKey = `${member.agentId ?? "agent"}:${member.sessionId || member.name}`;
-                    const runtime = exactRuntimeForAgentLifecycle(
-                      member,
-                      snapshot.runtimes,
-                    );
-                    const memberNode = remoteNodeOf(member);
-                    const allowRemoteOwner =
-                      !isRemoteMember(member) ||
-                      Boolean(ui.isOwnerRemoteNode?.(memberNode));
-                    const activeOp =
-                      gatewayUrl && member.agentId && member.sessionId
-                        ? (lifecycleOps.get(
-                            agentLifecycleTargetKey(
+              <div className="nx-split">
+                <Panel title="Agents">
+                  {lifecycleError ? (
+                    <p className="nx-form-error" role="alert">
+                      {lifecycleError}
+                    </p>
+                  ) : null}
+                  {members.length === 0 ? (
+                    <StatePanel
+                      title="No agents yet"
+                      body="No agents registered on this Gateway yet."
+                    />
+                  ) : (
+                    members.map((member) => {
+                      const rowKey = `${member.agentId ?? "agent"}:${member.sessionId || member.name}`;
+                      const runtime = exactRuntimeForAgentLifecycle(
+                        member,
+                        snapshot.runtimes,
+                      );
+                      const memberNode = remoteNodeOf(member);
+                      const allowRemoteOwner =
+                        !isRemoteMember(member) ||
+                        Boolean(ui.isOwnerRemoteNode?.(memberNode));
+                      const activeOp =
+                        gatewayUrl && member.agentId && member.sessionId
+                          ? (lifecycleOps.get(
+                              agentLifecycleTargetKey(
+                                gatewayUrl,
+                                member.agentId,
+                                member.sessionId,
+                                memberNode,
+                              ),
+                            ) ?? null)
+                          : null;
+                      const lifecycleAvail = resolveAgentLifecycleAvailability({
+                        status: snapshot.status,
+                        offline,
+                        member,
+                        runtime,
+                        operation: activeOp,
+                        remoteAllowed: allowRemoteOwner,
+                      });
+                      const lifecycleSettled =
+                        gatewayUrl && member.agentId && member.sessionId
+                          ? (ui.agentLifecycle?.getSettledResult(
                               gatewayUrl,
                               member.agentId,
                               member.sessionId,
                               memberNode,
-                            ),
-                          ) ?? null)
-                        : null;
-                    const lifecycleAvail = resolveAgentLifecycleAvailability({
-                      status: snapshot.status,
-                      offline,
-                      member,
-                      runtime,
-                      operation: activeOp,
-                      remoteAllowed: allowRemoteOwner,
-                    });
-                    const lifecycleSettled =
-                      gatewayUrl && member.agentId && member.sessionId
-                        ? (ui.agentLifecycle?.getSettledResult(
-                            gatewayUrl,
-                            member.agentId,
-                            member.sessionId,
-                            memberNode,
-                          ) ?? null)
-                        : null;
-                    const lifecycleDisplay = formatAgentLifecycleStatus(
-                      activeOp,
-                      lifecycleSettled,
-                    );
-                    const showRestart = Boolean(
-                      lifecycleAvail.authorized &&
-                        lifecycleAvail.canRestart &&
-                        ui.runAgentLifecycleAction,
-                    );
-                    const isConfirming = Boolean(
-                      activeConfirm &&
-                        activeConfirm.rowKey === rowKey &&
-                        (activeConfirm.agentId ?? null) ===
-                          (member.agentId ?? null) &&
-                        (activeConfirm.sessionId ?? null) ===
-                          (member.sessionId ?? null),
-                    );
-                    const effectiveLimits = mem.settings
-                      ? resolveEffectiveMemoryLimits(
-                          mem.settings,
-                          harnessKind(member.agent),
-                          member.agentId,
-                        )
-                      : null;
-                    const subline =
-                      !offline && member.currentWork?.trim()
-                        ? agentActivityLine(member)
-                        : isLivePresence(member.presence)
-                          ? "Idle"
-                          : "Offline";
-
-                    return (
-                      <div className="nx-hrow" key={rowKey}>
-                        <button
-                          type="button"
-                          className="nx-hrow-agent-btn"
-                          onClick={() =>
-                            setInspectTarget({
-                              member,
-                              authority: currentAuthority,
-                            })
-                          }
-                        >
-                          <span className="nx-agent-av">
-                            <Identicon name={member.name} />
-                          </span>
-                          <span className="nx-hrow-mid">
-                            <span className="nx-hrow-title">{member.name}</span>
-                            <span className="nx-hrow-sub">{subline}</span>
-                          </span>
-                        </button>
-                        {effectiveLimits ? (
-                          <span
-                            className={`nx-tag${effectiveLimits.isCustom ? " nx-tag-accent" : ""}`}
-                            title={
-                              effectiveLimits.isCustom
-                                ? "Custom per-agent memory limits"
-                                : "Using default memory limits"
-                            }
-                          >
-                            {effectiveLimits.isCustom ? "Custom" : "Defaults"} ·{" "}
-                            {formatLimitPair(
-                              effectiveLimits.memoryHigh,
-                              effectiveLimits.memoryMax,
-                            )}
-                          </span>
-                        ) : null}
-                        <span className="nx-mem-noreading">No reading</span>
-                        <span
-                          className="nx-hrow-harness"
-                          title={member.agent}
-                          aria-hidden="true"
-                        >
-                          <HarnessMark kind={harnessKind(member.agent)} />
-                        </span>
-                        {lifecycleDisplay ? (
-                          <span
-                            className="nx-tag"
-                            title={lifecycleDisplay.detailLabel}
-                          >
-                            {lifecycleDisplay.shortLabel}
-                          </span>
-                        ) : null}
-                        {showRestart ? (
-                          isConfirming && activeConfirm ? (
-                            <span className="nx-confirm-inline">
-                              <button
-                                type="button"
-                                className="nx-qbtn"
-                                onClick={() => setConfirmState(null)}
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                type="button"
-                                className="nx-qbtn nx-qbtn-pri"
-                                onClick={() =>
-                                  void handleConfirmRestart(
-                                    member,
-                                    activeConfirm,
-                                  )
-                                }
-                              >
-                                Confirm restart
-                              </button>
-                            </span>
-                          ) : (
+                            ) ?? null)
+                          : null;
+                      const lifecycleDisplay = formatAgentLifecycleStatus(
+                        activeOp,
+                        lifecycleSettled,
+                      );
+                      const showRestart = Boolean(
+                        lifecycleAvail.authorized &&
+                          lifecycleAvail.canRestart &&
+                          ui.runAgentLifecycleAction,
+                      );
+                      const status = agentStatus(member.presence, offline);
+                      return (
+                        <ListRow
+                          key={rowKey}
+                          leading={<Avatar m={member} snapshot={snapshot} />}
+                          title={
                             <button
                               type="button"
-                              className="nx-qbtn"
-                              onClick={() => {
-                                setLifecycleError(null);
-                                setConfirmState({
-                                  rowKey,
-                                  agentId: member.agentId ?? null,
-                                  sessionId: member.sessionId ?? null,
-                                  authority: currentAuthority,
-                                });
-                              }}
+                              className="nx-list-title-btn"
+                              onClick={() => inspect(member)}
                             >
-                              <RefreshCw size={12} aria-hidden="true" />
-                              <span>Restart now</span>
+                              {member.name}
                             </button>
-                          )
+                          }
+                          subtitle={`${bytesLabel(readingFor(usage, member.agentId)?.currentBytes) ?? "No reading"} · ${status.label === "Working" ? "Running" : status.label}`}
+                          trailing={
+                            <>
+                              {lifecycleDisplay ? (
+                                <StatusPill title={lifecycleDisplay.detailLabel}>
+                                  {lifecycleDisplay.shortLabel}
+                                </StatusPill>
+                              ) : null}
+                              {showRestart ? (
+                                <Button
+                                  variant="outline"
+                                  onClick={() => {
+                                    setLifecycleError(null);
+                                    setRestartTarget({
+                                      agentId: member.agentId ?? null,
+                                      sessionId: member.sessionId ?? null,
+                                      authority: currentAuthority,
+                                    });
+                                  }}
+                                >
+                                  Restart
+                                </Button>
+                              ) : null}
+                            </>
+                          }
+                        />
+                      );
+                    })
+                  )}
+                  {members[0] ? (
+                    <div className="nx-page-actions nx-inspect-row">
+                      <Button variant="outline" onClick={() => inspect(members[0]!)}>
+                        <Activity size={15} aria-hidden="true" />
+                        Inspect {members[0].name}
+                      </Button>
+                    </div>
+                  ) : null}
+                </Panel>
+
+                <div className="nx-stack">
+                  {mem.settings ? (
+                    <>
+                      <Panel title="Default limits" className="nx-form-panel" aria-label="Default memory limits">
+                        <div className="nx-form-pair">
+                          <FormField label="Slow down at (GB)">
+                            <Input
+                              ref={defaultsInputRef}
+                              value={toGbField(globalHigh)}
+                              placeholder={toGbField(DEFAULT_AGENT_MEMORY_HIGH)}
+                              disabled={mem.saving || offline}
+                              onChange={(e) => {
+                                setGlobalHigh(fromGbField(e.currentTarget.value, "G"));
+                                setGlobalNotice(null);
+                                setGlobalError(null);
+                              }}
+                            />
+                          </FormField>
+                          <FormField label="Stop at (GB)">
+                            <Input
+                              value={toGbField(globalMax)}
+                              placeholder={toGbField(DEFAULT_AGENT_MEMORY_MAX)}
+                              disabled={mem.saving || offline}
+                              onChange={(e) => {
+                                setGlobalMax(fromGbField(e.currentTarget.value, "G"));
+                                setGlobalNotice(null);
+                                setGlobalError(null);
+                              }}
+                            />
+                          </FormField>
+                        </div>
+                        {globalError ? (
+                          <p className="nx-form-error" role="alert">
+                            {globalError}
+                          </p>
                         ) : null}
-                      </div>
-                    );
-                  })
-                )}
+                        {globalNotice ? (
+                          <p className="nx-panel-note" role="status">
+                            {globalNotice}
+                          </p>
+                        ) : null}
+                        <Button
+                          variant="primary"
+                          className="nx-wide-btn"
+                          disabled={
+                            mem.saving ||
+                            mem.loading ||
+                            offline ||
+                            !draftMatchesAuthority ||
+                            !globalDirty
+                          }
+                          onClick={() => void handleSaveGlobalLimits()}
+                        >
+                          {mem.saving ? "Saving…" : "Save limits"}
+                        </Button>
+                      </Panel>
+
+                      <Panel
+                        title={
+                          <>
+                            <HarnessMark kind="agy" />
+                            Antigravity
+                          </>
+                        }
+                        className="nx-form-panel"
+                        aria-label="Antigravity memory cap"
+                      >
+                        <FormField label="Memory cap (GB)">
+                          <Input
+                            value={toGbField(agyCap)}
+                            placeholder={DEFAULT_AGY_GOMEMLIMIT}
+                            disabled={mem.saving || offline}
+                            onChange={(e) => {
+                              setAgyCap(fromGbField(e.currentTarget.value, "GiB"));
+                              setAgyNotice(null);
+                              setAgyError(null);
+                            }}
+                          />
+                        </FormField>
+                        <FormField label="Garbage collection">
+                          <Select
+                            value={agyGogc}
+                            disabled={mem.saving || offline}
+                            onChange={(e) => {
+                              setAgyGogc(e.currentTarget.value === "100" ? "100" : "50");
+                              setAgyNotice(null);
+                            }}
+                          >
+                            <option value="100">Normal</option>
+                            <option value="50">More often</option>
+                          </Select>
+                        </FormField>
+                        {agyError ? (
+                          <p className="nx-form-error" role="alert">
+                            {agyError}
+                          </p>
+                        ) : null}
+                        {agyNotice ? (
+                          <p className="nx-panel-note" role="status">
+                            {agyNotice}
+                          </p>
+                        ) : null}
+                        <Button
+                          variant="outline"
+                          className="nx-wide-btn"
+                          disabled={
+                            mem.saving ||
+                            mem.loading ||
+                            offline ||
+                            !draftMatchesAuthority ||
+                            !agyDirty
+                          }
+                          aria-label="Save Antigravity cap"
+                          onClick={() => void handleSaveAgyCap()}
+                        >
+                          {mem.saving ? "Saving…" : "Save"}
+                        </Button>
+                      </Panel>
+                    </>
+                  ) : (
+                    <Panel title="Default limits">
+                      <StatePanel
+                        tone={mem.unavailable ? "unavailable" : "loading"}
+                        title={
+                          mem.unavailable
+                            ? "Memory limit settings are not available on this Gateway."
+                            : "Loading limits…"
+                        }
+                      />
+                    </Panel>
+                  )}
+                </div>
               </div>
             </div>
           ) : section === "voice" ? (
-            <VoiceSettings ui={ui} />
+            <VoiceSettings ui={ui} initialModel={voiceModel} onSubPage={setVoiceSubPage} />
           ) : section === "unavailable" ? (
             <section
               className="nx-settings-panel"
@@ -813,40 +651,29 @@ export function NexusSettingsView({
               />
             </div>
           ) : (
-            <section
-              className="nx-settings-panel"
-              data-testid="nexus-settings-gateway"
-            >
-              <div className="nx-settings-panel-head">
-                <h2>Gateway connection</h2>
-                <span className="nx-tag">
-                  {snapshot.status?.connected ? "Connected" : "Disconnected"}
-                </span>
-              </div>
-              <p className="nx-settings-note">
-                Current Gateway:{" "}
-                <code>{snapshot.status?.gatewayUrl ?? "auto-detect"}</code>
-              </p>
-              <GatewayForm onSetGateway={onSetGateway} />
-            </section>
+            <GatewaySettings
+              ui={ui}
+              onSetGateway={onSetGateway}
+              onDevices={() => onSection("devices")}
+            />
           )}
-        </div>
-      </div>
-
-      {liveInspectMember ? (
-        <AgentMemoryModal
+      {restartMember && restartTarget &&
+      sameMemoryAuthority(restartTarget.authority, currentAuthority) ? (
+        <RestartAgentDialog
           ui={ui}
-          member={liveInspectMember}
-          initialTab="memory"
-          memorySettings={mem}
-          onEditDefaults={() => {
-            setInspectTarget(null);
-            onSection("memory");
-            requestAnimationFrame(() => defaultsInputRef.current?.focus());
-          }}
-          onClose={() => setInspectTarget(null)}
+          member={restartMember}
+          limitLabel={gbLabel(
+            mem.settings
+              ? resolveEffectiveMemoryLimits(
+                  mem.settings,
+                  harnessKind(restartMember.agent),
+                  restartMember.agentId,
+                ).memoryMax
+              : null,
+          )}
+          onClose={() => setRestartTarget(null)}
         />
       ) : null}
-    </div>
+    </DetailPage>
   );
 }

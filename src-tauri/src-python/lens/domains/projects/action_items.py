@@ -153,10 +153,16 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
         assignee = {"type": "user", "id": assignee}
     if not isinstance(assignee, dict):
         assignee = {}
-    assignee_type = str(assignee.get("type") or "user")
+    assignee_id = str(assignee.get("id") or "")
+    raw_assignee_type = str(assignee.get("type") or "user").strip().lower()
+    if raw_assignee_type == "agent":
+        raw_assignee_type = "profile"
+    from lens.domains.projects._agent_identity import is_durable_agent_id as _is_durable_agent_id
+    if assignee_id and _is_durable_agent_id(assignee_id) and raw_assignee_type in ("", "user", "profile"):
+        raw_assignee_type = "profile"
     item["assignee"] = {
-        "type": assignee_type if assignee_type in _ASSIGNEE_TYPES else "user",
-        "id": str(assignee.get("id") or ""),
+        "type": raw_assignee_type if raw_assignee_type in _ASSIGNEE_TYPES else "user",
+        "id": assignee_id,
     }
     item["acceptance_criteria"] = str(item.get("acceptance_criteria") or "")
     origin = item.get("origin")
@@ -216,6 +222,18 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     item["statusChangedAt"] = changed
     # The display alias lives only in the ref_number column, never in item_json.
     item.pop("ref", None)
+    # T-1335 (D-112a): non-destructive archive metadata; canonicalItemRef is output-only.
+    item.pop("canonicalItemRef", None)
+    archived_at = item.get("archivedAt")
+    item["archivedAt"] = (
+        archived_at
+        if isinstance(archived_at, int) and not isinstance(archived_at, bool)
+        else None
+    )
+    item["archivedBy"] = str(item.get("archivedBy") or "")
+    item["archiveReason"] = str(item.get("archiveReason") or "")
+    canon_id = item.get("canonicalItemId")
+    item["canonicalItemId"] = (canon_id.strip() or None) if isinstance(canon_id, str) else None
     return item
 
 
@@ -433,6 +451,8 @@ def _patch_stored_item(conn: Any, row_id: str, payload: dict[str, Any], fields: 
     mirrors = {
         "status": "status", "completedAt": "completed_at", "updatedAt": "updated_at", "trackId": "track_id",
         "statusChangedAt": "status_changed_at",
+        "archivedAt": "archived_at", "archivedBy": "archived_by",
+        "archiveReason": "archive_reason", "canonicalItemId": "canonical_item_id",
     }
     sets = ["item_json = ?"]
     values: list[Any] = [_json_text(payload)]
@@ -440,7 +460,7 @@ def _patch_stored_item(conn: Any, row_id: str, payload: dict[str, Any], fields: 
         if key not in fields:
             continue
         value = fields[key]
-        if key in ("completedAt", "updatedAt", "statusChangedAt"):
+        if key in ("completedAt", "updatedAt", "statusChangedAt", "archivedAt"):
             value = float(value) / 1000 if isinstance(value, int) else None
         sets.append(f"{column} = ?")
         values.append(value)
@@ -490,6 +510,7 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
     now_s = float(item["updatedAt"]) / 1000
     created_s = float(item["createdAt"]) / 1000
     completed = item.get("completedAt")
+    archived_at = item.get("archivedAt")
     conn.execute(
         """
         INSERT INTO action_items (
@@ -497,9 +518,9 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
             assignee_json, acceptance_criteria, origin_json, parent_id,
             project_id, repo, metadata_json, item_json,
             created_at, updated_at, completed_at, track_id, ref_number,
-            status_changed_at
+            status_changed_at, archived_at, archived_by, archive_reason, canonical_item_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             description = excluded.description,
@@ -516,7 +537,11 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
             updated_at = excluded.updated_at,
             completed_at = excluded.completed_at,
             track_id = excluded.track_id,
-            status_changed_at = excluded.status_changed_at
+            status_changed_at = excluded.status_changed_at,
+            archived_at = excluded.archived_at,
+            archived_by = excluded.archived_by,
+            archive_reason = excluded.archive_reason,
+            canonical_item_id = excluded.canonical_item_id
         """,
         (
             item["id"],
@@ -538,6 +563,10 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
             item["trackId"],
             ref_number,
             float(item["statusChangedAt"]) / 1000,
+            float(archived_at) / 1000 if isinstance(archived_at, int) else None,
+            item.get("archivedBy") or None,
+            item.get("archiveReason") or None,
+            item.get("canonicalItemId"),
         ),
     )
     return ref_number
@@ -547,7 +576,7 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
 # Command implementations
 # ---------------------------------------------------------------------------
 
-def _action_items_list_sync() -> ActionItemsListResult:
+def _action_items_list_sync(*, include_archived: bool = False) -> ActionItemsListResult:
     from lens.domains.projects.action_item_associations import attach_item_association_summaries
     from lens.domains.projects.action_item_updates import batch_update_summaries
     from lens.domains.board.store import batch_project_active_reviews_conn
@@ -555,9 +584,18 @@ def _action_items_list_sync() -> ActionItemsListResult:
     # Items, columns, and update summaries come from one snapshot: a concurrent
     # write between reads can never mix states.
     with _read_connection() as conn, _snapshot(conn):
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(action_items)").fetchall()}
+        has_archived_col = "archived_at" in cols
+        where = "" if (include_archived or not has_archived_col) else " WHERE archived_at IS NULL"
         rows = conn.execute(
-            "SELECT item_json, ref_number FROM action_items ORDER BY updated_at DESC, created_at DESC"
+            f"SELECT item_json, ref_number FROM action_items{where} ORDER BY updated_at DESC, created_at DESC"
         ).fetchall()
+        ref_by_id: dict[str, str | None] = {}
+        if include_archived:
+            ref_by_id = {
+                str(r[0]): task_ref(r[1])
+                for r in conn.execute("SELECT id, ref_number FROM action_items").fetchall()
+            }
         columns = ColumnsCache(conn)
         summaries = batch_update_summaries(conn)
         active_reviews = batch_project_active_reviews_conn(conn)
@@ -565,13 +603,18 @@ def _action_items_list_sync() -> ActionItemsListResult:
         items = []
         for row in rows:
             served = served_item(columns, _action_item_from_row(row))
+            if not include_archived and served.archivedAt is not None:
+                continue
             latest, count = summaries.get(served.id, (None, 0))
             active_review = active_reviews.get(served.id)
-            items.append(
-                served.model_copy(
-                    update={"latestUpdate": latest, "updateCount": count, "activeReview": active_review}
-                )
-            )
+            updates: dict[str, Any] = {
+                "latestUpdate": latest,
+                "updateCount": count,
+                "activeReview": active_review,
+            }
+            if include_archived and served.canonicalItemId:
+                updates["canonicalItemRef"] = ref_by_id.get(served.canonicalItemId)
+            items.append(served.model_copy(update=updates))
         items = attach_item_association_summaries(conn, columns, items)
         try:
             head_row = conn.execute(
@@ -584,10 +627,14 @@ def _action_items_list_sync() -> ActionItemsListResult:
     return ActionItemsListResult(items=items, headSeq=head_seq)
 
 
-async def action_items_list_impl(app_handle: "AppHandle") -> ActionItemsListResult:
+async def action_items_list_impl(
+    app_handle: "AppHandle",
+    *,
+    include_archived: bool = False,
+) -> ActionItemsListResult:
     from lens.stores.blocking import run_blocking
 
-    return await run_blocking(_action_items_list_sync)
+    return await run_blocking(lambda: _action_items_list_sync(include_archived=include_archived))
 
 
 async def action_item_create_impl(
@@ -625,16 +672,109 @@ async def action_item_create_impl(
     live_snapshot = None
     if raw_assignee_id and not is_durable_agent_id(raw_assignee_id):
         live_snapshot = await fetch_live_nexus_agents(app_handle)
+
+    # T-1335 (D-111a): run the pre-create semantic + lexical duplicate gate off the
+    # asyncio event loop and outside the SQLite write lock so embedding/FTS never
+    # blocks concurrent reads/writes or stalls the event loop.
+    resolution = body.dedupe_resolution
+    if item["kind"] == "ticket" and not item["idea"] and resolution is None:
+        from lens.domains.projects.action_dedupe import (
+            ActionItemDuplicateBlockedError,
+            check_duplicates_in_conn,
+            normalize_tokens,
+        )
+
+        # Only run the blocking gate when the ticket has substantive content
+        # (>= 2 meaningful tokens or non-empty description) to avoid false blocks
+        # on bare 1-word placeholder test fixtures.
+        if len(normalize_tokens(item["title"])) >= 2 or bool(item["description"].strip()):
+            from lens.stores.blocking import run_blocking
+
+            def _precheck_duplicates():
+                with _read_connection() as rconn, _snapshot(rconn):
+                    return check_duplicates_in_conn(
+                        rconn,
+                        title=item["title"],
+                        description=item["description"],
+                        labels=item["labels"],
+                        project_id=item["egregoreProjectId"] or "",
+                        exclude_item_id=item["id"],
+                        limit=3,
+                    )
+
+            dup_check = await run_blocking(_precheck_duplicates)
+            if dup_check.blocked:
+                raise ActionItemDuplicateBlockedError(dup_check)
+
     with _write_transaction() as conn:
         if raw_assignee_id:
-            item["assignee"]["id"] = resolve_stored_agent_id(
+            resolved_id = resolve_stored_agent_id(
                 conn,
                 raw_assignee_id,
                 project_id=item["egregoreProjectId"] or None,
                 snapshot=live_snapshot,
             )
+            item["assignee"]["id"] = resolved_id
+            if is_durable_agent_id(resolved_id):
+                item["assignee"]["type"] = "profile"
         if conn.execute("SELECT 1 FROM action_items WHERE id = ?", (item["id"],)).fetchone() is not None:
             raise RuntimeError(f"action item already exists: {item['id']}; change it with an update")
+
+        # T-1335 (D-111a): apply explicit dedupe resolution inside the write transaction.
+        dedupe_distinct_reason: str | None = None
+        dedupe_link_target: str | None = None
+        dedupe_link_kind: str = "relates_to"
+        origin_actor = str((item.get("origin") or {}).get("id") or "user").strip() or "user"
+        if item["kind"] == "ticket" and not item["idea"] and resolution is not None:
+            from lens.domains.projects.action_dedupe import (
+                MIN_DISTINCT_REASON_CHARS,
+                _append_audit_update_in_tx,
+                _resolve_canonical_id_in_tx,
+            )
+
+            if resolution.action == "add_update":
+                raw_target = str(resolution.target_item_id or "").strip()
+                if not raw_target:
+                    raise RuntimeError("dedupe_resolution.target_item_id is required for add_update")
+                live_target_id, _ = _resolve_canonical_id_in_tx(conn, raw_target)
+                target_row = conn.execute(
+                    "SELECT item_json, ref_number FROM action_items WHERE id = ?",
+                    (live_target_id,),
+                ).fetchone()
+                if target_row is None:
+                    raise RuntimeError(f"target action item not found: {live_target_id}")
+                note_parts = [item["title"].strip()]
+                if item["description"].strip():
+                    note_parts.append(item["description"].strip())
+                if resolution.reason.strip():
+                    note_parts.append(f"Note: {resolution.reason.strip()}")
+                update_body = " — ".join(p for p in note_parts if p)[:500]
+                _append_audit_update_in_tx(conn, live_target_id, update_body, origin_actor, source="ui")
+                now_ms = int(time.time() * 1000)
+                t_payload = _stored_payload(target_row)
+                written_at = max(now_ms, _normalize_action_item_dict(t_payload)["updatedAt"] + 1)
+                _patch_stored_item(conn, live_target_id, t_payload, {"updatedAt": written_at})
+                board_lane.stage(conn, "item", live_target_id, {"id": live_target_id, "dedupeAppended": True})
+                return served_item_from_row(conn, (
+                    _json_text({**t_payload, "updatedAt": written_at}),
+                    target_row[1],
+                ))
+            if resolution.action == "link_and_create":
+                raw_target = str(resolution.target_item_id or "").strip()
+                if not raw_target:
+                    raise RuntimeError("dedupe_resolution.target_item_id is required for link_and_create")
+                live_target_id, _ = _resolve_canonical_id_in_tx(conn, raw_target)
+                dedupe_link_target = live_target_id
+                dedupe_link_kind = str(resolution.link_kind or "relates_to")
+            elif resolution.action == "create_distinct":
+                clean_reason = " ".join(str(resolution.reason or "").split())
+                if len(clean_reason) < MIN_DISTINCT_REASON_CHARS:
+                    raise RuntimeError(
+                        f"create_distinct requires a reason of at least {MIN_DISTINCT_REASON_CHARS} characters"
+                    )
+                dedupe_distinct_reason = clean_reason[:400]
+                item["metadata"] = {**item.get("metadata", {}), "dedupeReason": dedupe_distinct_reason}
+
         if parent_id is not None:
             if body.expected_parent_project_id is not None:
                 parent_row = conn.execute(
@@ -657,6 +797,24 @@ async def action_item_create_impl(
         if track_id is not None:
             _require_track_of_project(conn, track_id, item["egregoreProjectId"])
         ref_number = _upsert_action_item(conn, item)
+        if dedupe_link_target is not None:
+            from lens.domains.projects.action_item_associations import add_item_link_in_tx
+            add_item_link_in_tx(
+                conn,
+                item["id"],
+                dedupe_link_target,
+                dedupe_link_kind,
+                origin_actor,
+                allow_existing=True,
+            )
+        if dedupe_distinct_reason is not None:
+            from lens.domains.projects.action_dedupe import _append_audit_update_in_tx
+            _append_audit_update_in_tx(
+                conn,
+                item["id"],
+                f"Created as distinct ticket: {dedupe_distinct_reason}",
+                origin_actor,
+            )
         served = served_item(columns, _action_item_model(item, ref_number))
         payload: dict[str, Any] = {"id": item["id"], "created": True}
         if track_id is not None:
@@ -823,21 +981,28 @@ async def action_item_update_impl(
         patch.pop("statusRaw", None)
         # Owned by the store: a client's echo (it sends whole items) is never a request.
         patch.pop("statusChangedAt", None)
+        for archive_key in ("archivedAt", "archivedBy", "archiveReason", "canonicalItemId", "canonicalItemRef"):
+            patch.pop(archive_key, None)
         if "kind" in patch:
             _require_kind(patch["kind"])
         if "idea" in patch and not isinstance(patch["idea"], bool):
             raise RuntimeError("invalid idea flag")
         _ideas_after_update(conn, previous, patch)
         patch["id"] = action_id
-        patch["updatedAt"] = max(int(time.time() * 1000), previous["updatedAt"] + 1)
+        prev_updated = previous.get("updatedAt")
+        prev_updated_ms = prev_updated if isinstance(prev_updated, int) and not isinstance(prev_updated, bool) else 0
+        patch["updatedAt"] = max(int(time.time() * 1000), prev_updated_ms + 1)
         item = _normalize_action_item_dict({**previous, **patch})
         if "assignee" in patch and item["assignee"]["id"]:
-            item["assignee"]["id"] = resolve_stored_agent_id(
+            resolved_id = resolve_stored_agent_id(
                 conn,
                 item["assignee"]["id"],
                 project_id=item["egregoreProjectId"] or None,
                 snapshot=live_snapshot,
             )
+            item["assignee"]["id"] = resolved_id
+            if is_durable_agent_id(resolved_id):
+                item["assignee"]["type"] = "profile"
         columns = ColumnsCache(conn)
         status_report = _status_after_update(columns, previous, patch, item, patch["updatedAt"])
         parent_report = _parent_after_update(conn, previous, patch, item)

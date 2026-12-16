@@ -505,9 +505,11 @@ describe("NexusRailSection launch affordance", () => {
     const { container } = render(<Rail />);
 
     // B-020 / B-038: Agents renders before Channels.
-    const labels = [...container.querySelectorAll(".nx-fold-label")].map((el) => el.textContent);
-    expect(labels.indexOf("Agents")).toBeGreaterThanOrEqual(0);
-    expect(labels.indexOf("Channels")).toBeGreaterThan(labels.indexOf("Agents"));
+    // v5: the heads read "Agents · n" / "Channels · n".
+    const labels = [...container.querySelectorAll(".nx-fold-label")].map((el) => el.textContent ?? "");
+    const agentsAt = labels.findIndex((label) => /^Agents · \d+$/.test(label));
+    expect(agentsAt).toBeGreaterThanOrEqual(0);
+    expect(labels.findIndex((label) => /^Channels · \d+$/.test(label))).toBeGreaterThan(agentsAt);
 
     // B-020 / B-024..B-027: Activity/idle subline (no vendor/session dump), avatar presence dot, unread pill.
     const agentRow = screen.getByRole("button", { name: /dexter/i });
@@ -521,11 +523,10 @@ describe("NexusRailSection launch affordance", () => {
     expect(channelRow.querySelector(".nx-chan-unread")).toBeTruthy();
     expect(channelRow.querySelector(".nx-rail-count")).toBeNull();
 
-    // B-041..B-043: Channel hover/focus ellipsis opens keyboard-focused menu, Escape restores focus,
-    // and Open in right rail moves an existing main channel to the right rail (moveToRegion: true).
-    const channelMore = screen.getByRole("button", { name: "More channel actions" });
-    channelMore.focus();
-    fireEvent.click(channelMore);
+    // B-041..B-043 (v5): right-click opens the full keyboard-focused channel
+    // menu, Escape restores focus, and Open in right rail moves an existing
+    // main channel to the right rail (moveToRegion: true).
+    fireEvent.contextMenu(channelRow, { clientX: 20, clientY: 20 });
     const channelMenu = screen.getByRole("menu");
     expect(channelMenu.contains(document.activeElement)).toBe(true);
     // T-910 r2: "Open as tab in main" follows "Open channel".
@@ -539,10 +540,8 @@ describe("NexusRailSection launch affordance", () => {
     );
     fireEvent.keyDown(channelMenu, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(document.activeElement).toBe(channelMore);
 
-    fireEvent.click(channelMore);
-    expect(screen.getByRole("menu").contains(document.activeElement)).toBe(true);
+    fireEvent.contextMenu(channelRow, { clientX: 20, clientY: 20 });
     fireEvent.click(screen.getByRole("menuitem", { name: "Open in right rail" }));
     expect(openSideChat).toHaveBeenCalledWith(
       "thread",
@@ -552,9 +551,16 @@ describe("NexusRailSection launch affordance", () => {
       { moveToRegion: true },
     );
 
-    fireEvent.click(channelMore);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Open channel" }));
+    // v5: the row's ⋯ opens the Channel actions sheet.
+    fireEvent.click(screen.getByRole("button", { name: "More channel actions" }));
+    const sheet = screen.getByTestId("nexus-channel-actions");
+    expect(screen.getByRole("dialog", { name: "#egregore-lens · Channel actions" })).toBeTruthy();
+    expect(
+      within(sheet).getAllByRole("button").map((button) => button.textContent),
+    ).toEqual(["Open channel", "View members", "Rename channel", "Archive channel"]);
+    fireEvent.click(within(sheet).getByRole("button", { name: "Open channel" }));
     expect(ui.openConversation).toHaveBeenCalledWith("thread", "egregore-lens");
+    expect(screen.queryByTestId("nexus-channel-actions")).toBeNull();
   });
 
   it("requires exact live lane evidence for Working, gives native verifiedIdle precedence over stale busy, and enforces stopped/offline/unreachable veto on both label and dot", () => {
@@ -755,12 +761,24 @@ describe("NexusRailSection launch affordance", () => {
       });
     };
 
-    // 1. Live online member with active current lane evidence -> Working + busy dot.
-    const dexterRow = screen.getByRole("button", { name: /dexter/i });
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+    const setMemberPresence = (agentId: string, presence: "online" | "busy" | "offline") => {
+      act(() => {
+        currentSnapshot = {
+          ...currentSnapshot,
+          members: currentSnapshot.members.map((m) =>
+            m.agentId === agentId ? { ...m, presence } : m,
+          ),
+        };
+        for (const listener of storeListeners) listener();
+      });
+    };
 
-    // Busy roster presence without verifiedIdle -> Working + busy dot.
+    // 1. Live online member stays Idle + on dot even with mounted-observer turnActive=true (T-1545: Nexus presence is source of truth).
+    const dexterRow = screen.getByRole("button", { name: /dexter/i });
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+
+    // Busy roster presence -> Working + busy dot.
     const vonRow = screen.getByRole("button", { name: /von/i });
     expect(vonRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
     expect(vonRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
@@ -788,108 +806,29 @@ describe("NexusRailSection launch affordance", () => {
     expect(screen.getByTestId("nexus-rail-unreachable-bravo@box2").textContent).toBe("Unreachable");
     expect(remoteUnreachableRow.querySelector('[data-presence="unreachable"]')).toBeTruthy();
 
-    // 2. Retired/cached turnActive=true cases MUST show Idle + on dot (NEVER Working/busy):
-    // 2a. observation.state = "unknown" with cached turnActive=true
-    laneStates.set("lane:dexter", {
-      revision: 2,
-      runtimeSessionId: "s_dexter0001",
-      turnActive: true,
-      observation: {
-        sessionId: "s_dexter0001",
-        state: "unknown",
-        owner: "boot-1",
-        revision: 2,
-        steerCapability: "none",
-      },
-    });
-    notifyStream();
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
-
-    // 2b. observation.state = "unavailable" with cached turnActive=true
-    laneStates.set("lane:dexter", {
-      revision: 3,
-      runtimeSessionId: "s_dexter0001",
-      turnActive: true,
-      observation: {
-        sessionId: "s_dexter0001",
-        state: "unavailable",
-        owner: "boot-1",
-        revision: 3,
-        steerCapability: "none",
-      },
-    });
-    notifyStream();
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
-
-    // 2c. Mismatched runtimeSessionId with turnActive=true
-    laneStates.set("lane:dexter", {
-      revision: 4,
-      runtimeSessionId: "s_stale_session",
-      turnActive: true,
-    });
-    notifyStream();
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
-
-    // 2d. revision === 0 with turnActive=true
-    laneStates.set("lane:dexter", {
-      revision: 0,
-      runtimeSessionId: "s_dexter0001",
-      turnActive: true,
-    });
-    notifyStream();
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
-
-    // 2e. Plain live stream (no observation, matching runtimeSessionId, revision > 0, turnActive=true) -> Working + busy
+    // 2. Mounted-observer mutations (unknown/unavailable/stale session/turnActive) never flip an online member to Working/busy.
     laneStates.set("lane:dexter", {
       revision: 5,
       runtimeSessionId: "s_dexter0001",
       turnActive: true,
     });
     notifyStream();
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
 
-    // 2f. Observation liveness retired (isSessionLaneObserved flips true -> false) while laneStream
-    // STILL retains cached turnActive=true AND observation.state="nativeOpen" -> immediately Idle + on dot.
-    laneStates.set("lane:dexter", {
-      revision: 6,
-      runtimeSessionId: "s_dexter0001",
-      turnActive: true,
-      observation: {
-        sessionId: "s_dexter0001",
-        state: "nativeOpen",
-        owner: "boot-1",
-        revision: 6,
-        steerCapability: "none",
-      },
-    });
-    notifyStream();
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
-
+    // 3. Nexus presence="busy" drives Working + busy dot even when the conversation lane is NOT observed.
     setLaneObserved("lane:dexter", false);
+    setMemberPresence("agent-dexter", "busy");
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+
+    // 4. Nexus presence="online" clears Working -> Idle + on dot cleanly.
+    setMemberPresence("agent-dexter", "online");
     expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
     expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
     expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
 
-    // 3. Native verifiedIdle overrides stale roster member.presence="busy" -> Idle + on dot.
-    laneStates.set("lane:von", {
-      revision: 2,
-      runtimeSessionId: "s_von0001",
-      turnActive: false,
-      observation: {
-        sessionId: "s_von0001",
-        state: "verifiedIdle",
-        owner: "boot-1",
-        revision: 2,
-        steerCapability: "none",
-      },
-    });
-    notifyStream();
+    setMemberPresence("agent-von", "online");
     expect(vonRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
     expect(vonRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
 
@@ -928,7 +867,8 @@ describe("NexusRailSection launch affordance", () => {
       });
     };
 
-    const currentSnapshot: NexusSnapshot = {
+    const storeListeners = new Set<() => void>();
+    let currentSnapshot: NexusSnapshot = {
       ...snapshot,
       status: { configured: true, connected: true, gatewayUrl: "http://127.0.0.1:4551" },
       members: [
@@ -956,7 +896,10 @@ describe("NexusRailSection launch affordance", () => {
       sessionStream: stream,
       store: {
         getSnapshot: () => currentSnapshot,
-        subscribe: () => () => {},
+        subscribe: (listener: () => void) => {
+          storeListeners.add(listener);
+          return () => storeListeners.delete(listener);
+        },
         refresh: vi.fn(),
       } as unknown as NexusUi["store"],
     });
@@ -965,7 +908,7 @@ describe("NexusRailSection launch affordance", () => {
     render(<Rail />);
     const dexterRow = screen.getByRole("button", { name: /dexter/i });
 
-    // 1. Mount & prove active turn (nativeOpen + turnActive).
+    // 1. Mounted nativeOpen + turnActive alone does NOT flip online member to Working/busy (T-1545: Nexus presence is source of truth).
     setObserved(true);
     act(() => {
       stream.apply({
@@ -983,10 +926,10 @@ describe("NexusRailSection launch affordance", () => {
         commands: [],
       });
     });
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
 
-    // 2. Unmount / retire + evict transcript cache (nativeOpen + turnActive still retained in store).
+    // 2. Unmount / retire + evict transcript cache -> still Idle + on.
     setObserved(false);
     act(() => {
       stream.evictTranscriptCache(laneKey);
@@ -996,7 +939,7 @@ describe("NexusRailSection launch affordance", () => {
     expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
     expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
 
-    // 3. Remount with first read held (activityRevision === baseline), even after PACT-only seed bumps revision -> still Idle + on!
+    // 3. Remount with retained nativeOpen/turnActive and PACT seed -> still Idle + on.
     setObserved(true);
     const baselineAtReopen = baselines.get(laneKey)!;
     act(() => {
@@ -1013,47 +956,29 @@ describe("NexusRailSection launch affordance", () => {
     expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
     expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
 
-    // 4. Fresh observation arrives (nativeOpen) -> activityRevision > baseline -> Working + busy!
+    // 4. Nexus pushes presence="busy" -> Working + busy even when unobserved!
+    setObserved(false);
     act(() => {
-      stream.apply({
-        session: "dexter",
-        laneKey,
-        op: "queue_snapshot",
-        observationReadCurrent: true,
-        observation: {
-          sessionId: "s_dexter0001",
-          state: "nativeOpen",
-          owner: "boot-1",
-          revision: 5,
-          steerCapability: "interrupt_and_send",
-        },
-        commands: [],
-      });
+      currentSnapshot = {
+        ...currentSnapshot,
+        members: currentSnapshot.members.map((m) =>
+          m.agentId === "agent-dexter" ? { ...m, presence: "busy" } : m,
+        ),
+      };
+      for (const listener of storeListeners) listener();
     });
-    expect(stream.getSnapshot(laneKey).activityRevision).toBeGreaterThan(baselineAtReopen);
     expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
     expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
 
-    // 5. Remount again and settle with verifiedIdle -> stays Idle + on.
-    setObserved(false);
-    setObserved(true);
-    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
-    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+    // 5. Nexus pushes presence="online" -> back to Idle + on.
     act(() => {
-      stream.apply({
-        session: "dexter",
-        laneKey,
-        op: "queue_snapshot",
-        observationReadCurrent: true,
-        observation: {
-          sessionId: "s_dexter0001",
-          state: "verifiedIdle",
-          owner: "boot-1",
-          revision: 6,
-          steerCapability: "none",
-        },
-        commands: [],
-      });
+      currentSnapshot = {
+        ...currentSnapshot,
+        members: currentSnapshot.members.map((m) =>
+          m.agentId === "agent-dexter" ? { ...m, presence: "online" } : m,
+        ),
+      };
+      for (const listener of storeListeners) listener();
     });
     expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
     expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();

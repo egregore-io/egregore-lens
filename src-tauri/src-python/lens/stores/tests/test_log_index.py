@@ -84,7 +84,7 @@ def _line(raw: str, line_number: int, session: str = "s1"):
 
 def test_missing_turso_uses_sqlite_for_plain_log_index(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(log_index, "_import_turso", lambda: None)
-    store = LogIndexStore(tmp_path / "logs.sqlite3")
+    store = LogIndexStore(tmp_path / "logs.sqlite3", embedding_configured=False)
     line = _line("bridge ready", 1)
 
     caps = store.capabilities()
@@ -99,9 +99,9 @@ def test_missing_turso_uses_sqlite_for_plain_log_index(monkeypatch, tmp_path: Pa
     )
 
     assert caps.driver_available is True
-    assert caps.vector_available is False
+    assert caps.vector_available is True
     assert caps.semantic_available is False
-    assert caps.reason == "vector SQL unavailable: no such function: vector32"
+    assert caps.reason == "embedding provider is not configured"
     assert ingest.indexed_lines == 1
     assert result.lines[0].id == line.id
 

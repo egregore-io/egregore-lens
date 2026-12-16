@@ -70,6 +70,20 @@ class ChannelOutgoingRows {
     void this.submit(post).catch(() => {}); // The original lane no longer owns inline feedback.
   }
 
+  dismiss(scope: string, rowId: string): boolean {
+    const post = this.posts.get(rowId);
+    if (
+      post?.scope !== scope ||
+      post.inFlight ||
+      (post.row.outgoingStatus !== "failed" && post.row.outgoingStatus !== "unconfirmed")
+    ) {
+      return false;
+    }
+    this.posts.delete(rowId);
+    this.publish();
+    return true;
+  }
+
   observe(scope: string, canonical: readonly NexusConversationRow[]): void {
     for (const post of this.posts.values()) {
       if (post.scope === scope && this.echoOf(post, canonical)) post.observed = true;

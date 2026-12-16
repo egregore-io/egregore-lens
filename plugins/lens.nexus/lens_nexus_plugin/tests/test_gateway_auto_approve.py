@@ -40,7 +40,7 @@ async def test_auto_approve_uses_gateway_and_never_arms_legacy_watches():
         calls.append(request.method)
         if request.method == "PUT":
             assert json.loads(request.content) == {"enabled": False}
-        return httpx.Response(200, json={"enabled": request.method == "GET"})
+        return httpx.Response(200, json={"ok": True, "agentId": "a_test", "autoApprovePermissions": request.method == "GET"})
 
     value = broker(gateway)
     state = await value.agent_auto_approve_get(HookScope(**SCOPE), None)
@@ -58,8 +58,9 @@ async def test_auto_approve_uses_gateway_and_never_arms_legacy_watches():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status,body", [(200, {}), (200, {"enabled": "true"}),
-                                        (403, {"enabled": True}), (404, {}), (503, {})])
+@pytest.mark.parametrize("status,body", [(200, {}), (200, {"enabled": True}), (200, {"autoApprovePermissions": "true"}),
+                                        (200, {"ok": True, "agentId": "a_other", "autoApprovePermissions": True}),
+                                        (403, {"autoApprovePermissions": True}), (404, {}), (503, {})])
 async def test_auto_approve_refusals_never_invent_policy(status, body):
     value = broker(lambda request: httpx.Response(status, json=body))
     with pytest.raises(PluginCommandError):
@@ -95,7 +96,7 @@ async def test_control_auth_hook_preserves_permission_refusal_code(path, caplog)
 async def test_auto_approve_discards_result_across_authority_reset():
     def gateway(request):
         value._invalidate_hook_watches()
-        return httpx.Response(200, json={"enabled": True})
+        return httpx.Response(200, json={"autoApprovePermissions": True})
 
     value = broker(gateway)
     with pytest.raises(PluginCommandError):

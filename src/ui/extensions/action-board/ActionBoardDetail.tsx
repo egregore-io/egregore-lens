@@ -5,6 +5,7 @@ import { TicketProjectAudit } from "./TicketProjectAudit";
 import { TicketPage } from "./TicketPage";
 import { cn } from "@/lib/utils";
 import {
+  Archive,
   ArrowLeft,
   ArrowUpRight,
   CalendarDays,
@@ -21,6 +22,8 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import {
+  archiveActionItem,
+  restoreActionItem,
   TicketCloseNoticeBanner,
   TicketClosePanel,
   useProjectCommentDelivery,
@@ -31,8 +34,10 @@ import {
   PersonChip,
   ProjectReferenceScope,
 } from "@/ui/extensions/host";
+import { useTicketOwnerDisplay } from "@/lib/ticketOwnerNamesCache";
+import { isOpaqueAgentId } from "@/lib/humanLabels";
 import { ActionBoardDiscussion, ActionBoardUpdates } from "./ActionBoardUpdates";
-import { useActionBoardTicketUpdater } from "./actionBoardStore";
+import { backendRefusalText, refreshActionBoardItems, useActionBoardTicketUpdater } from "./actionBoardStore";
 import { ConfirmDialog, TabStrip } from "@/ui/design/patterns";
 import type { ActionTrack } from "@/runtime/types/projects";
 import {
@@ -360,14 +365,24 @@ export function ActionDetail({
     setClosePanelOpen(false);
   }, [selected?.id, closeAction.closed, editing]);
   const [auditId, setAuditId] = useState<string>();
+  const [archiveReasonInput, setArchiveReasonInput] = useState("");
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [archiveError, setArchiveError] = useState("");
+  const resolveCachedOwner = useTicketOwnerDisplay();
   if (!selected) {
     return null;
   }
   // The owner changes in place only where the board can name who to give it to: the project's linked agents.
   // T-981 r2: each is stored by its exact target id, which the comment owner resolves by.
   const owners = linkedTicketOwners(commentDelivery?.targets ?? []);
-  const ownerDisplay = ticketOwnerDisplay(owners, stored.assignee.id);
-  const ownerName = stored.assignee.type === "profile" || owners.some(owner => owner.id === stored.assignee.id)
+  const primaryOwnerDisplay = ticketOwnerDisplay(owners, stored.assignee.id);
+  const ownerDisplay = primaryOwnerDisplay.unknown
+    ? resolveCachedOwner(stored.egregoreProjectId, stored.assignee.id)
+    : primaryOwnerDisplay;
+  const ownerName = stored.assignee.type === "profile" ||
+    owners.some(owner => owner.id === stored.assignee.id) ||
+    !ownerDisplay.unknown ||
+    isOpaqueAgentId(stored.assignee.id)
     ? ownerDisplay.name : assigneeLabel(stored.assignee);
   // An owned task can always be given to nobody, also with no other name to offer.
   const ownerControl: TaskOwnerControl | null = onAssign && (owners.length > 0 || Boolean(stored.assignee.id))
@@ -880,6 +895,46 @@ export function ActionDetail({
                 )}
                 {tab === "More" && (
                   <div className="u-stack u-gap-3">
+                    {!stored.archivedAt && (
+                      <div className="u-stack u-gap-2" style={{ paddingBottom: 10, borderBottom: "1px solid var(--lens-border-subtle, rgba(128,128,128,0.2))" }}>
+                        <label style={{ fontSize: 12, fontWeight: 500 }}>
+                          Archive ticket (keeps full history, hides from active columns)
+                          <Input
+                            placeholder="Reason (e.g. duplicate or superseded)"
+                            value={archiveReasonInput}
+                            onChange={(e) => setArchiveReasonInput(e.target.value)}
+                          />
+                        </label>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={archiveBusy || !archiveReasonInput.trim()}
+                          onClick={async () => {
+                            setArchiveBusy(true);
+                            setArchiveError("");
+                            try {
+                              await archiveActionItem({
+                                id: selected.id,
+                                reason: archiveReasonInput.trim(),
+                                actor: "user",
+                                expected_project_id: stored.egregoreProjectId || "",
+                              });
+                              setArchiveReasonInput("");
+                              await refreshActionBoardItems();
+                              onClose?.();
+                            } catch (err) {
+                              setArchiveError(backendRefusalText(err));
+                            } finally {
+                              setArchiveBusy(false);
+                            }
+                          }}
+                        >
+                          <Archive className="lens-board-rail-heading-glyph" />
+                          {archiveBusy ? "Archiving…" : "Archive ticket"}
+                        </Button>
+                        {archiveError ? <p className="lens-board-detail-error" role="alert">{archiveError}</p> : null}
+                      </div>
+                    )}
                     <Button
                       variant="destructive"
                       size="sm"
@@ -901,6 +956,49 @@ export function ActionDetail({
           ) : null}
           {/* The read card stays mounted under the full form, so a reply being written is kept. */}
           <div className="lens-task-read" hidden={form}>
+              {stored.archivedAt ? (
+                <div
+                  role="status"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    padding: "8px 12px",
+                    marginBottom: 10,
+                    borderRadius: 6,
+                    border: "1px solid var(--lens-border-subtle, rgba(128,128,128,0.3))",
+                    fontSize: 12,
+                  }}
+                >
+                  <span>
+                    <strong>Archived</strong>
+                    {stored.canonicalItemRef ? ` · Canonical: ${stored.canonicalItemRef}` : ""}
+                    {stored.archiveReason ? ` — ${stored.archiveReason}` : ""}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={archiveBusy}
+                    onClick={async () => {
+                      setArchiveBusy(true);
+                      setArchiveError("");
+                      try {
+                        await restoreActionItem({ id: selected.id, actor: "user", note: "Restored from ticket detail" });
+                        await refreshActionBoardItems();
+                      } catch (err) {
+                        setArchiveError(backendRefusalText(err));
+                      } finally {
+                        setArchiveBusy(false);
+                      }
+                    }}
+                  >
+                    <RotateCcw size={13} aria-hidden="true" />
+                    {archiveBusy ? "Restoring…" : "Restore"}
+                  </Button>
+                </div>
+              ) : null}
               {inPlace && !showHeading ? (
                 <TaskTitleField value={draft.title} onChange={(title) => onChange({ title })} onSave={onSave} onCancel={escape} autoFocus />
               ) : null}

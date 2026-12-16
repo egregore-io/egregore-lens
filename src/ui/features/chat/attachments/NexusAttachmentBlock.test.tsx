@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NexusAttachmentCards } from "./NexusAttachmentBlock";
+import { __resetOverlaysForTest, peekTopModalOverlay } from "@/stores/workbench/overlays/overlayStore";
 
 const { requestExplorerFileOpen, requestPaneActivation } = vi.hoisted(() => ({
   requestExplorerFileOpen: vi.fn(),
@@ -15,9 +16,10 @@ describe("NexusAttachmentCards", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    __resetOverlaysForTest();
   });
 
-  it("sends the full image path to the admitted rail Editor; the thumbnail is display-only", async () => {
+  it("opens an image attachment in the gallery with its full path; the thumbnail is display-only", async () => {
     const readToolImageThumbnail = vi
       .fn()
       .mockResolvedValue("data:image/jpeg;base64,AAAA");
@@ -46,9 +48,36 @@ describe("NexusAttachmentCards", () => {
 
     fireEvent.click(screen.getByRole("link", { name: "Open attachment image.png" }));
 
+    // T-1619: images open the gallery, not the editor.
+    expect(requestExplorerFileOpen).not.toHaveBeenCalled();
+    expect(peekTopModalOverlay()?.ref).toMatchObject({
+      kind: "chat-image-gallery",
+      index: 0,
+      images: [{
+        label: "image.png",
+        localPath: "/tmp/egregore-lens/attachments/image.png",
+        thumbPath: "/tmp/egregore-lens/attachments/image-thumb.jpg",
+      }],
+    });
+  });
+
+  it("still opens a non-image attachment in the rail Editor", () => {
+    render(
+      <NexusAttachmentCards
+        attachments={[
+          {
+            label: "notes.pdf",
+            path: "/tmp/egregore-lens/attachments/notes.pdf",
+            thumbPath: "/tmp/egregore-lens/attachments/notes-thumb.jpg",
+          },
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("link", { name: "Open attachment notes.pdf" }));
     expect(requestPaneActivation).toHaveBeenCalledExactlyOnceWith("files", { reveal: true, filesMode: "edit" });
     expect(requestExplorerFileOpen).toHaveBeenCalledExactlyOnceWith(
-      "/tmp/egregore-lens/attachments/image.png", { targetSurfaceId: "rail-editor" },
+      "/tmp/egregore-lens/attachments/notes.pdf", { targetSurfaceId: "rail-editor" },
     );
+    expect(peekTopModalOverlay()).toBeNull();
   });
 });

@@ -30,6 +30,7 @@ def operator_environment(manifest=None):
         "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
         "DBUS_SESSION_BUS_ADDRESS", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
         "USERPROFILE", "USERNAME", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
+        "LENS_DATA_HOME", "EGREGORE_LENS_DATA_HOME",
     }
     env = {key: value for key, value in os.environ.items() if key.upper() in os_keys or key.startswith("LC_")}
     context = bus_context(manifest)

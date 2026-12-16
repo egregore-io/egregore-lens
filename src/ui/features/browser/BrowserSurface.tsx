@@ -1,5 +1,5 @@
-import { ChevronLeft, ChevronRight, ExternalLink, FileText, Globe, Moon, Plus, RefreshCw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, ExternalLink, FileText, Globe, Moon, Pin, PinOff, Plus, RefreshCw, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, IconButton } from "@/ui/design/primitives";
 import { TabStrip, type TabStripItem } from "@/ui/design/patterns/navigation/TabStrip";
 import { paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
@@ -46,6 +46,16 @@ export const browserPaneContribution: PaneContribution = {
   instanceState: browserSurfaceState,
   Render: BrowserSurface,
 };
+
+const ADDRESS_PIN = "lens.browser.addressPinned";
+
+function readAddressPin() {
+  try {
+    return window.localStorage.getItem(ADDRESS_PIN) === "true";
+  } catch {
+    return false;
+  }
+}
 
 const NEW_TAB_ID = "browser:new-tab";
 export const PHONE_MAX_MOUNTED_IFRAMES = 3;
@@ -244,52 +254,128 @@ export function BrowserSurface({
   const mobile = typeof document !== "undefined" && document.documentElement.hasAttribute("data-lens-mobile");
   const closeDrawer = usePhoneDrawerClose();
   const [reload, setReload] = useState(0);
+  const [pinned, setPinned] = useState(readAddressPin);
+  const [dismissed, setDismissed] = useState(false);
+  const [editingDrawer, setEditingDrawer] = useState(false);
+  const [resetCount, setResetCount] = useState(0);
+  const focusAddress = () => {
+    const input = sectionRef.current?.querySelector<HTMLInputElement>(".file-path-bar input");
+    input?.focus({ preventScroll: true });
+    input?.select();
+  };
+  useEffect(() => {
+    if (!activeTab || mobile || closeDrawer) return;
+    return window.lensElectron?.onBrowserAddressShortcut?.((guestId) => {
+      const guest = sectionRef.current?.querySelector<BrowserWebviewElement>('webview[aria-hidden="false"]');
+      if (!guest?.isConnected) return;
+      try {
+        if (guest.getWebContentsId?.() === guestId) focusAddress();
+      } catch {
+        // The guest may have been replaced while the shortcut was in flight.
+      }
+    });
+  }, [activeTab?.id, mobile, closeDrawer]);
+
+  const dismissAddress = () => {
+    setDismissed(true);
+    setEditingDrawer(false);
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && sectionRef.current?.contains(focused)) focused.blur();
+  };
+  const togglePin = () => {
+    setPinned(!pinned);
+    try {
+      window.localStorage.setItem(ADDRESS_PIN, String(!pinned));
+    } catch {
+      // Keep the choice for this mount if storage is unavailable.
+    }
+    if (pinned) dismissAddress();
+  };
+  const pinLabel = pinned ? "Unpin address bar" : "Pin address bar";
   const address = (
     <AddressBar
-      key={draftOpen ? "new-tab" : "website"}
+      key={draftOpen ? "new-tab" : `website-${resetCount}`}
       ariaLabel="Web URL"
-      autoFocus={draftOpen}
+      autoFocus={draftOpen || (Boolean(closeDrawer) && editingDrawer)}
       errorMessage="Enter a valid URL."
       initialValue={activeTab?.source.url ?? ""}
       leading={mobile || closeDrawer ? null : <BrowserNavigationControls webview={activeTab ? webviewKey(paneId, activeTab.id) : null} />}
-      onSubmit={openUrl}
+      onSubmit={(value) => {
+        openUrl(value);
+        dismissAddress();
+      }}
+      trailing={!closeDrawer && (
+        <IconButton type="button" variant="ghost" className="file-path-action"
+          aria-label={pinLabel} title={pinLabel} aria-pressed={pinned} onClick={togglePin}>
+          {pinned ? <PinOff size={14} /> : <Pin size={14} />}
+        </IconButton>
+      )}
       placeholder="https://example.com"
       submitLabel="Open web URL"
       validate={isValidUrlInput}
     />
   );
   return (
-    <section className={closeDrawer ? "browser-surface browser-drawer" : "browser-surface"} ref={sectionRef}>
+    <section className={closeDrawer ? "browser-surface browser-drawer" : "browser-surface"} ref={sectionRef}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented) return;
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "l") {
+          event.preventDefault();
+          if (closeDrawer && activeTab && !editingDrawer) setEditingDrawer(true);
+          else focusAddress();
+        } else if (event.key === "Escape" && (event.target as Element).closest(".file-path-bar")) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (draftOpen) closeBrowserTab(NEW_TAB_ID);
+          setResetCount(value => value + 1);
+          dismissAddress();
+        }
+      }}
+    >
       {closeDrawer ? (
         <BrowserDrawerControls
           address={address}
+          editing={editingDrawer}
+          onEdit={() => setEditingDrawer(true)}
+          onDismissEdit={() => setEditingDrawer(false)}
           activeTab={activeTab}
           draftId={draftOpen ? NEW_TAB_ID : null}
           tabs={tabs}
           onClose={closeDrawer}
-          onCloseTab={closeBrowserTab}
-          onNewTab={openNewTab}
+          onCloseTab={id => {
+            setEditingDrawer(false);
+            closeBrowserTab(id);
+          }}
+          onNewTab={() => {
+            setEditingDrawer(false);
+            openNewTab();
+          }}
           onSelect={setActiveBrowserTab}
           onReload={() => setReload(value => value + 1)}
         />
-      ) : <>
-        {address}
-        <BrowserMainTabs hasWebTabs={tabs.length > 0 || draftOpen} onSelect={() => {
-          if (activeTab) setActiveBrowserTab(activeTab.id);
-        }} />
-        <BrowserWebsiteTabs
-          activeId={draftOpen ? NEW_TAB_ID : activeTab?.id ?? null}
-          contract={surfaceContract}
-          draftOpen={draftOpen}
-          hasSuspendableInactiveTabs={hasSuspendableInactiveTabs}
-          onClose={closeBrowserTab}
-          onNewTab={openNewTab}
-          onSelect={(id) => id === NEW_TAB_ID ? openNewTab() : setActiveBrowserTab(id)}
-          onSuspendInactive={suspendInactiveTabs}
-          suspendedTabIds={effectiveSuspendedTabIds}
-          tabs={tabs}
-        />
-      </>}
+      ) : (
+        <div className="browser-head" data-dismissed={dismissed} onMouseEnter={() => setDismissed(false)}>
+          <BrowserWebsiteTabs
+            activeId={draftOpen ? NEW_TAB_ID : activeTab?.id ?? null}
+            contract={surfaceContract}
+            draftOpen={draftOpen}
+            hasSuspendableInactiveTabs={hasSuspendableInactiveTabs}
+            onClose={closeBrowserTab}
+            onNewTab={openNewTab}
+            onSelect={(id) => {
+              if (id === NEW_TAB_ID) openNewTab();
+              else if (id === activeTab?.id) focusAddress();
+              else setActiveBrowserTab(id);
+            }}
+            onSuspendInactive={suspendInactiveTabs}
+            suspendedTabIds={effectiveSuspendedTabIds}
+            tabs={tabs}
+          />
+          <div className="browser-address" data-fixed={pinned || !activeTab}>
+            {address}
+          </div>
+        </div>
+      )}
       <div className="browser-content" data-testid="browser-content">
         {mobile || closeDrawer ? (
           tabs.length > 0 ? (
@@ -420,46 +506,6 @@ function BrowserNavigationControls({ webview }: { webview: string | null }) {
   );
 }
 
-function BrowserMainTabs({
-  hasWebTabs,
-  onSelect,
-}: {
-  hasWebTabs: boolean;
-  onSelect: () => void;
-}) {
-  const items: TabStripItem[] = hasWebTabs
-    ? [
-        {
-          className: "file-preview-tab lens-button",
-          id: "web",
-          label: (
-            <>
-              <Globe size={13} />
-              <span>Web</span>
-            </>
-          ),
-          shellClassName: "file-preview-tab-shell",
-          title: "Web",
-        },
-      ]
-    : [];
-  return (
-    <div className="file-preview-tabs lens-tab-strip" aria-label="Browser items">
-      {hasWebTabs ? (
-        <TabStrip
-          activeId="web"
-          ariaLabel="Browser items"
-          className="file-preview-tab-list"
-          items={items}
-          onSelect={onSelect}
-        />
-      ) : (
-        <span className="browser-tab-empty">No website open</span>
-      )}
-    </div>
-  );
-}
-
 function BrowserWebsiteTabs({
   contract,
   draftOpen,
@@ -483,23 +529,47 @@ function BrowserWebsiteTabs({
   activeId: string | null;
   tabs: readonly BrowserTab[];
 }) {
+  const strip = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const selected = strip.current?.querySelector<HTMLElement>('.browser-web-tab-shell[data-active="true"]');
+    const list = selected?.parentElement;
+    if (!selected || !list) return;
+    const reveal = () => selected.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    observer.observe(selected);
+    return () => observer.disconnect();
+  }, [activeId, tabs.length]);
+
+  const closeButton = (id: string, title: string) => (
+    <IconButton aria-label={`Close ${title}`} title={`Close ${title}`} type="button"
+      className="file-preview-tab-close browser-page-close" variant="ghost" onClick={() => onClose(id)}>
+      <X size={12} />
+    </IconButton>
+  );
+
   const items: TabStripItem[] = tabs.map((tab) => {
     const suspended = suspendedTabIds.has(tab.id);
     return {
       action: (
-        <IconButton
-          aria-label={`Open ${tab.title} in new pane`}
-          className="file-preview-tab-close browser-page-promote"
-          onClick={(event) => {
-            event.stopPropagation();
-            promoteTab(tab, contract);
-          }}
-          title={`Open ${tab.title} in new pane`}
-          type="button"
-          variant="ghost"
-        >
-          <ExternalLink size={12} />
-        </IconButton>
+        <>
+          <IconButton
+            aria-label={`Open ${tab.title} in new pane`}
+            className="file-preview-tab-close browser-page-promote"
+            onClick={(event) => {
+              event.stopPropagation();
+              promoteTab(tab, contract);
+            }}
+            title={`Open ${tab.title} in new pane`}
+            type="button"
+            variant="ghost"
+          >
+            <ExternalLink size={12} />
+          </IconButton>
+          {closeButton(tab.id, tab.title)}
+        </>
       ),
       className: suspended
         ? "file-preview-web-tab lens-button browser-web-tab-suspended"
@@ -515,6 +585,7 @@ function BrowserWebsiteTabs({
   if (draftOpen) {
     items.push({
       id: NEW_TAB_ID,
+      action: closeButton(NEW_TAB_ID, "new tab"),
       label: <span>New tab</span>,
       title: "New tab",
       className: "file-preview-web-tab lens-button",
@@ -522,7 +593,7 @@ function BrowserWebsiteTabs({
     });
   }
   return (
-    <div className="browser-website-tabs" {...paneTabStripShortcuts(activeId, onClose)}>
+    <div ref={strip} className="browser-website-tabs" {...paneTabStripShortcuts(activeId, onClose)}>
       <TabStrip
         activeId={activeId}
         ariaLabel="Open websites"
@@ -783,17 +854,22 @@ function BrowserWebView({
       const owned = ownedRef.current;
       if (owned && owned.request === requestRef.current && owned.started) owned.target = hop.url;
     };
+    // Electron can throw synchronously during attachment or teardown, before
+    // there is a promise to reject. Scroll bookkeeping must never block disposal.
+    const runScrollScript = async (script: string) => {
+      if (!webview.isConnected) return;
+      try {
+        return await webview.executeJavaScript?.(script);
+      } catch {
+        return undefined;
+      }
+    };
     const restoreSavedScroll = () => {
       if (!savedScroll || (savedScroll.x === 0 && savedScroll.y === 0)) return;
-      if (typeof webview.executeJavaScript !== "function") return;
-      void webview
-        .executeJavaScript(`window.scrollTo(${Math.round(savedScroll.x)}, ${Math.round(savedScroll.y)});`)
-        .catch(() => {});
+      void runScrollScript(`window.scrollTo(${Math.round(savedScroll.x)}, ${Math.round(savedScroll.y)});`);
     };
     const captureScroll = () => {
-      if (typeof webview.executeJavaScript !== "function") return;
-      void webview
-        .executeJavaScript("({ x: window.scrollX || 0, y: window.scrollY || 0 })")
+      void runScrollScript("({ x: window.scrollX || 0, y: window.scrollY || 0 })")
         .then((pos: unknown) => {
           if (
             pos &&
@@ -972,6 +1048,7 @@ function unregisterBrowserWebview(id: string, webview: BrowserWebviewElement) {
 }
 
 type BrowserWebviewElement = HTMLElement & {
+  getWebContentsId?: () => number;
   executeJavaScript?: (code: string) => Promise<unknown>;
   getTitle?: () => string;
   getURL?: () => string;

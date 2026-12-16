@@ -143,6 +143,7 @@ def test_ticket_create_and_update_resolve_assignee_name_to_durable_agent_id(stor
         )
     )
     assert created.assignee.id == "agt_rover_live"
+    assert created.assignee.type == "profile"
 
     updated = run(
         action_item_update_impl(
@@ -154,6 +155,49 @@ def test_ticket_create_and_update_resolve_assignee_name_to_durable_agent_id(stor
         )
     )
     assert updated.assignee.id == "a_s_kernel_live"
+    assert updated.assignee.type == "profile"
+
+    # T-1600: "agent" alias and existing legacy "user"-typed durable agent rows both become "profile".
+    import sqlite3 as _sqlite3
+    from lens.stores.scaffold_cache import _repair_agent_assignee_types
+
+    with _sqlite3.connect(store["db"]) as conn:
+        raw_item = json.loads(
+            conn.execute("SELECT item_json FROM action_items WHERE id = ?", (created.id,)).fetchone()[0]
+        )
+        raw_item["assignee"] = {"type": "user", "id": "a_s_kernel_live"}
+        conn.execute(
+            "UPDATE action_items SET assignee_json = ?, item_json = ? WHERE id = ?",
+            (json.dumps(raw_item["assignee"]), json.dumps(raw_item), created.id),
+        )
+        assert _repair_agent_assignee_types(conn) == 1
+        repaired_item = json.loads(
+            conn.execute("SELECT item_json FROM action_items WHERE id = ?", (created.id,)).fetchone()[0]
+        )
+        assert repaired_item["assignee"] == {"type": "profile", "id": "a_s_kernel_live"}
+        assert _repair_agent_assignee_types(conn) == 0
+
+        # End-to-end _connect_ui_cache_db() open with a legacy row must commit cleanly and
+        # leave conn.in_transaction == False so ensure_comment_threads_schema succeeds.
+        raw_item["assignee"] = {"type": "user", "id": "a_s_kernel_live"}
+        conn.execute(
+            "UPDATE action_items SET assignee_json = ?, item_json = ? WHERE id = ?",
+            (json.dumps(raw_item["assignee"]), json.dumps(raw_item), created.id),
+        )
+        conn.commit()
+
+    from lens.stores import scaffold_cache as _sc
+
+    _sc._UI_CACHE_INITIALIZED.clear()
+    reopened = _sc._connect_ui_cache_db()
+    try:
+        assert not reopened.in_transaction
+        repaired_via_open = json.loads(
+            reopened.execute("SELECT item_json FROM action_items WHERE id = ?", (created.id,)).fetchone()[0]
+        )
+        assert repaired_via_open["assignee"] == {"type": "profile", "id": "a_s_kernel_live"}
+    finally:
+        reopened.close()
 
 
 def test_legacy_name_decision_outcome_resolves_to_linked_or_direct_unlinked_live_agent(store, monkeypatch):

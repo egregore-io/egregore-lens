@@ -17,16 +17,20 @@ const links=[{id:"alpha",project_id:"p",kind:"nexus-agent",source:gateway,target
 beforeEach(()=>{invoke.mockClear();evidence.snapshot={status:{configured:true,connected:false,gatewayUrl:gateway},gatewayOffline:true,sourceEpoch:1,rosterEpoch:1,members:[{name:"Alpha",agentId:"a_alpha",sessionId:"s",agent:"codex",presence:"online",role:null,currentWork:null}],threads:[{name:"ops",members:[],lastAt:1}],runtimes:[],avatars:new Map(),conversationRevisions:{},errors:{},loading:false} as NexusSnapshot;});
 afterEach(cleanup);
 function host(kind:string){return kind==="project"?<ProjectNexusIntegrationView ui={ui as unknown as ProjectNexusUi} mode="expanded" projectId="p" runtimeLinks={links} selectedId={null} onSelect={()=>{}}/>:<Dashboard {...({params:{view:"loops"},updateParams:()=>{},active:true} as Parameters<typeof Dashboard>[0])}/>;}
+const targetOptions=()=>within(screen.getByRole("form",{name:"New job"})).getByLabelText("Target agent").querySelectorAll("option").length;
 it.each(["project","global"])("%s keeps local loop controls but offers no cached wake targets until current evidence returns",async kind=>{
- const view=render(host(kind));const create=await screen.findByRole("button",{name:"New job"});await screen.findByRole("button",{name:"Inspect Local schedule"});const actions=screen.getByRole("button",{name:"Actions for Local schedule"});fireEvent.keyDown(actions,{key:"ArrowDown"});const runNow=await screen.findByRole("menuitem",{name:"Run now"});expect(runNow.getAttribute("aria-disabled")).not.toBe("true");fireEvent.keyDown(runNow,{key:"Escape"});expect(create.hasAttribute("disabled")).toBe(false);fireEvent.click(create);
- let dialog=within(screen.getByRole("dialog",{name:"New job"}));fireEvent.click(dialog.getByRole("radio",{name:/Wake/}));
- expect([...document.querySelectorAll('datalist option')]).toHaveLength(0);
+ const view=render(host(kind));await screen.findByRole("button",{name:"New job"});
+ if(kind==="project"){await screen.findByRole("button",{name:"Inspect Local schedule"});const actions=screen.getByRole("button",{name:"Actions for Local schedule"});fireEvent.keyDown(actions,{key:"ArrowDown"});const runNow=await screen.findByRole("menuitem",{name:"Run now"});expect(runNow.getAttribute("aria-disabled")).not.toBe("true");fireEvent.keyDown(runNow,{key:"Escape"});}
+ else{fireEvent.click(await screen.findByRole("button",{name:"Inspect Local schedule"}));const page=within(await screen.findByRole("region",{name:"Inspect Local schedule"}));expect(page.getByRole("button",{name:"Run now"}).hasAttribute("disabled")).toBe(false);fireEvent.click(page.getByRole("button",{name:"Close inspector"}));invoke.mockClear();}
+ expect(screen.getByRole("button",{name:"New job"}).hasAttribute("disabled")).toBe(false);fireEvent.click(screen.getByRole("button",{name:"New job"}));
+ fireEvent.change(within(screen.getByRole("form",{name:"New job"})).getByLabelText("Delivery"),{target:{value:"wake"}});
+ expect(targetOptions()).toBe(1);
  if(kind==="project")expect(invoke).toHaveBeenCalledWith("loops_list",{project:"p",targets:["agent:Alpha","agent:a_alpha","thread:ops"],gatewayUrl:gateway});
- fireEvent.click(dialog.getByRole("button",{name:"Cancel"}));
+ fireEvent.click(screen.getByRole("button",{name:"Cancel"}));
  evidence.snapshot={...evidence.snapshot,gatewayOffline:false,status:{...evidence.snapshot.status!,connected:true},sourceEpoch:2,rosterEpoch:1};view.rerender(host(kind));
- fireEvent.click(screen.getByRole("button",{name:"New job"}));expect([...document.querySelectorAll('datalist option')]).toHaveLength(0);fireEvent.click(screen.getByRole("button",{name:"Cancel"}));
+ fireEvent.click(screen.getByRole("button",{name:"New job"}));expect(targetOptions()).toBe(1);fireEvent.click(screen.getByRole("button",{name:"Cancel"}));
  evidence.snapshot={...evidence.snapshot,rosterEpoch:2};view.rerender(host(kind));fireEvent.click(screen.getByRole("button",{name:"New job"}));
- await waitFor(()=>expect([...document.querySelectorAll('datalist option')].length).toBeGreaterThan(0));
+ await waitFor(()=>expect(targetOptions()).toBeGreaterThan(1));
  expect(invoke.mock.calls.every(([verb])=>verb==="loops_list")).toBe(true);
 });
 
@@ -38,10 +42,11 @@ it.each(["global","project"])("%s keeps an unsaved local loop through same-Gatew
   fireEvent.change(screen.getByLabelText("Message"),{target:{value:"Preserve this reminder"}});
   evidence.snapshot={...evidence.snapshot,gatewayOffline:true,status:{...evidence.snapshot.status!,connected:false}};
   view.rerender(host(kind));
-  expect(screen.queryByRole("dialog",{name:"New job"})).not.toBeNull();
+  expect(screen.queryByRole("form",{name:"New job"})).not.toBeNull();
   expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe("Preserve this reminder");
   evidence.snapshot={...evidence.snapshot,gatewayOffline:false,status:{...evidence.snapshot.status!,connected:true},rosterEpoch:2,sourceEpoch:2};
   view.rerender(host(kind));
   expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("My unsaved loop");
-  expect(invoke.mock.calls.every(([v])=>v==="loops_list")).toBe(true);
+  // Global Jobs also reads script identities once (T-1661).
+  expect(invoke.mock.calls.every(([v])=>v==="loops_list"||(kind==="global"&&v==="system_identities_list"))).toBe(true);
 });

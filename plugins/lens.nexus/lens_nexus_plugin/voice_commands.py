@@ -24,6 +24,7 @@ class Model(Choose):
     name: str = Field(min_length=1, max_length=128, pattern=r"^[\w./:-]+$")
     endpoint: str = Field(max_length=512)
     keyRef: str | None = Field(default=None, pattern=r"^secret://[A-Za-z0-9_.-]{1,100}$")
+    enabled: bool = True
 
     @field_validator("endpoint")
     @classmethod
@@ -40,6 +41,12 @@ class Model(Choose):
 class Models(Wire):
     cleanupModel: Literal["codex", "claude", "off"] = "codex"
     models: list[Model] = Field(max_length=16)
+
+
+class SetEnabled(Wire):
+    id: str = Field(min_length=1, max_length=128)
+    type: Literal["speech-to-text", "text-to-speech"] | None = None
+    enabled: bool
 
 
 class Binding(Wire):
@@ -89,11 +96,25 @@ class VoiceCommands:
             self.host.lanes.set_now("lens.nexus/models", "registry.changed", "registry", {"changed": True})
         return body
 
+    async def voice_model_set_enabled(self, body: SetEnabled) -> Models:
+        """Turn one stored voice model on or off by name (T-1532)."""
+        current = await self.voice_models()
+        found = False
+        models = []
+        for model in current.models:
+            if model.name == body.id and body.type in (None, model.type):
+                model = model.model_copy(update={"enabled": body.enabled})
+                found = True
+            models.append(model)
+        if not found:
+            raise PluginCommandError("Voice model not found")
+        return await self.voice_configure(Models(cleanupModel=current.cleanupModel, models=models))
+
     async def _select(self, kind: str) -> tuple[Model, str]:
         models = (await self.voice_models()).models
-        model = next((m for m in models if m.type == kind), None)
+        model = next((m for m in models if m.type == kind and m.enabled), None)
         # No resolver until T-908. Never use a reference as a bearer or
-        # fall back to anonymous service or a second model.
+        # fall back to anonymous service or a disabled model.
         if not model or model.keyRef:
             raise PluginCommandError("Voice unavailable")
         return model, hashlib.sha256(model.model_dump_json().encode()).hexdigest()

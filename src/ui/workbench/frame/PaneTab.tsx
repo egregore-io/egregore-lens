@@ -54,8 +54,9 @@ export const PaneTab = forwardRef<HTMLButtonElement, PaneTabProps>(function Pane
       data-frame-shortcut-owner={surface?.id ?? pane.surfaceId ?? pane.id}
       aria-selected={exclusive ? undefined : isActive}
       onClick={() => onSelect(pane.id)}
-      onDoubleClick={() => {
+      onDoubleClick={(event) => {
         if (keepOpen?.enabled) keepOpen.run();
+        else buttonProps.onDoubleClick?.(event);
       }}
       role={exclusive ? undefined : "tab"}
       variant={isActive ? "primary" : "ghost"}
@@ -78,20 +79,21 @@ function PaneTabLabel({
 }) {
   const contribution = resolvePaneContribution(pane);
   const Icon = paneTabIcon(contribution?.id, contribution?.Icon);
+  const TabMark = contribution?.TabMark;
+  const TabStatus = contribution?.TabStatus;
+  const fallback = Icon ? (
+    <Icon aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0 lens-tab-glyph" data-swap="false" />
+  ) : null;
   const closable = pane.closable !== false;
   return (
     <span className="lens-header-pane-tab-label">
-      {Icon ? (
-        <Icon
-          aria-hidden="true"
-          className="lens-shell-glyph-sm u-shrink-0 lens-tab-glyph"
-          data-swap="false"
-        />
-      ) : null}
+      {TabMark ? <TabMark pane={pane} fallback={fallback} /> : fallback}
       <span className="u-truncate">{pane.title}</span>
-      {tabItems.map((item) => (
-        <ItemView key={item.id} item={item} compact />
-      ))}
+      {tabItems.length > 0
+        ? tabItems.map((item) => (
+            <ItemView key={item.id} item={item} compact />
+          ))
+        : TabStatus ? <TabStatus pane={pane} /> : null}
       {kept ? (
         <Pin aria-label="Kept open" className="lens-tab-kept u-shrink-0" />
       ) : null}

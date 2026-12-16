@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import re
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 CREDENTIAL_RE = re.compile(
     r"(?i)-----BEGIN [^-]*PRIVATE KEY-----|\bBearer\s+[\w.+/-]{8,}|"
@@ -23,6 +24,97 @@ _WEEKDAY_TO_INDEX = {
 _INDEX_TO_WEEKDAY_PLURAL = (
     "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays",
 )
+_INDEX_TO_WEEKDAY_SHORT = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+VALID_WEEKDAY_CODES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_CODE_TO_INDEX = {code: idx for idx, code in enumerate(VALID_WEEKDAY_CODES)}
+
+
+def is_durable_agent_id(value: str | None) -> bool:
+    return bool(isinstance(value, str) and _DURABLE_AGENT_ID_RE.fullmatch(value.strip()))
+
+
+def normalize_time_zone(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Unknown time zone")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    try:
+        ZoneInfo(cleaned)
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        raise ValueError("Unknown time zone") from None
+    return cleaned
+
+
+def normalize_weekdays(value: Any) -> list[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ValueError("Unknown weekday")
+    if len(value) == 0:
+        raise ValueError("Choose at least one day")
+    indices: set[int] = set()
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError("Unknown weekday")
+        code = item.strip().lower()
+        if code not in _CODE_TO_INDEX:
+            raise ValueError("Unknown weekday")
+        indices.add(_CODE_TO_INDEX[code])
+    return [VALID_WEEKDAY_CODES[i] for i in sorted(indices)]
+
+
+def _extract_clock_time(schedule: str | None) -> tuple[int, int]:
+    spec = parse_schedule_spec(schedule) if schedule else None
+    if spec:
+        if "hour" in spec and "minute" in spec:
+            return int(spec["hour"]), int(spec["minute"])
+        if spec.get("kind") == "daily" and spec.get("times"):
+            h, m = spec["times"][0]
+            return int(h), int(m)
+    return 9, 0
+
+
+def apply_weekdays_to_schedule(schedule: str | None, weekdays: list[str] | None) -> str | None:
+    """Build canonical schedule text when explicit `weekdays` are provided (T-1528)."""
+    if weekdays is None:
+        return schedule
+    normalized = normalize_weekdays(weekdays)
+    assert normalized is not None
+    h, m = _extract_clock_time(schedule)
+    hhmm = f"{h:02d}:{m:02d}"
+    indices = [_CODE_TO_INDEX[code] for code in normalized]
+    if len(indices) == 7:
+        return f"Daily at {hhmm}"
+    if indices == [0, 1, 2, 3, 4]:
+        return f"Weekdays at {hhmm}"
+    days = ", ".join(_INDEX_TO_WEEKDAY_SHORT[i] for i in indices)
+    return f"{days} at {hhmm}"
+
+
+def format_systemd_on_calendar(schedule: str, time_zone: str | None = None) -> str:
+    """Render a systemd `OnCalendar=` expression honoring multi-weekdays and optional `time_zone`."""
+    spec = parse_schedule_spec(schedule)
+    tz_suffix = f" {time_zone}" if time_zone else ""
+    if spec is None:
+        return schedule
+    kind = spec["kind"]
+    if kind == "weekly_days":
+        days = ",".join(_INDEX_TO_WEEKDAY_SHORT[i] for i in spec["weekdays"])
+        return f"{days} *-*-* {spec['hour']:02d}:{spec['minute']:02d}:00{tz_suffix}"
+    if not tz_suffix:
+        return schedule
+    if kind == "weekdays":
+        return f"Mon..Fri *-*-* {spec['hour']:02d}:{spec['minute']:02d}:00{tz_suffix}"
+    if kind == "weekly":
+        day = _INDEX_TO_WEEKDAY_SHORT[spec["weekday"]]
+        return f"{day} *-*-* {spec['hour']:02d}:{spec['minute']:02d}:00{tz_suffix}"
+    if kind == "daily" and len(spec["times"]) == 1:
+        h, m = spec["times"][0]
+        return f"*-*-* {h:02d}:{m:02d}:00{tz_suffix}"
+    return f"{schedule}{tz_suffix}" if not schedule.endswith(tz_suffix) else schedule
 _DURABLE_AGENT_ID_RE = re.compile(r"^(?:a_s_|a_|agt_)[A-Za-z0-9_-]{4,}$")
 _OPERATOR_IDS = frozenset({"user", "operator", "earl", "local_user", "you"})
 _SCHEDULE_HELP = (
@@ -199,23 +291,40 @@ def parse_schedule_spec(schedule: str | None) -> dict[str, Any] | None:
         label = "Daily at " + ", ".join(_format_12h(h, m) for h, m in ordered)
         return {"kind": "daily", "times": ordered, "label": label}
 
-    # Plain language or systemd weekly: Mon(days) [at] TIME / Mon *-*-* HH:MM[:SS]
+    # Plain language or systemd weekly (single or comma-separated multi-day):
+    # Mon(days) [at] TIME / Mon, Wed, Fri at 09:00 / Mon,Wed,Fri *-*-* HH:MM[:SS]
     m_weekly = re.fullmatch(
-        r"([a-z]+)\s+(?:at\s+|\*-\*-\*\s+)?(.+)",
+        r"([a-z]+(?:\s*,\s*[a-z]+)*)\s+(?:at\s+|\*-\*-\*\s+)?(.+)",
         low,
     )
-    if m_weekly and m_weekly.group(1) in _WEEKDAY_TO_INDEX:
-        parsed = _parse_clock_time(m_weekly.group(2))
-        if parsed:
-            w = _WEEKDAY_TO_INDEX[m_weekly.group(1)]
-            h, m = parsed
-            return {
-                "kind": "weekly",
-                "weekday": w,
-                "hour": h,
-                "minute": m,
-                "label": f"{_INDEX_TO_WEEKDAY_PLURAL[w]} at {_format_12h(h, m)}",
-            }
+    if m_weekly:
+        day_tokens = [tok.strip() for tok in m_weekly.group(1).split(",") if tok.strip()]
+        if day_tokens and all(tok in _WEEKDAY_TO_INDEX for tok in day_tokens):
+            parsed = _parse_clock_time(m_weekly.group(2))
+            if parsed:
+                indices = sorted({_WEEKDAY_TO_INDEX[tok] for tok in day_tokens})
+                h, m = parsed
+                if len(indices) == 7:
+                    return {"kind": "daily", "times": [(h, m)], "label": f"Daily at {_format_12h(h, m)}"}
+                if indices == [0, 1, 2, 3, 4]:
+                    return {"kind": "weekdays", "hour": h, "minute": m, "label": f"Weekdays at {_format_12h(h, m)}"}
+                if len(indices) == 1:
+                    w = indices[0]
+                    return {
+                        "kind": "weekly",
+                        "weekday": w,
+                        "hour": h,
+                        "minute": m,
+                        "label": f"{_INDEX_TO_WEEKDAY_PLURAL[w]} at {_format_12h(h, m)}",
+                    }
+                days_label = ", ".join(_INDEX_TO_WEEKDAY_SHORT[i] for i in indices)
+                return {
+                    "kind": "weekly_days",
+                    "weekdays": indices,
+                    "hour": h,
+                    "minute": m,
+                    "label": f"{days_label} at {h:02d}:{m:02d}",
+                }
 
     # Bare local time: 09:00 or 3:00 AM
     bare = _parse_clock_time(value)
@@ -317,13 +426,19 @@ def format_plain_schedule(schedule: str | None) -> str | None:
     return None if spec is None else spec["label"]
 
 
-def next_run_for_schedule(schedule: str | None, after: float) -> float | None:
-    """Compute the next local wall-clock epoch timestamp strictly greater than ``after``."""
+def next_run_for_schedule(
+    schedule: str | None,
+    after: float,
+    *,
+    time_zone: str | None = None,
+) -> float | None:
+    """Compute the next wall-clock epoch timestamp strictly greater than ``after``."""
     spec = parse_schedule_spec(schedule)
     if spec is None:
         return None
+    tz = ZoneInfo(normalize_time_zone(time_zone)) if time_zone else None
     kind = spec["kind"]
-    local = datetime.fromtimestamp(after)
+    local = datetime.fromtimestamp(after, tz=tz) if tz is not None else datetime.fromtimestamp(after)
     day = local.replace(hour=0, minute=0, second=0, microsecond=0)
 
     if kind == "every_seconds":
@@ -382,6 +497,16 @@ def next_run_for_schedule(schedule: str | None, after: float) -> float | None:
         for offset in range(0, 8):
             base = day + timedelta(days=offset)
             if base.weekday() < 5:
+                cand = base.replace(hour=h, minute=m, second=0, microsecond=0)
+                if cand.timestamp() > after:
+                    return cand.timestamp()
+
+    if kind == "weekly_days":
+        allowed_days = set(spec["weekdays"])
+        h, m = spec["hour"], spec["minute"]
+        for offset in range(0, 8):
+            base = day + timedelta(days=offset)
+            if base.weekday() in allowed_days:
                 cand = base.replace(hour=h, minute=m, second=0, microsecond=0)
                 if cand.timestamp() > after:
                     return cand.timestamp()

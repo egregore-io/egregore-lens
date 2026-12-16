@@ -170,7 +170,7 @@ describe("LogsDockSurface", () => {
     );
   });
 
-  it("ingests and searches current-session logs on load", async () => {
+  it("ingests and searches unified logs on load", async () => {
     render(<LogsDockSurface />);
 
     expect(await screen.findByText("provider bridge ready")).toBeTruthy();
@@ -179,20 +179,20 @@ describe("LogsDockSurface", () => {
       include_session_pact: true,
       max_bytes: 8000000,
       session_id: "session-1",
-      source: "egregore",
+      source: "all",
     });
     expect(mockSearch).toHaveBeenCalledWith({
       filters: null,
       limit: 200,
       pattern: "",
-      scope: "current_session",
+      scope: "all",
       session_id: "session-1",
-      source: "egregore",
+      source: "all",
     });
     expect(mockFacets).toHaveBeenCalledWith({
-      scope: "current_session",
+      scope: "all",
       session_id: "session-1",
-      source: "egregore",
+      source: "all",
     });
     expect(screen.getByText("Semantic search unavailable")).toBeTruthy();
   });
@@ -206,17 +206,17 @@ describe("LogsDockSurface", () => {
 
     expect(await screen.findByText("provider bridge ready")).toBeTruthy();
     expect(mockFacets).toHaveBeenCalledWith({
-      scope: "current_session",
+      scope: "all",
       session_id: "session-1",
-      source: "egregore",
+      source: "all",
     });
     expect(mockSearch).toHaveBeenCalledWith({
       filters: null,
       limit: 200,
       pattern: "",
-      scope: "current_session",
+      scope: "all",
       session_id: "session-1",
-      source: "egregore",
+      source: "all",
     });
     expect(screen.getByText("Column filters unavailable")).toBeTruthy();
     expect(
@@ -269,20 +269,20 @@ describe("LogsDockSurface", () => {
       include_session_pact: true,
       max_bytes: 8000000,
       session_id: "session-1",
-      source: "egregore",
+      source: "all",
     });
     expect(mockFacets).toHaveBeenCalledWith({
-      scope: "current_session",
+      scope: "all",
       session_id: "session-1",
-      source: "egregore",
+      source: "all",
     });
     expect(mockSearch).toHaveBeenCalledWith({
       filters: null,
       limit: 200,
       pattern: "",
-      scope: "current_session",
+      scope: "all",
       session_id: "session-1",
-      source: "egregore",
+      source: "all",
     });
     expect((screen.getByLabelText("Log search") as HTMLInputElement).value).toBe(
       "typed while loading",
@@ -374,9 +374,9 @@ describe("LogsDockSurface", () => {
         filters: null,
         limit: 200,
         pattern: "provider",
-        scope: "current_session",
+        scope: "all",
         session_id: "session-1",
-        source: "egregore",
+        source: "all",
       }),
     );
   });
@@ -389,7 +389,7 @@ describe("LogsDockSurface", () => {
       lines: ReturnType<typeof logLine>[];
     }>();
     mockSearch.mockImplementation((request) => {
-      if (request.source === "egregore" && request.pattern === "stale") {
+      if (request.source === "all" && request.pattern === "stale") {
         return staleSearch.promise;
       }
       if (request.source === "egregore-lens") {
@@ -424,7 +424,7 @@ describe("LogsDockSurface", () => {
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
     await waitFor(() =>
       expect(mockSearch).toHaveBeenLastCalledWith(
-        expect.objectContaining({ pattern: "stale", source: "egregore" }),
+        expect.objectContaining({ pattern: "stale", source: "all" }),
       ),
     );
 
@@ -458,7 +458,7 @@ describe("LogsDockSurface", () => {
       lines: ReturnType<typeof logLine>[];
     }>();
     mockSearch.mockImplementation((request) => {
-      if (request.source === "egregore" && request.pattern === "stale") {
+      if (request.source === "all" && request.pattern === "stale") {
         return staleSearch.promise;
       }
       return Promise.resolve({
@@ -478,7 +478,7 @@ describe("LogsDockSurface", () => {
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
     await waitFor(() =>
       expect(mockSearch).toHaveBeenLastCalledWith(
-        expect.objectContaining({ pattern: "stale", source: "egregore" }),
+        expect.objectContaining({ pattern: "stale", source: "all" }),
       ),
     );
 
@@ -577,9 +577,9 @@ describe("LogsDockSurface", () => {
     await waitFor(() => expect(mockFacets).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(mockSearch).toHaveBeenCalledTimes(2));
     expect(mockFacets).toHaveBeenLastCalledWith({
-      scope: "current_session",
+      scope: "all",
       session_id: "session-1",
-      source: "egregore",
+      source: "all",
     });
     const refreshedFacetOrder = mockFacets.mock.invocationCallOrder.at(-1);
     const refreshedSearchOrder = mockSearch.mock.invocationCallOrder.at(-1);
@@ -760,9 +760,9 @@ describe("LogsDockSurface", () => {
         filters: expect.objectContaining({ levels: ["DEBUG"] }),
         limit: 25,
         query: "provider bridge",
-        scope: "current_session",
+        scope: "all",
         session_id: "session-1",
-        source: "egregore",
+        source: "all",
       }),
     );
     expect(mockSearch).toHaveBeenCalledTimes(1);
@@ -821,7 +821,7 @@ describe("LogsDockSurface", () => {
       expect(mockSemanticSearch).toHaveBeenLastCalledWith(
         expect.objectContaining({
           query: "provider bridge",
-          source: "egregore",
+          source: "all",
         }),
       ),
     );
@@ -884,7 +884,7 @@ describe("LogsDockSurface", () => {
       unavailable_reason: null;
     }>();
     mockSemanticSearch.mockImplementation((request) => {
-      if (request.source === "egregore" && request.query === "stale") {
+      if (request.source === "all" && request.query === "stale") {
         return staleSemantic.promise;
       }
       return Promise.resolve({
@@ -930,7 +930,7 @@ describe("LogsDockSurface", () => {
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
     await waitFor(() =>
       expect(mockSemanticSearch).toHaveBeenLastCalledWith(
-        expect.objectContaining({ query: "stale", source: "egregore" }),
+        expect.objectContaining({ query: "stale", source: "all" }),
       ),
     );
 
@@ -979,7 +979,7 @@ describe("LogsDockSurface", () => {
       unavailable_reason: null;
     }>();
     mockSemanticSearch.mockImplementation((request) => {
-      if (request.source === "egregore" && request.query === "stale mode") {
+      if (request.source === "all" && request.query === "stale mode") {
         return staleSemantic.promise;
       }
       return Promise.resolve({
@@ -1002,7 +1002,7 @@ describe("LogsDockSurface", () => {
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
     await waitFor(() =>
       expect(mockSemanticSearch).toHaveBeenLastCalledWith(
-        expect.objectContaining({ query: "stale mode", source: "egregore" }),
+        expect.objectContaining({ query: "stale mode", source: "all" }),
       ),
     );
 

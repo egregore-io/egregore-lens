@@ -24,7 +24,12 @@ import type {
 } from "../devicesApi";
 import { formatDeviceError, pairingSupported } from "../devicesApi";
 import { buildQrSvgGeometry } from "../qrSvg";
-import { DevicesRemoteAccessView } from "./DevicesRemoteAccessView";
+import {
+  DevicesRemoteAccessView,
+  devicesPageFromParams,
+  type DevicesPage,
+} from "./DevicesRemoteAccessView";
+import { RELAY_CONSENT_WORDING } from "../ownerAuthPolicy";
 import { makeDashboard } from "./Dashboard";
 import { NexusSettingsView } from "./NexusSettingsView";
 import { PeerLinksView } from "./PeerLinksView";
@@ -47,7 +52,8 @@ function makeSnapshot(gatewayUrl = GATEWAY): NexusSnapshot {
       writeAuthenticated: true,
       gatewayUrl,
     },
-    threads: [],
+    // One channel, so the home is the dashboard, not "Your first conversation".
+    threads: [{ name: "general", threadId: "t_general", members: [], lastAt: 1 }],
     members: [],
     runtimes: [],
     avatars: new Map(),
@@ -391,17 +397,67 @@ function createHarness(options: HarnessOptions = {}) {
   };
 }
 
+function waitingEnrollment(now: number, enrollmentId = "denr_waiting", label = "iPhone 15"): DeviceEnrollment {
+  return {
+    enrollmentId,
+    confirmationCode: "482 913",
+    label,
+    deviceKind: "phone",
+    authKind: "webauthn_es256",
+    publicKeyFingerprint: "fp",
+    credentialId: "cred",
+    status: "claimed",
+    expiresAt: now + 300_000,
+    createdAt: now - 90_000,
+    claimedAt: now - 60_000,
+    resolvedAt: null,
+    approvedDeviceId: null,
+  };
+}
+
 function callsOf(invoke: ReturnType<typeof vi.fn>, cmd: string) {
   return invoke.mock.calls.filter(([name]) => name === cmd);
 }
 
-async function renderView(harness: ReturnType<typeof createHarness>, extra: { onOpenPeerLinks?: () => void } = {}) {
+async function renderView(
+  harness: ReturnType<typeof createHarness>,
+  extra: {
+    onOpenPeerLinks?: () => void;
+    onOpenSettings?: (section?: string) => void;
+    initialPage?: DevicesPage;
+  } = {},
+) {
   render(
-    <DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} onOpenPeerLinks={extra.onOpenPeerLinks} />,
+    <DevicesRemoteAccessView
+      ui={harness.ui}
+      onBack={vi.fn()}
+      onOpenPeerLinks={extra.onOpenPeerLinks}
+      onOpenSettings={extra.onOpenSettings}
+      initialPage={extra.initialPage}
+    />,
   );
-  const card = await screen.findByTestId("devices-machine-card");
-  await waitFor(() => expect(within(card).getByRole("switch", { name: "Remote access" })).toBeTruthy());
-  return card;
+  const lead = await screen.findByTestId(
+    extra.initialPage?.kind === "reach"
+      ? "reach-lead"
+      : extra.initialPage && extra.initialPage.kind !== "devices"
+        ? "nexus-devices-view"
+        : "devices-lead",
+  );
+  return lead;
+}
+
+/** Open the Remote access tab and return its Reach panel. */
+async function openReach() {
+  fireEvent.click(screen.getByRole("button", { name: "Remote access" }));
+  return screen.findByTestId("devices-reach-panel");
+}
+
+function radio(scope: HTMLElement, option: string) {
+  return within(within(scope).getByTestId(`reach-option-${option}`)).getByRole("radio") as HTMLInputElement;
+}
+
+function checkboxIn(testId: string) {
+  return within(screen.getByTestId(testId)).getByRole("checkbox") as HTMLInputElement;
 }
 
 async function openPair() {
@@ -411,29 +467,54 @@ async function openPair() {
   return pairBtn as HTMLButtonElement;
 }
 
-function openMenu(trigger: HTMLElement) {
-  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+/** The pairing page's state: guard, waiting, compare, done, terminal… */
+function pairStep() {
+  return screen.getByTestId("pair-device-modal").getAttribute("data-step");
+}
+
+async function findPairStep(step: string) {
+  const panel = await screen.findByTestId("pair-device-modal");
+  await waitFor(() => expect(panel.getAttribute("data-step")).toBe(step));
+  return panel;
+}
+
+/** A device claimed the code: Preview request opens the compare step. */
+async function reviewRequest() {
+  const preview = await screen.findByTestId("pair-modal-preview-request");
+  await waitFor(() => expect((preview as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(preview);
+  return screen.findByTestId("pair-modal-step2");
 }
 
 describe("Devices & remote access page", () => {
-  it("shows this machine by hostname, keeps node details behind the info mark, and has no ticket numbers", async () => {
+  it("shows the v5 page: Access header, tabs, This machine lead, Your devices and Owner, and no ticket numbers", async () => {
     const harness = createHarness();
-    const card = await renderView(harness);
+    const lead = await renderView(harness);
 
     expect(screen.getByRole("heading", { name: "Devices & remote access" })).toBeTruthy();
-    expect(within(card).getByTestId("devices-machine-name").textContent).toContain("pop-os");
-    expect(within(card).getByText("This machine")).toBeTruthy();
-    expect(within(card).getByText("Only reachable from this machine")).toBeTruthy();
+    expect(screen.getByText("Manage who can reach this machine and what they can do.")).toBeTruthy();
+    const tabs = screen.getByRole("navigation", { name: "Access" });
+    expect(within(tabs).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Devices",
+      "Remote access",
+      "Machines",
+    ]);
+    expect(within(tabs).getByRole("button", { name: "Devices" }).getAttribute("aria-current")).toBe("page");
+    expect(within(lead).getByText("This machine")).toBeTruthy();
+    await waitFor(() => expect(within(lead).getByTestId("devices-machine-name").textContent).toBe("pop-os"));
+    expect(lead.textContent).toContain("Remote access is off");
+    expect(within(lead).getByRole("button", { name: "Manage access" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Pair a device/ }).getAttribute("data-lens-variant")).toBe("primary");
 
-    // Internals stay out of sight until the info mark is used.
+    const owner = screen.getByTestId("devices-owner-group");
+    expect(within(owner).getByText("Owner")).toBeTruthy();
+    expect(within(owner).getByText("Signed in on pop-os")).toBeTruthy();
+    expect(within(owner).getByText("Add a passkey")).toBeTruthy();
+    await waitFor(() => expect(within(owner).getByText("One linked machine")).toBeTruthy());
+
+    // Node internals stay off the Devices page.
     expect(screen.queryByText(NODE_ID)).toBeNull();
     expect(screen.queryByText(FINGERPRINT)).toBeNull();
-    fireEvent.focus(within(card).getByRole("button", { name: "About this machine" }));
-    expect((await screen.findAllByText(NODE_ID)).length).toBeGreaterThan(0);
-
-    const switchEl = within(card).getByRole("switch", { name: "Remote access" });
-    expect(switchEl.getAttribute("aria-checked")).toBe("false");
-
     const text = document.body.textContent ?? "";
     expect(text).not.toMatch(/\bT-\d+/);
     expect(text).not.toMatch(/4403/);
@@ -442,84 +523,91 @@ describe("Devices & remote access page", () => {
 
   it("falls back to a plain machine label when the hostname is not known", async () => {
     const harness = createHarness({ localNode: null });
-    const card = await renderView(harness);
-    expect(within(card).getByTestId("devices-machine-name").textContent).toContain("This computer");
-    expect(within(card).getByTestId("devices-machine-name").textContent).not.toContain(NODE_ID);
+    const lead = await renderView(harness);
+    expect(within(lead).getByTestId("devices-machine-name").textContent).toBe("This computer");
+    expect(lead.textContent).not.toContain(NODE_ID);
   });
 
-  it("defaults to None (no relay) when relayUrl and defaultRelayUrl are unset, and shows explicit Self-hosted relay", async () => {
-    // defaultRelayUrl used when explicitly supplied by Gateway.
+  it("keeps node details on This machine behind the info mark, below it", async () => {
+    const harness = createHarness();
+    await renderView(harness, { initialPage: { kind: "machine" } });
+    const card = await screen.findByTestId("devices-machine-card");
+    await waitFor(() => expect(within(card).getByTestId("devices-machine-name").textContent).toBe("pop-os"));
+    expect(screen.getByRole("heading", { name: "This machine" })).toBeTruthy();
+    expect(screen.getByText("See where pop-os is reachable and manage its links.")).toBeTruthy();
+    expect(screen.queryByText(NODE_ID)).toBeNull();
+    fireEvent.focus(await within(card).findByRole("button", { name: "About this machine" }));
+    expect((await screen.findAllByText(NODE_ID)).length).toBeGreaterThan(0);
+    const details = document.querySelector(".lens-tooltip-content[data-side]");
+    expect(details?.getAttribute("data-side")).toBe("bottom");
+    expect(within(card).getByTestId("machine-local-connection").textContent).toContain("This machine · Connected");
+    expect(within(card).getByTestId("machine-remote-access").textContent).toContain("Off");
+    expect(within(card).getByTestId("machine-owner-identity").textContent).toContain("Owner");
+    fireEvent.click(within(card).getByTestId("machine-remote-access"));
+    expect(await screen.findByTestId("devices-reach-panel")).toBeTruthy();
+  });
+
+  it("Remote access selects the saved relay, and defaults to None (no relay) when nothing is set", async () => {
     let harness = createHarness({
       defaultRelayUrl: "https://relay.default.example",
       remoteAccess: { carrierMode: "relay", relayUrl: "https://relay.default.example" },
     });
-    let card = await renderView(harness);
-    expect(within(card).getByTestId("devices-machine-reach").textContent).toContain(
-      "relay.default.example",
-    );
-    fireEvent.click(within(card).getByRole("button", { name: "Change" }));
-    expect((within(card).getByRole("radio", { name: /Self-hosted relay/ }) as HTMLInputElement).checked).toBe(true);
-    expect((within(card).getByLabelText("Relay address") as HTMLInputElement).value).toBe(
+    await renderView(harness);
+    let panel = await openReach();
+    expect(radio(panel, "self_hosted_relay").checked).toBe(true);
+    expect((within(panel).getByLabelText("HTTPS address") as HTMLInputElement).value).toBe(
       "https://relay.default.example",
     );
     cleanup();
 
-    // Neither set: defaults to None / No relay, never prefilling node.egregorelabs.io.
+    // Neither set: None, never prefilling node.egregorelabs.io.
     harness = createHarness({ defaultRelayUrl: null, remoteAccess: { carrierMode: "none" } });
-    card = await renderView(harness);
-    expect(within(card).getByTestId("devices-machine-reach").textContent).toContain("No relay");
-    expect(within(card).getByTestId("devices-machine-reach").textContent).not.toContain(
-      "node.egregorelabs.io",
-    );
-    fireEvent.click(within(card).getByRole("button", { name: "Change" }));
-    expect((within(card).getByRole("radio", { name: /^None$/ }) as HTMLInputElement).checked).toBe(true);
-    expect(within(card).queryByLabelText("Relay address")).toBeNull();
-    fireEvent.click(within(card).getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(harness.invoke).toHaveBeenCalledWith("remote_access_update", {
-        expectedGatewayUrl: GATEWAY,
-        enabled: false,
-        carrierMode: "direct",
-        publicUrl: null,
-        relayUrl: null,
-      });
-    });
-    await waitFor(() => expect(within(card).queryByTestId("devices-reach-panel")).toBeNull());
+    await renderView(harness);
+    panel = await openReach();
+    expect(radio(panel, "none").checked).toBe(true);
+    expect(screen.getByTestId("reach-lead").textContent).not.toContain("node.egregorelabs.io");
+    expect(within(panel).queryByLabelText("HTTPS address")).toBeNull();
+    // Nothing changed: Apply waits for a change.
+    expect((within(panel).getByTestId("reach-apply") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(radio(panel, "egregore_relay"));
+    fireEvent.click(radio(panel, "none"));
+    expect((within(panel).getByTestId("reach-apply") as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("offers None, Egregore relay, Self-hosted relay, Tunnel and Your own domain with field checks", async () => {
+  it("offers None, Egregore relay (with its consent line), Self-hosted relay, Tunnel and Your own domain with field checks", async () => {
     const harness = createHarness();
-    const card = await renderView(harness);
-    fireEvent.click(within(card).getByRole("button", { name: "Change" }));
+    await renderView(harness);
+    const panel = await openReach();
+    expect(screen.getByRole("heading", { name: "Remote access" })).toBeTruthy();
+    expect(screen.getByText("Control how phones and browsers reach pop-os.")).toBeTruthy();
 
-    const radios = within(card).getAllByRole("radio").map((el) => el.getAttribute("aria-label") ?? el.closest("label")?.textContent ?? "");
-    expect(radios.join("|")).toMatch(/None/);
-    expect(radios.join("|")).toMatch(/Egregore relay/);
-    expect(radios.join("|")).toMatch(/Self-hosted relay/);
-    expect(radios.join("|")).toMatch(/Tunnel/);
-    expect(radios.join("|")).toMatch(/Your own domain/);
+    const labels = within(panel).getAllByRole("radio").map((el) => el.closest("label")?.textContent ?? "");
+    expect(labels.join("|")).toMatch(/None/);
+    expect(labels.join("|")).toMatch(/Egregore relay/);
+    expect(labels.join("|")).toMatch(/Self-hosted relay/);
+    expect(labels.join("|")).toMatch(/Tunnel/);
+    expect(labels.join("|")).toMatch(/Your own domain/);
+    expect(within(panel).queryByLabelText("HTTPS address")).toBeNull();
 
-    // Only Self-hosted relay, Tunnel and Your own domain show an address field.
-    expect(within(card).queryByLabelText("Relay address")).toBeNull();
-    expect(within(card).queryByLabelText("Public address")).toBeNull();
+    fireEvent.click(radio(panel, "egregore_relay"));
+    expect(panel.textContent).toContain(RELAY_CONSENT_WORDING);
 
-    fireEvent.click(within(card).getByRole("radio", { name: /Tunnel/ }));
-    expect(within(card).queryByLabelText("Relay address")).toBeNull();
-    const publicInput = within(card).getByLabelText("Public address");
+    fireEvent.click(radio(panel, "proxy"));
+    const publicInput = within(panel).getByLabelText("HTTPS address");
     fireEvent.change(publicInput, { target: { value: "nexus.peer.example.invalid" } });
-    expect(within(card).getByTestId("reach-field-error").textContent).toBe(
+    expect(within(panel).getByTestId("reach-field-error").textContent).toBe(
       "Start the address with https://",
     );
-    expect((within(card).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(panel).getByTestId("reach-apply") as HTMLButtonElement).disabled).toBe(true);
 
     fireEvent.change(publicInput, { target: { value: "https://nexus.peer.example.invalid" } });
-    expect(within(card).queryByTestId("reach-field-error")).toBeNull();
+    expect(within(panel).queryByTestId("reach-field-error")).toBeNull();
 
     harness.pushFail(
       "remote_access_update",
       "Error invoking remote method 'plugin': PluginCommandError: [invalid_remote_access_url] publicUrl cannot contain embedded credentials",
     );
-    fireEvent.click(within(card).getByRole("button", { name: "Save" }));
+    fireEvent.click(within(panel).getByTestId("reach-apply"));
     await waitFor(() => {
       expect(harness.invoke).toHaveBeenCalledWith("remote_access_update", {
         expectedGatewayUrl: GATEWAY,
@@ -528,17 +616,16 @@ describe("Devices & remote access page", () => {
         publicUrl: "https://nexus.peer.example.invalid",
       });
     });
-    const fieldError = await within(card).findByTestId("reach-field-error");
+    const fieldError = await within(panel).findByTestId("reach-field-error");
     expect(fieldError.textContent).toBe("Leave the user name and password out of the address.");
     expect(document.body.textContent).not.toContain("[invalid_remote_access_url]");
-    expect(screen.queryByTestId("devices-error")).toBeNull();
 
     // Own domain maps to the direct carrier.
-    fireEvent.click(within(card).getByRole("radio", { name: /Your own domain/ }));
-    fireEvent.change(within(card).getByLabelText("Public address"), {
+    fireEvent.click(radio(panel, "direct"));
+    fireEvent.change(within(panel).getByLabelText("HTTPS address"), {
       target: { value: "https://nexus.example.com" },
     });
-    fireEvent.click(within(card).getByRole("button", { name: "Save" }));
+    fireEvent.click(within(panel).getByTestId("reach-apply"));
     await waitFor(() => {
       expect(harness.invoke).toHaveBeenCalledWith("remote_access_update", {
         expectedGatewayUrl: GATEWAY,
@@ -549,55 +636,47 @@ describe("Devices & remote access page", () => {
     });
   });
 
-  it("says Reachable at from effectivePublicUrl or publicUrl, and Connected only when the tunnel is connected", async () => {
-    // Connected relay.
+  it("the Current route card says Reachable at the Gateway's address, and Relay connected only when the tunnel is", async () => {
     let harness = createHarness({
       remoteAccess: { enabled: true, carrierMode: "relay", relayUrl: "https://node.egregorelabs.io" },
       tunnelState: "connected",
     });
-    let card = await renderView(harness);
-    expect(within(card).getByText(/Reachable at/).textContent).toContain(
-      "https://node.egregorelabs.io",
-    );
-    expect(within(card).getByTestId("devices-tunnel-state").textContent).toBe("Connected");
+    await renderView(harness, { initialPage: { kind: "reach" } });
+    let lead = screen.getByTestId("reach-lead");
+    expect(lead.textContent).toContain("Relay connected");
+    expect(lead.textContent).toContain("Reachable at https://node.egregorelabs.io");
     cleanup();
 
-    // Connecting: no Connected.
     harness = createHarness({
       remoteAccess: { enabled: true, carrierMode: "relay", relayUrl: "https://node.egregorelabs.io" },
       tunnelState: "connecting",
     });
-    card = await renderView(harness);
-    expect(within(card).getByTestId("devices-tunnel-state").textContent).toBe("Connecting…");
-    expect(within(card).queryByText("Connected")).toBeNull();
+    await renderView(harness, { initialPage: { kind: "reach" } });
+    lead = screen.getByTestId("reach-lead");
+    expect(lead.textContent).toContain("Relay connecting");
+    expect(lead.textContent).not.toContain("Relay connected");
     cleanup();
 
-    // Error: plain words with the last error, no Connected.
     harness = createHarness({
       remoteAccess: { enabled: true, carrierMode: "relay", relayUrl: "https://node.egregorelabs.io" },
       tunnelState: "error",
       tunnelError: "getaddrinfo ENOTFOUND node.egregorelabs.io",
     });
-    card = await renderView(harness);
-    expect(within(card).getByTestId("devices-tunnel-state").textContent).toBe("Not connected");
-    expect(within(card).getByTestId("devices-tunnel-error").textContent).toContain(
-      "Couldn't reach the relay",
-    );
-    expect(within(card).getByTestId("devices-tunnel-error").textContent).toContain(
+    await renderView(harness, { initialPage: { kind: "reach" } });
+    expect(screen.getByTestId("reach-lead").textContent).toContain("Relay not connected");
+    expect(screen.getByTestId("devices-tunnel-error").textContent).toContain("Couldn't reach the relay");
+    expect(screen.getByTestId("devices-tunnel-error").textContent).toContain(
       "getaddrinfo ENOTFOUND node.egregorelabs.io",
     );
-    expect(within(card).queryByText("Connected")).toBeNull();
     cleanup();
 
-    // Tunnel carrier: publicUrl used, no tunnel tag at all.
     harness = createHarness({
       remoteAccess: { enabled: true, carrierMode: "proxy", publicUrl: "https://nexus.peer.example.invalid" },
     });
-    card = await renderView(harness);
-    expect(within(card).getByText(/Reachable at/).textContent).toContain(
-      "https://nexus.peer.example.invalid",
-    );
-    expect(within(card).queryByTestId("devices-tunnel-state")).toBeNull();
+    await renderView(harness, { initialPage: { kind: "reach" } });
+    lead = screen.getByTestId("reach-lead");
+    expect(lead.textContent).toContain("Reachable at https://nexus.peer.example.invalid");
+    expect(lead.textContent).not.toMatch(/relay/i);
   });
 
   it("shows effectivePublicUrl exactly as returned and never makes up a per-machine host", async () => {
@@ -606,13 +685,15 @@ describe("Devices & remote access page", () => {
       remoteAccess: { enabled: true, carrierMode: "relay", relayUrl: "https://node.egregorelabs.io" },
       relayPublicUrl: opaque,
     });
-    const card = await renderView(harness);
-    expect(within(card).getByText(/Reachable at/).textContent).toBe(`Reachable at ${opaque}`);
+    await renderView(harness, { initialPage: { kind: "reach" } });
+    expect(screen.getByTestId("reach-lead").textContent).toContain(`Reachable at ${opaque}.`);
     const text = document.body.textContent ?? "";
-    expect(text).not.toMatch(/pop-os\./);
+    // v5 copy ends sentences with "pop-os."; the property is that no host is made up after the name.
+    expect(text).not.toMatch(/pop-os\.[a-z0-9]/);
     expect(text).not.toMatch(/7c45f2b5[.-]/);
     expect(text).not.toMatch(/[a-z0-9-]+\.node\.egregorelabs\.io/);
 
+    fireEvent.click(screen.getByRole("button", { name: "Devices" }));
     await openPair();
     const scanStep = await screen.findByTestId("pair-modal-step1");
     expect(within(scanStep).getByTestId("pair-modal-qr-svg").getAttribute("data-qr-value")).toBe(
@@ -620,23 +701,26 @@ describe("Devices & remote access page", () => {
     );
   });
 
-  it("turns remote access on from the switch in local direct mode (no relay), and shows a switch failure next to the switch", async () => {
+  it("turns remote access on with Apply changes in local direct mode (no relay), and shows a failure next to the form", async () => {
     const harness = createHarness({ remoteAccess: { carrierMode: "none" } });
-    const card = await renderView(harness);
-    const switchEl = within(card).getByRole("switch", { name: "Remote access" });
+    await renderView(harness);
+    const panel = await openReach();
+    const switchEl = checkboxIn("ra-switch");
+    expect(switchEl.checked).toBe(false);
+    expect(within(panel).getByText("Turn off to disconnect phones and browsers immediately.")).toBeTruthy();
 
     harness.pushFail(
       "remote_access_update",
       "PluginCommandError: [device_authority_sync_failed] daemon device authority sync failed",
     );
     fireEvent.click(switchEl);
-    const switchError = await within(card).findByTestId("ra-switch-error");
-    expect(switchError.getAttribute("role")).toBe("alert");
-    expect(switchError.textContent).not.toMatch(/\[[a-z_]+\]/);
-    expect(switchError.textContent).toContain("Nexus didn't confirm the change");
-    expect(screen.queryByTestId("devices-error")).toBeNull();
+    fireEvent.click(within(panel).getByTestId("reach-apply"));
+    const error = await within(panel).findByTestId("reach-field-error");
+    expect(error.getAttribute("role")).toBe("alert");
+    expect(error.textContent).not.toMatch(/\[[a-z_]+\]/);
+    expect(error.textContent).toContain("Nexus didn't confirm the change");
 
-    fireEvent.click(switchEl);
+    fireEvent.click(within(panel).getByTestId("reach-apply"));
     await waitFor(() => {
       expect(harness.invoke).toHaveBeenLastCalledWith("remote_access_update", {
         expectedGatewayUrl: GATEWAY,
@@ -645,26 +729,33 @@ describe("Devices & remote access page", () => {
         relayUrl: null,
       });
     });
-    await waitFor(() => expect(switchEl.getAttribute("aria-checked")).toBe("true"));
-    expect(within(card).queryByTestId("ra-switch-error")).toBeNull();
+    await waitFor(() => expect(checkboxIn("ra-switch").checked).toBe(true));
+    expect(screen.getByTestId("reach-lead").textContent).toContain("Your network only");
   });
 
-  it("lists your devices with See and Message only (no Operate, no Rename) and removes through the menu", async () => {
+  it("lists devices as rows into their page; the device page stages See and Message (no Operate) and saves", async () => {
     const harness = createHarness({ remoteAccess: { enabled: true } });
     await renderView(harness);
 
     const row = await screen.findByTestId("paired-device-dev_iphone");
-    expect(within(row).getByText("Owner's iPhone")).toBeTruthy();
-    expect(within(row).getByText(/Phone · active 4m ago/)).toBeTruthy();
-    const see = within(row).getByRole("button", { name: "See agents" });
-    const message = within(row).getByRole("button", { name: "Message agents" });
-    expect(see.getAttribute("aria-pressed")).toBe("true");
-    expect(message.getAttribute("aria-pressed")).toBe("false");
-    expect(within(row).queryByRole("button", { name: /Operate/ })).toBeNull();
-    expect(document.body.textContent).not.toMatch(/Operate/);
-    expect(within(row).queryByRole("button", { name: /Revoke/ })).toBeNull();
+    expect(row.textContent).toContain("Owner's iPhone · Phone");
+    expect(row.textContent).toContain("Last active 4 minutes ago");
+    expect(within(row).getByText("Online")).toBeTruthy();
+    fireEvent.click(row);
 
+    const detail = await screen.findByTestId("device-detail-dev_iphone");
+    expect(screen.getByRole("heading", { name: "Owner's iPhone · Phone" })).toBeTruthy();
+    expect(screen.getByText(/^Paired with pop-os on /)).toBeTruthy();
+    const see = checkboxIn("device-scope-read");
+    const message = checkboxIn("device-scope-message");
+    expect(see.checked).toBe(true);
+    expect(message.checked).toBe(false);
+    expect(document.body.textContent).not.toMatch(/Operate|Rename/);
+    const save = within(detail).getByTestId("device-save-access") as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
     fireEvent.click(message);
+    expect(callsOf(harness.invoke, "device_update_grants")).toHaveLength(0);
+    fireEvent.click(save);
     await waitFor(() => {
       expect(harness.invoke).toHaveBeenCalledWith("device_update_grants", {
         expectedGatewayUrl: GATEWAY,
@@ -672,20 +763,26 @@ describe("Devices & remote access page", () => {
         scopes: ["read", "message"],
       });
     });
-    await waitFor(() => expect(message.getAttribute("aria-pressed")).toBe("true"));
+    await waitFor(() => expect(checkboxIn("device-scope-message").checked).toBe(true));
+    expect(detail.textContent).toContain("On your network");
+    expect(detail.textContent).toContain("Last seen");
+  });
 
-    openMenu(within(row).getByRole("button", { name: "More for Owner's iPhone" }));
-    const menu = await screen.findByRole("menu");
-    expect(within(menu).queryByText(/Rename/)).toBeNull();
-    fireEvent.click(within(menu).getByRole("menuitem", { name: /Remove this device/ }));
+  it("removes a device only after Confirm removal, then shows it under a closed Removed fold", async () => {
+    const harness = createHarness({ remoteAccess: { enabled: true } });
+    await renderView(harness);
+    fireEvent.click(await screen.findByTestId("paired-device-dev_iphone"));
+    fireEvent.click(await screen.findByTestId("device-remove"));
+    expect(callsOf(harness.invoke, "device_revoke")).toHaveLength(0);
+    const confirm = screen.getByTestId("device-remove-confirm");
+    expect(confirm.textContent).toContain("Disconnect this phone from pop-os?");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Confirm removal" }));
     await waitFor(() => {
       expect(harness.invoke).toHaveBeenCalledWith("device_revoke", {
         expectedGatewayUrl: GATEWAY,
         deviceId: "dev_iphone",
       });
     });
-
-    // Removed devices fold into a closed "Removed" group.
     const fold = await screen.findByTestId("devices-removed");
     await waitFor(() => {
       expect(within(fold).getByText("Removed").closest("summary")?.textContent).toContain("2");
@@ -700,13 +797,11 @@ describe("Devices & remote access page", () => {
         activeDevice({ deviceId: "dev_msg", label: "Message Only Browser", deviceKind: "browser", scopes: ["message", "operate"] }),
       ],
     });
-    await renderView(harness);
-    const row = await screen.findByTestId("paired-device-dev_msg");
-    const see = within(row).getByRole("button", { name: "See agents" });
-    const message = within(row).getByRole("button", { name: "Message agents" });
-    expect(see.getAttribute("aria-pressed")).toBe("false");
-
-    fireEvent.click(message);
+    await renderView(harness, { initialPage: { kind: "device", deviceId: "dev_msg" } });
+    await screen.findByTestId("device-detail-dev_msg");
+    expect(checkboxIn("device-scope-read").checked).toBe(false);
+    fireEvent.click(checkboxIn("device-scope-message"));
+    fireEvent.click(screen.getByTestId("device-save-access"));
     await waitFor(() => {
       expect(harness.invoke).toHaveBeenCalledWith("device_update_grants", {
         expectedGatewayUrl: GATEWAY,
@@ -714,8 +809,9 @@ describe("Devices & remote access page", () => {
         scopes: ["operate"],
       });
     });
-    await waitFor(() => expect(message.getAttribute("aria-pressed")).toBe("false"));
-    fireEvent.click(see);
+    await waitFor(() => expect(checkboxIn("device-scope-message").checked).toBe(false));
+    fireEvent.click(checkboxIn("device-scope-read"));
+    fireEvent.click(screen.getByTestId("device-save-access"));
     await waitFor(() => {
       expect(harness.invoke).toHaveBeenCalledWith("device_update_grants", {
         expectedGatewayUrl: GATEWAY,
@@ -725,94 +821,158 @@ describe("Devices & remote access page", () => {
     });
   });
 
-  it("shows a device action failure on that device's row in plain words", async () => {
+  it("shows a device action failure on the device page in plain words", async () => {
     const harness = createHarness({ remoteAccess: { enabled: true } });
-    await renderView(harness);
-    const row = await screen.findByTestId("paired-device-dev_iphone");
+    await renderView(harness, { initialPage: { kind: "device", deviceId: "dev_iphone" } });
+    await screen.findByTestId("device-detail-dev_iphone");
 
     harness.pushFail("device_update_grants", "PluginCommandError: [device_revoked] cannot update grants on a revoked device");
-    fireEvent.click(within(row).getByRole("button", { name: "Message agents" }));
-    const rowError = await within(row).findByTestId("device-error-dev_iphone");
-    expect(rowError.textContent).toBe("This device was already removed.");
+    fireEvent.click(checkboxIn("device-scope-message"));
+    fireEvent.click(screen.getByTestId("device-save-access"));
+    expect((await screen.findByTestId("device-error-dev_iphone")).textContent).toBe(
+      "This device was already removed.",
+    );
 
     harness.pushFail("device_revoke", "PluginCommandError: [device_not_found] device not found");
-    openMenu(within(row).getByRole("button", { name: "More for Owner's iPhone" }));
-    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: /Remove this device/ }));
+    fireEvent.click(screen.getByTestId("device-remove"));
+    fireEvent.click(screen.getByTestId("device-confirm-removal"));
     await waitFor(() => {
-      expect(within(row).getByTestId("device-error-dev_iphone").textContent).toBe(
+      expect(screen.getByTestId("device-error-dev_iphone").textContent).toBe(
         "This device is no longer known to Nexus.",
       );
     });
-    expect(screen.queryByTestId("devices-error")).toBeNull();
+    expect(screen.getByTestId("device-detail-dev_iphone")).toBeTruthy();
   });
 
-  it("shows waiting devices with the match code, Approve and Refuse, and errors next to the request", async () => {
+  it("a pending request row opens Does the code match?; Approve device approves with the chosen access and opens the device", async () => {
     const now = Date.now();
     const harness = createHarness({
       remoteAccess: { enabled: true },
-      enrollments: [
-        {
-          enrollmentId: "denr_waiting",
-          confirmationCode: "482 913",
-          label: "iPhone 15",
-          deviceKind: "phone",
-          authKind: "webauthn_es256",
-          publicKeyFingerprint: "fp",
-          credentialId: "cred",
-          status: "claimed",
-          expiresAt: now + 300_000,
-          createdAt: now - 90_000,
-          claimedAt: now - 60_000,
-          resolvedAt: null,
-          approvedDeviceId: null,
-        },
-      ],
+      enrollments: [waitingEnrollment(now)],
     });
     await renderView(harness);
     const claim = await screen.findByTestId("pending-claim-denr_waiting");
-    expect(within(claim).getByText("iPhone 15")).toBeTruthy();
-    expect(within(claim).getByText("482 913")).toBeTruthy();
-    expect(within(claim).getByText(/Asked 1m ago/)).toBeTruthy();
+    expect(claim.textContent).toContain("Pending request");
+    expect(claim.textContent).toContain("Compare codes before approving");
+    fireEvent.click(claim);
+
+    const reviewStep = await screen.findByTestId("pair-modal-step2");
+    expect(screen.getByRole("heading", { name: "Does the code match?" })).toBeTruthy();
+    expect(screen.getByText("Check the number shown on your iPhone 15 before approving this device.")).toBeTruthy();
+    expect(within(reviewStep).getByTestId("pair-modal-confirmation-code").textContent).toBe("482 913");
+    expect(reviewStep.textContent).toContain("Read conversations and activity.");
+    expect(reviewStep.textContent).toContain("Send messages as you.");
 
     harness.pushFail(
       "device_approve_enrollment",
       "PluginCommandError: [confirmation_code_mismatch] confirmation code does not match",
     );
-    fireEvent.click(within(claim).getByRole("button", { name: "Approve" }));
-    const claimError = await within(claim).findByTestId("pending-error-denr_waiting");
-    expect(claimError.textContent).toBe("The codes don't match. Don't approve this device.");
+    fireEvent.click(screen.getByRole("button", { name: "Approve device" }));
+    expect((await screen.findByTestId("pair-modal-error")).textContent).toBe(
+      "The codes don't match. Don't approve this device.",
+    );
 
-    fireEvent.click(within(claim).getByRole("button", { name: "Approve" }));
+    fireEvent.click(checkboxIn("pair-scope-message"));
+    fireEvent.click(screen.getByRole("button", { name: "Approve device" }));
     await waitFor(() => {
       expect(callsOf(harness.invoke, "device_approve_enrollment").at(-1)?.[1]).toEqual({
         expectedGatewayUrl: GATEWAY,
         enrollmentId: "denr_waiting",
         confirmationCode: "482 913",
       });
+      expect(harness.invoke).toHaveBeenCalledWith("device_update_grants", {
+        expectedGatewayUrl: GATEWAY,
+        deviceId: "dev_denr_waiting",
+        scopes: ["read", "message"],
+      });
     });
-    await waitFor(() => expect(screen.queryByTestId("pending-claim-denr_waiting")).toBeNull());
-    expect(await screen.findByTestId("paired-device-dev_denr_waiting")).toBeTruthy();
+    expect(await screen.findByTestId("device-detail-dev_denr_waiting")).toBeTruthy();
   });
 
-  it("shows an empty Your devices card with Pair when there are no devices", async () => {
+  it("Waiting devices lists each request with Waiting, Decline and Compare code, and says when one is declined", async () => {
+    const now = Date.now();
+    const harness = createHarness({
+      remoteAccess: { enabled: true },
+      enrollments: [waitingEnrollment(now), waitingEnrollment(now, "denr_second", "Pixel")],
+    });
+    await renderView(harness);
+    const many = await screen.findByTestId("devices-pending-requests");
+    expect(many.textContent).toContain("Two pending requests");
+    fireEvent.click(many);
+
+    expect(screen.getByRole("heading", { name: "Waiting devices" })).toBeTruthy();
+    expect(screen.getByText("Two requests")).toBeTruthy();
+    const first = screen.getByTestId("pending-claim-denr_waiting");
+    expect(first.textContent).toContain("iPhone 15");
+    expect(first.textContent).toContain("Phone · Requested 1 minute ago");
+    expect(within(first).getByText("Waiting")).toBeTruthy();
+
+    fireEvent.click(within(first).getByRole("button", { name: "Decline" }));
+    await waitFor(() => {
+      expect(harness.invoke).toHaveBeenCalledWith("device_refuse_enrollment", {
+        expectedGatewayUrl: GATEWAY,
+        enrollmentId: "denr_waiting",
+      });
+    });
+    expect((await screen.findByTestId("devices-declined")).textContent).toContain(
+      "Request from iPhone 15 declined.",
+    );
+    await waitFor(() => expect(screen.queryByTestId("pending-claim-denr_waiting")).toBeNull());
+
+    fireEvent.click(
+      within(screen.getByTestId("pending-claim-denr_second")).getByRole("button", { name: "Compare code" }),
+    );
+    expect(await screen.findByTestId("pair-modal-step2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Codes differ" }));
+    await waitFor(() => {
+      expect(harness.invoke).toHaveBeenCalledWith("device_refuse_enrollment", {
+        expectedGatewayUrl: GATEWAY,
+        enrollmentId: "denr_second",
+      });
+    });
+    expect(await screen.findByTestId("devices-lead")).toBeTruthy();
+  });
+
+  it("shows an empty Your devices state with Pair a device in the header", async () => {
     const harness = createHarness({ devices: [] });
     await renderView(harness);
     const empty = await screen.findByTestId("devices-empty");
     expect(within(empty).getByText("No devices yet")).toBeTruthy();
-    expect(within(empty).getByRole("button", { name: "Pair a device" })).toBeTruthy();
+    expect(screen.getByTestId("devices-pair-btn").textContent).toContain("Pair a device");
   });
 
-  it("shows agent links in one row and opens them", async () => {
+  it("Owner rows open Owner identity, Create passkey, Machines and all Nexus settings", async () => {
+    const harness = createHarness();
+    const onOpenPeerLinks = vi.fn();
+    const onOpenSettings = vi.fn();
+    await renderView(harness, { onOpenPeerLinks, onOpenSettings });
+    fireEvent.click(await screen.findByTestId("devices-open-peer-links"));
+    expect(onOpenPeerLinks).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("devices-all-settings"));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Machines" }));
+    expect(onOpenPeerLinks).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByTestId("devices-add-passkey"));
+    expect(await screen.findByRole("heading", { name: "Create your passkey" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(await screen.findByTestId("devices-owner-row"));
+    expect(await screen.findByRole("heading", { name: "Owner identity" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Devices" }));
+    expect(await screen.findByTestId("devices-lead")).toBeTruthy();
+  });
+
+  it("Who can connect on Remote access opens Devices and Machines", async () => {
     const harness = createHarness();
     const onOpenPeerLinks = vi.fn();
     await renderView(harness, { onOpenPeerLinks });
-    const row = await screen.findByTestId("devices-links-row");
-    await waitFor(() => expect(within(row).getByText("1 connected")).toBeTruthy());
-    fireEvent.click(within(row).getByRole("button", { name: "Open agent links" }));
+    await openReach();
+    fireEvent.click(screen.getByTestId("devices-links-row"));
     expect(onOpenPeerLinks).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText("One paired device"));
+    expect(await screen.findByTestId("devices-lead")).toBeTruthy();
   });
 
-  it("shows a failed load in place of the machine card, and a failed refresh next to Refresh", async () => {
+  it("shows a failed load in place of the page, and a failed refresh as an alert with Try again", async () => {
     const harness = createHarness();
     harness.pushFail("devices_overview", "PluginCommandError: [forbidden] owner device management requires a local human admin");
     render(<DevicesRemoteAccessView ui={harness.ui} onBack={vi.fn()} />);
@@ -820,17 +980,24 @@ describe("Devices & remote access page", () => {
     expect(loadError.textContent).toContain("Lens isn't allowed to manage devices on this Gateway.");
     expect(loadError.textContent).not.toContain("[forbidden]");
     fireEvent.click(within(loadError).getByRole("button", { name: "Try again" }));
-    expect(await screen.findByTestId("devices-machine-card")).toBeTruthy();
+    expect(await screen.findByTestId("devices-lead")).toBeTruthy();
 
+    // A later failed refresh keeps the page and says so, with Try again.
+    fireEvent.click(await screen.findByTestId("paired-device-dev_iphone"));
     harness.pushFail("devices_overview", "Gateway overview unavailable");
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    fireEvent.click(checkboxIn("device-scope-message"));
+    fireEvent.click(screen.getByTestId("device-save-access"));
     const refreshError = await screen.findByTestId("devices-refresh-error");
+    expect(refreshError.getAttribute("role")).toBe("alert");
     expect(refreshError.textContent).toContain("Couldn't refresh");
     expect(refreshError.textContent).toContain("Gateway overview unavailable");
+    expect(screen.getByTestId("device-detail-dev_iphone")).toBeTruthy();
+    fireEvent.click(within(refreshError).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByTestId("devices-refresh-error")).toBeNull());
   });
 });
 
-describe("Pair a device window", () => {
+describe("Pair a device page", () => {
   it("turns remote access on in place for opted-in relay, then shows the code, then approves with the chosen access", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     Object.defineProperty(navigator, "clipboard", {
@@ -843,7 +1010,7 @@ describe("Pair a device window", () => {
     await renderView(harness);
     await openPair();
 
-    const guard = await screen.findByTestId("pair-modal-guard");
+    const guard = await findPairStep("guard");
     expect(guard.textContent).toContain("Remote access is off on pop-os");
     expect(guard.textContent).toContain("node.egregorelabs.io");
     expect(screen.queryByText("Remote access required")).toBeNull();
@@ -869,25 +1036,31 @@ describe("Pair a device window", () => {
     const qr = within(scanStep).getByTestId("pair-modal-qr-svg");
     expect(qr.getAttribute("data-qr-value")).toBe(expectedUrl);
     expect(qr.querySelector("path")?.getAttribute("d")).toBe(buildQrSvgGeometry(expectedUrl).pathData);
-    expect(within(scanStep).getByTestId("pair-modal-pairing-code").textContent).toBe("K7QP-2MX2");
-    expect(within(scanStep).getByTestId("pair-modal-countdown").textContent).toMatch(/^[45]:\d\d$/);
-    fireEvent.click(within(scanStep).getByTestId("pair-modal-copy-url"));
+    expect(screen.getByRole("heading", { name: "Pair a device" })).toBeTruthy();
+    expect(
+      screen.getByText("Scan the code on pop-os with your phone’s camera. Then compare the number on both devices."),
+    ).toBeTruthy();
+    expect(screen.getByTestId("pair-modal-countdown").textContent).toMatch(/^0[45]:\d\d$/);
+    expect(screen.getByText(/Waiting for your device ·/).textContent).toMatch(/remaining$/);
+    // The code stays folded until Use a pairing code.
+    expect(screen.queryByTestId("pair-modal-pairing-code")).toBeNull();
+    expect((screen.getByTestId("pair-modal-preview-request") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Use a pairing code" }));
+    expect(screen.getByTestId("pair-modal-pairing-code").textContent).toBe("K7QP-2MX2");
+    fireEvent.click(screen.getByTestId("pair-modal-copy-url"));
     await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expectedUrl));
-    expect(screen.getByText("Waiting for your device…")).toBeTruthy();
 
     harness.markClaimed("denr_new_1", "iPhone 15");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_600);
     });
-    const reviewStep = await screen.findByTestId("pair-modal-step2");
-    expect(within(reviewStep).getByText("iPhone 15")).toBeTruthy();
+    const reviewStep = await reviewRequest();
+    expect(screen.getByText("Check the number shown on your iPhone 15 before approving this device.")).toBeTruthy();
     expect(within(reviewStep).getByTestId("pair-modal-confirmation-code").textContent).toBe("482 913");
-    const see = within(reviewStep).getByRole("button", { name: "See" });
-    const message = within(reviewStep).getByRole("button", { name: "Message" });
-    expect(see.getAttribute("aria-pressed")).toBe("true");
-    expect(message.getAttribute("aria-pressed")).toBe("false");
-    expect(within(reviewStep).queryByRole("button", { name: "Operate" })).toBeNull();
-    fireEvent.click(message);
+    expect(checkboxIn("pair-scope-read").checked).toBe(true);
+    expect(checkboxIn("pair-scope-message").checked).toBe(false);
+    expect(reviewStep.textContent).not.toMatch(/Operate/);
+    fireEvent.click(checkboxIn("pair-scope-message"));
 
     fireEvent.click(screen.getByTestId("pair-modal-approve"));
     await waitFor(() => {
@@ -902,10 +1075,9 @@ describe("Pair a device window", () => {
         scopes: ["read", "message"],
       });
     });
-    const done = await screen.findByTestId("pair-modal-done");
-    expect(done.textContent).toContain("iPhone 15 is one of your devices");
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    await waitFor(() => expect(screen.queryByTestId("pair-device-modal")).toBeNull());
+    // Approved with no grants problem: the new device's page opens.
+    expect(await screen.findByTestId("device-detail-dev_denr_new_1")).toBeTruthy();
+    expect(screen.queryByTestId("pair-device-modal")).toBeNull();
   });
 
   it("keeps a configured tunnel when turning remote access on for pairing", async () => {
@@ -914,7 +1086,7 @@ describe("Pair a device window", () => {
     });
     await renderView(harness);
     await openPair();
-    const guard = await screen.findByTestId("pair-modal-guard");
+    const guard = await findPairStep("guard");
     expect(guard.textContent).toContain("nexus.peer.example.invalid");
     fireEvent.click(screen.getByTestId("pair-modal-enable-remote-access"));
     await waitFor(() => {
@@ -933,7 +1105,7 @@ describe("Pair a device window", () => {
     });
     await renderView(harness);
     await openPair();
-    await screen.findByTestId("pair-modal-guard");
+    await findPairStep("guard");
 
     // 1. PUT fails: stays on step 0 with a visible error.
     harness.pushFail("remote_access_update", "PluginCommandError: [forbidden] owner device management requires a local human admin");
@@ -942,7 +1114,7 @@ describe("Pair a device window", () => {
     expect(modalError.getAttribute("role")).toBe("alert");
     expect(modalError.textContent).toContain("Couldn't turn on remote access");
     expect(modalError.textContent).toContain("Lens isn't allowed to manage devices on this Gateway.");
-    expect(screen.getByTestId("pair-modal-guard")).toBeTruthy();
+    expect(pairStep()).toBe("guard");
     expect(callsOf(harness.invoke, "device_issue_enrollment")).toHaveLength(0);
 
     // 2. Enrollment fails after remote access is on: visible, with Try again.
@@ -964,7 +1136,7 @@ describe("Pair a device window", () => {
     await waitFor(() => {
       expect(screen.getByTestId("pair-modal-error").textContent).toContain("Couldn't check for your device");
     });
-    expect(screen.queryByTestId("pair-modal-terminal")).toBeNull();
+    expect(pairStep()).not.toBe("terminal");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_600);
     });
@@ -975,7 +1147,7 @@ describe("Pair a device window", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_600);
     });
-    await screen.findByTestId("pair-modal-step2");
+    await reviewRequest();
     harness.pushFail("device_approve_enrollment", "PluginCommandError: [confirmation_code_mismatch] confirmation code does not match");
     fireEvent.click(screen.getByTestId("pair-modal-approve"));
     await waitFor(() => {
@@ -998,12 +1170,12 @@ describe("Pair a device window", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_600);
     });
-    const reviewStep = await screen.findByTestId("pair-modal-step2");
-    fireEvent.click(within(reviewStep).getByRole("button", { name: "Message" }));
+    await reviewRequest();
+    fireEvent.click(checkboxIn("pair-scope-message"));
     harness.pushFail("device_update_grants", "Gateway overview unavailable");
     fireEvent.click(screen.getByTestId("pair-modal-approve"));
-    const done = await screen.findByTestId("pair-modal-done");
-    expect(done.textContent).toContain("iPhone 15 is one of your devices");
+    await waitFor(() => expect(pairStep()).toBe("done"));
+    expect(screen.getByTestId("pair-device-modal").textContent).toContain("iPhone 15 is one of your devices");
     expect(screen.getByTestId("pair-modal-error").textContent).toContain(
       "Couldn't give it Message access",
     );
@@ -1015,12 +1187,12 @@ describe("Pair a device window", () => {
     });
     await renderView(harness);
     await openPair();
-    await screen.findByTestId("pair-modal-guard");
+    await findPairStep("guard");
 
     harness.pushFail("devices_overview", "Gateway overview unavailable");
     fireEvent.click(screen.getByTestId("pair-modal-enable-remote-access"));
-    const refreshError = await screen.findByTestId("pair-modal-refresh-error");
-    expect(refreshError.textContent).toContain("Couldn't refresh");
+    await waitFor(() => expect(pairStep()).toBe("refresh-error"));
+    expect(screen.getByTestId("pair-device-modal").textContent).toContain("Couldn't refresh");
     expect(screen.queryByTestId("pair-modal-enable-remote-access")).toBeNull();
     expect(callsOf(harness.invoke, "remote_access_update")).toHaveLength(1);
 
@@ -1043,7 +1215,7 @@ describe("Pair a device window", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_600);
     });
-    await screen.findByTestId("pair-modal-step2");
+    await reviewRequest();
     const atClaim = callsOf(harness.invoke, "devices_overview").length;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_600);
@@ -1054,7 +1226,8 @@ describe("Pair a device window", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_600);
     });
-    expect((await screen.findByTestId("pair-modal-terminal")).textContent).toContain("The code expired");
+    await waitFor(() => expect(pairStep()).toBe("terminal"));
+    expect(screen.getByTestId("pair-device-modal").textContent).toContain("The code expired");
     expect(screen.queryByTestId("pair-modal-approve")).toBeNull();
     const afterEnd = callsOf(harness.invoke, "devices_overview").length;
     await act(async () => {
@@ -1068,22 +1241,24 @@ describe("Pair a device window", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_600);
     });
-    await screen.findByTestId("pair-modal-step2");
+    await reviewRequest();
     harness.setEnrollmentStatus("denr_new_2", "approved");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_600);
     });
-    expect((await screen.findByTestId("pair-modal-done")).textContent).toContain("iPad is one of your devices");
+    await waitFor(() => expect(pairStep()).toBe("done"));
+    expect(screen.getByTestId("pair-device-modal").textContent).toContain("iPad is one of your devices");
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByTestId("pair-device-modal")).toBeNull());
 
+    fireEvent.click(screen.getByRole("button", { name: "Devices" }));
     await openPair();
     await screen.findByTestId("pair-modal-step1");
     harness.markClaimed("denr_new_3", "Watch");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_600);
     });
-    await screen.findByTestId("pair-modal-step2");
+    await reviewRequest();
     fireEvent.click(screen.getByTestId("pair-modal-refuse"));
     await waitFor(() => {
       expect(harness.invoke).toHaveBeenCalledWith("device_refuse_enrollment", {
@@ -1105,7 +1280,7 @@ describe("Pair a device window", () => {
     await renderView(harness);
     await openPair();
 
-    const guard = await screen.findByTestId("pair-modal-guard");
+    const guard = await findPairStep("guard");
     expect(guard.textContent).toContain("Phones can't reach pop-os yet");
     expect(guard.textContent).toContain("node.egregorelabs.io");
     await act(async () => {
@@ -1149,7 +1324,7 @@ describe("Pair a device window", () => {
     });
     await renderView(harness);
     await openPair();
-    await screen.findByTestId("pair-modal-guard");
+    await findPairStep("guard");
 
     fireEvent.click(screen.getByTestId("pair-modal-enable-remote-access"));
     await waitFor(() => expect(callsOf(harness.invoke, "remote_access_update")).toHaveLength(1));
@@ -1158,15 +1333,12 @@ describe("Pair a device window", () => {
     expect(error.textContent).toContain("The relay isn't available yet. Try again later.");
     expect(error.textContent).toContain("getaddrinfo ENOTFOUND node.egregorelabs.io");
     expect(error.textContent).not.toMatch(/\[[a-z_]+\]/);
-    expect(screen.getByTestId("pair-modal-guard")).toBeTruthy();
+    expect(pairStep()).toBe("guard");
     expect(screen.getByTestId("pair-modal-enable-remote-access").textContent).toContain("Try again");
     expect(screen.getByRole("button", { name: "Choose another way" })).toBeTruthy();
     expect(callsOf(harness.invoke, "device_issue_enrollment")).toHaveLength(0);
 
     // The page tells the same truth: relay, not connected.
-    const reach = screen.getByTestId("devices-machine-reach");
-    expect(reach.textContent).toContain("Egregore relay");
-    expect(within(reach).getByTestId("devices-tunnel-state").textContent).toBe("Not connected");
 
     // Try again repeats the relay request and still does not enroll.
     fireEvent.click(screen.getByTestId("pair-modal-enable-remote-access"));
@@ -1185,7 +1357,7 @@ describe("Pair a device window", () => {
     });
     await renderView(harness);
     await openPair();
-    await screen.findByTestId("pair-modal-guard");
+    await findPairStep("guard");
 
     fireEvent.click(screen.getByTestId("pair-modal-enable-remote-access"));
     await waitFor(() => expect(callsOf(harness.invoke, "remote_access_update")).toHaveLength(1));
@@ -1199,7 +1371,7 @@ describe("Pair a device window", () => {
         "The relay isn't available yet. Try again later.",
       );
     });
-    expect(screen.getByTestId("pair-modal-guard")).toBeTruthy();
+    expect(pairStep()).toBe("guard");
     expect(callsOf(harness.invoke, "device_issue_enrollment")).toHaveLength(0);
   });
 
@@ -1214,7 +1386,7 @@ describe("Pair a device window", () => {
     });
     await renderView(harness);
     await openPair();
-    await screen.findByTestId("pair-modal-guard");
+    await findPairStep("guard");
     fireEvent.click(screen.getByTestId("pair-modal-enable-remote-access"));
     await waitFor(() => expect(callsOf(harness.invoke, "remote_access_update")).toHaveLength(1));
     expect(callsOf(harness.invoke, "device_issue_enrollment")).toHaveLength(0);
@@ -1231,45 +1403,39 @@ describe("Pair a device window", () => {
     );
   });
 
-  it("Choose another way closes the window and opens Change on the saved option", async () => {
+  it("Choose another way leaves pairing for Remote access on the saved option", async () => {
     const harness = createHarness({
       devices: [],
       remoteAccess: { enabled: true, carrierMode: "direct", publicUrl: null, relayUrl: null },
     });
-    const card = await renderView(harness);
+    await renderView(harness);
     await openPair();
-    await screen.findByTestId("pair-modal-guard");
+    await findPairStep("guard");
     fireEvent.click(screen.getByRole("button", { name: "Choose another way" }));
     await waitFor(() => expect(screen.queryByTestId("pair-device-modal")).toBeNull());
-    expect(within(card).getByTestId("devices-reach-panel")).toBeTruthy();
-    expect((within(card).getByRole("radio", { name: /^None$/ }) as HTMLInputElement).checked).toBe(true);
+    const panel = await screen.findByTestId("devices-reach-panel");
+    expect(radio(panel, "none").checked).toBe(true);
     expect(callsOf(harness.invoke, "remote_access_update")).toHaveLength(0);
     expect(callsOf(harness.invoke, "device_issue_enrollment")).toHaveLength(0);
   });
 
-  it("returns focus to Pair a device, keeps Tab inside the window, and closes on Escape", async () => {
-    const harness = createHarness({ remoteAccess: { enabled: true } });
-    await renderView(harness);
-    const pairBtn = (await screen.findByTestId("devices-pair-btn")) as HTMLButtonElement;
-    await waitFor(() => expect(pairBtn.disabled).toBe(false));
-    pairBtn.focus();
-    fireEvent.click(pairBtn);
-
-    const modal = await screen.findByTestId("pair-device-modal");
-    await waitFor(() => expect(modal.contains(document.activeElement)).toBe(true));
-    for (let i = 0; i < 6; i += 1) {
-      fireEvent.keyDown(document.activeElement ?? document, { key: "Tab" });
-      expect(modal.contains(document.activeElement)).toBe(true);
-    }
-    for (let i = 0; i < 6; i += 1) {
-      fireEvent.keyDown(document.activeElement ?? document, { key: "Tab", shiftKey: true });
-      expect(modal.contains(document.activeElement)).toBe(true);
-    }
-    fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => {
-      expect(screen.queryByTestId("pair-device-modal")).toBeNull();
-      expect(document.activeElement).toBe(pairBtn);
+  it("Cancel leaves the pair page for Devices and stops waiting for the device", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const harness = createHarness({
+      remoteAccess: { enabled: true, carrierMode: "relay", relayUrl: "https://node.egregorelabs.io" },
+      relayPublicUrl: "https://node.egregorelabs.io",
     });
+    await renderView(harness);
+    await openPair();
+    await screen.findByTestId("pair-modal-step1");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByTestId("devices-lead")).toBeTruthy();
+    expect(screen.queryByTestId("pair-device-modal")).toBeNull();
+    const after = callsOf(harness.invoke, "devices_overview").length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_000);
+    });
+    expect(callsOf(harness.invoke, "devices_overview").length).toBe(after);
   });
 });
 
@@ -1286,8 +1452,11 @@ describe("Devices wiring and wording", () => {
     cleanup();
     const onOpenDevices = vi.fn();
     render(<PeerLinksView ui={harness.ui} onBack={vi.fn()} onOpenDevices={onOpenDevices} />);
-    fireEvent.click(await screen.findByTestId("nexus-links-open-devices"));
-    expect(onOpenDevices).toHaveBeenCalledTimes(1);
+    await screen.findByTestId("nexus-links-lead");
+    fireEvent.click(screen.getByRole("button", { name: "Devices" }));
+    expect(onOpenDevices).toHaveBeenLastCalledWith();
+    fireEvent.click(screen.getByRole("button", { name: "Remote access" }));
+    expect(onOpenDevices).toHaveBeenLastCalledWith("reach");
 
     cleanup();
     render(
@@ -1302,6 +1471,23 @@ describe("Devices wiring and wording", () => {
     expect(await screen.findByTestId("nexus-settings-devices")).toBeTruthy();
     expect(screen.getByTestId("nexus-devices-view")).toBeTruthy();
     expect(screen.getAllByText("Devices & remote access").length).toBeGreaterThan(0);
+    expect(await screen.findByTestId("devices-lead")).toBeTruthy();
+  });
+
+  it("opens the Access pages from surface params: page, device and enrollment ids, and the reach view", () => {
+    expect(devicesPageFromParams({ view: "devices" })).toEqual({ kind: "devices" });
+    expect(devicesPageFromParams({ view: "reach" })).toEqual({ kind: "reach" });
+    expect(devicesPageFromParams({ view: "devices", page: "device", device: "dev_1" })).toEqual({
+      kind: "device",
+      deviceId: "dev_1",
+    });
+    expect(devicesPageFromParams({ view: "devices", page: "device" })).toEqual({ kind: "devices" });
+    expect(devicesPageFromParams({ view: "devices", page: "confirm", enrollment: "denr_1" })).toEqual({
+      kind: "confirm",
+      enrollmentId: "denr_1",
+    });
+    for (const page of ["pair", "owner", "machine", "waiting", "signup", "passkey"] as const)
+      expect(devicesPageFromParams({ view: "devices", page })).toEqual({ kind: page });
   });
 
   it("turns Gateway error codes into plain words", () => {
@@ -1349,74 +1535,58 @@ describe("Devices wiring and wording", () => {
   });
 });
 
-describe("Devices page self-review fixes", () => {
-  it("with proxy and no address, the Through row and Change agree and nothing claims the relay", async () => {
+describe("Devices page route wording", () => {
+  it("with proxy and no address, Remote access says no address yet, selects Tunnel, and nothing claims the relay", async () => {
     const harness = createHarness({
       remoteAccess: { enabled: true, carrierMode: "proxy", publicUrl: null, relayUrl: null },
     });
-    const card = await renderView(harness);
-    const reach = within(card).getByTestId("devices-machine-reach");
-    expect(reach.textContent).toContain("Tunnel");
-    expect(within(reach).getByTestId("devices-reach-missing").textContent).toBe("No address yet");
-    expect(reach.textContent).not.toMatch(/relay/i);
-    expect(reach.textContent).not.toContain("node.egregorelabs.io");
-    expect(within(card).getByText(/Not reachable yet/)).toBeTruthy();
-    expect(within(card).queryByText("Waiting for an address")).toBeNull();
-
-    fireEvent.click(within(card).getByRole("button", { name: "Change" }));
-    const selected = within(card)
-      .getAllByRole("radio")
-      .find((radio) => (radio as HTMLInputElement).checked);
-    expect(selected?.getAttribute("aria-label")).toBe("Tunnel");
-    expect((within(card).getByLabelText("Public address") as HTMLInputElement).value).toBe("");
+    await renderView(harness);
+    expect(screen.getByTestId("devices-lead").textContent).not.toMatch(/relay/i);
+    const panel = await openReach();
+    const lead = screen.getByTestId("reach-lead");
+    expect(lead.textContent).toContain("Tunnel: no address yet");
+    expect(lead.textContent).toContain("pop-os has no address phones can use yet.");
+    expect(lead.textContent).not.toMatch(/relay/i);
+    expect(lead.textContent).not.toContain("node.egregorelabs.io");
+    expect(radio(panel, "proxy").checked).toBe(true);
+    expect((within(panel).getByLabelText("HTTPS address") as HTMLInputElement).value).toBe("");
   });
 
-  it("with direct and no publicUrl, shows Your network only / No relay and selects None", async () => {
+  it("with direct and no publicUrl, says Your network only and selects None", async () => {
     const harness = createHarness({
       remoteAccess: { enabled: true, carrierMode: "direct", publicUrl: null, relayUrl: null },
     });
-    const card = await renderView(harness);
-    const reach = within(card).getByTestId("devices-machine-reach");
-    expect(reach.textContent).toContain("Your network only");
-    expect(within(reach).getByTestId("devices-no-relay-tag").textContent).toBe("No relay");
-    expect(reach.textContent).not.toContain("node.egregorelabs.io");
-
-    fireEvent.click(within(card).getByRole("button", { name: "Change" }));
-    const selected = within(card)
-      .getAllByRole("radio")
-      .find((radio) => (radio as HTMLInputElement).checked);
-    expect(selected?.getAttribute("aria-label")).toBe("None");
+    await renderView(harness);
+    expect(screen.getByTestId("devices-lead").textContent).toContain(
+      "Your paired devices connect on your network only.",
+    );
+    const panel = await openReach();
+    expect(screen.getByTestId("reach-lead").textContent).toContain("Your network only");
+    expect(screen.getByTestId("reach-lead").textContent).not.toContain("node.egregorelabs.io");
+    expect(radio(panel, "none").checked).toBe(true);
   });
 
-  it("shows the relay only when the saved carrier is the relay", async () => {
+  it("speaks of the relay only when the saved carrier is the relay", async () => {
     const harness = createHarness({
       remoteAccess: { enabled: true, carrierMode: "relay", relayUrl: "https://node.egregorelabs.io" },
     });
-    const card = await renderView(harness);
-    const reach = within(card).getByTestId("devices-machine-reach");
-    expect(reach.textContent).toContain("Egregore relay");
-    expect(within(reach).queryByTestId("devices-reach-missing")).toBeNull();
+    await renderView(harness);
+    expect(screen.getByTestId("devices-lead").textContent).toContain(
+      "Your paired devices connect through a relay. You can turn access off here.",
+    );
+    const panel = await openReach();
+    expect(radio(panel, "egregore_relay").checked).toBe(true);
   });
 
-  it("draws Change as a plain small Lens button, not an accent link", async () => {
+  it("draws Manage access as a plain Lens button and Pair a device as the primary", async () => {
     const harness = createHarness();
-    const card = await renderView(harness);
-    const change = within(card).getByRole("button", { name: "Change" });
-    expect(change.classList.contains("lens-button")).toBe(true);
-    expect(change.getAttribute("data-lens-variant")).toBe("ghost");
-    expect(change.getAttribute("data-lens-size")).toBe("sm");
-  });
-
-  it("opens the machine details below the info mark", async () => {
-    const harness = createHarness();
-    const card = await renderView(harness);
-    fireEvent.focus(within(card).getByRole("button", { name: "About this machine" }));
-    const details = await waitFor(() => {
-      const el = document.querySelector(".lens-tooltip-content[data-side]");
-      if (!el) throw new Error("details not open");
-      return el;
-    });
-    expect(details.getAttribute("data-side")).toBe("bottom");
+    await renderView(harness);
+    const manage = screen.getByTestId("devices-manage-access");
+    expect(manage.classList.contains("lens-button")).toBe(true);
+    expect(manage.getAttribute("data-lens-variant")).toBe("default");
+    expect(screen.getByTestId("devices-pair-btn").getAttribute("data-lens-variant")).toBe("primary");
+    fireEvent.click(manage);
+    expect(await screen.findByTestId("devices-reach-panel")).toBeTruthy();
   });
 });
 
@@ -1451,7 +1621,7 @@ describe("Pairing waits for the Gateway's pairing capability", () => {
     const unsupported = await screen.findByTestId("pair-modal-unsupported");
     expect(unsupported.textContent).toContain("Pairing your phone is available after the next update.");
     const modal = screen.getByTestId("pair-device-modal");
-    expect(within(modal).queryByTestId("pair-modal-guard")).toBeNull();
+    expect(pairStep()).toBe("unsupported");
     expect(within(modal).queryByTestId("pair-modal-qr-svg")).toBeNull();
     expect(within(modal).queryByTestId("pair-modal-pairing-code")).toBeNull();
     const actionNames = within(modal)
@@ -1464,27 +1634,28 @@ describe("Pairing waits for the Gateway's pairing capability", () => {
     expect(callsOf(harness.invoke, "device_issue_enrollment")).toHaveLength(0);
     expect(callsOf(harness.invoke, "remote_access_update")).toHaveLength(0);
 
-    const closeButtons = within(modal).getAllByRole("button", { name: "Close" });
-    fireEvent.click(closeButtons[closeButtons.length - 1]!);
+    fireEvent.click(within(modal).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByTestId("pair-device-modal")).toBeNull());
 
     // Waiting devices can still be approved, and devices removed.
-    fireEvent.click(
-      within(screen.getByTestId("pending-claim-denr_waiting")).getByRole("button", { name: "Approve" }),
-    );
+    fireEvent.click(await screen.findByTestId("pending-claim-denr_waiting"));
+    fireEvent.click(await screen.findByRole("button", { name: "Approve device" }));
     await waitFor(() => expect(callsOf(harness.invoke, "device_approve_enrollment")).toHaveLength(1));
-    const row = await screen.findByTestId("paired-device-dev_iphone");
-    openMenu(within(row).getByRole("button", { name: "More for Owner's iPhone" }));
-    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: /Remove this device/ }));
+    await screen.findByTestId("device-detail-dev_denr_waiting");
+    fireEvent.click(screen.getByRole("button", { name: "Devices" }));
+    fireEvent.click(await screen.findByTestId("paired-device-dev_iphone"));
+    fireEvent.click(await screen.findByTestId("device-remove"));
+    fireEvent.click(screen.getByTestId("device-confirm-removal"));
     await waitFor(() => expect(callsOf(harness.invoke, "device_revoke")).toHaveLength(1));
   });
 
-  it("the empty-state Pair behaves the same without the capability, even when remote access is off", async () => {
+  it("Pair behaves the same without the capability with no devices, even when remote access is off", async () => {
     const harness = createHarness({ pairingCapability: "missing", devices: [] });
     await renderView(harness);
-    fireEvent.click(within(await screen.findByTestId("devices-empty")).getByRole("button", { name: "Pair a device" }));
+    await screen.findByTestId("devices-empty");
+    await openPair();
     expect(await screen.findByTestId("pair-modal-unsupported")).toBeTruthy();
-    expect(screen.queryByTestId("pair-modal-guard")).toBeNull();
+    expect(pairStep()).toBe("unsupported");
     expect(callsOf(harness.invoke, "remote_access_update")).toHaveLength(0);
     expect(callsOf(harness.invoke, "device_issue_enrollment")).toHaveLength(0);
   });

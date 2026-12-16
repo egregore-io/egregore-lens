@@ -237,7 +237,7 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
       </header>}
       {empty && homeActive !== false && <ProjectWelcome projects={projects} onOpenProject={enter} />}
       {(!empty || partial || rows.length || requests.length || alerts.length) ? <ProjectsHomeNeeds scope="queue" portfolio
-        unknown={partial} requests={requests} alerts={alerts} active={homeActive} /> : null}
+        unknown={partial} requests={requests} alerts={alerts} /> : null}
       {cards.length > 0 && <div className="pc-filters" role="group" aria-label="Filter by project activity">
         {(Object.keys(filters) as Filter[]).map(key => <button key={key} type="button" data-work={key}
           aria-pressed={filter === key} onClick={() => setFilter(key)}>

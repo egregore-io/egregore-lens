@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import { reportRendererFailure } from "@/lib/rendererLog";
 import { type LensRuntimeContract, useLensRuntimeOptional } from "@/runtime";
 import type { ProjectManagerLinkRef, ProjectRuntimeLink } from "@/runtime/types/projects";
 
@@ -67,8 +68,24 @@ export function useProjectLinks(projectId: string | null): ProjectLinks {
     // A failed designation read leaves ordinary targets available. Runtime
     // adapters can either throw synchronously or reject a pending read.
     const [detail, designation] = await Promise.all([
-      Promise.resolve().then(() => runtime.projects.get(projectId)).catch(() => null),
-      Promise.resolve().then(() => runtime.projects.getManager(projectId)).catch(() => null),
+      Promise.resolve().then(() => runtime.projects.get(projectId)).catch((error: unknown) => {
+        reportRendererFailure(
+          "projects.links.read_failed",
+          "lens.projects.links",
+          `project detail read failed (${projectId})`,
+          { error, details: { projectId } },
+        );
+        return null;
+      }),
+      Promise.resolve().then(() => runtime.projects.getManager(projectId)).catch((error: unknown) => {
+        reportRendererFailure(
+          "projects.links.read_failed",
+          "lens.projects.links",
+          `project manager designation read failed (${projectId})`,
+          { error, details: { projectId } },
+        );
+        return null;
+      }),
     ]);
     if (sequence !== request.current) return;
     setState({

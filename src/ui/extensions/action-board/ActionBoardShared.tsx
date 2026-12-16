@@ -215,6 +215,20 @@ export function ActionStatusChip({ status, scope = "", target = "", cardTitle, d
   );
 }
 
+/**
+ * A status as a read-only chip: the status menu's face (ring, colour and the
+ * column's name) without its menu. Activity draws a status change as two (T-1665).
+ */
+export function StatusBadge({ status, scope = "" }: { status: ActionStatus; scope?: string }) {
+  useActionColumnsRevision();
+  return (
+    <span className="lens-board-status-chip" data-static="" data-status={status}>
+      <StatusRing status={status} scope={scope} />
+      {statusLabel(status, { egregoreProjectId: scope })}
+    </span>
+  );
+}
+
 export function statusTone(
   status: ActionStatus,
   scope = "",

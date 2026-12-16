@@ -7,10 +7,13 @@ import {
 import type { BrowserTab } from "@/ui/features/explorer/browserTabs";
 
 export function BrowserDrawerControls({
-  activeTab, address, draftId, tabs, onClose, onCloseTab, onNewTab, onReload, onSelect,
+  activeTab, address, editing, onEdit, onDismissEdit, draftId, tabs, onClose, onCloseTab, onNewTab, onReload, onSelect,
 }: {
   activeTab: BrowserTab | null;
   address: ReactNode;
+  editing: boolean;
+  onEdit: () => void;
+  onDismissEdit: () => void;
   draftId: string | null;
   tabs: readonly BrowserTab[];
   onClose: () => void;
@@ -49,7 +52,7 @@ export function BrowserDrawerControls({
   if (draftId) items.push({ id: draftId, label: "New tab" });
   return <>
     <header data-phone-drawer-header="browser">
-      {url ? (
+      {url && !editing ? (
         <button type="button" className="browser-drawer-url" aria-label={"Copy URL " + url}
           title={url} onClick={copy} aria-live="polite">
           {notice || url.replace(/^https:\/\//, "")}
@@ -60,6 +63,7 @@ export function BrowserDrawerControls({
           <button type="button" aria-label="Browser actions"><Ellipsis size={20} /></button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="browser-drawer-actions">
+          {url && <DropdownMenuItem onSelect={editing ? onDismissEdit : onEdit}>{editing ? "Cancel editing" : "Edit address"}</DropdownMenuItem>}
           {url && <DropdownMenuItem onSelect={copy}>Copy URL</DropdownMenuItem>}
           {url?.startsWith("https://") && <>
             <DropdownMenuItem onSelect={onReload}>Reload</DropdownMenuItem>
@@ -78,7 +82,12 @@ export function BrowserDrawerControls({
         activeId={activeId}
         ariaLabel="Open websites"
         items={items}
-        onSelect={id => id === draftId ? onNewTab() : onSelect(id)}
+        onSelect={id => {
+          if (id === activeTab?.id && !editing) return onEdit();
+          onDismissEdit();
+          if (id === draftId) onNewTab();
+          else onSelect(id);
+        }}
         onClose={onCloseTab}
       />}
     </div>

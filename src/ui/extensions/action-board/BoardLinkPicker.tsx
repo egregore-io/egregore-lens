@@ -14,7 +14,7 @@ export const TicketLinks = createContext<{
 
 const tickets = {
   relates_to: "Related", sub_task_of: "Parent", follow_up_of: "Follow-up of",
-  duplicates: "Duplicates", blocks: "Blocks",
+  duplicates: "Duplicates", supersedes: "Supersedes", regression_of: "Regression of", blocks: "Blocks",
 };
 const documents = {
   rca: "RCA", brief: "Brief", spec: "Spec", plan: "Plan", report: "Report", receipt: "Receipt", research: "Research",
@@ -24,6 +24,8 @@ const extraLinkLabels: Record<string, string> = {
   parent_of: "Sub-task",
   blocked_by: "Blocked by",
   duplicated_by: "Duplicated by",
+  superseded_by: "Superseded by",
+  regressed_by: "Regressed by",
   has_follow_up: "Follow-up",
   causes: "Causes",
   caused_by: "Caused by",

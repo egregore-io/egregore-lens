@@ -16,6 +16,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 if __name__ == "__main__":
@@ -30,6 +31,71 @@ class CliError(RuntimeError):
     def __init__(self, message: str, code: int = 2):
         super().__init__(message)
         self.code = code
+
+
+def _match_project_entry(projects: list[dict[str, Any]], hint: str) -> dict[str, Any] | None:
+    needle = hint.strip()
+    if not needle:
+        return None
+    for p in projects:
+        if str(p.get("id") or "") == needle:
+            return p
+    folded = needle.casefold()
+    active_matches = [
+        p for p in projects
+        if str(p.get("name") or "").strip().casefold() == folded
+        and str(p.get("status") or "active") == "active"
+    ]
+    if active_matches:
+        return active_matches[0]
+    for p in projects:
+        if str(p.get("name") or "").strip().casefold() == folded:
+            return p
+    return None
+
+
+async def _resolve_ticket_project(
+    client: Any,
+    explicit_project: str,
+    env: Mapping[str, str] | None = None,
+) -> tuple[str, str]:
+    """Resolve (egregoreProjectId, project_display_name) for CLI ticket creation (T-1673).
+
+    Precedence:
+      1. Explicit `--project` (matched by id or name against `projects.list_projects`).
+      2. Caller's environment (`LENS_PROJECT_ID`, `LENS_PROJECT`, `NEXUS_PROJECT`).
+      3. Empty `("", "")` when no project can be determined (caller notifies on stderr).
+    """
+    environ = os.environ if env is None else env
+    explicit_hint = explicit_project.strip()
+    env_hints = [
+        (environ.get(key) or "").strip()
+        for key in ("LENS_PROJECT_ID", "LENS_PROJECT", "NEXUS_PROJECT")
+    ]
+    env_hints = [h for h in env_hints if h]
+    if not explicit_hint and not env_hints:
+        return "", ""
+
+    projects: list[dict[str, Any]] = []
+    try:
+        listed = await client.invoke("projects.list_projects", {})
+        if isinstance(listed, dict) and isinstance(listed.get("projects"), list):
+            projects = [p for p in listed["projects"] if isinstance(p, dict)]
+    except Exception:
+        projects = []
+
+    if explicit_hint:
+        matched = _match_project_entry(projects, explicit_hint)
+        if matched is not None:
+            return str(matched.get("id") or ""), str(matched.get("name") or "")
+        return explicit_hint, explicit_hint
+
+    for hint in env_hints:
+        matched = _match_project_entry(projects, hint)
+        if matched is not None:
+            return str(matched.get("id") or ""), str(matched.get("name") or "")
+
+    return "", ""
 
 
 def check_manual_entry(kind: str, text: str) -> None:
@@ -183,6 +249,9 @@ class UnixSocketBoardClient:
         "board.inbox_list": "board_inbox_list",
         "board.inbox_read": "board_inbox_read",
         "board.msg_send": "board_msg_send",
+        "projects.needs_you_request": "needs_you_request",
+        "projects.needs_you_resolve": "needs_you_resolve",
+        "projects.needs_you_list": "needs_you_list",
     }
 
     def __init__(self, home: Path):
@@ -294,6 +363,97 @@ async def execute(args, client, stdin) -> None:
             })
             print(json.dumps(res, ensure_ascii=False))
             return
+    if args.plugin == "attention":
+        if args.verb == "request":
+            metadata = None
+            if args.metadata is not None:
+                try:
+                    parsed = json.loads(args.metadata)
+                except ValueError as exc:
+                    raise CliError(f"--metadata must be valid JSON: {exc}") from exc
+                if not isinstance(parsed, dict):
+                    raise CliError("--metadata must be a JSON object")
+                metadata = parsed
+            payload: dict = {
+                "type": args.type,
+                "reason": args.reason,
+                "who": args.who,
+            }
+            if args.link:
+                payload["link"] = args.link
+            if args.detail:
+                payload["detail"] = args.detail
+            if args.project is not None:
+                payload["projectId"] = args.project
+            if args.dedupe_key:
+                payload["dedupeKey"] = args.dedupe_key
+            if args.version_key:
+                payload["versionKey"] = args.version_key
+            if args.action_kind:
+                payload["actionKind"] = args.action_kind
+            if args.command:
+                payload["command"] = args.command
+            if args.cwd:
+                payload["cwd"] = args.cwd
+            if args.sign_in_url:
+                payload["signInUrl"] = args.sign_in_url
+            ask_user = None
+            if args.ask_user is not None:
+                try:
+                    parsed_ask = json.loads(args.ask_user)
+                except ValueError as exc:
+                    raise CliError(f"--ask-user must be valid JSON: {exc}") from exc
+                if not isinstance(parsed_ask, dict):
+                    raise CliError("--ask-user must be a JSON object")
+                ask_user = parsed_ask
+            if args.session_id:
+                payload["sessionId"] = args.session_id
+            if args.message_id:
+                payload["messageId"] = args.message_id
+            if args.gateway_url:
+                payload["gatewayUrl"] = args.gateway_url
+            if ask_user is not None:
+                payload["askUser"] = ask_user
+            if args.ask_user_set_id:
+                payload["askUserSetId"] = args.ask_user_set_id
+            if metadata is not None:
+                payload["metadata"] = metadata
+            res = await client.invoke("projects.needs_you_request", payload)
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        if args.verb == "resolve":
+            if not args.id and not args.dedupe_key:
+                raise CliError("provide --id or --dedupe-key to resolve an attention item")
+            payload = {
+                "who": args.who,
+                "dismiss": bool(args.dismiss),
+            }
+            if args.id:
+                payload["id"] = args.id
+            if args.dedupe_key:
+                payload["dedupeKey"] = args.dedupe_key
+            if args.reason:
+                payload["resolutionReason"] = args.reason
+            if args.verify is not None:
+                payload["verify"] = bool(args.verify)
+            if args.force:
+                payload["force"] = True
+            if args.notify_agent is not None:
+                payload["notifyAgent"] = bool(args.notify_agent)
+            res = await client.invoke("projects.needs_you_resolve", payload)
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        if args.verb == "list":
+            payload = {"includeResolved": bool(args.include_resolved)}
+            if args.project:
+                payload["projectId"] = args.project
+            if args.type:
+                payload["types"] = [args.type]
+            if args.limit is not None:
+                payload["limit"] = args.limit
+            res = await client.invoke("projects.needs_you_list", payload)
+            print(json.dumps(res, ensure_ascii=False))
+            return
     if args.noun == "page" and verb == "link-decisions":
         from lens.appspace import resolve_lens_data_home
         from lens.project_decision_links import link_decisions
@@ -403,7 +563,53 @@ async def execute(args, client, stdin) -> None:
         print(json.dumps(result, ensure_ascii=False))
         return
 
-    if verb in ("list", "search", "create"):
+    if verb == "check-duplicates":
+        desc = args.description if args.description is not None else ""
+        check = await client.invoke("projects.action_item_check_duplicates", {
+            "title": args.title,
+            "description": desc,
+            "project_id": args.project or "",
+            "include_cross_project": not bool(args.project),
+            "limit": args.limit,
+        })
+        print(json.dumps(check, ensure_ascii=False))
+        return
+    if verb == "dedupe-sweep":
+        if getattr(args, "status_only", False):
+            res = await client.invoke("projects.action_dedupe_sweep_schedule_get", {})
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        if getattr(args, "pause", False) or getattr(args, "resume", False):
+            res = await client.invoke("projects.action_dedupe_sweep_schedule_set", {
+                "paused": bool(args.pause),
+                "max_open": args.max_open,
+                "actor": args.who,
+            })
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        res = await client.invoke("projects.action_dedupe_sweep", {
+            "project_id": args.project,
+            "dry_run": bool(args.dry_run),
+            "max_open": args.max_open,
+            "actor": args.who,
+        })
+        print(json.dumps(res, ensure_ascii=False))
+        return
+
+    if verb == "list" and getattr(args, "archived", False):
+        items = (await client.invoke("projects.action_items_archived_list", {
+            "project_id": getattr(args, "project", None),
+            "query": "",
+        }))["items"]
+        items.sort(key=lambda i: int(ticket_ref(i["ref"])[2:]) if i.get("ref") else 0, reverse=True)
+        for item in items[:args.limit]:
+            canon = f" -> {item['canonicalItemRef']}" if item.get("canonicalItemRef") else ""
+            reason = f" ({item['archiveReason']})" if item.get("archiveReason") else ""
+            print(f"{row(item)} [ARCHIVED{canon}]{reason}")
+        print(f"({len(items)} archived; showing {min(len(items), args.limit)})", file=sys.stderr)
+        return
+
+    if verb in ("list", "search"):
         items = (await client.invoke("projects.action_items_list", {}))["items"]
     if verb == "list":
         items = [i for i in items if (args.all or (i.get("status") not in ("done", "cancelled") and not is_idea(i)))
@@ -422,22 +628,76 @@ async def execute(args, client, stdin) -> None:
         if not description:
             raise CliError("give the description on stdin (current truth only)")
         check_manual_entry("ticket", args.title)
-        hits = search(items, args.title)
-        print("Similar tickets (check before filing):")
-        print_hits(hits, args.title, 8)
-        if any(score >= max(2, len(args.title.split()) // 2) for score, _ in hits) and not args.force:
-            raise CliError("likely duplicates above; extend one or use --force for a new ticket", 3)
-        # Preserve the quick prototype's board default; do not guess a project.
-        template = await load(client, "T-1170")
+        if getattr(args, "force", False) and not getattr(args, "distinct_reason", None):
+            raise CliError(
+                "--force bypass is removed (D-111a); choose --add-update-to T-N, --link-to T-N, or --distinct-reason '...'",
+                3,
+            )
+        explicit_project = getattr(args, "project", None) or ""
+        project_id, project_name = await _resolve_ticket_project(client, explicit_project)
+        has_resolution = bool(
+            getattr(args, "add_update_to", None)
+            or getattr(args, "link_to", None)
+            or getattr(args, "distinct_reason", None)
+        )
+        if not has_resolution:
+            check = await client.invoke("projects.action_item_check_duplicates", {
+                "title": args.title,
+                "description": description,
+                "labels": args.label or [],
+                "project_id": project_id,
+                "include_cross_project": not bool(project_id),
+                "limit": 5,
+            })
+            matches = check.get("matches") or []
+            if matches:
+                print(f"Similar tickets ({check.get('mode', 'lexical_fallback')}):")
+                for m in matches[:5]:
+                    ref = m.get("ref") or m.get("item_id")
+                    cls = m.get("classification", "")
+                    score = m.get("score", 0)
+                    anchors = ", ".join(m.get("shared_anchors") or [])
+                    anc_s = f" anchors=[{anchors}]" if anchors else ""
+                    via_s = f" (via archived {m['via_archived_ref']})" if m.get("via_archived_ref") else ""
+                    print(f"  {ref} [{cls} {score:.2f}] ({m.get('status','')}) {m.get('title','')}{via_s}{anc_s}")
+            if check.get("blocked"):
+                raise CliError(
+                    "likely duplicate above (D-111a); re-run with --add-update-to T-N, --link-to T-N [--link-kind ...], or --distinct-reason '...'",
+                    3,
+                )
+        dedupe_resolution: dict[str, Any] | None = None
+        if getattr(args, "add_update_to", None):
+            target = await load(client, args.add_update_to)
+            dedupe_resolution = {"action": "add_update", "target_item_id": target["id"]}
+        elif getattr(args, "link_to", None):
+            target = await load(client, args.link_to)
+            dedupe_resolution = {
+                "action": "link_and_create",
+                "target_item_id": target["id"],
+                "link_kind": getattr(args, "link_kind", None) or "relates_to",
+            }
+        elif getattr(args, "distinct_reason", None):
+            dedupe_resolution = {
+                "action": "create_distinct",
+                "reason": args.distinct_reason,
+            }
         now = int(time.time() * 1000)
         item = {"id": "board-" + uuid.uuid4().hex, "title": args.title, "description": description,
                 "createdAt": now, "updatedAt": now, "status": args.status, "priority": args.priority,
                 "labels": args.label or [], "parent_id": None,
-                "egregoreProjectId": template.get("egregoreProjectId"), "project": template.get("project") or "",
+                "egregoreProjectId": project_id, "project": project_name,
                 "origin": {"type": "agent", "id": args.who}}
         if args.assignee:
             item["assignee"] = {"type": "user", "id": args.assignee}
-        result = await client.invoke("projects.action_item_create", {"item": item})
+        create_payload: dict[str, Any] = {"item": item}
+        if dedupe_resolution is not None:
+            create_payload["dedupe_resolution"] = dedupe_resolution
+        result = await client.invoke("projects.action_item_create", create_payload)
+        if not project_id:
+            print(
+                "lens: created ticket with no project (pass --project <id-or-name> or set NEXUS_PROJECT)",
+                file=sys.stderr,
+            )
         print(result["ref"])
         return
 
@@ -462,6 +722,26 @@ async def execute(args, client, stdin) -> None:
         check_manual_entry("update", args.text)
         result = await client.invoke("projects.action_item_update_add", {
             "item_id": item["id"], "body": body, "kind": args.kind, "author": args.who, "source": "cli",
+            "expected_project_id": item.get("egregoreProjectId") or "",
+        })
+    elif verb == "archive":
+        canonical_id = None
+        if getattr(args, "canonical", None):
+            canonical_item = await load(client, args.canonical)
+            canonical_id = canonical_item["id"]
+        result = await client.invoke("projects.action_item_archive", {
+            "id": item["id"],
+            "reason": args.reason,
+            "actor": args.who,
+            "canonical_item_id": canonical_id,
+            "link_kind": args.link_kind,
+            "expected_project_id": item.get("egregoreProjectId") or "",
+        })
+    elif verb == "restore":
+        result = await client.invoke("projects.action_item_restore", {
+            "id": item["id"],
+            "actor": args.who,
+            "note": args.note or "",
             "expected_project_id": item.get("egregoreProjectId") or "",
         })
     elif verb == "link":
@@ -542,25 +822,49 @@ def parser() -> argparse.ArgumentParser:
         "list",
         "show",
         "search",
+        "check-duplicates",
         "update",
         "status",
         "describe",
         "title",
         "assign",
         "link",
+        "archive",
+        "restore",
+        "dedupe-sweep",
         "create",
         "reattribute",
         "backfill-git-work",
     ):
         command = tickets.add_parser(verb)
-        if verb not in ("list", "search", "create", "link", "reattribute", "backfill-git-work"):
+        if verb not in ("list", "search", "check-duplicates", "dedupe-sweep", "create", "link", "reattribute", "backfill-git-work"):
             command.add_argument("ref")
         if verb == "list":
             command.add_argument("--status")
             command.add_argument("--assignee")
+            command.add_argument("--archived", action="store_true", help="List archived tickets")
         if verb in ("list", "search"):
             command.add_argument("--all", action="store_true")
             command.add_argument("--limit", type=positive, default=50 if verb == "list" else 20)
+        if verb == "check-duplicates":
+            command.add_argument("title", type=nonempty)
+            command.add_argument("--description", default="")
+            command.add_argument("--project", default="")
+            command.add_argument("--limit", type=positive, default=5)
+        if verb == "archive":
+            command.add_argument("--reason", required=True, type=nonempty)
+            command.add_argument("--canonical", type=nonempty, help="Optional canonical ticket ref (e.g. T-100)")
+            command.add_argument("--link-kind", choices=("duplicates", "supersedes"), default="duplicates")
+        if verb == "restore":
+            command.add_argument("--note", default="")
+        if verb == "dedupe-sweep":
+            command.add_argument("--project", default=None)
+            command.add_argument("--dry-run", action="store_true")
+            command.add_argument("--max-open", type=positive, default=5)
+            sched_group = command.add_mutually_exclusive_group()
+            sched_group.add_argument("--status", dest="status_only", action="store_true", help="Show weekly sweep schedule status")
+            sched_group.add_argument("--pause", action="store_true", help="Pause the weekly duplicate sweep")
+            sched_group.add_argument("--resume", action="store_true", help="Resume the weekly duplicate sweep")
         if verb == "show":
             command.add_argument("--updates", type=positive, default=8)
         if verb == "search":
@@ -595,8 +899,13 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--priority", default="medium")
             command.add_argument("--status", choices=STATES, default="todo")
             command.add_argument("--label", action="append")
-            command.add_argument("--force", action="store_true")
-        if verb not in ("list", "show", "search", "backfill-git-work"):
+            command.add_argument("--project", type=nonempty)
+            command.add_argument("--add-update-to", type=nonempty, help="Append update to an existing ticket instead of filing a duplicate")
+            command.add_argument("--link-to", type=nonempty, help="Create new ticket and link it to an existing ticket ref")
+            command.add_argument("--link-kind", choices=("relates_to", "regression_of", "supersedes", "duplicates"), default="relates_to")
+            command.add_argument("--distinct-reason", type=nonempty, help="Required rationale when filing a distinct ticket despite a strong match")
+            command.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
+        if verb not in ("list", "show", "search", "check-duplicates", "backfill-git-work"):
             command.add_argument("--who", default=os.environ.get("LENS_WHO"))
     discussion = nouns.add_parser("thread").add_subparsers(dest="verb", required=True)
     for verb in ("history", "reply"):
@@ -618,6 +927,40 @@ def parser() -> argparse.ArgumentParser:
     inbox_read = inbox_cmds.add_parser("read")
     inbox_read.add_argument("recipient", nargs="?", default=default_recipient)
     inbox_read.add_argument("ids", nargs="*")
+    attention_cmds = plugins.add_parser("attention").add_subparsers(dest="verb", required=True)
+    att_req = attention_cmds.add_parser("request", help="Request the operator's attention (Needs you)")
+    att_req.add_argument("--type", required=True, choices=("decision", "conversation", "action"))
+    att_req.add_argument("--reason", required=True, type=nonempty)
+    att_req.add_argument("--link", default="")
+    att_req.add_argument("--detail", default="")
+    att_req.add_argument("--project", default=None)
+    att_req.add_argument("--dedupe-key", default=None)
+    att_req.add_argument("--version-key", default="")
+    att_req.add_argument("--action-kind", choices=("command", "sign_in", "general"), default=None)
+    att_req.add_argument("--command", default=None)
+    att_req.add_argument("--cwd", default=None)
+    att_req.add_argument("--sign-in-url", default=None)
+    att_req.add_argument("--session-id", default=None)
+    att_req.add_argument("--message-id", default=None)
+    att_req.add_argument("--gateway-url", default=None)
+    att_req.add_argument("--ask-user", default=None, help="JSON object of an AskUser question set")
+    att_req.add_argument("--ask-user-set-id", default=None, help="Reference to an AskUser set id")
+    att_req.add_argument("--metadata", default=None, help="JSON object of extra metadata")
+    att_req.add_argument("--who", default=os.environ.get("LENS_WHO") or os.environ.get("NEXUS_NAME"))
+    att_res = attention_cmds.add_parser("resolve", help="Clear or dismiss an open Needs-you item")
+    att_res.add_argument("--id", default=None)
+    att_res.add_argument("--dedupe-key", default=None)
+    att_res.add_argument("--reason", default="", help="Resolution reason")
+    att_res.add_argument("--dismiss", action="store_true")
+    att_res.add_argument("--verify", action="store_true", default=None, help="Verify action completion before clearing")
+    att_res.add_argument("--force", action="store_true", help="Clear even if verification fails (marks unverified)")
+    att_res.add_argument("--notify-agent", action="store_true", default=None, help="Notify requesting agent over Nexus")
+    att_res.add_argument("--who", default=os.environ.get("LENS_WHO") or os.environ.get("NEXUS_NAME") or "user")
+    att_list = attention_cmds.add_parser("list", help="List cross-project Needs-you items oldest-first")
+    att_list.add_argument("--project", default=None)
+    att_list.add_argument("--type", choices=("decision", "conversation", "action"), default=None)
+    att_list.add_argument("--include-resolved", action="store_true")
+    att_list.add_argument("--limit", type=positive, default=None)
     return root
 
 
@@ -635,7 +978,7 @@ def main(argv: list[str] | None = None) -> int:
         from lens.appspace import resolve_lens_data_home
         home = args.home or resolve_lens_data_home()
 
-        if args.plugin in ("inbox", "msg"):
+        if args.plugin in ("inbox", "msg", "attention"):
             # Pure-stdlib path over the running Lens's 0600 Unix socket: works on Python 3.10+
             # with zero third-party deps (no aiohttp, no pydantic, no CDP port needed).
             board_client = UnixSocketBoardClient(home)

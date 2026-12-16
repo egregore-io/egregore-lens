@@ -179,7 +179,7 @@ export function AppHeader() {
       // Forcing the rail open onto an EMPTY region lands on the New-pane
       // picker (Owner, 2026-07-05) — an open region with nothing in it reads
       // as broken.
-      if (rightRegion.tree == null) {
+      if (rightRegion.tree == null && rightRegion.previousTree == null) {
         layout.openSurface(newPanePickerOpenInput(mainSurface));
       }
       return;
@@ -645,9 +645,9 @@ function HeaderEditorTabs({
   // (a ticket opened from the board) is scrolled to, never hidden.
   const strip = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    strip.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]:not([aria-label="Session"])')
+    strip.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
       ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [activeId, panes.length]);
+  }, [activeId, sessionActive, panes.length]);
   return (
     <div
       className="u-row u-flex-1 u-min-w-0 u-h-full u-items-center u-gap-1"
@@ -699,7 +699,7 @@ function HeaderEditorTabs({
                 surface={surface}
                 port={port}
                 exclusive={exclusive}
-                isActive={pane.id === activeId}
+                isActive={!sessionActive && pane.id === activeId}
                 onClose={onClosePane}
                 onSelect={onSelect}
               />

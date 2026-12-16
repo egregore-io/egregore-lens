@@ -7,17 +7,11 @@ import logging
 from typing import Any
 
 from lens.domains.profiles.settings import normalize_agent_settings
-
-
-logger = logging.getLogger(__name__)
+from lens.domains.profiles.trace import profile_trace
 
 
 def _profile_trace(event: str, **fields: Any) -> None:
-    logger.info(
-        "[profiles:trace] %s %s",
-        event,
-        json.dumps(fields, sort_keys=True, default=str),
-    )
+    profile_trace(event, **fields)
 
 
 _KNOWN_AGENT_SETTING_KEYS = {

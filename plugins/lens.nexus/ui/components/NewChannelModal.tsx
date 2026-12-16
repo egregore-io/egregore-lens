@@ -526,6 +526,7 @@ export function NewChannelModal({
                   type="button"
                   key={`${remoteNode ? `remote:${remoteNode}:` : ""}${member.agentId ?? member.sessionId}:${member.name}`}
                   className="nx-person-row"
+                  aria-label={member.name}
                   data-on={on}
                   data-unreachable={unreachable ? "true" : undefined}
                   role="option"

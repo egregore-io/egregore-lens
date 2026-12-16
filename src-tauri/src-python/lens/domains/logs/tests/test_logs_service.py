@@ -803,10 +803,17 @@ def test_ingest_embeds_pending_chunks_after_indexing(tmp_path: Path):
         store=store,
     )
 
-    run(service.ingest(LogIngestArgs(source="egregore-lens"), FakeHandle()))
+    async def _run_ingest_and_wait() -> None:
+        try:
+            await service.ingest(LogIngestArgs(source="egregore-lens"), FakeHandle())
+            await service.wait_for_background_embedding(timeout=2.0)
+        finally:
+            await service.close()
+
+    run(_run_ingest_and_wait())
 
     assert store.embed_calls == 1
-    assert store.embed_kwargs == {"limit": 100}
+    assert store.embed_kwargs == {"limit": 8}
 
 
 def test_semantic_search_returns_unavailable_without_embedding_provider(

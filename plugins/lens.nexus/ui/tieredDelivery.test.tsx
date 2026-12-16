@@ -3,7 +3,8 @@ import { describe, expect, it, vi, afterEach } from "vitest";
 import { render } from "@testing-library/react";
 import { SessionOutgoingRows } from "./sessionOutgoing";
 import { NexusSessionStreamStore } from "./sessionStreamStore";
-import { toChatMessage, type NexusConversationRow } from "./chatContract";
+import { buildNexusChatContract, toChatMessage, type NexusConversationRow } from "./chatContract";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { ChannelMessageTurn } from "./channelMessage";
 
 const LANE = "gw::a_agy::s_agy";
@@ -42,9 +43,11 @@ describe("tiered delivery confirmation", () => {
       retry: async () => {},
     });
 
-    // Starts in `sending`, not `sent`
+    // T-1513: starts in `sending` in the aux bar ONLY, never as a transcript bubble
     let projected = outgoing.project(LANE, [makeCanonicalRow()], "Owner");
-    expect(projected[1]?.outgoingStatus).toBe("sending");
+    expect(projected).toHaveLength(1);
+    expect(outgoing.pendingAuxMessages(LANE)).toHaveLength(1);
+    expect(outgoing.pendingAuxMessages(LANE)[0]?.clientMessageId).toBe("cmsg_1");
 
     // Tier 1 proxy input_seen -> sent (confirmedBy: proxy)
     stream.applyBatch([
@@ -204,19 +207,26 @@ describe("tiered delivery confirmation", () => {
 
     const sentHook = renderStatus("sent", "hook");
     const sentHookEl = sentHook.container.querySelector('[data-delivery-status="sent"]');
-    expect(sentHookEl?.textContent).toBe("Sent");
+    expect(sentHookEl?.textContent?.trim()).toBe("✓");
+    expect(sentHookEl?.querySelector(".lens-chat-user-delivery-check")?.getAttribute("aria-label")).toBe("Sent");
     expect(sentHookEl?.getAttribute("title")).toBe("Confirmed by hook");
     sentHook.unmount();
 
     const sentProxy = renderStatus("sent", "proxy");
     const sentProxyEl = sentProxy.container.querySelector('[data-delivery-status="sent"]');
-    expect(sentProxyEl?.textContent).toBe("Model");
+    expect(sentProxyEl?.textContent?.trim()).toBe("✓");
+    expect(sentProxyEl?.querySelector(".lens-chat-user-delivery-check")?.getAttribute("aria-label")).toBe("Model received");
     expect(sentProxyEl?.getAttribute("title")).toBe("Confirmed by proxy");
     sentProxy.unmount();
 
     const inContext = renderStatus("in_context", "pact");
     const checkEl = inContext.container.querySelector('[data-delivery-status="in_context"]');
-    expect(checkEl?.textContent?.trim()).toBe("✓");
+    // One overlapping double-check glyph: a single svg with a single path, no "✓✓" text.
+    expect(checkEl?.textContent?.trim()).toBe("");
+    expect(checkEl?.querySelectorAll(".lens-chat-user-delivery-check svg")).toHaveLength(1);
+    expect(checkEl?.querySelectorAll(".lens-chat-user-delivery-check svg path")).toHaveLength(1);
+    expect(checkEl?.querySelector("svg.lens-delivery-double-check")?.getAttribute("aria-hidden")).toBe("true");
+    expect(checkEl?.querySelector(".lens-chat-user-delivery-check")?.getAttribute("aria-label")).toBe("In context");
     expect(checkEl?.getAttribute("title")).toBe("In context · confirmed by pact");
     inContext.unmount();
   });
@@ -260,16 +270,20 @@ describe("tiered delivery confirmation", () => {
       },
     ]);
     outgoing.observe(stream);
-    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1]?.outgoingStatus).toBe("sending");
+    // T-1513: while still queued/sending, stays out of transcript and in aux bar only
+    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")).toHaveLength(1);
+    expect(outgoing.pendingAuxMessages(LANE)).toHaveLength(1);
 
     // Prior turn ends before Message 2 is dispatched -> MUST NOT flip Message 2 to failed
     stream.applyBatch([{ session: LANE, op: "turn_active", turnActive: false }]);
     outgoing.observe(stream);
-    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1]?.outgoingStatus).toBe("sending");
+    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")).toHaveLength(1);
+    expect(outgoing.pendingAuxMessages(LANE)).toHaveLength(1);
 
-    // Even after 35s while still queued, 30s settle timer was never armed -> stays sending
+    // Even after 35s while still queued, 30s settle timer was never armed -> stays sending in aux bar
     vi.advanceTimersByTime(35_000);
-    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1]?.outgoingStatus).toBe("sending");
+    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")).toHaveLength(1);
+    expect(outgoing.pendingAuxMessages(LANE)).toHaveLength(1);
   });
 
   it("Finding 5: correlates session-scoped proxy input_seen without clientMessageId (__turn_latest__) to active sending row", () => {
@@ -285,7 +299,8 @@ describe("tiered delivery confirmation", () => {
       isCurrent: () => true,
       retry: async () => {},
     });
-    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1]?.outgoingStatus).toBe("sending");
+    expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")).toHaveLength(1);
+    expect(outgoing.pendingAuxMessages(LANE)).toHaveLength(1);
 
     // Proxy input_seen without clientMessageId lands under __turn_latest__
     stream.applyBatch([
@@ -379,5 +394,33 @@ describe("tiered delivery confirmation", () => {
       },
     ]);
     expect(stream.getSnapshot(LANE).deliveryEvents.get("cmsg_pact_push")?.state).toBe("in_context");
+  });
+
+  it("defaults busy native_steer sessions (Codex) to steer instead of holding until turn end", () => {
+    const chatPlane = createChatPlaneContract();
+    const codexContract = buildNexusChatContract({
+      chatPlane,
+      mode: "session",
+      target: "timber",
+      operatorName: "Owner",
+      rows: [],
+      inFlight: true,
+      redirectMode: "native_steer",
+      onSubmit: async () => {},
+      onSteer: async () => {},
+    });
+    expect(codexContract.core.composer.defaultSubmitMode).toBeUndefined();
+
+    const nonSteerContract = buildNexusChatContract({
+      chatPlane,
+      mode: "session",
+      target: "harbor",
+      operatorName: "Owner",
+      rows: [],
+      inFlight: true,
+      redirectMode: "none",
+      onSubmit: async () => {},
+    });
+    expect(nonSteerContract.core.composer.defaultSubmitMode).toBe("submit");
   });
 });

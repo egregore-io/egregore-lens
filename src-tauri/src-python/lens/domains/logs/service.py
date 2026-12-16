@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
+import threading
+import time
 from typing import TYPE_CHECKING
 
 from lens.appspace import CACHE_ROOT, LENS_EGREGORE_ROOT, LOGS_ROOT, SESSIONS_ROOT
@@ -26,6 +30,7 @@ from lens.domains.logs.nexus import (
     LENS_NEXUS_SOURCE_ID,
     NEXUS_SOURCE_ID,
     facets_nexus_logs_db,
+    lens_nexus_chat_source,
     lens_nexus_source,
     nexus_source_info,
     query_nexus_logs_db,
@@ -57,7 +62,10 @@ from lens.schemas import (
     LogWindowArgs,
     LogWindowResult,
 )
+from lens.stores.blocking import run_blocking
 from lens.stores.log_index import LogIndexStore
+
+logger = logging.getLogger(__name__)
 from lens.trace_context import LENS_NEXUS_LOG_FILE, emit_lens_nexus_event
 
 if TYPE_CHECKING:
@@ -66,6 +74,33 @@ if TYPE_CHECKING:
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return default
+    return max(minimum, min(maximum, parsed))
+
+
+def _env_float(name: str, default: float, minimum: float, maximum: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return default
+    return max(minimum, min(maximum, parsed))
+
+
+def _bg_embedding_enabled() -> bool:
+    raw = os.getenv("LENS_LOG_EMBEDDING_AUTO_BG", "").strip().lower()
+    return raw not in DISABLED_ENV_VALUES
 
 
 class LogsService(CommandService):
@@ -95,8 +130,111 @@ class LogsService(CommandService):
                 lens_renderer_source(self.logs_root),
                 pact_source(),
                 lens_nexus_source(self.logs_root),
+                lens_nexus_chat_source(self.logs_root),
             ]
         )
+        self._bg_embed_task: asyncio.Task[None] | None = None
+        self._bg_embed_wakeup: asyncio.Event | None = None
+        self._bg_embed_idle: asyncio.Event | None = None
+        self._bg_embed_loop_ref: asyncio.AbstractEventLoop | None = None
+        self._bg_embed_closed = False
+
+    def _schedule_background_embedding(self) -> None:
+        """Schedule capped, throttled background chunk embedding off the IPC path."""
+        if self._bg_embed_closed or not _bg_embedding_enabled():
+            return
+        if not self._store.capabilities().semantic_available:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._bg_embed_loop_ref is not loop:
+            self._bg_embed_loop_ref = loop
+            self._bg_embed_wakeup = asyncio.Event()
+            self._bg_embed_idle = asyncio.Event()
+            self._bg_embed_idle.set()
+            self._bg_embed_task = None
+        assert self._bg_embed_wakeup is not None
+        assert self._bg_embed_idle is not None
+        self._bg_embed_idle.clear()
+        self._bg_embed_wakeup.set()
+        if self._bg_embed_task is None or self._bg_embed_task.done():
+            self._bg_embed_task = loop.create_task(self._background_embed_worker())
+
+    async def _background_embed_worker(self) -> None:
+        wakeup = self._bg_embed_wakeup
+        idle = self._bg_embed_idle
+        if wakeup is None or idle is None:
+            return
+        try:
+            while not self._bg_embed_closed:
+                await wakeup.wait()
+                wakeup.clear()
+                if self._bg_embed_closed:
+                    break
+                idle.clear()
+                try:
+                    await self._run_background_embed_pass()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("logs.semantic.bg_embed_failed: %s", exc)
+                finally:
+                    if not wakeup.is_set():
+                        idle.set()
+        except asyncio.CancelledError:
+            if idle is not None:
+                idle.set()
+            raise
+
+    async def _run_background_embed_pass(self) -> int:
+        if not self._store.capabilities().semantic_available:
+            return 0
+        batch_size = _env_int("LENS_LOG_EMBEDDING_BG_BATCH_SIZE", 8, 1, 32)
+        max_chunks = _env_int("LENS_LOG_EMBEDDING_BG_MAX_CHUNKS", 128, 1, 2000)
+        time_budget_s = _env_float("LENS_LOG_EMBEDDING_BG_TIME_BUDGET_S", 12.0, 0.25, 120.0)
+        pause_s = _env_float("LENS_LOG_EMBEDDING_BG_PAUSE_S", 0.2, 0.0, 5.0)
+        deadline = time.monotonic() + time_budget_s
+        embedded_total = 0
+        while (
+            not self._bg_embed_closed
+            and embedded_total < max_chunks
+            and time.monotonic() < deadline
+        ):
+            step = min(batch_size, max_chunks - embedded_total)
+            count = await run_blocking(self._store.embed_pending_chunks, limit=step)
+            if count <= 0:
+                break
+            embedded_total += count
+            if (
+                pause_s > 0
+                and embedded_total < max_chunks
+                and time.monotonic() < deadline
+                and not self._bg_embed_closed
+            ):
+                await asyncio.sleep(pause_s)
+        return embedded_total
+
+    async def wait_for_background_embedding(self, timeout: float = 5.0) -> None:
+        """Await completion of the current background embedding pass (for tests/shutdown)."""
+        idle = self._bg_embed_idle
+        if idle is None:
+            return
+        await asyncio.wait_for(idle.wait(), timeout=timeout)
+
+    async def close(self) -> None:
+        self._bg_embed_closed = True
+        if self._bg_embed_wakeup is not None:
+            self._bg_embed_wakeup.set()
+        task = self._bg_embed_task
+        self._bg_embed_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
     def _sources(self) -> list[LogSourceInfo]:
         return [
@@ -104,23 +242,6 @@ class LogsService(CommandService):
             for source in self._registry.sources()
         ] + [
             nexus_source_info(),
-        ] + [
-            LogSourceInfo(
-                id="renderer",
-                label="Renderer console",
-                kind="live",
-                available=False,
-                live=True,
-                error="renderer log file is not available",
-            ),
-            LogSourceInfo(
-                id="python_bridge",
-                label="Python bridge",
-                kind="live",
-                available=False,
-                live=True,
-                error="bridge log file is not available",
-            ),
         ]
 
     def _read_source_lines(
@@ -167,12 +288,7 @@ class LogsService(CommandService):
             capabilities=self._store.capabilities_dto(),
         )
 
-    @register_command
-    async def ingest(
-        self,
-        body: LogIngestArgs,
-        app_handle: "AppHandle",
-    ) -> LogIngestResult:
+    def _ingest_sync(self, body: LogIngestArgs) -> tuple[int, int, list[str]]:
         total_lines = 0
         total_chunks = 0
         errors: list[str] = []
@@ -213,11 +329,16 @@ class LogsService(CommandService):
                         total_chunks += repair_result.indexed_chunks
             except Exception as exc:
                 errors.append(f"{source.id}: {exc}")
-        try:
-            if self._store.capabilities().semantic_available:
-                self._store.embed_pending_chunks(limit=max(100, total_chunks))
-        except Exception as exc:
-            errors.append(f"embedding: {exc}")
+        return total_lines, total_chunks, errors
+
+    @register_command
+    async def ingest(
+        self,
+        body: LogIngestArgs,
+        app_handle: "AppHandle",
+    ) -> LogIngestResult:
+        total_lines, total_chunks, errors = await run_blocking(self._ingest_sync, body)
+        self._schedule_background_embedding()
         return LogIngestResult(
             indexed_lines=total_lines,
             indexed_chunks=total_chunks,
@@ -313,7 +434,26 @@ class LogsService(CommandService):
             limit=body.limit,
             filters=_filters_to_store(body.filters),
         )
-        return _filter_structured_lines(result, body.filters)
+        filtered = _filter_structured_lines(result, body.filters)
+        if canonical == "all" and (not filter_sources or NEXUS_SOURCE_ID in filter_sources):
+            if nexus_source_info().available:
+                try:
+                    nexus_result = query_nexus_logs_db(
+                        pattern=body.pattern,
+                        flags=body.flags,
+                        session_id=body.session_id,
+                        scope=body.scope,
+                        since=body.since,
+                        limit=body.limit,
+                        filters=body.filters,
+                    )
+                except Exception as exc:
+                    logger.warning("logs.nexus_db.search_failed: %s", exc)
+                    nexus_result = None
+                if nexus_result is not None and (nexus_result.lines or nexus_result.error):
+                    merged = _merge_search_results(filtered, nexus_result, limit=body.limit)
+                    return merged
+        return filtered
 
     @register_command
     async def semantic_search(
@@ -321,7 +461,11 @@ class LogsService(CommandService):
         body: LogSemanticSearchArgs,
         app_handle: "AppHandle",
     ) -> LogSemanticSearchResult:
-        return self._store.semantic_search(
+        # Never block the IPC search call on bulk chunk embedding; nudge the
+        # capped background embedder and search currently embedded chunks immediately.
+        self._schedule_background_embedding()
+        return await run_blocking(
+            self._store.semantic_search,
             query=body.query,
             scope=body.scope,
             session_id=body.session_id,
@@ -342,11 +486,23 @@ class LogsService(CommandService):
                 session_id=body.session_id,
                 scope=body.scope,
             )
-        return self._store.facets(
+        store_facets = self._store.facets(
             scope=body.scope,
             session_id=body.session_id,
             source=canonical,
         )
+        if canonical == "all" and nexus_source_info().available:
+            try:
+                nexus_facets = facets_nexus_logs_db(
+                    session_id=body.session_id,
+                    scope=body.scope,
+                )
+            except Exception as exc:
+                logger.warning("logs.nexus_db.facets_failed: %s", exc)
+                nexus_facets = None
+            if nexus_facets is not None:
+                return _merge_facets(store_facets, nexus_facets)
+        return store_facets
 
     @register_command
     async def window(
@@ -420,6 +576,73 @@ def _canonical_source_id(source_id: str) -> str:
 
 
 DISABLED_ENV_VALUES = {"0", "false", "off", "no"}
+DEFAULT_NDJSON_ROTATE_BYTES = 10 * 1024 * 1024
+DEFAULT_NDJSON_ROTATE_BACKUPS = 3
+_NDJSON_WRITE_LOCK = threading.Lock()
+
+
+def _ndjson_rotate_bytes() -> int:
+    raw = os.environ.get("LENS_LOG_ROTATE_BYTES", "").strip()
+    if raw.isdigit():
+        return max(1024, int(raw))
+    return DEFAULT_NDJSON_ROTATE_BYTES
+
+
+def _rotate_ndjson_if_needed(path: Path) -> None:
+    try:
+        if not path.is_file() or path.stat().st_size < _ndjson_rotate_bytes():
+            return
+        for idx in range(DEFAULT_NDJSON_ROTATE_BACKUPS, 0, -1):
+            src = path if idx == 1 else path.with_name(f"{path.name}.{idx - 1}")
+            dst = path.with_name(f"{path.name}.{idx}")
+            if src.exists():
+                src.replace(dst)
+    except OSError as exc:
+        logger.warning("logs.ndjson.rotate_failed path=%s error=%s", path, exc)
+
+
+def _line_sort_key(line: LogLineRecord) -> tuple[str, str]:
+    ts = line.timestamp_sort or line.timestamp_text or line.sent_at or line.seen_at or ""
+    return (str(ts), str(line.id or ""))
+
+
+def _merge_search_results(
+    primary: LogSearchResult,
+    secondary: LogSearchResult,
+    *,
+    limit: int,
+) -> LogSearchResult:
+    combined = list(primary.lines) + list(secondary.lines)
+    combined.sort(key=_line_sort_key, reverse=True)
+    truncated = bool(primary.truncated or secondary.truncated or len(combined) > limit)
+    return LogSearchResult(
+        lines=combined[:limit],
+        truncated=truncated,
+        error=primary.error or secondary.error,
+        capabilities=primary.capabilities,
+        fallback_scope=primary.fallback_scope,
+    )
+
+
+def _merge_facets(
+    primary: LogFacetResult,
+    secondary: LogFacetResult,
+) -> LogFacetResult:
+    def _union(left: list[str] | None, right: list[str] | None) -> list[str]:
+        return sorted({*(left or []), *(right or [])})
+
+    times_min = [t for t in (primary.min_time, secondary.min_time) if t]
+    times_max = [t for t in (primary.max_time, secondary.max_time) if t]
+    return LogFacetResult(
+        sources=_union(primary.sources, secondary.sources),
+        levels=_union(primary.levels, secondary.levels),
+        components=_union(primary.components, secondary.components),
+        agents=_union(primary.agents, secondary.agents),
+        events=_union(primary.events, secondary.events),
+        outcomes=_union(primary.outcomes, secondary.outcomes),
+        min_time=min(times_min) if times_min else None,
+        max_time=max(times_max) if times_max else None,
+    )
 
 
 def _append_ndjson(path: Path, entries: list[object], stream: str) -> int:
@@ -427,23 +650,25 @@ def _append_ndjson(path: Path, entries: list[object], stream: str) -> int:
         return 0
     path.parent.mkdir(parents=True, exist_ok=True)
     appended = 0
-    with path.open("a", encoding="utf-8") as handle:
-        for entry in entries[:500]:
-            payload = (
-                entry.model_dump(exclude_none=True)
-                if hasattr(entry, "model_dump")
-                else dict(entry)
-            )
-            handle.write(
-                json.dumps(
-                    payload,
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                    default=str,
+    with _NDJSON_WRITE_LOCK:
+        _rotate_ndjson_if_needed(path)
+        with path.open("a", encoding="utf-8") as handle:
+            for entry in entries[:500]:
+                payload = (
+                    entry.model_dump(exclude_none=True)
+                    if hasattr(entry, "model_dump")
+                    else dict(entry)
                 )
-            )
-            handle.write("\n")
-            appended += 1
+                handle.write(
+                    json.dumps(
+                        payload,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                        default=str,
+                    )
+                )
+                handle.write("\n")
+                appended += 1
     return appended
 
 

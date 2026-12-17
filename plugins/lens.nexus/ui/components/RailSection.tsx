@@ -11,6 +11,7 @@ import { resolveJobRole, useJobRoles } from "@/stores/workbench/appChrome/jobRol
 import { usePhoneLayout, usePhonePeekGesture } from "@/ui/design/utils/phonePeek";
 import { resolveAgentActivity } from "../agentActivity";
 import { requestAgentSheet } from "../agentSheetIntent";
+import { openRosterAgent } from "../openRosterAgent";
 import {
   memo,
   useCallback,
@@ -40,6 +41,7 @@ import {
   type AgentRenameState,
 } from "./AgentContextMenu";
 import { AgentDetailsPeek } from "./AgentDetailsPeek";
+import { SignInRequiredMark } from "./SignInRequiredMark";
 import { ChannelActionsSheet, MachineActionsSheet } from "./RailPages";
 import { useRestartConfirm } from "./RestartAgentSheet";
 import { memberBinding } from "./AgentActionsMenu";
@@ -66,6 +68,7 @@ import {
   memberShortName,
   remoteNodeOf,
   resolveAgentLiveSubagents,
+  SIGN_IN_REQUIRED_LABEL,
   visibleMembers,
   type NexusMember,
   type NexusRuntime,
@@ -472,19 +475,12 @@ export function makeRailSection(ui: NexusUi) {
       });
     }, [ui.store]);
 
-    // Navigation only: avoid live-successor resolution, draft transfer and
-    // Brief opening. The linked conversation waits for the actual roster.
+    // Navigation only (see openRosterAgent): the linked conversation waits for the actual roster.
     const previewAgent = useCallback((member: NexusMember) => {
-      const current = ui.store.getSnapshot();
-      if (!previewGateway || previewGateway !== ui.store.phoneRosterPreviewGateway ||
-          current.sourceEpoch !== capturedSourceEpoch || isRemoteMember(member) ||
-          !member.agentId?.trim() || !member.sessionId.trim()) return;
-      const matching = current.members.filter(row => !isRemoteMember(row) &&
-        row.agentId === member.agentId && row.sessionId === member.sessionId);
-      if (matching.length !== 1 || matching[0] !== member) return;
-      ui.openConversation("session", member.name, {
-        agentId: member.agentId, sessionId: member.sessionId, gatewayUrl: previewGateway,
-      }, { moveToRegion: true });
+      if (!previewGateway) return;
+      openRosterAgent(ui, member, {
+        gatewayUrl: null, sourceEpoch: capturedSourceEpoch, offline: false, previewGateway,
+      });
     }, [ui, previewGateway, capturedSourceEpoch]);
 
     const handleOpenAgent = useCallback((member: NexusMember, sheet?: SheetSource) => {
@@ -498,20 +494,10 @@ export function makeRailSection(ui: NexusUi) {
         requestAgentSheet(target.authority, sheet.epoch);
         return;
       }
-      const { offline: isOffline, peekGateway: gateway } = agentLatestRef.current;
-      if (isOffline) {
-        ui.openAgentSession(member.name, {
-          agentId: member.agentId ?? "",
-          sessionId: member.sessionId,
-          ...(gateway ? { gatewayUrl: gateway } : {}),
-          ...(member.node ? { node: member.node } : {}),
-        });
-        return;
-      }
-      const target = resolveMemberOpenTarget(member);
-      if (!target) return;
-      ui.openAgentSession(target.name, target.authority);
-    }, [resolveMemberOpenTarget, ui]);
+      const { offline: isOffline, peekGateway: gateway, capturedSourceEpoch: sourceEpoch } =
+        agentLatestRef.current;
+      openRosterAgent(ui, member, { gatewayUrl: gateway, sourceEpoch, offline: isOffline });
+    }, [ui]);
 
     const handleOpenAgentBrief = useCallback((member: NexusMember) => {
       const { offline: isOffline, peekGateway: gateway } = agentLatestRef.current;
@@ -1803,6 +1789,9 @@ const AgentRow = memo(function AgentRow({
     stopped,
   });
   const unreachable = isUnreachablePresence(member.presence);
+  // T-198: the shared mapping's sign-in state (its dot tone is "sign-in").
+  const signIn = resolvedActivity.laneState.id === "sign_in" && !operatorStopped;
+  const presenceTitle = signIn ? SIGN_IN_REQUIRED_LABEL : member.presence;
   const inactiveVeto = resolvedActivity.inactiveVeto;
   const working = resolvedActivity.working;
   const presenceTone = resolvedActivity.presenceTone;
@@ -1884,6 +1873,7 @@ const AgentRow = memo(function AgentRow({
             type="button"
             className="nx-sess-open nx-agent-card-row"
             data-unreachable={!readOnly && unreachable ? "true" : undefined}
+            data-sign-in={!readOnly && signIn ? "true" : undefined}
             onClick={() => onOpen(member)}
           >
             <span className="nx-agent-ident-wrap">
@@ -1899,7 +1889,7 @@ const AgentRow = memo(function AgentRow({
                 <span
                   className="nx-av-mark"
                   data-presence={presenceTone}
-                  title={member.presence}
+                  title={presenceTitle}
                   aria-hidden="true"
                 />
               ) : null}
@@ -1936,7 +1926,7 @@ const AgentRow = memo(function AgentRow({
                   </span>
                 )}
                 {compact && !readOnly && !remoteAgent && !waitingOnYou && (
-                  <span className="nx-av-mark" data-presence={presenceTone} title={member.presence} aria-hidden />
+                  <span className="nx-av-mark" data-presence={presenceTone} title={presenceTitle} aria-hidden />
                 )}
                 {!readOnly && waitingCount > 0 ? (
                   <span
@@ -1973,6 +1963,15 @@ const AgentRow = memo(function AgentRow({
                   title="Stopped by operator"
                 >
                   Stopped
+                </span>
+              ) : !readOnly && signIn ? (
+                <span
+                  className="nx-sess-sub nx-sess-sign-in"
+                  data-testid={`nexus-rail-sign-in-${member.name}`}
+                  title={agentActivityLine(member)}
+                >
+                  <SignInRequiredMark />
+                  {SIGN_IN_REQUIRED_LABEL}
                 </span>
               ) : compact ? null : (
                 <span

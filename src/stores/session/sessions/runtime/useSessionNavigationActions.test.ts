@@ -15,6 +15,10 @@ vi.mock("@/stores/toasts", () => ({
 
 import { useSessionNavigationActions } from "./useSessionNavigationActions";
 import { restoreRememberedActiveSessionOnBoot } from "./restoreRememberedSession";
+import {
+  readRememberedActiveSessionId,
+  rememberActiveSessionId,
+} from "./session";
 import { useSessionStore } from "@/stores/session/store/sessionStore";
 
 // Since useSessionNavigationActions uses useCallback internally, we call it
@@ -30,7 +34,7 @@ afterEach(() => {
 });
 
 function makeDeps(overrides: Record<string, unknown> = {}) {
-  const sessionIdRef = { current: "old-session-id" };
+  const sessionIdRef = { current: "old-session-id" as string | null };
   const pendingDraftProjectIdRef = { current: null as string | null };
 
   // Fields that resetLocalSessionState reads for the options we pass to it.
@@ -177,6 +181,155 @@ describe("useSessionNavigationActions.loadSessionAction", () => {
       "warm-session",
       "load-session",
     );
+  });
+
+  it("evicts a missing session on session-not-found and skips repeated background load_session attempts", async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const missingId = "0c66f968c33b4a1e87606b1f5371ebd4";
+      rememberActiveSessionId(missingId);
+      const loadMountedSession = vi.fn(async () => {
+        throw new Error(`session not found: ${missingId}`);
+      });
+      const refreshChatFromPactStream = vi.fn(async () => false);
+      const deps = makeDeps({
+        loadMountedSession,
+        refreshChatFromPactStream,
+        runtime: {
+          sessions: {
+            list: vi.fn(async () => ({
+              sessions: [
+                {
+                  id: "valid-session",
+                  title: "Valid",
+                  provider: "test",
+                  scaffolds: [],
+                  created_at: 1,
+                  updated_at: 1,
+                },
+              ],
+            })),
+          },
+        },
+      });
+      deps.sessionIdRef.current = null;
+      const { result } = renderHook(() => useSessionNavigationActions(deps));
+
+      await act(async () => {
+        await result.current.loadSessionAction(missingId);
+        await vi.runAllTimersAsync();
+      });
+
+      expect(loadMountedSession).toHaveBeenCalledTimes(1);
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(readRememberedActiveSessionId()).toBeNull();
+      expect(deps.localSessionResetDeps.setSessionId).toHaveBeenLastCalledWith(null);
+      expect(deps.setActiveSessionMeta).toHaveBeenLastCalledWith(null);
+
+      // A second restore attempt for the same missing ID skips background load_session completely.
+      await act(async () => {
+        await result.current.loadSessionAction(missingId);
+        await vi.runAllTimersAsync();
+      });
+
+      expect(loadMountedSession).toHaveBeenCalledTimes(1);
+      expect(refreshChatFromPactStream).toHaveBeenCalledTimes(1);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+      vi.useRealTimers();
+      window.localStorage.clear();
+    }
+  });
+
+  it("forgets a missing session without console.error if background load_session rejects with session not found", async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const missingId = "0c66f968c33b4a1e87606b1f5371ebd4";
+      rememberActiveSessionId(missingId);
+      const loadMountedSession = vi.fn(async () => {
+        throw new Error(`session not found: ${missingId}`);
+      });
+      const deps = makeDeps({
+        loadMountedSession,
+        refreshChatFromPactStream: vi.fn(async () => false),
+        runtime: {
+          sessions: {
+            list: vi.fn(async () => {
+              throw new Error("transient list error");
+            }),
+          },
+        },
+      });
+      deps.sessionIdRef.current = null;
+      const { result } = renderHook(() => useSessionNavigationActions(deps));
+
+      await act(async () => {
+        await result.current.loadSessionAction(missingId);
+        await vi.runAllTimersAsync();
+      });
+
+      expect(loadMountedSession).toHaveBeenCalledWith(missingId, expect.any(Number));
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(readRememberedActiveSessionId()).toBeNull();
+      expect(deps.localSessionResetDeps.setSessionId).toHaveBeenLastCalledWith(null);
+    } finally {
+      errorSpy.mockRestore();
+      vi.useRealTimers();
+      window.localStorage.clear();
+    }
+  });
+
+  it("preserves a valid remembered session when background load_session fails transiently", async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const validId = "valid-session";
+      rememberActiveSessionId(validId);
+      const loadMountedSession = vi.fn(async () => {
+        throw new Error("provider temporarily unavailable");
+      });
+      const deps = makeDeps({
+        loadMountedSession,
+        refreshChatFromPactStream: vi.fn(async () => true),
+        runtime: {
+          sessions: {
+            list: vi.fn(async () => ({
+              sessions: [
+                {
+                  id: validId,
+                  title: "Valid",
+                  provider: "test",
+                  scaffolds: [],
+                  created_at: 1,
+                  updated_at: 1,
+                },
+              ],
+            })),
+          },
+        },
+      });
+      deps.sessionIdRef.current = null;
+      const { result } = renderHook(() => useSessionNavigationActions(deps));
+
+      await act(async () => {
+        await result.current.loadSessionAction(validId);
+        await vi.runAllTimersAsync();
+      });
+
+      expect(loadMountedSession).toHaveBeenCalledWith(validId, expect.any(Number));
+      expect(errorSpy).toHaveBeenCalledWith(
+        "background load_session failed",
+        expect.any(Error),
+      );
+      expect(readRememberedActiveSessionId()).toBe(validId);
+    } finally {
+      errorSpy.mockRestore();
+      vi.useRealTimers();
+      window.localStorage.clear();
+    }
   });
 });
 
@@ -565,6 +718,69 @@ describe("restoreRememberedActiveSessionOnBoot", () => {
     ).resolves.toBe(false);
 
     expect(loadSession).not.toHaveBeenCalled();
+  });
+
+  it("skips and forgets a remembered session missing from the saved session list", async () => {
+    const loadSession = vi.fn().mockResolvedValue(undefined);
+    const forgetRememberedSession = vi.fn();
+    const clearLocalSessionCaches = vi.fn();
+    const missingId = "0c66f968c33b4a1e87606b1f5371ebd4";
+
+    await expect(
+      restoreRememberedActiveSessionOnBoot({
+        currentSessionId: () => null,
+        loadSession,
+        locationSearch: "",
+        readRememberedActiveSessionId: () => missingId,
+        listSessions: async () => ({ sessions: [{ id: "valid-session" }] }),
+        forgetRememberedSession,
+        clearLocalSessionCaches,
+      }),
+    ).resolves.toBe(false);
+
+    expect(loadSession).not.toHaveBeenCalled();
+    expect(forgetRememberedSession).toHaveBeenCalledWith(missingId);
+    expect(clearLocalSessionCaches).toHaveBeenCalledWith(missingId);
+  });
+
+  it("restores a remembered session when present in the saved session list", async () => {
+    const loadSession = vi.fn().mockResolvedValue(undefined);
+    const forgetRememberedSession = vi.fn();
+
+    await expect(
+      restoreRememberedActiveSessionOnBoot({
+        currentSessionId: () => null,
+        loadSession,
+        locationSearch: "",
+        readRememberedActiveSessionId: () => "valid-session",
+        listSessions: async () => ({ sessions: [{ id: "valid-session" }] }),
+        forgetRememberedSession,
+      }),
+    ).resolves.toBe(true);
+
+    expect(forgetRememberedSession).not.toHaveBeenCalled();
+    expect(loadSession).toHaveBeenCalledWith("valid-session");
+  });
+
+  it("preserves a remembered session and still attempts restore if listSessions fails transiently", async () => {
+    const loadSession = vi.fn().mockResolvedValue(undefined);
+    const forgetRememberedSession = vi.fn();
+
+    await expect(
+      restoreRememberedActiveSessionOnBoot({
+        currentSessionId: () => null,
+        loadSession,
+        locationSearch: "",
+        readRememberedActiveSessionId: () => "valid-session",
+        listSessions: async () => {
+          throw new Error("backend starting");
+        },
+        forgetRememberedSession,
+      }),
+    ).resolves.toBe(true);
+
+    expect(forgetRememberedSession).not.toHaveBeenCalled();
+    expect(loadSession).toHaveBeenCalledWith("valid-session");
   });
 });
 

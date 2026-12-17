@@ -711,4 +711,83 @@ describe("briefLiveFacts parity with composer", () => {
     expect(facts.turnActive).toBe(true);
     expect(facts.liveActivity).toBe("Compacting context · manual");
   });
+
+  it("prefers selected configured model over responseReported side-call fallback", () => {
+    const runtimeSnapshot = makeRuntimeSnapshot({
+      modelReportOverrides: {
+        configured: {
+          status: "observed",
+          capability: "supported",
+          observation: {
+            modelId: "gemini-4-neon",
+            source: "antigravity.statusline",
+            observedAt: 100,
+          },
+        },
+        responseReported: {
+          status: "observed",
+          capability: "supported",
+          observation: {
+            modelId: "gemini-4-hydrogen-low",
+            source: "antigravity.transcript.planner",
+            observedAt: 200,
+          },
+        },
+      },
+    });
+    const fact = resolveBriefModelFact({
+      member: MEMBER,
+      runtime: runtimeSnapshot.runtime,
+      runtimePhase: runtimeSnapshot.phase,
+      connected: true,
+    });
+    expect(fact.modelId).toBe("gemini-4-neon");
+    expect(fact.sourceLabel).toBe("configured");
+
+    // Also verify catalog-reported configured model (e.g. live agy footer / claude statusLine)
+    // beats a response-only runtime report.
+    const binding = {
+      gateway: "http://nexus",
+      agentId: MEMBER.agentId!,
+      sessionId: MEMBER.sessionId,
+    };
+    const modelStore = new NexusSessionModelState();
+    const headedPayload = structuredClone(r8aFixture);
+    headedPayload.binding = {
+      agentId: MEMBER.agentId!,
+      runtimeId: MEMBER.sessionId,
+      sessionId: MEMBER.sessionId,
+    };
+    (headedPayload as Record<string, unknown>).reportedActive = {
+      kind: "configured",
+      modelId: "claude-opus-5-5",
+      effort: "medium",
+      source: "claude.statusline",
+      observedAt: 50,
+    };
+    modelStore.replaceCatalog(binding, headedPayload);
+    const responseOnlySnapshot = makeRuntimeSnapshot({
+      modelReportOverrides: {
+        configured: { status: "unknown", capability: "supported" },
+        responseReported: {
+          status: "observed",
+          capability: "supported",
+          observation: {
+            modelId: "claude-haiku-4-5",
+            source: "claude.transcript.assistant",
+            observedAt: 250,
+          },
+        },
+      },
+    });
+    const briefWithCatalog = resolveBriefModelFact({
+      member: MEMBER,
+      runtime: responseOnlySnapshot.runtime,
+      runtimePhase: responseOnlySnapshot.phase,
+      modelSnapshot: modelStore.getSnapshot(binding),
+      connected: true,
+    });
+    expect(briefWithCatalog.modelId).toBe("claude-opus-5-5");
+    expect(briefWithCatalog.sourceLabel).toBe("configured");
+  });
 });

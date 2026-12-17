@@ -245,4 +245,135 @@ describe("surface state slice", () => {
     expect(report.mock.calls[0]?.[0]).toMatch(/surface state dispose failed/i);
     report.mockRestore();
   });
+
+  it("persists projects-dashboard and project-document snapshots per pane id across restarts without leaking to new siblings", () => {
+    const dashOne = surface("dash-1", {
+      kind: "extension",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "projects-dashboard",
+      regionAffinity: "main",
+      params: { projectId: "proj-lens" },
+    });
+    const dashTwo = surface("dash-2", {
+      kind: "extension",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "projects-dashboard",
+      regionAffinity: "right",
+      params: { projectId: "proj-nexus" },
+    });
+    const docTab = surface("doc-1", {
+      kind: "extension",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "project-document",
+      regionAffinity: "right",
+      params: { projectId: "proj-lens", kind: "plans", slug: "t-605-video-editing" },
+    });
+
+    const beforeRestart = createSurfaceStateStore();
+    beforeRestart
+      .getState()
+      .reconcile(layoutWith(dashOne, dashTwo, docTab), resolver(null));
+
+    beforeRestart.getState().patch("dash-1", {
+      dashboardPlace: {
+        projectId: "proj-lens",
+        tab: "nerve-center",
+        section: "plans",
+        page: "plans:t-605-video-editing",
+      },
+      documentReader: {
+        projectId: "proj-lens",
+        kind: "plans",
+        slug: "t-605-video-editing",
+        sectioned: true,
+        chapterId: "open-questions-for-owner",
+      },
+    });
+    beforeRestart.getState().patch("dash-2", {
+      dashboardPlace: {
+        projectId: "proj-nexus",
+        tab: "nerve-center",
+        page: "docs:architecture",
+      },
+      documentReader: {
+        projectId: "proj-nexus",
+        kind: "docs",
+        slug: "architecture",
+        sectioned: false,
+        chapterId: "routing",
+      },
+    });
+    beforeRestart.getState().patch("doc-1", {
+      documentReader: {
+        projectId: "proj-lens",
+        kind: "plans",
+        slug: "t-605-video-editing",
+        sectioned: true,
+        chapterId: "milestone-2",
+      },
+    });
+
+    const serialized = beforeRestart.getState().serializePersistedSnapshots();
+    const parsed = JSON.parse(serialized) as {
+      byId: Record<string, unknown>;
+      byKey: Record<string, unknown>;
+    };
+    expect(Object.keys(parsed.byId).sort()).toEqual(["dash-1", "dash-2", "doc-1"]);
+    expect(parsed.byKey["extension:lens.projects:projects-dashboard"]).toBeUndefined();
+    expect(parsed.byKey["extension:lens.projects:project-document"]).toBeUndefined();
+
+    // Simulate Lens restart with the 3 restored panes PLUS a newly opened sibling pane.
+    const newSibling = surface("dash-3", {
+      kind: "extension",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "projects-dashboard",
+      regionAffinity: "right",
+      params: { projectId: "proj-lens" },
+    });
+    const afterRestart = createSurfaceStateStore();
+    afterRestart.getState().loadPersistedSnapshots(serialized);
+    afterRestart
+      .getState()
+      .reconcile(layoutWith(dashOne, dashTwo, docTab, newSibling), resolver(null));
+
+    expect(afterRestart.getState().records["dash-1"]?.snapshot).toEqual({
+      dashboardPlace: {
+        projectId: "proj-lens",
+        tab: "nerve-center",
+        section: "plans",
+        page: "plans:t-605-video-editing",
+      },
+      documentReader: {
+        projectId: "proj-lens",
+        kind: "plans",
+        slug: "t-605-video-editing",
+        sectioned: true,
+        chapterId: "open-questions-for-owner",
+      },
+    });
+    expect(afterRestart.getState().records["dash-2"]?.snapshot).toEqual({
+      dashboardPlace: {
+        projectId: "proj-nexus",
+        tab: "nerve-center",
+        page: "docs:architecture",
+      },
+      documentReader: {
+        projectId: "proj-nexus",
+        kind: "docs",
+        slug: "architecture",
+        sectioned: false,
+        chapterId: "routing",
+      },
+    });
+    expect(afterRestart.getState().records["doc-1"]?.snapshot).toEqual({
+      documentReader: {
+        projectId: "proj-lens",
+        kind: "plans",
+        slug: "t-605-video-editing",
+        sectioned: true,
+        chapterId: "milestone-2",
+      },
+    });
+    expect(afterRestart.getState().records["dash-3"]?.snapshot).toEqual({});
+  });
 });

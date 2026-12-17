@@ -91,11 +91,19 @@ export type NexusConversationRow = {
    * with Resend. */
   deliveryStatus?: "not_delivered";
   deliveryReason?: string | null;
-  outgoingStatus?: "sending" | "sent" | "in_context" | "delivered" | "unconfirmed" | "failed";
+  /** `waiting` / `not_delivered`: a DM to an away peer the Gateway queued
+   * (`outgoingReason` carries its waiting reason or delivery error). */
+  outgoingStatus?: "sending" | "sent" | "in_context" | "delivered" | "unconfirmed" | "failed" | "waiting" | "not_delivered";
   outgoingWaiting?: "busy" | "compacting";
   outgoingReason?: string;
+  /** Who a peer DM did not reach (its peer reported the failure): the
+   * Not delivered line names them. */
+  outgoingRecipient?: string;
+  /** One readable system line, not a message (e.g. a peer delivery report
+   * that names no message shown here). */
+  systemLine?: boolean;
   outgoingRetryable?: boolean;
-  outgoingTier?: "proxy" | "hook" | "pact" | "acp";
+  outgoingTier?: "proxy" | "transcript" | "hook" | "pact" | "acp";
   outgoingRetryAfterMs?: number;
   /** T-1021: operator prompt proved interrupted by Stop via owned, current, accepted errorReason="interrupted". */
   interrupted?: boolean;
@@ -333,6 +341,14 @@ export function toChatMessage(
     timestamp: row.when,
     metadata: { source: "nexus-recording-evidence", recordingEvidence: row.evidence },
   };
+  if (row.systemLine) return {
+    id: row.key,
+    role: "system",
+    content: row.body,
+    renderKind: NEXUS_SYSTEM_NOTICE_KIND,
+    timestamp: row.when,
+    metadata: { source: "nexus-system-line" },
+  };
   if (row.channel === "compaction") return {
     id: row.key,
     role: "system",
@@ -372,7 +388,23 @@ export function toChatMessage(
           lastAt: row.replies.lastAt,
         }
       : null;
-  const outgoing = row.mine && row.outgoingStatus
+  // A DM queued for an away peer reuses the existing delivery line: waiting
+  // reads as the Gateway's reason ("Waiting for Milan's machine"), a failed
+  // flush as Not delivered with its error.
+  const outgoing = row.mine && row.outgoingStatus === "waiting"
+    ? {
+        outgoingStatus: "sent" as const,
+        outgoingRowId: row.key,
+        outgoingWaiting: "peer" as const,
+        ...(row.outgoingReason ? { outgoingReason: row.outgoingReason } : {}),
+      }
+    : row.mine && row.outgoingStatus === "not_delivered"
+    ? {
+        deliveryStatus: "not_delivered" as const,
+        ...(row.outgoingReason ? { deliveryReason: row.outgoingReason } : {}),
+        ...(row.outgoingRecipient ? { deliveryRecipient: row.outgoingRecipient } : {}),
+      }
+    : row.mine && row.outgoingStatus
     ? {
         outgoingStatus: row.outgoingStatus,
         outgoingRowId: row.key,
@@ -528,6 +560,8 @@ export function buildNexusChatContract(options: {
   /** Optional explicit composer placeholder override (e.g. unreachable remote node). */
   placeholderOverride?: string;
   inFlight: boolean;
+  /** True when live background work/subagents remain active (T-1184). */
+  backgroundWorkActive?: boolean;
   /** Set only by the owner of an exact, current Claude Code session lane. */
   claudeSession?: boolean;
   identity?: NexusConversationIdentity;
@@ -544,7 +578,7 @@ export function buildNexusChatContract(options: {
   dismissOutgoing?: (rowId: string) => Promise<void> | void;
   /** Stop the active turn without replacement input (visible session Stop).
    * Agent-session mode only — thread/DM never wire it. */
-  onStop?: () => Promise<void>;
+  onStop?: () => Promise<void | { alreadyIdle?: boolean }>;
   redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   queue?: ChatQueueAddOnCapability;
   profile?: NexusSessionModelProfile;
@@ -666,6 +700,13 @@ export function buildNexusChatContract(options: {
       continue;
     }
     beforeVisibleRow(row);
+    if (row.systemLine) {
+      openGroup = null;
+      const message = toChatMessage(row, options.mode, options.target);
+      messages.push(message);
+      rows.push({ ...message, kind: "message" as const });
+      continue;
+    }
     // Any conversation: the projection decides per mode what it draws.
     const interactive = options.interactive?.rowRoles.get(row.key);
     if (interactive) {
@@ -1011,6 +1052,9 @@ export function buildNexusChatContract(options: {
       ...(options.onStop ? { stop: options.onStop } : {}),
       ...(options.redirectMode ? { redirectMode: options.redirectMode } : {}),
     },
+    ...(options.backgroundWorkActive
+      ? { lifecycle: { backgroundWorkActive: true } }
+      : {}),
     addOns: {
       unavailableReason: "nexus conversations carry no session add-ons",
       attachments: {
@@ -1067,15 +1111,17 @@ export function createNexusSessionModelProfile(options: {
   const catalogCurrent = Boolean(catalog && catalogRuntimeCurrent(catalog.runtimeId, options.runtimeSnapshot));
   const nativeReport = catalogEvidence && catalogCurrent ? catalogEvidence.reported : null;
   const runtimeReport = composerReportedModel(options.runtimeSnapshot);
-  const latestNativeConfiguration = nativeReport?.kind === "configured"
-    && nativeReport.source === "antigravity.native.model_footer"
-    && nativeReport.observedAt > (runtimeReport?.observedAt ?? -Infinity);
+  const preferNativeConfiguration = nativeReport?.kind === "configured" && (
+    runtimeReport?.description !== "configured"
+    || (nativeReport.source === "antigravity.native.model_footer"
+      && nativeReport.observedAt > (runtimeReport?.observedAt ?? -Infinity))
+  );
   const catalogReport = nativeReport ? {
     modelId: nativeReport.modelId, description: nativeReport.kind === "responseReported" ? "response" : "configured",
     brand: undefined,
     title: (label: string) => nativeReport.kind === "responseReported" ? `Running ${label} (response-reported).` : `Configured ${label}.`,
   } : null;
-  const reported = latestNativeConfiguration ? catalogReport : runtimeReport ?? catalogReport;
+  const reported = preferNativeConfiguration ? catalogReport : runtimeReport ?? catalogReport;
   const configured = catalog && catalogCurrent ? catalog.current : null;
   const receipt = options.runtimeSnapshot === undefined ? options.snapshot.reportedActive : null;
   const activeId = reported?.modelId ?? configured?.id ?? receipt?.modelId;
@@ -1399,10 +1445,12 @@ function composerReportedModel(snapshot: RuntimeSnapshotState | null | undefined
   const report = runtime?.modelReport;
   if (!runtime || runtime.agentId !== binding.agentId || runtime.runtimeId !== binding.runtimeId
     || !runtime.active || !isLivePresence(runtime.presence) || runtime.stoppedAt != null || !report?.observerActive) return null;
+  // T-1763: prefer the harness's selected (`configured`) model over per-turn or per-response
+  // fallback so auxiliary/side-call responses never override the selected model.
   for (const [slot, description, title] of [
-    [report.responseReported, "response", (label: string) => `Running ${label} (response-reported).`],
-    [report.turnSelected, "turn selection", (label: string) => `Selected ${label} for this turn.`],
     [report.configured, "configured", (label: string) => `Configured ${label}.`],
+    [report.turnSelected, "turn selection", (label: string) => `Selected ${label} for this turn.`],
+    [report.responseReported, "response", (label: string) => `Running ${label} (response-reported).`],
   ] as const) {
     if (slot.status === "observed") return {
       modelId: slot.observation.modelId,

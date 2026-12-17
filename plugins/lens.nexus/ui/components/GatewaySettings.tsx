@@ -129,7 +129,7 @@ export function GatewaySettings({
         }
       />
       <div className="nx-split">
-        <Panel title="Connection">
+        <Panel data-settings-row="connection" title="Connection">
           <div className="nx-mgr-form">
             <FormField className="nx-field" label="Discovery">
               <Select
@@ -217,7 +217,7 @@ export function GatewaySettings({
             ) : null}
           </div>
         </Panel>
-        <Panel title="Connection options">
+        <Panel data-settings-row="options" title="Connection options">
           <ListRow
             leading={<Smartphone size={17} aria-hidden="true" />}
             title="Remote access"

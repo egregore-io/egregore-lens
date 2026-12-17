@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
+import { createNexusSessionModelProfile } from "./chatContract";
+import { compactLane, CompactUncertainError } from "./composerCompact";
+import {
+  createRuntimeSnapshotState,
+  reduceRuntimeSnapshotState,
+} from "./runtimeSnapshotState";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import { assertPaneContextCompatible } from "@/ui/workbench/protocol/paneContextBinding";
 import {
@@ -7790,7 +7796,7 @@ describe("NexusUi session runtime contract", () => {
     );
   });
 
-  it("keeps a stale active-turn rejection idle when the queue snapshot repeats busy", async () => {
+  it("clears stale active-turn state (even with observation owner) and sends as a normal new prompt when steer is refused with no active turn", async () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
       steer: {
@@ -7808,6 +7814,17 @@ describe("NexusUi session runtime contract", () => {
         revision: 9,
         commands: [],
       },
+      prompt: (args: unknown) => {
+        const prompt = args as Record<string, unknown>;
+        return {
+          commandId: "cmd-fallback-1",
+          clientMessageId: prompt.clientMessageId,
+          sessionId: "s_harbor",
+          state: "queued",
+          revision: 10,
+          seq: 10,
+        };
+      },
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
@@ -7815,16 +7832,24 @@ describe("NexusUi session runtime contract", () => {
     ui.sessionStream.apply({
       session: "harbor",
       runtimeSessionId: "s_harbor",
-      op: "lane_state",
+      op: "queue_snapshot",
       turnActive: true,
       redirectMode: "native_steer",
       queueRevision: 8,
       queueSequence: 8,
+      observation: {
+        sessionId: "s_harbor",
+        state: "nativeOpen",
+        owner: "acp-owner-1",
+        revision: 2,
+        steerCapability: "native_steer",
+      },
     });
+    expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
 
     await expect(
       ui.steerSession("harbor", "follow the corrected direction", "client-1"),
-    ).rejects.toThrow("no active turn to steer");
+    ).resolves.toBeUndefined();
 
     expect(invoke).toHaveBeenCalledWith("queue_snapshot", {
       name: "harbor",
@@ -7833,7 +7858,71 @@ describe("NexusUi session runtime contract", () => {
       gateway: "http://g",
     }, { read: true });
     expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(false);
-    expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toEqual([]);
+    expect(ui.sessionStream.getSnapshot("harbor").observation?.state).toBe("verifiedIdle");
+    const promptCalls = invoke.mock.calls.filter(([verb]) => verb === "prompt");
+    expect(promptCalls).toHaveLength(1);
+    expect(promptCalls[0]?.[1]).toEqual(
+      expect.objectContaining({
+        name: "harbor",
+        sessionId: "s_harbor",
+        message: "follow the corrected direction",
+      }),
+    );
+    expect(
+      (promptCalls[0]?.[1] as { clientMessageId: string }).clientMessageId,
+    ).not.toBe("client-1");
+  });
+
+  it("coalesces concurrent interruptSession calls on the same lane and clears stale observation busy on idle", async () => {
+    let resolveInterrupt!: (value: unknown) => void;
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      interrupt: () =>
+        new Promise((resolve) => {
+          resolveInterrupt = resolve;
+        }),
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+    ui.sessionStream.apply({
+      session: "harbor",
+      runtimeSessionId: "s_harbor",
+      op: "queue_snapshot",
+      turnActive: true,
+      redirectMode: "native_steer",
+      queueRevision: 3,
+      queueSequence: 3,
+      observation: {
+        sessionId: "s_harbor",
+        state: "unknown",
+        owner: "acp-resumed",
+        revision: 1,
+        steerCapability: "native_steer",
+      },
+    });
+    // Live TurnEnd on an Unknown observation also clears stale turnActive.
+    ui.sessionStream.apply({
+      session: "harbor",
+      runtimeSessionId: "s_harbor",
+      op: "turn_active",
+      turnActive: true,
+      turnEndObserved: false,
+    });
+
+    const p1 = ui.interruptSession("harbor", "cm_int_1");
+    const p2 = ui.interruptSession("harbor", "cm_int_2");
+    const p3 = ui.interruptSession("harbor", "cm_int_3");
+    await Promise.resolve();
+    expect(invoke.mock.calls.filter(([verb]) => verb === "interrupt")).toHaveLength(1);
+
+    resolveInterrupt({ sessionId: "s_harbor", interrupted: false, held: true, reason: "idle" });
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    expect(r1.reason).toBe("idle");
+    expect(r2.reason).toBe("idle");
+    expect(r3.reason).toBe("idle");
+    expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(false);
+    expect(ui.sessionStream.getSnapshot("harbor").observation?.state).toBe("verifiedIdle");
   });
 
   it("stops a session observer only after its final mounted consumer releases it", async () => {
@@ -8594,7 +8683,6 @@ describe("exact native model configuration", () => {
   });
 
   it.each(["needs_setup", "not_responding"] as const)("blocks configureSessionModel and configureSessionOption when runtime snapshot is %s", async (presence) => {
-    const { createRuntimeSnapshotState } = await import("./runtimeSnapshotState");
     const responses: Record<string, unknown> = {
       ...CONNECTED,
       models: catalog,
@@ -8624,7 +8712,6 @@ describe("exact native model configuration", () => {
   });
 
   it("review: cached model cannot dispatch while reconnect retains setup evidence", async () => {
-    const { createRuntimeSnapshotState, reduceRuntimeSnapshotState } = await import("./runtimeSnapshotState");
     const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
       configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch" } });
     const ui = new NexusUi(ctx);
@@ -8648,7 +8735,6 @@ describe("exact native model configuration", () => {
   });
 
   it.each(["needs_setup", "not_responding"] as const)("blocks configureSessionOption while reconnect retains %s evidence", async (presence) => {
-    const { createRuntimeSnapshotState, reduceRuntimeSnapshotState } = await import("./runtimeSnapshotState");
     const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: acpOptions,
       configure_option: { status: "acknowledged", method: "session/set_config_option" } });
     const ui = new NexusUi(ctx);
@@ -8680,7 +8766,8 @@ describe("exact native model configuration", () => {
   });
 
   it("never reauthorizes a rendered option after a Gateway A-B-A source change", async () => {
-    const { createNexusSessionModelProfile } = await import("./chatContract");
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
     const responses: Record<string, unknown> = { ...CONNECTED, models: acpOptions,
       configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } };
     const { ctx, invoke } = fakeCtx(responses);
@@ -8691,7 +8778,8 @@ describe("exact native model configuration", () => {
       configureOption: (offer, value) => ui.configureSessionOption("harbor", offer, value, lane),
     }).modelOptions!.controls[0]!;
     try {
-      await ui.store.refresh(); await ui.refreshSessionModelCatalog("harbor", lane);
+      await ui.store.refresh();
+      await ui.refreshSessionModelCatalog("harbor", lane);
       const old = control();
       const epoch = ui.store.getSnapshot().sourceEpoch!;
       responses.status = { ...CONNECTED.status, gatewayUrl: "http://other" };
@@ -8705,11 +8793,13 @@ describe("exact native model configuration", () => {
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toEqual([]);
       await control().select("low");
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(1);
-    } finally { ui.dispose(); }
+    } finally {
+      ui.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it("retires a same-Gateway operator A's option at the switch to B, before any catalog re-read", async () => {
-    const { createNexusSessionModelProfile } = await import("./chatContract");
     const operatorA = { ...CONNECTED.status, writeAuthenticated: true,
       localOperatorName: "Operator A", localOperatorProject: "default" };
     const responses: Record<string, unknown> = { ...CONNECTED, status: operatorA, models: acpOptions,
@@ -8996,7 +9086,6 @@ describe("exact native model configuration", () => {
     ["a replacement runtime", { binding: { ...acpOptions.binding, runtimeId: "replacement-native" }, revision: 4 }],
     ["a newer revision of the same runtime", { revision: 4 }],
   ])("never sends an option control rendered earlier to %s", async (_name, change) => {
-    const { createNexusSessionModelProfile } = await import("./chatContract");
     const responses: Record<string, unknown> = { ...CONNECTED, models: acpOptions,
       configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } };
     const { ctx, invoke } = fakeCtx(responses);
@@ -9131,7 +9220,6 @@ describe("exact native model configuration", () => {
   });
 
   it("an entry listed on one runtime cannot write its replacement when the offered id is reused", async () => {
-    const { createNexusSessionModelProfile } = await import("./chatContract");
     const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
       configure_model: { status:"acknowledged", method:"_nexus/session/queue_model_switch" } });
     const ui = new NexusUi(ctx);
@@ -9642,6 +9730,31 @@ describe("exact native model configuration", () => {
       ui.sessionStream.discard("harbor");
       await Promise.resolve();
       expect(invoke.mock.calls.filter(([verb]) => verb === "stop_diag")).toHaveLength(0);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("clears stale turnActive immediately when interrupt RPC reports reason='idle", async () => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      interrupt: { interrupted: false, held: true, reason: "idle", sessionId: "s_harbor" },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.apply({
+        session: "harbor",
+        runtimeSessionId: "s_harbor",
+        op: "turn_active",
+        turnActive: true,
+      } as any);
+      expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
+
+      const res = await ui.interruptSession("harbor", "stop-already-idle");
+      expect(res).toEqual({ interrupted: false, held: true, reason: "idle" });
+      expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(false);
     } finally {
       ui.dispose();
     }
@@ -10849,7 +10962,6 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
   });
 
   it("reserves exact lane before invoke so held submit/poll across reconnect and Brief/Composer overlap never dispatch a fresh ID, caches reservation snapshots, and allows clean pre-write refusal retry", async () => {
-    const { compactLane, CompactUncertainError } = await import("./composerCompact");
     let connected = true;
     let sourceGeneration = "gen-1";
     const holdCompact: { resolve: ((value: unknown) => void) | null } = { resolve: null };
@@ -11076,7 +11188,6 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
   });
 
   it("reserves shared exact lane for noted /compact <note> so Brief Compact cannot issue a second write while held or across reconnect", async () => {
-    const { compactLane, CompactUncertainError } = await import("./composerCompact");
     let connected = true;
     let sourceGeneration = "gen-1";
     const holdPrompt: { resolve: ((value: unknown) => void) | null } = { resolve: null };
@@ -11347,7 +11458,6 @@ describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
   });
 
   it("queued noted prompt A stays fenced when unrelated native manual B starts and ends across reconnect", async () => {
-    const { compactLane, CompactUncertainError } = await import("./composerCompact");
     let connected = true;
     let sourceGeneration = "gen-1";
     const promptCalls: string[] = [];

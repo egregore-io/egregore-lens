@@ -48,10 +48,10 @@ describe("global budgets", () => {
 });
 
 describe("request log paging", () => {
-  it("goes back to the newest page when the window, project or ticket changes", async () => {
+  it("goes back to the newest page when the window or project changes", async () => {
     const base = createFixtureAnalytics({ logRows: 60 });
     const api = { ...base, requestLog: vi.fn(base.requestLog) };
-    const view = (window: "7d" | "30d", filter: { projectId?: string; ticketRef?: string }) => (
+    const view = (window: "7d" | "30d", filter: { projectId?: string }) => (
       <RequestLog api={api} window={window} timezone="UTC" filter={filter} summary={null} epoch={0} />
     );
     const range = () => screen.getByTestId("an-log-range").textContent;
@@ -73,9 +73,7 @@ describe("request log paging", () => {
     await toPage3();
     rerender(view("30d", { projectId: "p_lens" }));
     await waitFor(() => expect(api.requestLog).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: "p_lens", offset: 0 })));
-
-    await toPage3();
-    rerender(view("30d", { projectId: "p_lens", ticketRef: "T-1" }));
-    await waitFor(() => expect(api.requestLog).toHaveBeenLastCalledWith(expect.objectContaining({ ticketRef: "T-1", offset: 0 })));
+    // Nexus Analytics is ticket-agnostic (T-1776): the log never filters by ticket.
+    expect(api.requestLog.mock.calls.every(([a]) => a?.ticketRef == null)).toBe(true);
   });
 });

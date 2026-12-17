@@ -41,7 +41,7 @@
 }
 .nx-ax-lead h2 {
   margin: var(--lens-space-2) 0;
-  font-size: clamp(1.375rem, 3cqi, 1.875rem);
+  font-size: 1.25rem;
   font-weight: 550;
   letter-spacing: -0.04em;
   line-height: 1.15;
@@ -107,7 +107,7 @@
 }
 .nx-ax-step h1 {
   margin: var(--lens-space-4) 0 0.4375rem;
-  font-size: 1.75rem;
+  font-size: var(--lens-text-xl);
   font-weight: 550;
   letter-spacing: -0.045em;
   line-height: 1.15;

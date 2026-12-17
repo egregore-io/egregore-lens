@@ -136,19 +136,90 @@ export function approvalForTicket(ticket: PersistedActionItem, path: string): Mo
 
 export function buildMockupApprovalLink(
   ticket: PersistedActionItem,
-  params: { path: string; versionLabel: string; sourceHash?: string; now?: Date },
+  params: {
+    path: string; versionLabel: string; sourceHash?: string; now?: Date; approved?: boolean;
+    /** Reopen review: when the approval being reopened was made; kept so history still shows it. */
+    reopenedFrom?: string;
+  },
 ) {
   if (!ticket.egregoreProjectId || !Number.isFinite(ticket.updatedAt)) {
     throw new Error("Approval requires a project ticket with a current revision.");
   }
   if (!params.versionLabel.trim() || !params.path.trim()) throw new Error("Select a version to approve.");
+  const at = (params.now ?? new Date()).toISOString();
+  const metadata: Record<string, string | boolean> = {
+    docType: "mockup", docKind: "mockup", approved: params.approved ?? true,
+    sourceHash: params.sourceHash ?? "", approvedAt: at,
+  };
+  if (params.approved === false && params.reopenedFrom) {
+    metadata.reopenedAt = at;
+    metadata.previouslyApprovedAt = params.reopenedFrom;
+  }
   return {
     fromId: ticket.id, kind: "documented_by", toType: "document",
     toRef: params.path, toVersion: params.versionLabel,
     expectedProjectId: ticket.egregoreProjectId, expectedUpdatedAt: ticket.updatedAt,
-    metadata: {
-      docType: "mockup", docKind: "mockup", approved: true,
-      sourceHash: params.sourceHash ?? "", approvedAt: (params.now ?? new Date()).toISOString(),
-    },
+    metadata,
   };
+}
+
+/**
+ * C47 R6 (T-1561 6.1): the newest approval decision per design run revision on a ticket. A run
+ * approval links one immutable scope file under `<run>/.design-run/approvals/<revision>-<hash>.json`;
+ * "Reopen review" writes the same scope with `approved: false`. The caller compares each scope
+ * hash with the revision's current scope: equal is approved, different is superseded.
+ */
+export function runApprovalDecisions(ticket: PersistedActionItem, root: string) {
+  const prefix = `${normalizeMockupPath(root)}/.design-run/approvals/`;
+  const latest = new Map<string, {
+    revision: string; scopePath: string; hash: string; approved: boolean; at: string;
+    reopenedAt?: string; previouslyApprovedAt?: string;
+  }>();
+  for (const link of ticketMockupLinks(ticket)) {
+    const ref = normalizeMockupPath(link.toRef.trim());
+    if (!ref.startsWith(prefix)) continue;
+    const name = ref.slice(prefix.length);
+    const match = /^(.+)-[0-9a-f]{16}\.json$/.exec(name);
+    if (!match || latest.has(match[1]!)) continue;
+    const { approved, sourceHash, approvedAt, reopenedAt, previouslyApprovedAt } = link.metadata;
+    latest.set(match[1]!, {
+      revision: match[1]!,
+      scopePath: ref,
+      hash: typeof sourceHash === "string" ? sourceHash : "",
+      approved: approved === true,
+      at: typeof approvedAt === "string" ? approvedAt : "",
+      ...(typeof reopenedAt === "string" ? { reopenedAt } : {}),
+      ...(typeof previouslyApprovedAt === "string" ? { previouslyApprovedAt } : {}),
+    });
+  }
+  return [...latest.values()];
+}
+
+export type RunApprovalDecision = ReturnType<typeof runApprovalDecisions>[number];
+
+/**
+ * The ticket's decisions with the ones this window just wrote. A reopen updates the existing link
+ * in place, and the ticket read can still carry the earlier decision; the newer decision (by its
+ * own approvedAt) wins per revision, so Approve and Reopen review show at once.
+ */
+export function mergeRunDecisions(fromTicket: readonly RunApprovalDecision[], written: readonly RunApprovalDecision[]) {
+  const byRevision = new Map(fromTicket.map((d) => [d.revision, d] as const));
+  for (const d of written) {
+    const known = byRevision.get(d.revision);
+    if (!known || d.at > known.at) byRevision.set(d.revision, d);
+  }
+  return [...byRevision.values()];
+}
+
+export type RunApprovalEvent = { revision: string; kind: "approved" | "reopened"; at: string };
+
+/** Run history's approval lines, oldest first: an approval stays listed after it is reopened. */
+export function runApprovalHistory(decisions: readonly RunApprovalDecision[]): RunApprovalEvent[] {
+  const events: RunApprovalEvent[] = [];
+  for (const d of decisions) {
+    if (d.previouslyApprovedAt) events.push({ revision: d.revision, kind: "approved", at: d.previouslyApprovedAt });
+    if (d.reopenedAt) events.push({ revision: d.revision, kind: "reopened", at: d.reopenedAt });
+    if (d.approved) events.push({ revision: d.revision, kind: "approved", at: d.at });
+  }
+  return events.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }

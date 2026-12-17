@@ -35,6 +35,7 @@ FRAME_OUTPUT = 0x11
 FRAME_ERROR = 0x7F
 
 MAX_FRAME_LEN = 16 * 1024 * 1024
+ATTACH_DIAL_TIMEOUT_SEC = 5.0
 
 
 def encode_frame(kind: int, payload: bytes) -> bytes:
@@ -217,13 +218,43 @@ class TerminalAttach(_DeferredReader):
 
     @classmethod
     async def open(
-        cls, endpoint: TerminalEndpoint, emit: EmitFn, attach_id: str
+        cls,
+        endpoint: TerminalEndpoint,
+        emit: EmitFn,
+        attach_id: str,
+        *,
+        timeout: float = ATTACH_DIAL_TIMEOUT_SEC,
     ) -> "TerminalAttach":
-        reader, writer = await asyncio.open_unix_connection(endpoint.path)
-        writer.write(encode_auth(endpoint.token))
-        writer.write(encode_hello(endpoint.session_id))
-        await writer.drain()
-        self = cls(attach_id, reader, writer, emit)
+        writer: asyncio.StreamWriter | None = None
+
+        async def _dial() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+            nonlocal writer
+            reader, sock_writer = await asyncio.open_unix_connection(endpoint.path)
+            writer = sock_writer
+            sock_writer.write(encode_auth(endpoint.token))
+            sock_writer.write(encode_hello(endpoint.session_id))
+            await sock_writer.drain()
+            return reader, sock_writer
+
+        try:
+            reader, sock_writer = await asyncio.wait_for(_dial(), timeout=timeout)
+        except asyncio.TimeoutError:
+            if writer is not None:
+                try:
+                    writer.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            raise TimeoutError(
+                f"timed out after {timeout:.1f}s dialing terminal socket"
+            ) from None
+        except BaseException:
+            if writer is not None:
+                try:
+                    writer.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+        self = cls(attach_id, reader, sock_writer, emit)
         return self
 
     def _next(self, event: dict) -> None:

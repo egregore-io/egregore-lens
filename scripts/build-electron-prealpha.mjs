@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { bundleElectronPython } from "./bundle-electron-python.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packageJsonPath = path.join(root, "package.json");
@@ -69,6 +70,8 @@ await copyAppEntry(path.join("node_modules", "ws"));
 await copyAppEntry(path.join("src-tauri", "src-python"));
 await copyAppEntry("plugins");
 
+const bundledPython = await bundleElectronPython({ root, outDir, appDir });
+
 await fs.writeFile(
   path.join(appDir, "package.json"),
   JSON.stringify(
@@ -90,10 +93,16 @@ await fs.writeFile(
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$HERE/../.." 2>/dev/null && pwd || true)"
+BUNDLED_PYTHON="$HERE/resources/python/bin/python3"
 
-if [[ -z "\${LENS_PYTHON:-}" && -z "\${VIRTUAL_ENV:-}" && -n "$REPO_ROOT" && -x "$REPO_ROOT/.venv/bin/python" ]]; then
-  export VIRTUAL_ENV="$REPO_ROOT/.venv"
+if [[ -z "\${LENS_PYTHON:-}" ]]; then
+  if [[ ! -x "$BUNDLED_PYTHON" ]]; then
+    echo "Egregore Lens: bundled Python runtime missing at $BUNDLED_PYTHON" >&2
+    exit 1
+  fi
+  export LENS_PYTHON="$BUNDLED_PYTHON"
+  export PYTHONNOUSERSITE=1
+  unset PYTHONHOME VIRTUAL_ENV
 fi
 
 export NODE_ENV=production
@@ -125,8 +134,8 @@ Run:
 ./run-egregore-lens
 \`\`\`
 
-This prealpha bundle uses the repo virtualenv when it is available at ../../.venv.
-Set LENS_PYTHON or VIRTUAL_ENV before launching if you move the bundle elsewhere.
+This prealpha bundle ships a self-contained relocatable Python ${bundledPython.version} runtime
+and all Lens Python dependencies at resources/python (set LENS_PYTHON only to override it).
 This dev prealpha keeps Lens data/interaction/renderer logging compiled in,
 ships source maps, avoids frontend minification, forwards renderer console
 messages through Electron, writes Python logs under the Lens data home, and
@@ -148,7 +157,8 @@ await fs.writeFile(
       generatedAt: new Date().toISOString(),
       entrypoint: "run-egregore-lens",
       appDir: "resources/app",
-      python: "repo .venv, VIRTUAL_ENV, LENS_PYTHON, or python3",
+      python: bundledPython.relativePython,
+      pythonVersion: bundledPython.version,
       logging: {
         frontendDevLogsCompiledIn: true,
         frontendMinified: false,

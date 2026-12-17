@@ -207,13 +207,19 @@ useSurfaceHeader({
 | --- | --- | --- | --- |
 | Nexus agent lane (`plugins/lens.nexus/ui/laneHeader.tsx`) | avatar, name, details card (harness, headed, state, model, folder, session; no attach) | harness mark, state (working + time, idle, waiting on you, held, offline), interrupt while working, Chat \| Terminal for a headed agent (runtimeCapabilities says attach), disabled with a reason offline | the C36 title chip and right zone in main are replaced by the declaration |
 | Ticket, rail and pop-up (`actionBoardTicketHeader.tsx`) | status ring, number | title (folds first), owner picker, priority, update age, Edit | the ticket's own Pop out; the pop-up's Dock and Link; the body keeps its reading title, status and type chips. Its owner, priority, age and Edit appear only in the frame |
-| File viewer (`FileViewer.tsx`) | path crumb, file name (in the Files rail: the pane's own "Files"; the path and owner move to the hover strip, T-1019) | saved state while editing, Find opens the mounted source editor's search field in either keymap | frame-row Read \| Edit; the labeled switch is always in the file pane, including the right rail |
+| File viewer (`FileViewer.tsx`) | path crumb, file name (in the Files rail: the pane's own "Files"; the path and owner move to the hover strip, T-1019) | saved state while editing, Find opens the mounted source editor's search field in either keymap | frame-row Read \| Edit; the switch stays in the file pane, with accessible labels at narrow widths |
 
-**T-1271 — Files owns the editor.** Desktop Files starts with the project and
-working-folder tree closed, even without an active file. The pane's saved
-treeOpen choice survives tab changes, reveal and restore (T-1327). Up reveals the
-file, All files focuses the tree, and collapsing it leaves the same editor
-mounted. On phones All files and the selected file share the full width
+**T-1271 / T-1690 — Files owns the editor.** The desktop project and
+working-folder tree is a transient drawer inside Files. All files toggles it
+and Up reveals the current file. Escape, the backdrop, choosing a document,
+and the drawer close button dismiss it. Opening or closing it must never
+reserve a column, resize or remount the editor. Old treeOpen preferences do
+not pin a drawer. Folder expansion and document state remain pane-owned.
+The desktop file tabs seat Read/Edit and the editor's compact tools trigger.
+A seated editor may render that trigger inside the optional EditorTools
+component supplied by Files. Files owns placement and lifetime. The editor
+owns actions and must offer them locally where that seat is absent.
+On phones All files and the selected file share the full width
 in turn. Code, Markdown, PDF, contributed editors including Slides, and plain HTML
 use the same Files header tabs. C47 mock-ups open in their own right drawer. The tree follows
 the selected path on each visit without undoing later manual folder changes.

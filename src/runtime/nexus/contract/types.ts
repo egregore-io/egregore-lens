@@ -34,7 +34,9 @@ export type NexusSubagentKind =
   | "claude_subagent"
   | "codex_thread"
   | "codex_exec"
-  | "agy_subagent";
+  | "agy_subagent"
+  | "opencode_subagent"
+  | "background_process";
 
 export type NexusSubagent = {
   id: string;
@@ -59,6 +61,8 @@ export type NexusMember = {
   presence: NexusPresence;
   currentWork: string | null;
   subagents?: readonly NexusSubagent[];
+  turnActive?: boolean;
+  backgroundTasks?: number;
 };
 
 /** Lens agent projection over GET /agents/:id plus metadata.lens. */
@@ -90,6 +94,8 @@ export type NexusRuntime = {
    * absent today (attach inferred from transport). */
   capabilities?: readonly ("prompt" | "observe" | "attach")[];
   subagents?: readonly NexusSubagent[];
+  turnActive?: boolean;
+  backgroundTasks?: number;
 };
 
 /** Thread summary — read `thread.list` (observed live). */

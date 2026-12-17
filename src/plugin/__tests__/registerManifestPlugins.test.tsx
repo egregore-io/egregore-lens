@@ -122,6 +122,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
   const surfaces = manifest.contributes.surfaces ?? [];
   expect(surfaces.map((surface) => surface.id)).toEqual([
     "nexus",
+    "nexus-settings",
     "nexus-archived-threads",
     "nexus-conversation",
     "nexus-pane",
@@ -135,7 +136,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     slot: "main",
     chrome: "main",
     headerInset: "offset",
-    restorableParams: ["view", "section", "harness"],
+    restorableParams: ["view", "section", "harness", "agentId", "sessionId", "gatewayUrl", "node"],
   });
   expect(byId.get("nexus-archived-threads")).toMatchObject({
     slot: "main",
@@ -192,7 +193,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
       restart: "backoff",
     },
   ]);
-  expect(manifest.activation).toEqual(["onSurface:nexus"]);
+  expect(manifest.activation).toEqual(["onSurface:nexus", "onSurface:nexus-settings"]);
 }
 
 function entriesWith(plugin: LensPlugin): PluginEntries {
@@ -484,6 +485,9 @@ describe("plugin settings contributions", () => {
         surfaceId: "settings-pane",
         dataBoundary: "plugin",
         rail: { label: "Plugin settings", order: 50 },
+        sectionTabs: true,
+        sections: [{ key: "voice", title: "Voice" }],
+        rows: [{ id: "models", section: "voice", label: "Voice models" }],
       },
     ];
 
@@ -506,6 +510,9 @@ describe("plugin settings contributions", () => {
         title: "Plugin settings",
         dataBoundary: { kind: "plugin" },
         rail: expect.objectContaining({ label: "Plugin settings" }),
+        sectionTabs: true,
+        sections: [{ key: "voice", title: "Voice" }],
+        rows: [{ id: "models", section: "voice", label: "Voice models" }],
         render: { surfaceId: "extension:lens.testnexus:settings-pane" },
       }),
     );
@@ -853,8 +860,15 @@ describe("registerManifestPlugins", () => {
       (extension) => extension.id === "lens.nexus",
     );
     expect(registered).toBeTruthy();
+    expect(listSettingsContributions()).toContainEqual(expect.objectContaining({
+      id: "plugin:lens.nexus:settings",
+      sectionTabs: true,
+      sections: expect.arrayContaining([expect.objectContaining({ key: "memory" })]),
+      rows: expect.arrayContaining([expect.objectContaining({ id: "limits", section: "memory" })]),
+    }));
     expect(registered!.surfaces.map((surface) => surface.id)).toEqual([
       "nexus",
+      "nexus-settings",
       "nexus-archived-threads",
       "nexus-conversation",
       "nexus-pane",
@@ -5946,11 +5960,16 @@ describe("backend-only agentTools companion manifests", () => {
       "get_item",
       "create_item",
       "update_item",
+      // T-1745: impact labels.
+      "label_item",
       "close_item",
       "comment_item",
       "add_update",
       "link_item",
       "delete_item",
+      // Cross-project Needs-you (e7c81a7a6).
+      "request_attention",
+      "resolve_attention",
     ]);
 
     const reg = registerBundledExtension(

@@ -6,9 +6,10 @@
 // page fractions. Reports leave through the console with a per-page nonce the page cannot read.
 
 const PICKER_WORLD = 1003;
+const { mockupEditEngine } = require("./mockupEditEngine.cjs");
 
 // Runs in the guest's isolated world. Keep it self-contained.
-function mockupPicker(nonce, picking, targets = [], focusKey) {
+function mockupPicker(nonce, picking, targets = [], focusKey, texts = [], edit = null) {
   const state = (globalThis.__lensMockupPicker ||= {});
   if (state.cleanup) state.cleanup();
   state.cleanup = null;
@@ -26,6 +27,12 @@ function mockupPicker(nonce, picking, targets = [], focusKey) {
     // The same path can now refer to a different element after a version change.
     return el instanceof Element && (!quote || quoteOf(el) === quote) ? el : null;
   }
+  // C47 R: a design run board shows its review version's saved text edits. Only the DOM changes;
+  // the served bytes stay the source. Leaf elements only, so markup is never rewritten.
+  for (const { key, text } of texts) {
+    const el = resolve({ key });
+    if (el && !el.firstElementChild && el.textContent !== text) el.textContent = text;
+  }
   const focused = targets.find(t => t.key === focusKey);
   if (focused) resolve(focused)?.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
   let lastAnchors = "";
@@ -33,8 +40,9 @@ function mockupPicker(nonce, picking, targets = [], focusKey) {
   let frame = 0;
   const sendSize = () => {
     frame = 0;
-    const size = { type: "size", width: Math.max(1, document.documentElement.clientWidth), height: pageHeight() };
-    const text = size.width + "x" + size.height;
+    const size = { type: "size", width: Math.max(1, document.documentElement.clientWidth), height: pageHeight(),
+      top: Math.max(0, Math.round(scrollY)) };
+    const text = size.width + "x" + size.height + "@" + size.top;
     if (text !== lastSize) {
       lastSize = text;
       report(size);
@@ -69,9 +77,10 @@ function mockupPicker(nonce, picking, targets = [], focusKey) {
       const el = resolve(target);
       if (el) resized.observe(el);
     }
-    window.addEventListener("scroll", schedule, true);
     window.addEventListener("resize", schedule);
   }
+  // A fixed-viewport board (C47 R) scrolls inside the guest: its pins follow the scroll top.
+  window.addEventListener("scroll", schedule, true);
   const stopMeasurements = () => {
     resized.disconnect();
     changed.disconnect();
@@ -79,7 +88,102 @@ function mockupPicker(nonce, picking, targets = [], focusKey) {
     window.removeEventListener("resize", schedule);
     if (frame) cancelAnimationFrame(frame);
   };
+  const target = (event) => {
+    const el = event.target;
+    return el instanceof Element && Boolean(document.body) && document.body.contains(el) && el !== document.body ? el : null;
+  };
   sendSize();
+  // T-1773: Edit (an element): hover outlines an element with its name and size, a click selects it
+  // and reports what the inspector shows. Lens sends the change set; the page shows it live. The
+  // engine (electron/mockupEditEngine.cjs) is defined beside this function in the same world.
+  if (edit && edit.on) {
+    // eslint-disable-next-line no-undef
+    const engine = (state.engine ||= mockupEditEngine(document));
+    const failed = engine.reconcile(edit.ops);
+    let selected = state.selected && state.selected.isConnected ? state.selected : null;
+    let moved = false;
+    if (edit.select && edit.select.serial !== state.selectSerial) {
+      state.selectSerial = edit.select.serial;
+      selected = edit.select.key ? engine.byKey(edit.select.key) : edit.select.selector ? engine.find(edit.select.selector) : null;
+      moved = Boolean(selected);
+    }
+    state.selected = selected;
+    let hover = null;
+    const draw = () => engine.drawOverlay({ selected: state.selected, hover, hot: edit.hot, marks: edit.marks });
+    const tell = () => report({ type: "inspect", info: state.selected ? engine.inspect(state.selected) : null, failed });
+    if (moved && selected) {
+      const r = selected.getBoundingClientRect();
+      if (r.top < 0 || r.bottom > innerHeight) selected.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+    }
+    draw();
+    tell();
+    const choose = (el) => {
+      if (!el || el === document.body || !document.body.contains(el)) return;
+      state.selected = el;
+      draw();
+      tell();
+    };
+    const onMove = (event) => {
+      const el = target(event);
+      if (el === hover) return;
+      hover = el;
+      draw();
+    };
+    const onClick = (event) => {
+      if (event.target instanceof Node && document.body && document.body.contains(event.target)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      choose(target(event));
+    };
+    const onKey = (event) => {
+      if (!state.selected || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key === "ArrowUp" && state.selected.parentElement && state.selected.parentElement !== document.body) {
+        event.preventDefault();
+        choose(state.selected.parentElement);
+      } else if (event.key === "ArrowDown" && state.selected.firstElementChild) {
+        event.preventDefault();
+        choose(state.selected.firstElementChild);
+      }
+    };
+    const onSuppress = (event) => {
+      if (event.target instanceof Node && document.body && document.body.contains(event.target)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    const onLeave = () => {
+      hover = null;
+      draw();
+    };
+    const redraw = () => draw();
+    const SUPPRESSED = ["pointerdown", "mousedown", "pointerup", "mouseup", "auxclick", "dblclick", "contextmenu", "submit"];
+    window.addEventListener("mousemove", onMove, true);
+    window.addEventListener("click", onClick, true);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("scroll", redraw, true);
+    window.addEventListener("resize", redraw);
+    for (const type of SUPPRESSED) window.addEventListener(type, onSuppress, true);
+    document.addEventListener("mouseleave", onLeave, true);
+    state.cleanup = () => {
+      stopMeasurements();
+      window.removeEventListener("mousemove", onMove, true);
+      window.removeEventListener("click", onClick, true);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("scroll", redraw, true);
+      window.removeEventListener("resize", redraw);
+      for (const type of SUPPRESSED) window.removeEventListener(type, onSuppress, true);
+      document.removeEventListener("mouseleave", onLeave, true);
+      engine.clearOverlay();
+    };
+    return true;
+  }
+  if (state.engine) {
+    // Leaving Edit: the reviewed page shows again as it is (a draft is kept by Lens, not here).
+    state.engine.reconcile([]);
+    state.engine.clearOverlay();
+    state.selected = null;
+  }
   if (!picking) {
     state.cleanup = stopMeasurements;
     return true;
@@ -98,10 +202,6 @@ function mockupPicker(nonce, picking, targets = [], focusKey) {
     const classes = Array.from(el.classList).slice(0, 2);
     if (classes.length) label += "." + classes.join(".");
     return label.slice(0, 80);
-  };
-  const target = (event) => {
-    const el = event.target;
-    return el instanceof Element && Boolean(document.body) && document.body.contains(el) && el !== document.body ? el : null;
   };
   // The outline lives under <html>, outside <body>, so it never shifts a review key.
   const outline = document.createElement("div");
@@ -200,8 +300,9 @@ function parseReport(text) {
   }
   if (value && value.type === "size") {
     const pixels = (n) => Number.isInteger(n) && n >= 1 && n <= 1_000_000;
-    return pixels(value.width) && pixels(value.height)
-      ? { type: "size", width: value.width, height: value.height }
+    const top = value.top === undefined ? 0 : value.top;
+    return pixels(value.width) && pixels(value.height) && Number.isInteger(top) && top >= 0 && top <= 1_000_000
+      ? { type: "size", width: value.width, height: value.height, top }
       : null;
   }
   const fraction = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1;
@@ -215,6 +316,12 @@ function parseReport(text) {
       anchors.push({ key, rect });
     }
     return { type: "anchors", anchors };
+  }
+  if (value?.type === "inspect") {
+    const info = value.info === null ? null : sanitizeInspect(value.info);
+    if (info === undefined) return null;
+    const failed = Array.isArray(value.failed) ? value.failed.filter((id) => typeof id === "string" && id.length <= 64).slice(0, 400) : [];
+    return { type: "inspect", info, failed };
   }
   if (!value || value.type !== "pick") return null;
   if (
@@ -231,6 +338,84 @@ function parseReport(text) {
   return { type: "pick", key: value.key, label: value.label, quote: value.quote, rect: { x, y, width, height } };
 }
 
+// T-1773: what the inspector may show of an element, bounded. Anything else in the report is dropped;
+// a malformed report is refused whole (undefined).
+const str = (v, n) => (typeof v === "string" && v.length <= n ? v : null);
+const num = (v) => (typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 1_000_000 ? v : null);
+function sanitizeColour(c) {
+  if (!c || typeof c !== "object") return null;
+  const value = str(c.value, 16);
+  if (value === null || !/^(#[0-9a-f]{6}([0-9a-f]{2})?|transparent)$/i.test(value)) return null;
+  const token = c.token === null || c.token === undefined ? null : str(c.token, 80);
+  return token !== null && !/^--[A-Za-z0-9_-]+$/.test(token) ? null : { value, token };
+}
+function sanitizeSwatches(list) {
+  return Array.isArray(list) ? list.slice(0, 12).map(sanitizeColour).filter(Boolean).map((c) => ({ name: c.token ?? c.value, ...c })) : [];
+}
+function sanitizeInspect(info) {
+  if (!info || typeof info !== "object") return undefined;
+  const selector = str(info.selector, 2000);
+  const tag = str(info.tag, 40);
+  const name = str(info.name, 80);
+  if (!selector || !tag || name === null) return undefined;
+  const four = (a) => (Array.isArray(a) && a.length === 4 && a.every((n) => num(n) !== null) ? a.slice() : null);
+  const rect = four(info.rect);
+  if (!rect || !rect.every((n) => n >= 0 && n <= 1)) return undefined;
+  const size = Array.isArray(info.size) && info.size.length === 2 && info.size.every((n) => num(n) !== null) ? info.size.slice() : [0, 0];
+  const mode = (m) => (m && ["auto", "fill", "fixed"].includes(m.mode) && num(m.px) !== null ? { mode: m.mode, px: m.px } : { mode: "auto", px: 0 });
+  const crumbs = Array.isArray(info.crumbs) ? info.crumbs.slice(0, 12)
+    .filter((c) => str(c?.name, 80) !== null && str(c?.selector, 2000))
+    .map((c) => ({ name: c.name, selector: c.selector })) : [];
+  const palette = info.palette && typeof info.palette === "object" ? info.palette : {};
+  return {
+    selector,
+    key: str(info.key, 1420) && /^element:\d{1,6}(\.\d{1,6}){0,200}$/.test(info.key) ? info.key : null,
+    tag,
+    name,
+    quote: str(info.quote, 280) ?? "",
+    size,
+    rect,
+    crumbs,
+    parent: str(info.parent, 2000),
+    firstChild: str(info.firstChild, 2000),
+    text: str(info.text, 4000),
+    icons: num(info.icons) ?? 0,
+    children: Array.isArray(info.children) ? info.children.slice(0, 6).filter((c) => str(c, 80) !== null) : [],
+    childCount: num(info.childCount) ?? 0,
+    fontSize: num(info.fontSize) ?? 0,
+    width: mode(info.width),
+    height: mode(info.height),
+    color: sanitizeColour(info.color) ?? { value: "transparent", token: null },
+    fill: sanitizeColour(info.fill) ?? { value: "transparent", token: null },
+    padding: four(info.padding) ?? [0, 0, 0, 0],
+    margin: four(info.margin) ?? [0, 0, 0, 0],
+    gap: num(info.gap),
+    group: info.group === true,
+    index: num(info.index) ?? 0,
+    siblings: num(info.siblings) ?? 1,
+    parentName: str(info.parentName, 80) ?? "",
+    palette: {
+      fills: sanitizeSwatches(palette.fills),
+      texts: sanitizeSwatches(palette.texts),
+      sizes: Array.isArray(palette.sizes) ? palette.sizes.filter((n) => num(n) !== null && n > 0 && n < 400).slice(0, 8) : [],
+    },
+  };
+}
+
+// T-1773: the Edit spec Lens arms a guest with. Operations the engine would refuse are dropped here.
+const specEngine = mockupEditEngine({});
+function sanitizeEditSpec(edit) {
+  if (!edit || typeof edit !== "object" || edit.on !== true) return null;
+  const ops = Array.isArray(edit.ops) ? edit.ops.slice(0, 400).filter((op) => typeof op?.id === "string" && op.id.length <= 64 && specEngine.validOp(op)) : [];
+  const select = edit.select && typeof edit.select === "object" && Number.isInteger(edit.select.serial)
+    ? { serial: edit.select.serial, ...(validKey(edit.select.key) ? { key: edit.select.key } : {}),
+        ...(str(edit.select.selector, 2000) ? { selector: edit.select.selector } : {}) }
+    : null;
+  const marks = Array.isArray(edit.marks) ? edit.marks.slice(0, 400)
+    .filter((m) => Number.isInteger(m?.n) && str(m?.selector, 2000)).map((m) => ({ n: m.n, selector: m.selector })) : [];
+  return { on: true, ops: ops.map((op) => JSON.parse(JSON.stringify(op))), select, marks, hot: str(edit.hot, 2000) };
+}
+
 function consoleText(levelOrDetails, maybeMessage) {
   if (typeof maybeMessage === "string") return maybeMessage;
   return (levelOrDetails && typeof levelOrDetails.message === "string" && levelOrDetails.message) || "";
@@ -242,15 +427,15 @@ function createMockupPicking({ randomNonce }) {
 
   function arm(guest, entry) {
     entry.nonce = "lens-pick:" + randomNonce() + ":";
-    const args = JSON.stringify([entry.nonce, entry.picking, entry.targets, entry.focusKey]);
+    const args = JSON.stringify([entry.nonce, entry.picking, entry.targets, entry.focusKey, entry.texts ?? [], entry.edit ?? null]);
     return guest
       .executeJavaScriptInIsolatedWorld(PICKER_WORLD, [
-        { code: `(${mockupPicker.toString()})(...${args})` },
+        { code: `${mockupEditEngine.toString()}\n(${mockupPicker.toString()})(...${args})` },
       ])
       .catch(() => false);
   }
 
-  function set(guest, picking, onReport, targets, focusKey) {
+  function set(guest, picking, onReport, targets, focusKey, texts, edit) {
     let entry = guests.get(guest.id);
     if (!entry) {
       entry = {};
@@ -267,8 +452,9 @@ function createMockupPicking({ randomNonce }) {
           // back through ResizeObserver on every frame. Pick rects are fractions.
           const zoom = guest.hostWebContents?.getZoomFactor() ?? 1;
           const pixels = n => Math.max(1, Math.round(n / zoom));
-          entry.onReport({ type: "size", width: pixels(report.width), height: pixels(report.height) });
-        } else if (report.type === "anchors" || entry.picking) entry.onReport(report);
+          entry.onReport({ type: "size", width: pixels(report.width), height: pixels(report.height),
+            top: Math.max(0, Math.round(report.top / zoom)) });
+        } else if (report.type === "anchors" || (report.type === "inspect" ? Boolean(entry.edit) : entry.picking)) entry.onReport(report);
       };
       const onLoad = () => void arm(guest, entry);
       guest.on("console-message", onConsole);
@@ -281,6 +467,10 @@ function createMockupPicking({ randomNonce }) {
       .filter(t => validKey(t?.key))
       .map(t => ({ key: t.key, quote: typeof t.quote === "string" ? t.quote.slice(0, 280) : "" })) : [];
     entry.focusKey = validKey(focusKey) ? focusKey : undefined;
+    entry.texts = Array.isArray(texts) ? texts.slice(0, MAX_TARGETS)
+      .filter(t => validKey(t?.key) && typeof t.text === "string" && t.text.length <= 4000)
+      .map(t => ({ key: t.key, text: t.text })) : [];
+    entry.edit = sanitizeEditSpec(edit);
     entry.onReport = onReport;
     return arm(guest, entry);
   }
@@ -288,4 +478,4 @@ function createMockupPicking({ randomNonce }) {
   return { set, size: () => guests.size };
 }
 
-module.exports = { PICKER_WORLD, mockupPicker, parseReport, createMockupPicking };
+module.exports = { PICKER_WORLD, mockupPicker, parseReport, createMockupPicking, sanitizeEditSpec, sanitizeInspect };

@@ -87,6 +87,14 @@ export function MobileHeader() {
   const header = useSurfaceHeaderDeclaration(visibleId);
   const identity = header?.identity;
   const badge = header?.items?.find(item => item.tab && item.icon);
+  const phoneItems = !rail.peek
+    ? (header?.items ?? []).filter(item => item.phone && item.content !== undefined)
+    : [];
+  const phoneMarks = phoneItems.length > 0 ? (
+    <span className="lens-phone-marks">
+      {phoneItems.map(item => <span key={item.id} data-phone-item={item.id}>{item.content}</span>)}
+    </span>
+  ) : null;
   const overflowItems = !rail.peek
     ? (header?.items ?? []).filter(
         item => item.fold === "always" && typeof item.onSelect === "function",
@@ -141,7 +149,8 @@ export function MobileHeader() {
       {agent && visibleId && identity ? <PhoneAgentTitle key={JSON.stringify([visibleId, agent.key])}
         agent={agent} title={title} surfaceId={visibleId} identity={identity} items={header?.items}
         files={() => revealPhoneFiles(layout)} tabs={() => dialog.current?.showModal()}
-        brief={inspect?.onPress} forward={nav.canGoForward ? nav.forward : undefined} /> : <>
+        brief={inspect?.onPress} forward={nav.canGoForward ? nav.forward : undefined}
+        marks={phoneMarks} /> : <>
       {nav.canGoForward && <button aria-label="Forward" onClick={nav.forward}><ArrowRight /></button>}
       {visibleId && !rail.peek && !identity?.leading && (
         <PhoneTitleSlot surfaceId={visibleId} title={title} mark={identity?.mark} onBrief={inspect?.onPress} />
@@ -152,6 +161,7 @@ export function MobileHeader() {
         <strong>{title}</strong>
         {!rail.peek && badge && <small title={badge.label}>{badge.icon}</small>}
       </button>
+      {phoneMarks}
       {toolsOpen ? (
         <button aria-label="Open tabs" onClick={() => dialog.current?.showModal()}><PanelsTopLeft /></button>
       ) : (

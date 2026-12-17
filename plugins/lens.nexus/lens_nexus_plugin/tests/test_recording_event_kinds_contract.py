@@ -88,9 +88,34 @@ def test_delivery_status_is_accepted_across_all_three_recording_schemas() -> Non
 
 def test_unknown_event_kind_is_rejected_across_all_three_recording_schemas() -> None:
     unknown = {"kind": "unregistered_future_kind", "data": {}}
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="unknown record kind 'unregistered_future_kind'"):
         project_history(hook_page(copy.deepcopy(unknown)), HOOK_BINDING)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="unknown record kind 'unregistered_future_kind'"):
         project_history(processing_page(document=copy.deepcopy(unknown)), BINDING)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="unknown record kind 'unregistered_future_kind'"):
         project_history(evidence_page(kinds=("unregistered_future_kind",)), BINDING)
+
+
+def test_validation_errors_report_specific_failure_reasons_instead_of_generic_binding() -> None:
+    """Regression guard for T-1679: each _require failure reports its real cause."""
+    # 1. Actual binding mismatch reports binding mismatch.
+    wrong_binding = {**HOOK_BINDING, "sessionId": "s_other_session"}
+    with pytest.raises(ValueError, match="binding mismatch"):
+        project_history(hook_page({"kind": "text", "data": {"text": "hi"}}), wrong_binding)
+
+    # 2. Unsupported schema reports the bad schema name, not binding mismatch.
+    bad_schema_page = hook_page({"kind": "text", "data": {"text": "hi"}})
+    bad_schema_page["records"][0]["record"]["schema"] = "nexus.recording.future.v9"
+    with pytest.raises(ValueError, match="unsupported record schema 'nexus.recording.future.v9'"):
+        project_history(bad_schema_page, HOOK_BINDING)
+
+    # 3. Invalid compaction phase reports the phase error, not binding mismatch.
+    with pytest.raises(ValueError, match="invalid compaction phase 'bogus'"):
+        project_history(
+            hook_page({"kind": "compaction", "data": {"operationId": "op-1", "phase": "bogus"}}),
+            HOOK_BINDING,
+        )
+
+    # 4. Unknown kind with control chars is sanitized and still reports unknown record kind.
+    with pytest.raises(ValueError, match="unknown record kind 'bad\\?kind'"):
+        project_history(hook_page({"kind": "bad\nkind", "data": {}}), HOOK_BINDING)

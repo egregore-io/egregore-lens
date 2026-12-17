@@ -4,7 +4,12 @@ import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { isBackendTimeoutError } from "@/lib/backendTimeout";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
+import { useLensRuntimeOptional } from "@/runtime";
 import type { InventoryWitness } from "@/ui/extensions/projects-dashboard/projectWaitingRequests";
+import {
+  seedProjectAppearances,
+  syncRuntimeAppearancePersistence,
+} from "@/ui/extensions/projects-dashboard/ProjectThemeScope";
 import {
   isPlaceholderSessionTitle,
   traceProjectsRail,
@@ -37,6 +42,9 @@ export function useProjectRailData(_ready: boolean) {
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [projectsError, setProjectsError] = useState<string | null>(null);
   const archivePort = useSessionArchivePort();
+  const runtime = useLensRuntimeOptional();
+  const runtimeRef = useRef(runtime);
+  runtimeRef.current = runtime;
   const reads = useMemo(() => ({
     projects: serializedRead(() => archivePort.listProjects()),
     sessions: serializedRead(() => archivePort.listSessions()),
@@ -198,6 +206,8 @@ export function useProjectRailData(_ready: boolean) {
       const nextProjects = await reads.projects();
       if (projectsEpochRef.current !== epoch) return;
       projectsTimeoutAttemptsRef.current = 0;
+      syncRuntimeAppearancePersistence(runtimeRef.current);
+      seedProjectAppearances(runtimeRef.current?.projects, nextProjects);
       setProjects(nextProjects);
       setProjectsInventoryState({ epoch, port: archivePort, current: true });
       setProjectsLoading(false);

@@ -1,6 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReviewAnchor } from "@/ui/features/explorer/review/reviewTypes";
 import picker from "./mobilePicker.js?raw";
+import engine from "../../../../electron/mockupEditEngine.cjs?raw";
+import { sanitizeInspect, type ElementInfo } from "./elementEdit/elementEditModel";
+
+/** T-1773: what Lens tells a board's page while Edit is on (the desktop guest gets the same). */
+export type MockupEditSpec = {
+  on: true;
+  ops: unknown[];
+  select: { serial: number; selector?: string; key?: string } | null;
+  marks: { n: number; selector: string }[];
+  hot: string | null;
+};
 
 const types: Record<string, string> = {
   css: "text/css", js: "text/javascript", mjs: "text/javascript",
@@ -11,7 +22,7 @@ const types: Record<string, string> = {
 
 // Resolve in the authenticated parent, not in the opaque guest. Only the
 // parent knows the document capability; never expose it in a base URL.
-export async function mobileDocument(entry: string, signal: AbortSignal) {
+export async function mobileDocument(entry: string, signal: AbortSignal, texts: readonly { key: string; text: string }[] = []) {
   const url = new URL(entry);
   const root = url.pathname.split("/")[1];
   if (url.origin !== "https://lens-mockups.invalid" || !/^[a-f0-9]{32}$/.test(root)) throw Error("Invalid document");
@@ -76,23 +87,46 @@ export async function mobileDocument(entry: string, signal: AbortSignal) {
   for (const el of doc.querySelectorAll("style")) el.textContent = await css(el.textContent ?? "", url, 0);
   for (const el of doc.querySelectorAll("[style]")) el.setAttribute("style", await css(el.getAttribute("style")!, url, 0));
   doc.querySelectorAll("a,area").forEach(el => el.removeAttribute("href"));
+  // C47 R (as the desktop picker does): a run board shows its review version's saved text edits.
+  // Leaf elements only, addressed by the same element: path from <body>; markup is never rewritten.
+  for (const { key, text } of texts) {
+    if (!validKey(key)) continue;
+    let node: Node | undefined = doc.body;
+    for (const index of key.slice("element:".length).split(".")) {
+      node = node?.childNodes[Number(index)];
+      if (!node) break;
+    }
+    const el = node?.nodeType === Node.ELEMENT_NODE ? node as Element : null;
+    if (el && !el.firstElementChild && el.textContent !== text) el.textContent = text;
+  }
   const policy = "default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; font-src data:; style-src 'unsafe-inline' data:; script-src 'unsafe-inline' data:; worker-src 'none'";
   doc.head.insertAdjacentHTML("afterbegin", `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">`);
   const script = doc.createElement("script");
-  script.textContent = picker;
+  // T-1773: the edit engine first (it only previews changes; Lens writes files), then the picker.
+  script.textContent = engine.replace(/\bif \(typeof module !== "undefined"[^\n]*\n?/, "") + "\n" + picker;
   doc.head.querySelector("meta[http-equiv]")!.after(script);
   return "<!doctype html>" + doc.documentElement.outerHTML;
 }
 
 type FrameProps = {
   url: string;
+  /** Pick the element at this point of the page (fractions of the frame) once, when connected. */
+  pickAt?: { x: number; y: number; serial: number } | null;
+  onPickAtDone?: () => void;
+  /** A run board's saved text edits, applied to the page before it is shown (C47 R). */
+  texts?: readonly { key: string; text: string }[];
   name: string;
+  /** Note or Edit text is on (T-1772): a tap picks. Off (Look), only a press-and-hold picks. */
+  picking?: boolean;
   onPick?: (anchor: ReviewAnchor) => void;
   onViewport?: (viewport: { top: number; height: number }) => void;
   targets?: { key: string; quote?: string }[];
   focusKey?: string;
   focusSerial?: number;
   onAnchors?: (anchors: { key: string; rect: number[] | null }[]) => void;
+  /** T-1773: Edit is on: a tap selects, and the page previews the change set. */
+  edit?: MockupEditSpec | null;
+  onInspect?: (info: ElementInfo | null, failed: string[]) => void;
 };
 
 const validKey = (key: unknown): key is string => typeof key === "string" && key.length <= 1420 &&
@@ -105,13 +139,18 @@ export function MobileMockupFrame(props: FrameProps) {
   latest.current = props;
   const [html, setHtml] = useState<string>();
   const sync = useRef<(() => void) | null>(null);
+  const pickNow = useRef<(() => void) | null>(null);
+  const sendMode = useRef<(() => void) | null>(null);
+  const sendEdit = useRef<(() => void) | null>(null);
   useEffect(() => {
     let port: MessagePort | undefined;
+    let picked: number | undefined;
     let revision = 0;
     let targets: NonNullable<FrameProps["targets"]> = [];
     let measured = new Set<string>();
     let focused = -1;
     let serial: number | undefined;
+    let mode: boolean | undefined;
     const orient = () => {
       const { focusKey, focusSerial } = latest.current;
       const index = focusKey && measured.has(focusKey) ? targets.findIndex(t => t.key === focusKey) : -1;
@@ -130,13 +169,46 @@ export function MobileMockupFrame(props: FrameProps) {
       focused = -1;
       port.postMessage({ type: "targets", revision: ++revision, keys: targets.map(t => t.key) });
     };
+    sendMode.current = () => {
+      const picking = latest.current.picking;
+      if (!port || picking === undefined || picking === mode) return;
+      mode = picking;
+      port.postMessage({ type: "mode", picking });
+    };
+    let editSent = "";
+    sendEdit.current = () => {
+      const spec = latest.current.edit;
+      const text = spec ? JSON.stringify(spec) : "";
+      if (!port || text === editSent) return;
+      // Leaving Edit tells the page once; it then shows the reviewed file as it is.
+      if (!spec && !editSent) return;
+      editSent = text;
+      port.postMessage(spec ? { type: "edit", ...spec } : { type: "edit", on: false });
+    };
+    pickNow.current = () => {
+      const at = latest.current.pickAt;
+      if (!port || !at || picked === at.serial) return;
+      picked = at.serial;
+      port.postMessage({ type: "pick-at", x: at.x, y: at.y });
+      latest.current.onPickAtDone?.();
+    };
     const connect = (event: MessageEvent) => {
       if (port || !frame.current || event.source !== frame.current.contentWindow ||
           event.origin !== "null" || event.data !== "lens-mockup-picker" || event.ports.length !== 1) return;
       port = event.ports[0]!;
+      sendMode.current?.();
       sync.current?.();
+      sendEdit.current?.();
+      pickNow.current?.();
       port.onmessage = ({ data }) => {
         if (!frame.current || !data) return;
+        if (data.type === "inspect") {
+          const info = data.info === null ? null : sanitizeInspect(data.info);
+          if (info === undefined || !latest.current.edit) return;
+          const failed = Array.isArray(data.failed) ? data.failed.filter((id: unknown): id is string => typeof id === "string" && id.length <= 64).slice(0, 400) : [];
+          latest.current.onInspect?.(info, failed);
+          return;
+        }
         const { type, top, height, key, quote, x, y, width } = data;
         if (type === "viewport" && Number.isFinite(top) && Number.isFinite(height) &&
             top >= 0 && top <= height && height >= 1 && height <= 1_000_000) {
@@ -169,19 +241,27 @@ export function MobileMockupFrame(props: FrameProps) {
     return () => {
       window.removeEventListener("message", connect);
       sync.current = null;
+      sendMode.current = null;
+      sendEdit.current = null;
+      pickNow.current = null;
       if (port) port.onmessage = null;
       port?.close();
     };
   }, [url]);
   useEffect(() => { sync.current?.(); }, [props.targets, props.focusKey, props.focusSerial]);
+  useEffect(() => { pickNow.current?.(); }, [props.pickAt?.serial]);
+  useEffect(() => { sendMode.current?.(); }, [props.picking]);
+  const editSpec = props.edit ? JSON.stringify(props.edit) : "";
+  useEffect(() => { sendEdit.current?.(); }, [editSpec]);
+  const textsSpec = JSON.stringify(props.texts ?? []);
   useEffect(() => {
     const controller = new AbortController();
-    mobileDocument(url, controller.signal).then(
+    mobileDocument(url, controller.signal, JSON.parse(textsSpec)).then(
       result => { if (!controller.signal.aborted) setHtml(result); },
       () => { if (!controller.signal.aborted) setHtml(""); },
     );
     return () => controller.abort();
-  }, [url]);
+  }, [url, textsSpec]);
   if (!html) return <p role="status">{html === "" ? "Could not load mock-up." : "Loading mock-up…"}</p>;
   return <iframe ref={frame} title={name} sandbox="allow-scripts" referrerPolicy="no-referrer" className="mockups-webview"
     style={{ border: 0, width: "100%", height: "100%" }} srcDoc={html} />;

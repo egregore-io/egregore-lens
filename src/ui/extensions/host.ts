@@ -197,8 +197,10 @@ export { AssistantMarkdown, type AssistantMarkdownComponents } from "@/ui/featur
 // the in-app browser), for a renderer that handles some links itself.
 export { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
 // T-1632: analytics usage blocks shown on the ticket and Project Statistics.
-export { TicketUsageFold } from "@/ui/features/analytics/TicketUsageFold";
+export { TicketAnalyticsLink } from "@/ui/features/analytics/TicketAnalyticsLink";
 export { ProjectModelUsage } from "@/ui/features/analytics/ProjectModelUsage";
+// T-1776: the Work view (usage by ticket, role, episode, review round) is Projects analytics.
+export { ProjectWorkUsage } from "@/ui/features/analytics/ProjectWorkUsage";
 // A local path parsed the way MarkdownPathLink parses it, and opened in a Files tab: for a
 // surface that draws its own row for a file (a ticket's Documents) instead of the file chip.
 export { parseLocalFileLink } from "@/ui/features/chat/rendering/localFileLink";
@@ -533,14 +535,28 @@ export {
 // role-switch seat the agent runtime fills, and the project skill files.
 export {
   addJobRole,
+  addProjectJobRole,
   deleteJobRole,
+  deleteProjectJobRole,
+  hydrateProjectJobRoles,
+  isProjectRetiredJobRoleId,
   readJobRoles,
+  readProjectJobRoles,
+  readProjectRetiredJobRoleIds,
+  readProjectRetiredJobRoles,
   resetJobRoles,
   resetJobRolesStoreForTest,
+  resetProjectJobRoles,
   resolveJobRole,
+  resolveProjectJobRole,
+  restoreJobRole,
+  restoreProjectJobRole,
   updateJobRole,
+  updateProjectJobRole,
   useJobRoles,
+  useProjectJobRoles,
   type JobRoleDefinition,
+  type ResolvedJobRole,
 } from "@/stores/workbench/appChrome/jobRolesSettings";
 export {
   BASE_SKILL,
@@ -548,6 +564,7 @@ export {
   addRoleJob,
   addRoleSkill,
   bootLine,
+  clearProjectMemberRoleEntry,
   createRoleJob,
   diffHunks,
   jobInfo,
@@ -562,16 +579,20 @@ export {
   removeRoleMcpServer,
   removeRoleSkill,
   resetProjectRolesStoreForTest,
+  resolveEffectiveProjectMemberRole,
   roleSetup,
   roleSkillFile,
+  setProjectMemberRole,
   setRoleHubGrant,
   skillWarningWrite,
   setRoleJobRun,
   setRoleMcpServer,
   skillsLoadedFor,
   switchAgentRole,
+  syncProjectMemberRoles,
   useProjectRoles,
   useRoleAgentDriver,
+  type EffectiveProjectMemberRole,
   type ProjectJobRow,
   type ProjectRoleSetup,
   type ProjectRolesState,
@@ -670,3 +691,10 @@ export type {
   ProjectSectionsResult,
   ProjectSectionUpdateInput,
 } from "@/runtime/types/projects";
+export { registerSettingsContribution } from "@/ui/features/app-pages/settings/settingsContribution";
+export {
+  formatSettingsLink,
+  openSettingsLink,
+  parseSettingsLink,
+  type SettingsTarget,
+} from "@/ui/features/app-pages/settings/settingsLinks";

@@ -12,6 +12,7 @@ import {
   hmrCanReplaceRegistrations,
   warnHmrReplacement,
 } from "@/lib/hmrRegistry";
+import { useSyncExternalStore } from "react";
 
 export type SettingsContribution = Readonly<{
   id: string;
@@ -29,6 +30,33 @@ export type SettingsContribution = Readonly<{
   /** C16: how to materialize context for ANNOTATION only. Never route. */
   paneContext?: PaneContextOpenSpec;
   render: SettingsRenderRef;
+  /** C15 addendum: the page's sections, in display order. Keys are stable
+   * route segments (`lens://settings/<page>/<section>`). */
+  sections?: readonly SettingsSectionDef[];
+  /** C15 addendum: searchable rows. Each row names the section it lives in. */
+  rows?: readonly SettingsRowDef[];
+  /** C15 addendum: the host draws the section tab bar (v9 subnav, and a
+   * "Section" select on phone). Leave unset when the page draws its own. */
+  sectionTabs?: boolean;
+  /** C15 addendum: "project" pages get a host project picker and keep their
+   * last section per project. Default "workspace". */
+  scope?: SettingsScope;
+}>;
+
+export type SettingsScope = "workspace" | "project";
+
+export type SettingsSectionDef = Readonly<{
+  key: string;
+  title: string;
+  keywords?: readonly string[];
+}>;
+
+export type SettingsRowDef = Readonly<{
+  id: string;
+  label: string;
+  /** Key of a section declared in `sections`. */
+  section: string;
+  keywords?: readonly string[];
 }>;
 
 export type SettingsRoute = Readonly<{
@@ -43,6 +71,11 @@ export type SettingsRailEntry = Readonly<{
   glyph?: string;
   group?: string;
   order?: number;
+  /** C15 addendum: keep the page out of the rail. It stays reachable through
+   * search, the command palette and deep links (e.g. a project-scoped page
+   * that other pages link to). While it is open, the rail marks the owner's
+   * listed page. */
+  hidden?: boolean;
 }>;
 
 export type SettingsDataBoundary = Readonly<{
@@ -56,6 +89,29 @@ export type SettingsRenderRef = Readonly<{
 }>;
 
 const contributions = new Map<string, SettingsContribution>();
+const listeners = new Set<() => void>();
+let snapshot: readonly SettingsContribution[] = [];
+
+function publish(): void {
+  snapshot = [...contributions.values()].sort(
+    (left, right) => (left.rail.order ?? 0) - (right.rail.order ?? 0),
+  );
+  for (const listener of listeners) listener();
+}
+
+export function subscribeSettingsContributions(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
+
+/** Live list of registered settings pages (re-renders on register/unregister). */
+export function useSettingsContributions(): readonly SettingsContribution[] {
+  return useSyncExternalStore(
+    subscribeSettingsContributions,
+    () => snapshot,
+    () => snapshot,
+  );
+}
 
 export function registerSettingsContribution(
   contribution: SettingsContribution,
@@ -72,13 +128,58 @@ export function registerSettingsContribution(
     warnHmrReplacement("settings-contribution", contribution.id);
   }
   contributions.set(contribution.id, contribution);
+  publish();
   return contribution;
 }
 
+export function unregisterSettingsContribution(id: string): void {
+  if (contributions.delete(id)) publish();
+}
+
 export function listSettingsContributions(): readonly SettingsContribution[] {
-  return [...contributions.values()].sort(
-    (left, right) => (left.rail.order ?? 0) - (right.rail.order ?? 0),
-  );
+  return snapshot;
+}
+
+export type SettingsRailGroup = Readonly<{
+  id: "lens" | "plugins";
+  label: string;
+  items: readonly SettingsContribution[];
+}>;
+
+/** v9 rail: Lens pages (by rail order) above a divider, plugin pages
+ * (sorted by display name) below it. An empty plugin group is omitted. */
+export function groupSettingsContributions(
+  list: readonly SettingsContribution[],
+): readonly SettingsRailGroup[] {
+  const listed = list.filter((item) => !item.rail.hidden);
+  const lens = listed.filter((item) => item.owner === "core");
+  const plugins = listed
+    .filter((item) => item.owner !== "core")
+    .sort((left, right) =>
+      left.rail.label.localeCompare(right.rail.label, undefined, {
+        sensitivity: "base",
+      }),
+    );
+  const groups: SettingsRailGroup[] = [{ id: "lens", label: "Lens", items: lens }];
+  if (plugins.length) groups.push({ id: "plugins", label: "Plugins", items: plugins });
+  return groups;
+}
+
+/** The rail entry to mark for a page: the page itself, or, for a hidden
+ * page, the first listed page with the same owner. */
+export function settingsRailPageFor(
+  list: readonly SettingsContribution[],
+  pageId: string,
+): SettingsContribution | null {
+  const page = list.find((item) => item.route.pageId === pageId) ?? null;
+  if (!page?.rail.hidden) return page;
+  return list.find((item) => item.owner === page.owner && !item.rail.hidden) ?? null;
+}
+
+export function getSettingsContributionByPageId(
+  pageId: string,
+): SettingsContribution | null {
+  return snapshot.find((item) => item.route.pageId === pageId) ?? null;
 }
 
 export function getSettingsContributionByRoute(
@@ -127,6 +228,7 @@ export function settingsPaneContext(
 
 export function clearSettingsContributionsForTest(): void {
   contributions.clear();
+  publish();
 }
 
 function validateSettingsContribution(
@@ -151,5 +253,45 @@ function validateSettingsContribution(
     throw new Error(
       "Settings contribution render target must declare componentId or surfaceId.",
     );
+  }
+  validateSections(contribution);
+}
+
+// Keys and ids become deep-link path segments, so they may not contain "/".
+const SEGMENT = /^[^/\s?#]+$/;
+
+function validateSections(contribution: SettingsContribution): void {
+  const where = `Settings contribution "${contribution.id}"`;
+  const keys = new Set<string>();
+  for (const section of contribution.sections ?? []) {
+    if (!SEGMENT.test(section.key)) {
+      throw new Error(`${where}: section key ${JSON.stringify(section.key)} must be one path segment.`);
+    }
+    if (!section.title.trim()) {
+      throw new Error(`${where}: section "${section.key}" needs a title.`);
+    }
+    if (keys.has(section.key)) {
+      throw new Error(`${where}: duplicate section key "${section.key}".`);
+    }
+    keys.add(section.key);
+  }
+  const rowIds = new Set<string>();
+  for (const row of contribution.rows ?? []) {
+    if (!SEGMENT.test(row.id)) {
+      throw new Error(`${where}: row id ${JSON.stringify(row.id)} must be one path segment.`);
+    }
+    if (!row.label.trim()) {
+      throw new Error(`${where}: row "${row.id}" needs a label.`);
+    }
+    if (rowIds.has(row.id)) {
+      throw new Error(`${where}: duplicate row id "${row.id}".`);
+    }
+    if (!keys.has(row.section)) {
+      throw new Error(`${where}: row "${row.id}" names undeclared section "${row.section}".`);
+    }
+    rowIds.add(row.id);
+  }
+  if (contribution.sectionTabs && keys.size === 0) {
+    throw new Error(`${where}: sectionTabs needs at least one section.`);
   }
 }

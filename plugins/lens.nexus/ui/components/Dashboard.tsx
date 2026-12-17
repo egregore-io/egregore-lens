@@ -94,6 +94,30 @@ import {
   useJobRoles,
 } from "@/stores/workbench/appChrome/jobRolesSettings";
 
+function gatewayWriter(ui: NexusUi, current?: string | null) {
+  return async (url: string | null) => {
+    await ui.ctx.backend.invoke("set_gateway_url", { url });
+    if (!url || url !== current) ui.store.noteAuthorityChange();
+    await ui.store.refresh();
+  };
+}
+
+export function makeNexusSettings(ui: NexusUi) {
+  return function NexusSettingsSurface({ params, updateParams }: SurfaceRenderProps) {
+    const section = normalizeNexusSettingsSection(params.sectionId);
+    useEffect(() => { void ui.store.refresh(); }, []);
+    return <NexusSettingsView
+      key={section}
+      hosted
+      ui={ui}
+      section={section}
+      onSection={sectionId => updateParams({ sectionId })}
+      onBack={() => ui.ctx.nav.openSurface("nexus", {}, { title: "Nexus" })}
+      onSetGateway={url => gatewayWriter(ui, ui.store.getSnapshot().status?.gatewayUrl)(url)}
+    />;
+  };
+}
+
 export function makeDashboard(ui: NexusUi) {
   return function NexusDashboard({ params }: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
@@ -108,6 +132,7 @@ export function makeDashboard(ui: NexusUi) {
     // "Keep reading" leaves the signed-out page for this visit.
     const [keepReading, setKeepReading] = useState(false);
     const openDashboardView = (nextParams: Record<string, string>) => {
+      if (nextParams.view === "settings" && !nextParams.model && ui.ctx.nav.openSettings?.("settings", nextParams.section)) return;
       ui.ctx.nav.openSurface("nexus", nextParams, { title: "Nexus" });
     };
     useEffect(() => {
@@ -132,12 +157,7 @@ export function makeDashboard(ui: NexusUi) {
     const archived = ui.archivedThreadNames?.();
     const liveThreads = snapshot.threads.filter((t) => !archived?.has(t.name));
 
-    async function setGateway(url: string | null) {
-      await ui.ctx.backend.invoke("set_gateway_url", { url });
-      if (!url || url !== snapshot.status?.gatewayUrl)
-        ui.store.noteAuthorityChange();
-      await ui.store.refresh();
-    }
+    const setGateway = gatewayWriter(ui, snapshot.status?.gatewayUrl);
 
     if (["profile", "sessions", "activity"].includes(view))
       return <NexusDirectory ui={ui} snapshot={snapshot} params={params} />;

@@ -97,6 +97,23 @@ def stage(conn: Any, kind: str, record_id: str, payload: dict[str, Any], *,
         else:
             conn.execute(f"UPDATE {table} SET last_seq = ? WHERE id = ?", (env.seq, target))
     _local.pending = True
+    if path is not None:
+        if kind == "item":
+            dirty = getattr(_local, "search_dirty", None)
+            if dirty is None:
+                dirty = []
+                _local.search_dirty = dirty
+            dirty.append((path, str(record_id), bool(deleted)))
+            _local.search_wake = True
+        elif kind == "update":
+            upd_item_id = payload.get("itemId") if isinstance(payload, dict) else None
+            if isinstance(upd_item_id, str) and upd_item_id:
+                dirty = getattr(_local, "search_dirty", None)
+                if dirty is None:
+                    dirty = []
+                    _local.search_dirty = dirty
+                dirty.append((path, upd_item_id, False))
+                _local.search_wake = True
     return env.seq
 
 
@@ -111,11 +128,37 @@ def committed() -> None:
             default_bus().committed(LANE)
         except Exception:
             logger.exception("delivery after a board write failed; the change is queued and delivered on the next pass")
+    search_dirty = getattr(_local, "search_dirty", None)
+    if search_dirty:
+        _local.search_dirty = []
+        try:
+            from lens.domains.projects import ticket_search_index
+
+            ticket_search_index.notify_items_changed(search_dirty)
+        except Exception:
+            logger.debug("ticket search index notification failed after board commit", exc_info=True)
+    should_wake = False
+    if getattr(_local, "jira_wake", False):
+        _local.jira_wake = False
+        should_wake = True
+    if getattr(_local, "search_wake", False):
+        _local.search_wake = False
+        should_wake = True
+    if should_wake:
+        try:
+            from lens.domains.board.scheduler import wake_board_scheduler
+
+            wake_board_scheduler()
+        except Exception:
+            logger.debug("board scheduler wake failed after board commit", exc_info=True)
 
 
 def discard() -> None:
     """After ROLLBACK: the staged events went with the transaction."""
     _local.pending = False
+    _local.jira_wake = False
+    _local.search_wake = False
+    _local.search_dirty = []
 
 
 def stage_thread(conn: Any, payload: dict[str, Any]) -> bool:
@@ -269,7 +312,11 @@ def hydrated_changes_since(after_seq: int) -> dict[str, Any]:
     from lens.domains.projects.action_columns import _result as column_scope_result
     from lens.domains.projects.action_decisions import _decision_from_row, _read_row as read_decision_row
     from lens.domains.projects.action_item_associations import attach_item_association_summaries
-    from lens.domains.projects.action_item_updates import batch_update_summaries
+    from lens.domains.projects.action_item_updates import (
+        batch_latest_assigned_at,
+        batch_update_summaries,
+        resolve_assigned_at,
+    )
     from lens.domains.projects.action_items import _action_item_from_row, served_item
     from lens.domains.projects.action_tracks import _read_track
     from lens.stores.scaffold_cache import _connect_ui_cache_db
@@ -407,6 +454,7 @@ def hydrated_changes_since(after_seq: int) -> dict[str, Any]:
             ).fetchall()
             columns = ColumnsCache(conn)
             summaries = batch_update_summaries(conn)
+            assigned_map = batch_latest_assigned_at(conn, ordered_ids)
             active_reviews = batch_project_active_reviews_conn(conn)
             item_models: list[Any] = []
             for row in item_rows:
@@ -419,6 +467,7 @@ def hydrated_changes_since(after_seq: int) -> dict[str, Any]:
                             "latestUpdate": latest,
                             "updateCount": count,
                             "activeReview": active_review,
+                            "assignedAt": resolve_assigned_at(served, assigned_map.get(served.id)),
                         }
                     )
                 )

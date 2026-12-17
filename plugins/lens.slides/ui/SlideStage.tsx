@@ -343,7 +343,10 @@ export function SlideStage({
         data-editable={editable ? "true" : "false"}
         data-zoom={zoom}
         data-testid="slides-canvas"
-        style={{ aspectRatio: `${safeWidthPt} / ${safeHeightPt}` }}
+        style={{
+          aspectRatio: `${safeWidthPt} / ${safeHeightPt}`,
+          width: zoom === "fit" ? `min(100%, ${(safeWidthPt / safeHeightPt) * 100}cqh)` : undefined,
+        }}
       >
         {hasHtml ? (
           <div

@@ -1449,6 +1449,28 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     const renderProject = () => render(projectSurface());
 
+    it("resolves the selected tab over the current project's defaults and clears both on project switch", async () => {
+      const appearance = {
+        ...DEFAULT_APPEARANCE,
+        defaults: { accent: "Blue", finish: "Glass" },
+        threads: { ...DEFAULT_APPEARANCE.threads, finish: "Outline" },
+      };
+      mockGetProject.mockImplementation(async (id: string) => ({
+        project: { ...project, id, metadata: id === project.id ? { appearance } : {} },
+        resources: [], runtime_links: [], sessions: [],
+      }));
+      const view = renderProject();
+      const theme = () => {
+        const { pcAccent, pcFinish } = screen.getByRole("tabpanel").dataset;
+        return [pcAccent, pcFinish];
+      };
+      await waitFor(() => expect(theme()).toEqual(["Blue", "Glass"]));
+      fireEvent.click(screen.getByRole("tab", { name: /comment threads/i }));
+      await waitFor(() => expect(theme()).toEqual(["Blue", "Outline"]));
+      view.rerender(projectSurface("project-2"));
+      await waitFor(() => expect(theme()).toEqual(["Default", "Solid"]));
+    });
+
     it.each(["glance", "widgets"])("hides native chat in the Nexus %s overview and project actions", async layout => {
       buildFeatures.egregoreChatEnabled = false;
       inspectWidgets = layout === "widgets";
@@ -1491,6 +1513,19 @@ describe("ProjectsDashboardSurface navigation", () => {
       />);
       expect(screen.getByRole("button", { name: "Nexus" })).toBeTruthy();
       expect(screen.queryByRole("button", { name: "New chat in Nexus" })).toBeNull();
+    });
+
+    it("shows real Overview actions in the project’s Deco layout", async () => {
+      inspectWidgets = false;
+      const themed = { ...project, metadata: { appearance: { ...DEFAULT_APPEARANCE, defaults: { design: "deco" } } } };
+      mockGetProject.mockResolvedValue({ project: themed, resources: [], runtime_links: [], sessions: [] });
+      const { container } = renderProject();
+      await screen.findByText("Project activity", { selector: ".deco-overview h2" });
+      expect(container.querySelector('[data-project-dashboard-tab="overview"] span')?.textContent).toBe("Overview");
+      const overview = within(container.querySelector<HTMLElement>(".deco-overview")!);
+      expect(overview.getByRole("heading", { name: /Current work/ })).toBeTruthy();
+      fireEvent.click(overview.getByRole("button", { name: "Board" }));
+      expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
     });
 
     it("ends Horizon with a text-only footer and no legacy dashboard disclosure", async () => {

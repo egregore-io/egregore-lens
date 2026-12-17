@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArchiveRestore, ChevronDown, Trash2 } from "lucide-react";
-import { Button, Spinner } from "@/ui/design/primitives";
+import { ArchiveRestore, ChevronRight, Search, Trash2 } from "lucide-react";
+import "./nativePanels.css";
+import { Button, Input, Spinner } from "@/ui/design/primitives";
 import {
   AsyncListBoundary,
   ClickableRow,
@@ -30,6 +31,7 @@ export function ArchivedTranscriptView({ chat }: { chat: ChatPort }) {
 }
 
 export function ArchivedChatsPage() {
+  const [query, setQuery] = useState("");
   const archivePort = useSessionArchivePort();
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
@@ -92,6 +94,14 @@ export function ArchivedChatsPage() {
     [projects],
   );
 
+  const term = query.trim().toLowerCase();
+  const matches = term
+    ? archivedSessions.filter((session) =>
+        [session.title, projectNameById.get(session.project_id ?? "")]
+          .some((field) => field?.toLowerCase().includes(term)),
+      )
+    : archivedSessions;
+
   useEffect(() => {
     if (
       openSessionId &&
@@ -116,7 +126,6 @@ export function ArchivedChatsPage() {
           [session.id]: messages,
         }));
       } catch (e) {
-        setMessageCache((prev) => ({ ...prev, [session.id]: [] }));
         setPreviewErrors((prev) => ({ ...prev, [session.id]: String(e) }));
       } finally {
         setPreviewLoadingIds((prev) => {
@@ -251,15 +260,17 @@ export function ArchivedChatsPage() {
   }, [deleteConfirm, permanentlyDeleteAllArchived, permanentlyDeleteSession]);
 
   return (
-    <div>
-      <header className="lens-settings-page-header-row-center">
-        <h1 className="lens-settings-page-title">Archived chats</h1>
+    <div className="lens-native-panels lens-archive-panel">
+      <header className="u-row u-gap-2">
+        <h2 className="lens-settings-group-title u-flex-1" data-settings-row="conversations">Conversations <small>{archivedSessions.length}</small></h2>
         {archivedSessions.length > 0 ? (
           <Button
             type="button"
             size="sm"
-            variant="secondary"
-            disabled={loading || deletingAll}
+            variant="ghost"
+            className="lens-archive-risk"
+            data-settings-row="delete-all"
+            disabled={loading || deletingAll || busyIds.size > 0}
             onClick={() => setDeleteConfirm({ kind: "all" })}
           >
             {deletingAll ? (
@@ -271,6 +282,13 @@ export function ArchivedChatsPage() {
           </Button>
         ) : null}
       </header>
+      {archivedSessions.length > 0 && (
+        <label className="lens-archive-search" data-settings-row="search-archived-chats">
+          <Search aria-hidden="true" />
+          <Input type="search" aria-label="Search archived chats" placeholder="Search archived chats"
+            value={query} onChange={(event) => setQuery(event.target.value)} />
+        </label>
+      )}
 
       <section className="lens-settings-section">
         {error && (
@@ -280,7 +298,7 @@ export function ArchivedChatsPage() {
         )}
         <AsyncListBoundary
           loading={loading}
-          isEmpty={archivedSessions.length === 0}
+          isEmpty={matches.length === 0}
           loadingFallback={
             <LoadingPlaceholder
               className="lens-settings-state-row"
@@ -292,12 +310,12 @@ export function ArchivedChatsPage() {
           emptyFallback={
             <EmptyState
               className="lens-settings-empty-row"
-              body="No archived chats."
+              body={archivedSessions.length ? "No matching chats." : "No archived chats."}
             />
           }
         >
           <div className="lens-settings-archived-list">
-            {archivedSessions.map((session) => {
+            {matches.map((session) => {
               const projectName = session.project_id
                 ? projectNameById.get(session.project_id)
                 : null;
@@ -309,21 +327,24 @@ export function ArchivedChatsPage() {
 
               return (
                 <article key={session.id} className="lens-settings-archived-item">
-                  <ClickableRow
-                    aria-expanded={open}
-                    data-open={open ? "true" : "false"}
-                    onPress={() => toggleSession(session)}
-                    className="lens-settings-archived-row"
-                  >
-                    <div className="u-min-w-0">
-                      <div className="lens-settings-archived-title">
-                        {session.title}
+                  <div className="lens-archive-line">
+                    <ClickableRow
+                      aria-expanded={open}
+                      data-open={open ? "true" : "false"}
+                      onPress={() => toggleSession(session)}
+                      className="lens-settings-archived-row"
+                    >
+                      <ChevronRight className="lens-settings-archived-caret" aria-hidden="true" />
+                      <div className="u-min-w-0">
+                        <div className="lens-settings-archived-title">
+                          {session.title}
+                        </div>
+                        <div className="lens-settings-archived-meta">
+                          {projectName ? `${projectName} · ` : ""}
+                          {formatArchivedChatDate(session.archived_at ?? session.updated_at)}
+                        </div>
                       </div>
-                      <div className="lens-settings-archived-meta">
-                        {formatArchivedChatDate(session.archived_at ?? session.updated_at)}
-                        {projectName ? ` · ${projectName}` : ""}
-                      </div>
-                    </div>
+                    </ClickableRow>
                     <div className="u-row u-shrink-0 u-gap-2">
                       <Button
                         type="button"
@@ -357,14 +378,15 @@ export function ArchivedChatsPage() {
                       >
                         <Trash2 className="lens-settings-glyph-sm" />
                       </Button>
-                      <ChevronDown
-                        className="lens-settings-archived-caret"
-                        data-open={open ? "true" : "false"}
-                      />
                     </div>
-                  </ClickableRow>
+                  </div>
 
-                  {open && (
+                  {open && previewError ? (
+                    <div className="lens-settings-transcript-wrapper" role="alert">
+                      Couldn’t load the transcript.{" "}
+                      <Button variant="secondary" size="sm" onClick={() => void loadTranscript(session)}>Retry</Button>
+                    </div>
+                  ) : open && (
                     <ArchivedChatTranscript
                       session={session}
                       messages={messages}
@@ -430,7 +452,7 @@ function ArchivedChatTranscript({
           <span className="u-truncate">
             {messages.length} message{messages.length === 1 ? "" : "s"}
           </span>
-          <span className="u-truncate">id: {session.id}</span>
+          <span>Read only</span>
         </div>
 
         {loading ? (

@@ -398,8 +398,6 @@ span.lv-agent::before { content:"▟"; }
 .lv-settings { max-width:100%; overflow-x:clip; }
 .lv-settings select { max-width:100%; width:100%; }
 .lv-summary { padding:.5rem; color:var(--lens-text-secondary); font-size:var(--lens-text-sm); }
-.lv-project-host { flex:1; width:100%; height:calc(100dvh - 8.5rem); min-height:34rem; display:flex; flex-direction:column; }
-.lv-project-host > .lv-editor { flex:1; height:100%; min-height:0; }
 .lv-clip-thumb { width:100%; height:100%; object-fit:cover; display:block; }
 .lv-cover canvas { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
 .lv-lane[data-muted=true] { opacity:.45; }

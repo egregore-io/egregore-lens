@@ -144,4 +144,65 @@ describe("unified Nexus-presence activity dot across rail, tabs, and lane header
       store.dispose();
     }
   });
+
+  it("shows 'working in background' when no foreground turn is active but background work is running", () => {
+    const bgShell = resolveAgentActivity({
+      member: {
+        presence: "busy",
+        sessionId: "s_vector",
+        turnActive: false,
+        backgroundTasks: 1,
+        subagents: [
+          {
+            id: "claude-bg-1",
+            who: "shell",
+            kind: "background_process",
+            task: "cargo test",
+            startedAt: 1797000000000,
+            live: true,
+          },
+        ],
+      },
+    });
+    expect(bgShell.working).toBe(true);
+    expect(bgShell.presenceTone).toBe("busy");
+    expect(bgShell.laneState).toEqual({
+      id: "working_background",
+      label: "working in background",
+      tone: "positive",
+    });
+
+    // Foreground turn active + background task still reports primary "working".
+    const fgAndBg = resolveAgentActivity({
+      member: {
+        presence: "busy",
+        sessionId: "s_vector",
+        turnActive: true,
+        backgroundTasks: 1,
+      },
+    });
+    expect(fgAndBg.laneState).toEqual({
+      id: "working",
+      label: "working",
+      tone: "positive",
+    });
+
+    // Clearing background work with turnActive=false returns to "idle".
+    const cleared = resolveAgentActivity({
+      member: {
+        presence: "online",
+        sessionId: "s_vector",
+        turnActive: false,
+        backgroundTasks: 0,
+        subagents: [],
+      },
+    });
+    expect(cleared.working).toBe(false);
+    expect(cleared.presenceTone).toBe("on");
+    expect(cleared.laneState).toEqual({
+      id: "idle",
+      label: "idle",
+      tone: "neutral",
+    });
+  });
 });

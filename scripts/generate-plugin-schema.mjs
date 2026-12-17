@@ -88,6 +88,8 @@ const context = {
   fileEditorFields: fieldNames(defs.fileEditor),
   fileEditorExtensionPattern: defs.fileEditor.properties.extensions.items.pattern,
   fileEditorMaxEditBytesMax: defs.fileEditor.properties.maxEditBytes.maximum,
+  sectionFields: fieldNames(defs.setting.properties.sections.items),
+  rowFields: fieldNames(defs.setting.properties.rows.items),
   settingFields: fieldNames(defs.setting),
   settingRailFields: fieldNames(defs.setting.properties.rail),
   backendPythonFields: fieldNames(defs.backend.oneOf[0]),
@@ -235,8 +237,8 @@ export interface PluginProjectIntegrationRuntimeLinks {
 }
 
 export interface PluginProjectIntegrationContribution {
-  id: "action-board" | "nexus" | "video";
-  contract: "lens.project-action-board" | "lens.project-nexus" | "lens.project-video";
+  id: "action-board" | "nexus";
+  contract: "lens.project-action-board" | "lens.project-nexus";
   version: number;
   title: string;
   goToLabel: string;
@@ -290,6 +292,9 @@ export interface PluginSettingContribution {
   category: string;
   surfaceId: string;
   keywords?: readonly string[];
+  sectionTabs?: boolean;
+  sections?: readonly { key: string; title: string; keywords?: readonly string[] }[];
+  rows?: readonly { id: string; section: string; label: string; keywords?: readonly string[] }[];
   rail?: {
     label: string;
     icon?: string;
@@ -1035,7 +1040,7 @@ export function validateRawPluginManifest(
       if (!isRecord(integration)) return fail(folder, locus, "projectIntegrationObject");
       const extra = firstExtraKey(integration, PROJECT_INTEGRATION_FIELDS);
       if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
-      if (integration.id !== "action-board" && integration.id !== "nexus" && integration.id !== "video") {
+      if (integration.id !== "action-board" && integration.id !== "nexus") {
         return fail(folder, \`\${locus}.id\`, "projectIntegrationIdInvalid");
       }
       if (seenProjectIntegrationIds.has(integration.id)) {
@@ -1044,9 +1049,7 @@ export function validateRawPluginManifest(
       seenProjectIntegrationIds.add(integration.id);
       const expectedContract = integration.id === "action-board"
         ? "lens.project-action-board"
-        : integration.id === "video"
-          ? "lens.project-video"
-          : "lens.project-nexus";
+        : "lens.project-nexus";
       if (integration.contract !== expectedContract) {
         return fail(folder, \`\${locus}.contract\`, "projectIntegrationContractInvalid");
       }
@@ -1306,6 +1309,29 @@ export function validateRawPluginManifest(
       ) {
         return fail(folder, \`\${locus}.keywords\`, "settingKeywordsInvalid");
       }
+      const sections = new Set<string>();
+      const rows = new Set<string>();
+      for (const kind of ["sections", "rows"] as const) {
+        const items = setting[kind];
+        if (items === undefined) continue;
+        if (!Array.isArray(items)) return fail(folder, locus, "settingSectionsInvalid");
+        const isRow = kind === "rows";
+        const fields = isRow ? ${json(c.rowFields)} : ${json(c.sectionFields)};
+        const seen = isRow ? rows : sections;
+        for (const item of items) {
+          if (!isRecord(item) || firstExtraKey(item, fields)) return fail(folder, locus, "settingSectionsInvalid");
+          const key = stringValue(isRow ? item.id : item.key);
+          if (!key || /[/?#\\s]/.test(key) || seen.has(key) ||
+              !stringValue(isRow ? item.label : item.title)?.trim() ||
+              (isRow && !sections.has(stringValue(item.section) ?? "")) ||
+              (item.keywords !== undefined && !stringArray(item.keywords))) {
+            return fail(folder, locus, "settingSectionsInvalid");
+          }
+          seen.add(key);
+        }
+      }
+      if ((setting.sectionTabs !== undefined && typeof setting.sectionTabs !== "boolean") ||
+          (setting.sectionTabs && !sections.size)) return fail(folder, locus, "settingSectionsInvalid");
       if (setting.rail !== undefined) {
         if (!isRecord(setting.rail)) {
           return fail(folder, \`\${locus}.rail\`, "settingRailInvalid");
@@ -1797,8 +1823,8 @@ class ProjectIntegrationProjectTab(_Model):
 
 
 class ProjectIntegrationContribution(_Model):
-    id: Literal["action-board", "nexus", "video"]
-    contract: Literal["lens.project-action-board", "lens.project-nexus", "lens.project-video"]
+    id: Literal["action-board", "nexus"]
+    contract: Literal["lens.project-action-board", "lens.project-nexus"]
     version: int = Field(ge=1)
     title: str
     go_to_label: str = Field(alias="goToLabel")
@@ -1870,7 +1896,23 @@ class SettingsRailContribution(_Model):
     order: float | None = None
 
 
+class SettingSection(_Model):
+    key: str
+    title: str
+    keywords: list[str] = Field(default_factory=list)
+
+
+class SettingRow(_Model):
+    id: str
+    section: str
+    label: str
+    keywords: list[str] = Field(default_factory=list)
+
+
 class SettingContribution(_Model):
+    section_tabs: bool = Field(default=False, alias="sectionTabs")
+    sections: list[SettingSection] = Field(default_factory=list)
+    rows: list[SettingRow] = Field(default_factory=list)
     id: str
     title: str
     description: str | None = None
@@ -2372,7 +2414,7 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             if extra:
                 return _gate(folder, f"{locus}.{extra}", "extraField")
             integration_id = integration_record.get("id")
-            if integration_id not in ("action-board", "nexus", "video"):
+            if integration_id not in ("action-board", "nexus"):
                 return _gate(folder, f"{locus}.id", "projectIntegrationIdInvalid")
             if integration_id in seen_project_integration_ids:
                 return _gate(
@@ -2385,8 +2427,6 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             expected_contract = (
                 "lens.project-action-board"
                 if integration_id == "action-board"
-                else "lens.project-video"
-                if integration_id == "video"
                 else "lens.project-nexus"
             )
             if integration_record.get("contract") != expected_contract:
@@ -2623,6 +2663,30 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             keywords = setting_record.get("keywords")
             if keywords is not None and not _string_list(keywords):
                 return _gate(folder, f"{locus}.keywords", "settingKeywordsInvalid")
+            section_keys: set[str] = set()
+            row_ids: set[str] = set()
+            for kind in ("sections", "rows"):
+                entries = setting_record.get(kind, [])
+                if not isinstance(entries, list):
+                    return _gate(folder, locus, "settingSectionsInvalid")
+                is_row = kind == "rows"
+                fields = frozenset(${pyTuple(c.rowFields)}) if is_row else frozenset(${pyTuple(c.sectionFields)})
+                seen_keys = row_ids if is_row else section_keys
+                for entry in entries:
+                    part = _record(entry)
+                    if part is None or _extra_key(part, fields):
+                        return _gate(folder, locus, "settingSectionsInvalid")
+                    key = _string(part.get("id" if is_row else "key"))
+                    title = _string(part.get("label" if is_row else "title"))
+                    if (not key or re.search(r"[/?#\\s]", key) or key in seen_keys
+                            or not title or not title.strip()
+                            or (is_row and _string(part.get("section")) not in section_keys)
+                            or ("keywords" in part and not _string_list(part["keywords"]))):
+                        return _gate(folder, locus, "settingSectionsInvalid")
+                    seen_keys.add(key)
+            tabs = setting_record.get("sectionTabs", False)
+            if not isinstance(tabs, bool) or (tabs and not section_keys):
+                return _gate(folder, locus, "settingSectionsInvalid")
             rail = setting_record.get("rail")
             if rail is not None:
                 rail_record = _record(rail)

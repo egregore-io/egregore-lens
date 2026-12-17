@@ -3,6 +3,15 @@ import { invokeBackend } from "../transports/nativeBackend";
 
 export const fileReview: FileReviewRuntime = {
   open: (path) => invokeBackend("comments.review_open", { path }),
+  run: (path) => invokeBackend("comments.design_run_read", { path }),
+  runScope: (input) => invokeBackend("comments.design_run_scope", { ...input }),
+  branchRun: (input) =>
+    invokeBackend("comments.design_run_branch", {
+      path: input.path,
+      from_revision: input.fromRevision,
+      name: input.name,
+      expected_generation: input.expectedGeneration,
+    }),
   content: (path, version) =>
     invokeBackend("comments.review_content", { path, version }),
   note: (input) => invokeBackend("comments.review_note", { ...input }),

@@ -659,7 +659,7 @@ export type ChatComposerContract = {
   /** Honest adapter semantics for the immediate active-turn action. */
   redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   sendQueued?(ids?: string[]): Promise<void> | void;
-  stop?(): Promise<void> | void;
+  stop?(): Promise<void | { alreadyIdle?: boolean }> | void;
   focus?(): void;
   setDraft?(text: string): void;
   clearDraft?(): void;
@@ -673,6 +673,9 @@ export type ChatLifecycleContract = {
   status: ChatSessionStatus;
   ready: boolean;
   inFlight: boolean;
+  /** True when the agent still has live background work/subagents (T-1184) even if the
+   * foreground turn has stopped. */
+  backgroundWorkActive?: boolean;
   bootError: string | null;
   activeSessionMeta: ChatSessionMeta | null;
   continue?(): Promise<void> | void;

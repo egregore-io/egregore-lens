@@ -46,6 +46,7 @@ import {
 } from "@/ui/features/projects/symbolUri";
 import { useProjectPageTitle } from "@/ui/features/projects/projectPageTitle";
 import { CommitReferenceChip, FileChip, ReferenceMenu, SymbolReferenceChip } from "@/ui/features/references/chips/kindChips";
+import { PeekHeaderTools } from "@/ui/features/references/chips/PeekFoot";
 import { ReferenceChip } from "@/ui/features/references/chips/ReferenceChip";
 import { dismissAllReferencePeeks } from "@/ui/features/references/chips/ReferencePeek";
 import {
@@ -190,6 +191,8 @@ export function MarkdownPathLink({
   const effectiveWebLinkTarget = propWebLinkTarget ?? linkOptions.webLinkTarget ?? "in-app";
   const layout = useLayoutPortOptional();
   const runtime = useLensRuntimeOptional();
+  const [peekOpen, setPeekOpen] = useState(false);
+  const [peekExpanded, setPeekExpanded] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const trailingPunct = sanitizeTrailingPathPunctuation(rawTrailingPunct);
   const safeRawTrailing = sanitizeTrailingPathPunctuation(rawTrailing);
@@ -372,7 +375,10 @@ export function MarkdownPathLink({
     const titleText = labelText && labelText !== webUrl ? labelText : host;
     return (
       <>
-        <HoverCard>
+        <HoverCard open={peekOpen} onOpenChange={open => {
+          setPeekOpen(open);
+          if (!open) setPeekExpanded(false);
+        }}>
           <HoverCardTrigger asChild>
             <a
               className={cn("lens-markdown-link lens-markdown-link-web", className)}
@@ -401,27 +407,19 @@ export function MarkdownPathLink({
               <span>{children}</span>
             </a>
           </HoverCardTrigger>
-          <HoverCardContent className="lens-path-link-hovercard" data-testid="web-link-peek">
-            <div className="lens-web-peek-thumb" aria-hidden="true">
-              <div className="lens-web-peek-thumb-bar" />
-              <div className="lens-web-peek-thumb-title">{titleText}</div>
-              <div className="lens-web-peek-thumb-line" />
-              <div className="lens-web-peek-thumb-line is-short" />
-            </div>
-            <div className="lens-path-link-hovercard-body">
-              <div className="lens-path-link-hovercard-head">
-                <span className="lens-path-link-hovercard-title">
-                  <Globe aria-hidden="true" className="lens-path-link-hovercard-icon" />
-                  <span>{titleText}</span>
-                </span>
-                <span className="lens-path-link-hovercard-meta">
-                  {host}
-                  {local ? " · local" : ""}
-                </span>
+          <HoverCardContent className="lens-path-link-hovercard" data-expanded={peekExpanded} data-testid="web-link-peek">
+            <div className="lens-peek-v2-header">
+              <div className="lens-peek-v2-bar">
+                <Globe aria-hidden="true" /> Web link
+                {local && <span className="lens-peek-scope">Local</span>}
+                <PeekHeaderTools
+                  expanded={peekExpanded}
+                  onExpand={() => setPeekExpanded(value => !value)}
+                  onClose={() => { setPeekExpanded(false); setPeekOpen(false); }}
+                />
               </div>
-              <div className="lens-path-link-hovercard-path" title={webUrl}>
-                {webUrl}
-              </div>
+              <div className="lens-peek-title">{titleText}</div>
+              <div className="lens-path-link-hovercard-path" title={webUrl}>{webUrl}</div>
             </div>
             <div className="lens-path-link-hovercard-actions">
               <Button
@@ -430,14 +428,11 @@ export function MarkdownPathLink({
                 size="xs"
                 variant="secondary"
               >
-                <Globe
-                  aria-hidden="true"
-                  className="lens-path-link-hovercard-icon"
-                />
                 Open in Browser
               </Button>
               <Button
                 className="lens-path-link-hovercard-action"
+                aria-label="Open in rail" title="Open in rail"
                 data-desktop-rail-action=""
                 onClick={openInRail}
                 size="xs"
@@ -447,10 +442,10 @@ export function MarkdownPathLink({
                   aria-hidden="true"
                   className="lens-path-link-hovercard-icon"
                 />
-                Open in rail
               </Button>
               <Button
                 className="lens-path-link-hovercard-action"
+                aria-label={copiedLink ? "Copied" : "Copy link"} title={copiedLink ? "Copied" : "Copy link"}
                 onClick={copyLink}
                 size="xs"
                 variant="outline"
@@ -460,7 +455,6 @@ export function MarkdownPathLink({
                 ) : (
                   <Copy aria-hidden="true" className="lens-path-link-hovercard-icon" />
                 )}
-                {copiedLink ? "Copied" : "Copy link"}
               </Button>
               <Button
                 className="lens-path-link-hovercard-action-icon"

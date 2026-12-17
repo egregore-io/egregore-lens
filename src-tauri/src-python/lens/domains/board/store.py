@@ -539,6 +539,21 @@ def _stage_board_event(
     if seq > 0 and not deleted:
         conn.execute("UPDATE board_items SET last_seq = ? WHERE id = ?", (seq, item_id))
 
+    if not deleted:
+        try:
+            from lens.domains.board import jira_sync
+
+            if jira_sync.queue_item_push_conn(
+                conn,
+                item_id=item_id,
+                event_type=event_type,
+                actor=effective_actor,
+                cause=cause,
+            ):
+                board_lane._local.jira_wake = True
+        except Exception:
+            logger.debug("jira outbound push enqueue skipped for %s", item_id, exc_info=True)
+
     return {
         "id": ev_id,
         "lane": board_lane.LANE,
@@ -1129,6 +1144,17 @@ def create_item(
                 metadata=l_meta,
                 now=now,
             )
+        if item_type in ("ticket", "idea") and (description or "").strip():
+            from lens.domains.board.brief_links import sync_brief_links_conn
+
+            sync_brief_links_conn(
+                conn,
+                item_id=eff_id,
+                description=description or "",
+                ref=alias,
+                actor=actor,
+                now=now,
+            )
         event = _stage_board_event(
             conn,
             event_type="item.created",
@@ -1370,6 +1396,17 @@ def update_item(
             )
         if new_status != before["status"] or new_project != before["projectId"]:
             comment_lifecycle.close_for_subject(conn, "task", item_id, was_terminal, closed_discussions)
+        if description is not None and before["type"] in ("ticket", "idea") and new_desc != before["description"]:
+            from lens.domains.board.brief_links import sync_brief_links_conn
+
+            sync_brief_links_conn(
+                conn,
+                item_id=item_id,
+                description=new_desc,
+                ref=before.get("ref"),
+                actor=actor,
+                now=now,
+            )
 
         # Pick the primary declarative event type while carrying full before/after diff.
         if new_owner != before["owner"]:
@@ -2813,6 +2850,7 @@ def sync_legacy_action_item(
     *,
     before_dict: dict[str, Any] | None = None,
     actor: str = "user",
+    sync_brief_links: bool = True,
 ) -> None:
     """Keep board_items / board_aliases in sync when legacy projects.action_item_* commands
     commit, and emit the declarative item.* event on lens.action-board/items inside the same
@@ -2901,6 +2939,20 @@ def sync_legacy_action_item(
         )
     alias = f"T-{int(ref_number)}" if ref_number is not None else (_primary_alias(conn, item_id) or item_id)
 
+    if sync_brief_links and item_type in ("ticket", "idea"):
+        prev_desc = str(before_dict.get("description") or "") if before_dict is not None else None
+        if (prev_desc is None and description.strip()) or (prev_desc is not None and description != prev_desc):
+            from lens.domains.board.brief_links import sync_brief_links_conn
+
+            sync_brief_links_conn(
+                conn,
+                item_id=item_id,
+                description=description,
+                ref=alias,
+                actor=actor,
+                now=now,
+            )
+
     if before_dict is None:
         ev_type = "item.created"
         before_snap: dict[str, Any] = {}
@@ -2945,6 +2997,14 @@ def sync_legacy_action_item(
 def delete_legacy_action_item(conn: Any, item_id: str, *, actor: str = "user") -> None:
     conn.execute("DELETE FROM board_items WHERE id = ?", (item_id,))
     conn.execute("DELETE FROM board_aliases WHERE item_id = ?", (item_id,))
+    has_jira_links = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jira_issue_links'"
+        ).fetchone()
+        is not None
+    )
+    if has_jira_links:
+        conn.execute("DELETE FROM jira_issue_links WHERE item_id = ?", (item_id,))
     _stage_board_event(
         conn,
         event_type="item.deleted",

@@ -48,23 +48,7 @@ export function useThemeLoader() {
       writeSelection(next);
       setError(null);
       try {
-        if (next.themeId) {
-          const css = await runtime.themes.readThemeCss(next.themeId);
-          setInjectedCss(THEME_STYLE_ID, "lens-theme", css);
-        } else {
-          setInjectedCss(THEME_STYLE_ID, "lens-theme", null);
-        }
-        if (next.snippets.length > 0) {
-          const chunks = await Promise.all(
-            next.snippets.map(async (id) => {
-              const css = await runtime.themes.readSnippetCss(id);
-              return `/* snippet: ${id} */\n${css}`;
-            }),
-          );
-          setInjectedCss(USER_STYLE_ID, "lens-user", chunks.join("\n\n"));
-        } else {
-          setInjectedCss(USER_STYLE_ID, "lens-user", null);
-        }
+        await applyThemeAssets(runtime.themes, next);
       } catch (e) {
         setError(String(e));
       }
@@ -135,29 +119,36 @@ export function useThemeLoader() {
 
 // Re-read the persisted selection from disk state and re-inject. Shared by
 // the boot hook and the palette's "Reload themes" command.
-export async function reapplyPersistedTheme(
-  themesRuntime: Pick<
-    ReturnType<typeof useLensRuntime>["themes"],
-    "readThemeCss" | "readSnippetCss"
-  >,
-): Promise<void> {
-  const persisted = readSelection();
-  if (persisted.themeId) {
-    const css = await themesRuntime.readThemeCss(persisted.themeId);
+export function reapplyPersistedTheme(themesRuntime: ThemeReader): Promise<void> {
+  return applyThemeAssets(themesRuntime, readSelection());
+}
+
+type ThemeReader = Pick<
+  ReturnType<typeof useLensRuntime>["themes"],
+  "readThemeCss" | "readSnippetCss"
+>;
+
+// Boot, settings and palette reload all write to the same document. A slow
+// read must never reinstate a theme after a newer choice (including Void).
+let revision = 0;
+async function applyThemeAssets(reader: ThemeReader, selection: ThemeSelection) {
+  const request = ++revision;
+  const { themeId, snippets } = selection;
+  try {
+    const css = themeId ? await reader.readThemeCss(themeId) : null;
+    if (request !== revision) return;
     setInjectedCss(THEME_STYLE_ID, "lens-theme", css);
-  } else {
-    setInjectedCss(THEME_STYLE_ID, "lens-theme", null);
-  }
-  if (persisted.snippets.length > 0) {
-    const chunks = await Promise.all(
-      persisted.snippets.map(async (id) => {
-        const css = await themesRuntime.readSnippetCss(id);
-        return `/* snippet: ${id} */\n${css}`;
-      }),
-    );
-    setInjectedCss(USER_STYLE_ID, "lens-user", chunks.join("\n\n"));
-  } else {
-    setInjectedCss(USER_STYLE_ID, "lens-user", null);
+    if (typeof document !== "undefined") {
+      const root = document.documentElement;
+      if (css && themeId) root.dataset.lensTheme = themeId;
+      else delete root.dataset.lensTheme;
+    }
+    const chunks = await Promise.all(snippets.map(id => reader.readSnippetCss(id)));
+    if (request === revision) {
+      setInjectedCss(USER_STYLE_ID, "lens-user", chunks.join("\n\n") || null);
+    }
+  } catch (error) {
+    if (request === revision) throw error;
   }
 }
 

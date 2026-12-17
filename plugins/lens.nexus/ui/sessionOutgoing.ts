@@ -1,12 +1,20 @@
 import type { NexusConversationRow } from "./chatContract";
 import {
+  extractNativeDeliveryPosition,
+  isNexusDeliveryConfirmed,
+  nexusConfirmationTier,
+  resolvePrePactInsertIndex,
+  sortRecordedRowsByPactOrder,
+  type NexusNativeDeliveryPosition,
+} from "./deliveryOrder";
+import {
   operatorInput,
   type NexusDeliveryStatusEvent,
   type NexusQueueCommand,
   type NexusSessionStreamStore,
 } from "./sessionStreamStore";
 
-export type OutgoingDeliveryTier = "proxy" | "hook" | "pact" | "acp";
+export type OutgoingDeliveryTier = "proxy" | "transcript" | "hook" | "pact" | "acp";
 
 type Submission = {
   key: string;
@@ -19,6 +27,7 @@ type Submission = {
   when: number;
   sentAt?: number;
   turnEndRevisionAtSent?: number;
+  nativePosition?: NexusNativeDeliveryPosition;
   anchors: readonly string[];
   status: NonNullable<NexusConversationRow["outgoingStatus"]>;
   waitingState?: "busy" | "compacting";
@@ -43,6 +52,7 @@ const UNKNOWN: NonNullable<NexusConversationRow["outgoingStatus"]> = "unconfirme
 const TIER_RANK: Record<OutgoingDeliveryTier, number> = {
   acp: 0,
   hook: 1,
+  transcript: 2,
   proxy: 2,
   pact: 3,
 };
@@ -83,7 +93,9 @@ function flushDeliveryLogs() {
   try {
     const bridge = (globalThis as { lensElectron?: { invoke?: (cmd: string, args: unknown) => Promise<unknown> } }).lensElectron;
     if (bridge && typeof bridge.invoke === "function") {
-      void bridge.invoke("logs.append_nexus_events", { entries: batch }).catch(() => {});
+      void bridge.invoke("logs.append_nexus_events", { entries: batch }).catch((err) => {
+        console.warn("[lens:delivery] append_nexus_events failed:", err);
+      });
     }
   } catch {
     // Logging must never disrupt UI state transitions.
@@ -245,8 +257,8 @@ export class SessionOutgoingRows {
   confirmTier(
     lane: string,
     clientMessageId: string,
-    tier: "proxy" | "hook",
-    extra?: { provider?: string; turnEndRevision?: number },
+    tier: "proxy" | "transcript" | "hook",
+    extra?: { provider?: string; turnEndRevision?: number; nativePosition?: NexusNativeDeliveryPosition },
   ): boolean {
     const item = [...this.rows.values()].find((entry) => entry.lane === lane &&
       entry.row.clientMessageId === clientMessageId);
@@ -257,6 +269,9 @@ export class SessionOutgoingRows {
     if (!row.tier || TIER_RANK[tier] > TIER_RANK[row.tier]) {
       row.tier = tier;
       changed = true;
+    }
+    if (extra?.nativePosition) {
+      row.nativePosition = extra.nativePosition;
     }
     if (row.status === "sending") {
       row.status = "sent";
@@ -419,20 +434,20 @@ export class SessionOutgoingRows {
       const received = new Map<string, { gateway: string; agentId: string; sessionId: string; text: string }>();
       const agentDeliveries: Array<{ when: number; markers: readonly string[] }> = [];
       for (const [rowKey, row] of snapshot.rows.entries()) {
+        const markers: string[] = [];
+        for (const candidate of [rowKey, row.id, row.messageId, row.occurrenceId, row.tool?.id]) {
+          const trimmed = typeof candidate === "string" ? candidate.trim() : "";
+          if (trimmed && !markers.includes(trimmed)) markers.push(trimmed);
+        }
+        const role = (row.role ?? "").trim().toLowerCase();
         // Track live assistant/agent/tool outputs so a sent message does not stay
         // stuck on "Waiting for agent…" after the live runtime has already replied (T-1651).
-        const role = (row.role ?? "").trim().toLowerCase();
         if (
           (role === "assistant" || role === "agent" || role === "tool") &&
           ((typeof row.text === "string" && row.text.trim().length > 0) || Boolean(row.tool)) &&
           typeof row.when === "number" &&
           Number.isFinite(row.when)
         ) {
-          const markers: string[] = [];
-          for (const candidate of [rowKey, row.id, row.messageId, row.occurrenceId, row.tool?.id]) {
-            const trimmed = typeof candidate === "string" ? candidate.trim() : "";
-            if (trimmed && !markers.includes(trimmed)) markers.push(trimmed);
-          }
           agentDeliveries.push({ when: row.when, markers });
         }
         // A live operator echo (including one from queue acceptance) is not
@@ -455,14 +470,11 @@ export class SessionOutgoingRows {
           observed.gateway.replace(/\/+$/u, "") === row.gateway.replace(/\/+$/u, "") && observed.text === text;
 
         const exactEvent = deliveryEvents?.get(row.clientMessageId);
-        // T-1456: direct PACT recorder push (`kind: "pact_recorded"`, `state: "in_context"`)
-        // settles the message immediately in the same loop without waiting for transcript polling.
+        // PACT recording settles the row to `in_context` immediately; ordering is owned by PACT.
         const pactEventRecorded = Boolean(
           exactEvent && (exactEvent.state === "in_context" || exactEvent.kind === "pact_recorded"),
         );
 
-        // Tier 3 (PACT recording) is final authority and heals even a `failed` row
-        // (e.g. after a transient proxy error where the harness auto-retried).
         if (recorded || pactEventRecorded) {
           const from = row.status;
           this.clearTimer(row);
@@ -478,12 +490,20 @@ export class SessionOutgoingRows {
           continue;
         }
 
-        // Apply structured proxy/hook/turn delivery events from the daemon stream.
-        const isQueued = exact?.state === "queued" || exact?.state === "saving";
+        // T-1786: One unified Nexus delivery-confirmation rule (proxy first, else harness
+        // transcript JSON). Exact clientMessageId confirmations always settle immediately;
+        // unkeyed session-wide `__turn_latest__` events only apply when the command is not
+        // still queued/dispatching for a later turn.
+        const isPendingDispatch =
+          exact?.state === "queued" ||
+          exact?.state === "saving" ||
+          exact?.state === "claimed" ||
+          exact?.state === "started" ||
+          (exact?.state === "completed" && exact?.nativeQueued === true);
         const applicableEvent = exactEvent ?? (
-          !isQueued && latestTurnEvent && latestTurnEvent.ts >= row.when && (
+          !isPendingDispatch && latestTurnEvent && latestTurnEvent.ts >= row.when && (
             latestTurnEvent.state === "failed" ||
-            (latestTurnEvent.state === "sent" && row.status === "sending")
+            (isNexusDeliveryConfirmed(latestTurnEvent) && row.status === "sending")
           )
             ? latestTurnEvent
             : undefined
@@ -508,11 +528,16 @@ export class SessionOutgoingRows {
             changed = true;
             continue;
           }
-          if (applicableEvent.state === "sent" && (applicableEvent.tier === "proxy" || applicableEvent.tier === "hook")) {
+          if (isNexusDeliveryConfirmed(applicableEvent)) {
             const from = row.status;
-            if (!row.tier || TIER_RANK[applicableEvent.tier] > TIER_RANK[row.tier]) {
-              row.tier = applicableEvent.tier;
+            const confirmedTier = nexusConfirmationTier(applicableEvent);
+            if (confirmedTier && (!row.tier || TIER_RANK[confirmedTier] > TIER_RANK[row.tier])) {
+              row.tier = confirmedTier;
               changed = true;
+            }
+            const nativePos = extractNativeDeliveryPosition(applicableEvent);
+            if (nativePos) {
+              row.nativePosition = nativePos;
             }
             if (row.status === "sending") {
               row.status = "sent";
@@ -529,19 +554,14 @@ export class SessionOutgoingRows {
         }
 
         // T-1625: Do NOT fail a `sent` message immediately when `turnEndRevision`
-        // advances. Mid-turn injected inputs are often acted on inside the running
-        // turn (or queued for the next turn) while PACT records them asynchronously
-        // after `turn_complete`. PACT (recorded || pactEventRecorded above) is the
-        // authority; the 30s settle watchdog (with T-1594 busy/compacting deferral)
-        // remains the bounded fallback if PACT truly never records the input.
+        // advances. PACT recording is the final authority; the 30s settle watchdog
+        // (with T-1594 busy/compacting deferral) remains the bounded fallback.
 
         const uncertain = Boolean(exact?.deliveryEvidence);
         const failed = exact?.state === "failed" || exact?.state === "cancelled";
-        // Never mark a queued follow-up as `sent` or arm the 30s / turn-end
-        // reconciliation while it is still waiting in the queue (T-1422).
-        const dispatched = Boolean(exact && exact.state !== "saving" && exact.state !== "queued");
+        const delivered = Boolean(exact && exact.state === "completed");
         const next = uncertain ? UNKNOWN : failed ? "failed"
-          : dispatched && row.status === "sending" ? "sent" : row.status;
+          : delivered && row.status === "sending" ? "sent" : row.status;
         const reason = uncertain || failed
           ? exact?.error ?? (exact?.state === "cancelled" ? "Cancelled" : undefined)
           : next === "sent" ? undefined : row.reason;
@@ -658,17 +678,31 @@ export class SessionOutgoingRows {
     suppressedClientIds?: ReadonlySet<string>,
   ): readonly NexusConversationRow[] {
     const outgoing = [...this.rows.values()].filter((item) => item.lane === lane).map(({ row }) => row);
-    if (!outgoing.length) return canonical;
+    const isSuppressedCanonicalEcho = (row: NexusConversationRow) =>
+      Boolean(
+        suppressedClientIds?.size &&
+          row.mine &&
+          !row.evidence &&
+          !row.channel &&
+          !row.tool &&
+          ((row.clientMessageId && suppressedClientIds.has(row.clientMessageId)) ||
+            (row.messageId && suppressedClientIds.has(row.messageId))),
+      );
+    const orderedCanonical = sortRecordedRowsByPactOrder(canonical);
+    if (!outgoing.length) {
+      return suppressedClientIds?.size
+        ? orderedCanonical.filter((row) => !isSuppressedCanonicalEcho(row))
+        : orderedCanonical;
+    }
     const byClient = new Map(outgoing.map((row) => [row.clientMessageId, row]));
-    // A pending (`sending`) or aux-bar-queued message must live ONLY in the composer
-    // auxiliary bar until confirmed `sent`, never as a transcript bubble (T-1513).
     const isSuppressed = (local: Submission) =>
       local.status === "sending" ||
       (!isSettled(local.status) && Boolean(suppressedClientIds?.has(local.clientMessageId)));
     const buildPost = (local: Submission, canonicalEcho?: NexusConversationRow): NexusConversationRow => ({
       ...canonicalEcho,
       key: local.key, author: me, authorKind: "human", sessionId: local.sessionId,
-      mine: true, body: local.text, when: local.when, clientMessageId: local.clientMessageId,
+      mine: true, body: local.text, when: local.nativePosition?.tsMs ?? canonicalEcho?.when ?? local.when,
+      clientMessageId: local.clientMessageId,
       gapBefore: undefined,
       outgoingStatus: local.status,
       ...(local.waitingState ? { outgoingWaiting: local.waitingState } : {}),
@@ -678,9 +712,15 @@ export class SessionOutgoingRows {
       outgoingRetryAfterMs: local.retryAfterMs,
     });
     const placed = new Set<Submission>();
+    const matchedEchoes = new Map<Submission, NexusConversationRow>();
     const rows: NexusConversationRow[] = [];
-    for (const row of canonical) {
+    for (let idx = 0; idx < orderedCanonical.length; idx += 1) {
+      const row = orderedCanonical[idx]!;
       if (!row.mine || row.evidence || row.channel || row.tool) {
+        if (row.evidence) {
+          const localRecorded = byClient.get(row.clientMessageId ?? "") ?? byClient.get(row.messageId ?? "");
+          if (localRecorded) placed.add(localRecorded);
+        }
         rows.push(row);
         continue;
       }
@@ -688,14 +728,19 @@ export class SessionOutgoingRows {
       const local = byClient.get(row.clientMessageId ?? "") ?? byClient.get(row.messageId ?? "") ??
         aliases?.map((id) => byClient.get(id)).find(Boolean);
       if (!local) {
+        if (isSuppressedCanonicalEcho(row)) continue;
         rows.push(row);
         continue;
       }
       if (isSuppressed(local)) continue;
+      // T-1786: When Nexus supplied an authoritative `nativePosition` for this pre-PACT row,
+      // stash the non-evidence echo and let the second pass place it via `resolvePrePactInsertIndex`
+      // so neither stale pre-delivery echoes (T-1287) nor later replies invert order.
+      if (local.nativePosition) {
+        if (!matchedEchoes.has(local)) matchedEchoes.set(local, row);
+        continue;
+      }
       if (!placed.has(local)) {
-        // Keep the canonical echo's authoritative chronological position in place
-        // so queued/steered messages never yank back above completed turn output
-        // or running tool groups via stale pre-dispatch anchors.
         rows.push(buildPost(local, row));
         placed.add(local);
       }
@@ -703,19 +748,21 @@ export class SessionOutgoingRows {
     const localKeys = new Set(outgoing.map(({ key }) => key));
     for (const local of outgoing) {
       if (placed.has(local) || isSuppressed(local)) continue;
+      const matchedEcho = matchedEchoes.get(local);
       const anchor = lastIndex(
         rows,
         (row) => rowMarkers(row).some((value) => local.anchors.includes(value)),
       );
-      // Once a local outgoing row is confirmed settled (`in_context` / `delivered`),
-      // canonical history owns it. If neither its canonical echo nor any pre-dispatch
-      // anchor remains in the current window, never dump stale settled rows at the bottom.
-      if (isSettled(local.status) && anchor < 0) continue;
-      const post = buildPost(local);
-      let position = anchor >= 0 ? anchor + 1 : local.anchors.length === 0 ? 0 : rows.length;
-      while (position < rows.length && localKeys.has(rows[position]!.key)) position += 1;
+      if (isSettled(local.status) && anchor < 0 && !matchedEcho) continue;
+      const post = buildPost(local, matchedEcho);
+      const position = resolvePrePactInsertIndex(rows, post, {
+        nativePosition: local.nativePosition,
+        anchors: local.anchors,
+        rowMarkers,
+        localKeys,
+      });
       rows.splice(position, 0, post);
     }
-    return rows;
+    return sortRecordedRowsByPactOrder(rows);
   }
 }

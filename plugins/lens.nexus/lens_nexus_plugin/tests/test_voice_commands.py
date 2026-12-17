@@ -106,11 +106,18 @@ def test_unavailable_never_falls_back():
         return httpx.Response(503, text="private error")
     async def run():
         v = VoiceCommands(SimpleNamespace(storage=Store()), httpx.MockTransport(serve))
-        for models in [[], [entry("text-to-speech", keyRef="secret://voice")], [entry("text-to-speech")]]:
+        cases = [
+            ([], "no text-to-speech model is enabled"),
+            ([entry("text-to-speech", keyRef="secret://voice")], "API key"),
+            ([entry("text-to-speech")], "speech service failed to respond"),
+        ]
+        for models, expected in cases:
             await v.voice_configure(Models(models=models))
-            with pytest.raises(PluginCommandError, match="^Voice unavailable$"):
+            with pytest.raises(PluginCommandError, match=f"^Voice unavailable: .*{expected}") as exc_info:
                 speaker = await v.voice_binding(Choose(type="text-to-speech"))
                 await v.voice_speak(Speak(text="test", binding=speaker.binding))
+            assert "private error" not in str(exc_info.value)
+            assert "secret://voice" not in str(exc_info.value)
         assert calls == ["/v1/audio/speech"]
     asyncio.run(run())
 

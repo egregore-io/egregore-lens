@@ -122,7 +122,9 @@ export class HookRequestStore {
         ?.then(() => {
           if (!this.disposed) return loadRoster?.();
         })
-        .catch(() => {});
+        .catch((err) => {
+          console.warn("[lens.nexus] hook requests stream/roster failed:", err);
+        });
     } catch {
       /* Older hosts may not expose the stream. */
     }
@@ -354,7 +356,9 @@ export class HookRequestStore {
       .then(() => {
         if (!this.disposed) return this.ctx.backend.invoke("hook_requests_capacity", report);
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn("[lens.nexus] hook_requests_capacity report failed:", err);
+      });
   }
 
   private ensure(lane: Lane) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectActivityEntry, PersistedActionItem } from "@/ui/extensions/host";
-import { activityCaption, projectAuthor } from "./projectActivityDisplay";
+import { activityCaption, decoActivityCaption, projectAuthor } from "./projectActivityDisplay";
 
 describe("compact project activity", () => {
   const note = {
@@ -23,4 +23,15 @@ describe("compact project activity", () => {
     expect(projectAuthor("Lee", true, "Alpha")).toBe("Lee");
     expect(projectAuthor("Pat", false, "Alpha")).toBe("Pat");
   });
+});
+
+it("summarizes ticket activity without changing the underlying feed", () => {
+  const entry = { source_kind: "action_item_update", target_kind: "ticket", ticket_id: "a",
+    ticket_ref: "T-1", kind: "verdict", summary: "PASS\nDetails" } as ProjectActivityEntry;
+  const tickets = [{ id: "a", title: "Fix the toolbar" }] as PersistedActionItem[];
+  expect(decoActivityCaption(entry, tickets)).toBe("Passed review · Fix the toolbar");
+  expect(decoActivityCaption({ ...entry, kind: "held" }, [])).toBe("Review held · T-1");
+  expect(decoActivityCaption({ ...entry, kind: "minor" }, tickets)).toBe("Updated · Fix the toolbar");
+  expect(decoActivityCaption({ ...entry, source_kind: "comment_entry" }, tickets)).toBe("Note · T-1 · Fix the toolbar");
+  expect(activityCaption(entry, tickets)).toBe("PASS\nDetails");
 });

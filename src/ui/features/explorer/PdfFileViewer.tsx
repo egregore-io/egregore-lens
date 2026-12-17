@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useId, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
 import {
@@ -13,6 +13,10 @@ import {
   MoreHorizontal,
   MousePointer2,
   PanelLeft,
+  PencilLine,
+  Pin,
+  PinOff,
+  X,
   PenTool,
   Plus,
   Redo2,
@@ -166,6 +170,7 @@ function cloneUndoEntry(entry: PdfViewerUndoEntry): PdfViewerUndoEntry {
 }
 
 export interface PdfFileViewerProps {
+  EditorTools?: React.ComponentType<{ children: React.ReactNode }>;
   surfaceId?: string | null;
   sessionId?: string | null;
   file: WorkspaceFileReadResult;
@@ -251,6 +256,7 @@ function useActiveProjectIdSafe(): string | null {
 }
 
 export function PdfFileViewer({
+  EditorTools = Fragment,
   surfaceId = null,
   sessionId = null,
   file,
@@ -364,7 +370,20 @@ export function PdfFileViewer({
   );
   const [editRevision, setEditRevision] = useState(() => initialRelocated?.editRevision ?? 0);
 
-  const [railOpen, setRailOpen] = useState(true);
+  const [railOpen, setRailOpen] = useState(false);
+  const toolsId = useId();
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [toolsPinned, setToolsPinned] = useState(false);
+  const [toolsHovered, setToolsHovered] = useState(false);
+  const hideToolsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverTools = (inside: boolean) => {
+    if (hideToolsTimer.current !== null) clearTimeout(hideToolsTimer.current);
+    if (inside) setToolsHovered(true);
+    else hideToolsTimer.current = setTimeout(() => setToolsHovered(false), 240);
+  };
+  useEffect(() => () => {
+    if (hideToolsTimer.current !== null) clearTimeout(hideToolsTimer.current);
+  }, []);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [activePageIdx, setActivePageIdx] = useState(() => initialRelocated?.activePageIdx ?? 0);
   const [zoom, setZoom] = useState<ZoomMode>("fit");
@@ -1436,15 +1455,24 @@ export function PdfFileViewer({
     return () => onRegisterBridge(null);
   }, [onRegisterBridge, syncCanMutateRef]);
 
+  const [findRequested, setFindRequested] = useState(false);
+  const revealFind = useCallback(() => {
+    setToolsOpen(true);
+    setFindRequested(true);
+  }, []);
+  useLayoutEffect(() => {
+    if (!findRequested) return;
+    findInputRef.current?.focus();
+    findInputRef.current?.select();
+    setFindRequested(false);
+  }, [findRequested]);
+
   // Register Cmd/Ctrl+F Find callback with FileViewer surface header.
   useEffect(() => {
     if (!onFindReady) return;
-    onFindReady(() => {
-      findInputRef.current?.focus();
-      findInputRef.current?.select();
-    });
+    onFindReady(revealFind);
     return () => onFindReady(null);
-  }, [onFindReady]);
+  }, [onFindReady, revealFind]);
 
   // Live substring Find in PDF across all rendered pages.
   useEffect(() => {
@@ -1993,8 +2021,7 @@ export function PdfFileViewer({
       const mod = event.ctrlKey || event.metaKey;
       if (mod && event.key.toLowerCase() === "f") {
         event.preventDefault();
-        findInputRef.current?.focus();
-        findInputRef.current?.select();
+        revealFind();
         return;
       }
       if (mod && event.key.toLowerCase() === "s") {
@@ -2040,12 +2067,15 @@ export function PdfFileViewer({
         }
         if (tool !== "select") {
           setTool("select");
+          return;
         }
+        setToolsOpen(false);
+        setToolsHovered(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [doUndo, doRedo, inlineSelection, isBusySaving, moreOpen, tool]);
+  }, [doUndo, doRedo, inlineSelection, isBusySaving, moreOpen, tool, revealFind]);
 
   const focusPaneOnPointerDown = (event: React.PointerEvent<HTMLElement>) => {
     const el = event.target instanceof HTMLElement ? event.target : null;
@@ -3311,16 +3341,71 @@ export function PdfFileViewer({
     else sendIsland.fail(ticket);
   };
 
+  const toolsVisible = toolsOpen || toolsPinned || toolsHovered || moreOpen;
+  const dismissTools = () => {
+    setToolsHovered(false);
+    setToolsPinned(false);
+    setToolsOpen(false);
+    setMoreOpen(false);
+  };
   return (
     <section
       ref={containerRef}
       tabIndex={-1}
       className="file-pdf-viewer pdf-editor-root"
       aria-label={`${title} PDF viewer`}
-      onPointerDown={focusPaneOnPointerDown}
+      onPointerDown={(event) => {
+        if (!toolsPinned && (event.target as Element).closest(".pdf-stage")) dismissTools();
+        focusPaneOnPointerDown(event);
+      }}
     >
-      {/* Single-Row Responsive Toolbar (zero mode switchers) */}
-      <div className="pdf-toolbar" role="toolbar" aria-label="PDF editing tools">
+      <EditorTools>
+        <button
+          type="button"
+          className="pdf-tools-toggle"
+          aria-label="PDF tools"
+          title="PDF tools"
+          aria-expanded={toolsVisible}
+          aria-controls={toolsId}
+          data-attention={isDirty || pendingSuggestions.length > 0}
+          onPointerEnter={(event) => { if (event.pointerType === "mouse") hoverTools(true); }}
+          onPointerLeave={() => hoverTools(false)}
+          onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) hoverTools(true); }}
+          onBlur={() => hoverTools(false)}
+          onClick={() => {
+            if (toolsOpen || toolsPinned) dismissTools();
+            else setToolsOpen(true);
+          }}
+        >
+          <PencilLine size={15} aria-hidden="true" />
+        </button>
+      </EditorTools>
+      <div
+        id={toolsId}
+        className="pdf-toolbar"
+        role="toolbar"
+        aria-label="PDF editing tools"
+        data-pinned={toolsPinned}
+        data-visible={toolsVisible}
+        onPointerEnter={(event) => { if (event.pointerType === "mouse") hoverTools(true); }}
+        onPointerLeave={() => hoverTools(false)}
+        onFocus={() => setToolsOpen(true)}
+      >
+        <div className="pdf-tb-grp">
+          <button
+            type="button"
+            className="pdf-tb-btn"
+            aria-pressed={toolsPinned}
+            aria-label="Pin PDF tools"
+            title={toolsPinned ? "Unpin PDF tools" : "Pin PDF tools"}
+            onClick={() => setToolsPinned((old) => !old)}
+          >
+            {toolsPinned ? <PinOff size={14} /> : <Pin size={14} />}
+          </button>
+          <button type="button" className="pdf-tb-btn" aria-label="Close PDF tools" onClick={dismissTools}>
+            <X size={14} />
+          </button>
+        </div>
         <div className="pdf-tb-grp">
           <button
             type="button"
@@ -4034,7 +4119,7 @@ export function PdfFileViewer({
       />
 
       {/* Status Footer */}
-      <footer className="pdf-footer">
+      <footer className="pdf-footer" data-visible={toolsVisible || isDirty || isBusySaving || hasDigitalSignature}>
         <span>
           <strong>{isStructural ? "pdf.js + @cantoo/pdf-lib" : "pdf.js viewer"}</strong>
           {pageCount > 0 ? ` · ${pageCount} ${pageCount === 1 ? "page" : "pages"}` : ""}

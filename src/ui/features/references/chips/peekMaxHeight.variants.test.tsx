@@ -66,16 +66,16 @@ describe("ticket peek", () => {
     const { head, body, foot } = parts();
     expect(head.textContent).toContain("T-842");
     expect(head.contains(screen.getByText("Peeks have a maximum height"))).toBe(true);
-    expect(head.contains(screen.getByRole("button", { name: "Close ticket" }))).toBe(true);
+    expect(foot.contains(screen.getByRole("button", { name: "Close ticket" }))).toBe(true);
     const description = body.querySelector(".lens-peek-desc")!;
     expect(description.getAttribute("data-full")).toBe("true");
     expect(description.textContent).toContain("Paragraph 80");
     expect(foot.querySelector(".lens-peek-foot")).toBeTruthy();
-    expect(foot.contains(screen.getByRole("button", { name: "Close" }))).toBe(true);
+    expect(head.contains(screen.getByRole("button", { name: "Close" }))).toBe(true);
     expect(body.contains(head) || body.contains(foot)).toBe(false);
   });
 
-  it("keeps the close form's opener in the header while the form opens in the middle", async () => {
+  it("keeps the close form's opener in the foot while the form opens in the middle", async () => {
     render(<PeekCard target={{ kind: "ticket", alias: "T-842" }} actions={{}} expanded={false} onExpand={() => {}} />);
     fireEvent.click(await screen.findByRole("button", { name: "Close ticket" }));
     const { head, body } = parts();
@@ -85,11 +85,12 @@ describe("ticket peek", () => {
       return panel!;
     });
     expect(head.contains(form)).toBe(false);
+    expect(parts().foot.contains(screen.getByRole("button", { name: "Close ticket" }))).toBe(true);
   });
 });
 
 describe("quick actions stay in the fixed foot (A-107)", () => {
-  it("a long ticket's Open and Open in rail sit in the foot, not the scrolling body", async () => {
+  it("a long ticket keeps Open in the header and Open in rail in the footer", async () => {
     const order: string[] = [];
     const openMain = vi.fn(() => order.push("openMain"));
     const openRail = vi.fn(() => order.push("openRail"));
@@ -101,7 +102,9 @@ describe("quick actions stay in the fixed foot (A-107)", () => {
     const open = screen.getByRole("button", { name: "Open" });
     const rail = screen.getByRole("button", { name: "Open in rail" });
     const row = screen.getByTestId("ticket-peek-actions");
-    for (const node of [row, open, rail]) {
+    expect(parts().head.contains(open)).toBe(true);
+    expect(screen.queryByRole("button", { name: /^(Expand|Collapse)$/ })).toBeNull();
+    for (const node of [row, rail]) {
       expect(foot.contains(node)).toBe(true);
       expect(body.contains(node)).toBe(false);
     }

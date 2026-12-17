@@ -5,7 +5,15 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectDoc } from "@/ui/extensions/host";
 
-const { listProjectDocsMock, readProjectDocMock, writeProjectDocMock } = vi.hoisted(() => ({
+const {
+  addProjectPlanCommentMock,
+  getProjectPlanCommentsMock,
+  listProjectDocsMock,
+  readProjectDocMock,
+  writeProjectDocMock,
+} = vi.hoisted(() => ({
+  addProjectPlanCommentMock: vi.fn(),
+  getProjectPlanCommentsMock: vi.fn(),
   listProjectDocsMock: vi.fn(),
   readProjectDocMock: vi.fn(),
   writeProjectDocMock: vi.fn(),
@@ -23,6 +31,8 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
         onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => onChange?.(event.target.value),
       }),
     MarkdownPathLink: ({ children }: { children: React.ReactNode }) => React.createElement("a", null, children),
+    addProjectPlanComment: addProjectPlanCommentMock,
+    getProjectPlanComments: getProjectPlanCommentsMock,
     listProjectDocs: listProjectDocsMock,
     readProjectDoc: readProjectDocMock,
     writeProjectDoc: writeProjectDocMock,
@@ -151,6 +161,8 @@ function renderPage({
   onOpenNerveHome,
   onOpenSection,
   drafts,
+  initialReaderLocation,
+  onReaderLocationChange,
 }: {
   doc?: ProjectDoc;
   commentState?: WikiCommentState;
@@ -160,6 +172,8 @@ function renderPage({
   onOpenSection?: (id: string) => void;
   /** A draft store that outlives this render (the page's host). */
   drafts?: PageDraftStore;
+  initialReaderLocation?: { sectioned?: boolean; chapterId?: string | null } | null;
+  onReaderLocationChange?: (location: { sectioned: boolean; chapterId: string | null }) => void;
 } = {}) {
   const saved = vi.fn();
   const createComment = vi.fn();
@@ -186,6 +200,8 @@ function renderPage({
           onOpenSection={onOpenSection}
           pageWriter={writer}
           pageSourceEditor={FakeEditor}
+          initialReaderLocation={initialReaderLocation}
+          onReaderLocationChange={onReaderLocationChange}
           onDocSaved={(next) => {
             saved(next);
             setShown(next);
@@ -1399,4 +1415,270 @@ it("leaves the full page to the reader until a plan review is requested", () => 
   expect(screen.getByText(/Plan review · Round/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Close review" }));
   expect(screen.queryByText(/Plan review · Round/)).toBeNull();
+});
+
+describe("ProjectDocumentView reader location restore", () => {
+  afterEach(() => cleanup());
+
+  it("restores Sectioned mode and selected section when both exist, emits reader updates, and falls back when a section is missing", () => {
+    const sections = [
+      "# T-605 Video editing plugin plan",
+      "## 1. Context", "Background narrative. ".repeat(220),
+      "## 2. Scope", "Scope body.",
+      "## 3. Architecture", "Architecture body.",
+      "## 4. Timeline", "Timeline body.",
+      "## 5. Risks", "Risks body.",
+      "## 6. Verification", "Verification body.",
+      "## 7. Open questions for Owner", "Decision points waiting on Owner.",
+    ].join("\n\n");
+    const doc = briefDoc({
+      title: "T-605 Video editing plugin plan",
+      kind: "plans",
+      slug: "t-605-video-editing-plugin-plan",
+      section: "plans",
+      content: sections,
+      body: sections,
+    });
+
+    const onReaderLocationChange = vi.fn();
+    const first = renderPage({ doc, onReaderLocationChange });
+    const toc = within(within(first.container).getByRole("navigation", { name: "Table of Contents" }));
+    fireEvent.click(toc.getByTitle("7. Open questions for Owner"));
+    expect(within(first.container).getByText(/Decision points waiting on Earl/)).toBeTruthy();
+    expect(within(first.container).queryByText(/Background narrative/)).toBeNull();
+    expect(onReaderLocationChange).toHaveBeenCalled();
+    const savedLocation = onReaderLocationChange.mock.calls.at(-1)?.[0] as {
+      sectioned: boolean;
+      chapterId: string | null;
+    };
+    expect(savedLocation.sectioned).toBe(true);
+    expect(savedLocation.chapterId).toBeTruthy();
+    first.unmount();
+
+    // Relaunch with restored reader location: opens directly in Sectioned mode at Section 7.
+    const restored = renderPage({ doc, initialReaderLocation: savedLocation });
+    const restoredModes = within(within(restored.container).getByRole("group", { name: "Reading mode" }));
+    expect(restoredModes.getByRole("button", { name: "Sectioned", pressed: true })).toBeTruthy();
+    expect(within(restored.container).getByText(/Decision points waiting on Earl/)).toBeTruthy();
+    expect(within(restored.container).queryByText(/Background narrative/)).toBeNull();
+    const restoredToc = within(within(restored.container).getByRole("navigation", { name: "Table of Contents" }));
+    expect(restoredToc.getByTitle("7. Open questions for Owner").getAttribute("aria-current")).toBe("location");
+    restored.unmount();
+
+    // Relaunch when the saved section was removed: falls back cleanly to Section 1 in Sectioned mode.
+    const fallback = renderPage({
+      doc,
+      initialReaderLocation: { sectioned: true, chapterId: "removed-section-99" },
+    });
+    expect(within(fallback.container).getByText(/Background narrative/)).toBeTruthy();
+    expect(within(fallback.container).queryByText(/Decision points waiting on Earl/)).toBeNull();
+  });
+});
+
+describe("preserve unsent Plan review drafts until save succeeds", () => {
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  function draftPlanDoc(slug: string, title: string, sectionHeading: string, bodyText: string): ProjectDoc {
+    const content = `# ${title}\n\n## ${sectionHeading}\n\n${bodyText}`;
+    return briefDoc({
+      kind: "plans",
+      section: "plans",
+      slug,
+      title,
+      status: "draft",
+      path: `/nerve/plans/${slug}.md`,
+      content,
+      body: content,
+    });
+  }
+
+  it("preserves note text and anchor when save fails, then clears once retry succeeds", async () => {
+    const { ProjectDocumentPane } = await import("./ProjectDocumentSurface");
+    const doc = draftPlanDoc("plan-a", "Plan A", "Rollout", "Rollout details.");
+    readProjectDocMock.mockResolvedValue(doc);
+    getProjectPlanCommentsMock.mockResolvedValue({
+      project_id: "project-1",
+      slug: "plan-a",
+      round: 1,
+      open_count: 0,
+      comments: [],
+    });
+    addProjectPlanCommentMock
+      .mockRejectedValueOnce(new Error("Backend unavailable"))
+      .mockResolvedValueOnce({
+        project_id: "project-1",
+        slug: "plan-a",
+        round: 1,
+        open_count: 1,
+        comments: [
+          {
+            id: "c1",
+            quote: "Rollout",
+            quote_offset: 10,
+            anchor: "selection:10",
+            body: "Keep rollback steps explicit",
+            round: 1,
+            resolved: false,
+            drifted: false,
+            replies: [],
+          },
+        ],
+      });
+
+    render(
+      <PageDraftsProvider store={createPageDraftStore()}>
+        <ProjectDocumentPane
+          documentRef={{ projectId: "project-1", kind: "plans", slug: "plan-a" }}
+          onOpenDocument={vi.fn()}
+        />
+      </PageDraftsProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    const textarea = screen.getByPlaceholderText("Add a note to this section…") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Keep rollback steps explicit" } });
+
+    // First submit fails: draft text AND anchor quote MUST stay preserved!
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    expect(await screen.findByText(/Backend unavailable/)).toBeTruthy();
+    expect(textarea.value).toBe("Keep rollback steps explicit");
+    const composerQuote = document.querySelector(".lens-project-wiki-comment-composer .lens-project-wiki-comment-quote");
+    expect(composerQuote?.textContent).toBe("Plan A");
+    const firstPayload = addProjectPlanCommentMock.mock.calls[0]?.[3];
+
+    // Second submit succeeds with the exact same preserved anchor + text, then clears the draft.
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    await waitFor(() => {
+      expect(textarea.value).toBe("");
+    });
+    expect(addProjectPlanCommentMock.mock.calls[1]?.[3]).toEqual(firstPayload);
+    expect(document.querySelector(".lens-project-wiki-comment-composer .lens-project-wiki-comment-quote")).toBeNull();
+    expect(screen.getByText("Keep rollback steps explicit")).toBeTruthy();
+  });
+
+  it("clears only the matching draft when the user edits the note during a delayed save", async () => {
+    const doc = draftPlanDoc("plan-a", "Plan A", "Rollout", "Rollout details.");
+    let resolveSave!: (ok: boolean) => void;
+    const onCreateComment = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+
+    render(
+      <PageDraftsProvider store={createPageDraftStore()}>
+        <PageComponentRegistryProvider registry={makeRegistry()}>
+          <ProjectDocumentView
+            commentState={NO_COMMENTS}
+            doc={doc}
+            error=""
+            lookup={new Map()}
+            onCreateComment={onCreateComment}
+            onFollowWikiLink={vi.fn()}
+            onOpenTicket={vi.fn()}
+            onReplyComment={vi.fn(async () => true)}
+            onResolveComment={vi.fn()}
+            projectId="project-1"
+            projectName="Lens"
+          />
+        </PageComponentRegistryProvider>
+      </PageDraftsProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    const textarea = screen.getByPlaceholderText("Add a note to this section…") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Initial note" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+
+    // Save is still in flight; draft stays intact and user edits it further.
+    expect(textarea.value).toBe("Initial note");
+    fireEvent.change(textarea, { target: { value: "Initial note + follow-up edit" } });
+
+    await act(async () => {
+      resolveSave(true);
+      await Promise.resolve();
+    });
+
+    // Because the user modified the draft while the older save was in flight, do NOT wipe their newer text.
+    expect(textarea.value).toBe("Initial note + follow-up edit");
+  });
+
+  it("does not clear Plan B's draft or bleed Plan A's error when navigating during a delayed save", async () => {
+    const { ProjectDocumentPane } = await import("./ProjectDocumentSurface");
+    const docA = draftPlanDoc("plan-a", "Plan A", "Alpha Section", "Alpha body.");
+    const docB = draftPlanDoc("plan-b", "Plan B", "Beta Section", "Beta body.");
+    readProjectDocMock.mockImplementation(async (_pid: string, _kind: string, slug: string) =>
+      slug === "plan-a" ? docA : docB,
+    );
+    getProjectPlanCommentsMock.mockImplementation(async (_pid: string, _kind: string, slug: string) => ({
+      project_id: "project-1",
+      slug,
+      round: 1,
+      open_count: 0,
+      comments: [],
+    }));
+
+    let resolvePlanASave!: (result: unknown) => void;
+    addProjectPlanCommentMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePlanASave = resolve;
+        }),
+    );
+
+    const store = createPageDraftStore();
+    const view = render(
+      <PageDraftsProvider store={store}>
+        <ProjectDocumentPane
+          documentRef={{ projectId: "project-1", kind: "plans", slug: "plan-a" }}
+          onOpenDocument={vi.fn()}
+        />
+      </PageDraftsProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    const textareaA = screen.getByPlaceholderText("Add a note to this section…") as HTMLTextAreaElement;
+    fireEvent.change(textareaA, { target: { value: "Delayed note for Plan A" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    expect(addProjectPlanCommentMock).toHaveBeenCalledTimes(1);
+
+    // Navigate the same pane to Plan B while Plan A's save is still pending.
+    view.rerender(
+      <PageDraftsProvider store={store}>
+        <ProjectDocumentPane
+          documentRef={{ projectId: "project-1", kind: "plans", slug: "plan-b" }}
+          onOpenDocument={vi.fn()}
+        />
+      </PageDraftsProvider>,
+    );
+
+    await screen.findByText(/Beta body\./);
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    const textareaB = screen.getByPlaceholderText("Add a note to this section…") as HTMLTextAreaElement;
+    fireEvent.change(textareaB, { target: { value: "Fresh draft on Plan B" } });
+
+    // Plan A's delayed save resolves now — Plan B's draft MUST stay intact and submit button enabled.
+    await act(async () => {
+      resolvePlanASave({
+        project_id: "project-1",
+        slug: "plan-a",
+        round: 1,
+        open_count: 1,
+        comments: [],
+      });
+      await Promise.resolve();
+    });
+
+    expect(textareaB.value).toBe("Fresh draft on Plan B");
+    expect((screen.getByRole("button", { name: "Add note" }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });

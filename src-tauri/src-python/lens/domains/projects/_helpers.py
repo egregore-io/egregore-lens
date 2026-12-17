@@ -26,6 +26,8 @@ _PROJECT_INTERNAL_SUBDIRS = (
     "ui",
     "scripts",
     "logs",
+    # T-1747: the project's own mock-ups, one `<topic>-mockups/` folder per topic.
+    "mockups",
 )
 
 
@@ -65,6 +67,11 @@ def _normalize_project_name(name: str) -> str:
 
 def _project_internal_workspace_dir(project_id: str) -> Path:
     return LENS_DATA_HOME / "projects" / _validate_project_id(project_id)
+
+
+def _project_mockups_dir(project_id: str) -> Path:
+    """T-1747: the project's mock-ups root, ``<project internal workspace>/mockups``."""
+    return _project_internal_workspace_dir(project_id) / "mockups"
 
 
 def _ensure_project_internal_workspace(project_id: str, name: str) -> None:

@@ -169,9 +169,14 @@ export const MESSAGE_THREAD_COMMAND = defineLensCommand<DiscussionMessage>({
     const isActionBoard = source === "action-board";
     const isFileReader = source === "file-reader";
     if (!isActionBoard && !isFileReader) return null;
-    const subjectType = typeof payload.type === "string" ? payload.type : "";
-    if (isActionBoard && subjectType !== "task" && subjectType !== "decision") return null;
-    if (isFileReader && subjectType !== "file" && subjectType !== "file_mark") return null;
+    const declaredType = typeof payload.type === "string" ? payload.type : "";
+    if (isFileReader && declaredType !== "file" && declaredType !== "file_mark") return null;
+    // T-1732: an Action Board thread's kind comes from its id (T- task, D-
+    // decision); `type` is only a hint. Real relays carry "type":"task" on
+    // decision threads, and those must still read as comments.
+    const subjectType = isActionBoard
+      ? (/^D-/.test(String(payload.id)) ? "decision" : "task")
+      : declaredType;
     const allowedKeys = isFileReader ? FILE_PAYLOAD_KEYS : PAYLOAD_KEYS;
     const ids = DISCUSSION_IDS[subjectType];
     if (

@@ -6672,4 +6672,91 @@ describe("fast Stop turnActive settlement", () => {
     );
     expect(store.getSnapshot("triage").rows.get(exactId)?.turnEnded).toBe(true);
   });
+
+  it("forceClearIdle clears stale turnActive under Unknown or NativeOpen observation while keeping delayed RUN_STARTED blocked on VerifiedIdle", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("timber", "s_timber");
+    store.apply({
+      session: "timber",
+      runtimeSessionId: "s_timber",
+      op: "queue_snapshot",
+      queueSequence: 1,
+      queueRevision: 1,
+      observation: {
+        sessionId: "s_timber",
+        state: "nativeOpen",
+        owner: "acp-1",
+        revision: 1,
+        steerCapability: "native_steer",
+      },
+    });
+    expect(store.getSnapshot("timber").turnActive).toBe(true);
+
+    // Daemon restart moves observation to Unknown; stale turnActive was still true.
+    store.apply({
+      session: "timber",
+      runtimeSessionId: "s_timber",
+      op: "queue_snapshot",
+      queueSequence: 2,
+      queueRevision: 2,
+      observation: {
+        sessionId: "s_timber",
+        state: "unknown",
+        owner: "acp-2",
+        revision: 1,
+        steerCapability: "native_steer",
+      },
+    });
+    expect(store.getSnapshot("timber").turnActive).toBe(true);
+
+    // Explicit forceClearIdle (interrupt reason="idle" or ACTIVE_TURN_REQUIRED) clears stale busy
+    // under Unknown observation and upgrades observation to verifiedIdle.
+    store.apply({
+      session: "timber",
+      runtimeSessionId: "s_timber",
+      op: "turn_active",
+      turnActive: false,
+      turnEndObserved: true,
+      forceClearIdle: true,
+    });
+    expect(store.getSnapshot("timber").turnActive).toBe(false);
+    expect(store.getSnapshot("timber").observation?.state).toBe("verifiedIdle");
+
+    // Explicit forceClearIdle clears even a stale nativeOpen observation and upgrades to verifiedIdle.
+    store.apply({
+      session: "timber",
+      runtimeSessionId: "s_timber",
+      op: "queue_snapshot",
+      queueSequence: 3,
+      queueRevision: 3,
+      observation: {
+        sessionId: "s_timber",
+        state: "nativeOpen",
+        owner: "acp-2",
+        revision: 2,
+        steerCapability: "native_steer",
+      },
+    });
+    expect(store.getSnapshot("timber").turnActive).toBe(true);
+    store.apply({
+      session: "timber",
+      runtimeSessionId: "s_timber",
+      op: "turn_active",
+      turnActive: false,
+      turnEndObserved: false,
+      forceClearIdle: true,
+    });
+    expect(store.getSnapshot("timber").turnActive).toBe(false);
+    expect(store.getSnapshot("timber").observation?.state).toBe("verifiedIdle");
+
+    // Delayed bare RUN_STARTED must still never reopen a VerifiedIdle lane.
+    store.apply({
+      session: "timber",
+      runtimeSessionId: "s_timber",
+      op: "turn_active",
+      turnActive: true,
+      turnEndObserved: true,
+    });
+    expect(store.getSnapshot("timber").turnActive).toBe(false);
+  });
 });

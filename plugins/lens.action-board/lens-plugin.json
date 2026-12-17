@@ -15,7 +15,7 @@
       {
         "id": "list_items",
         "title": "List and search Action Board tickets",
-        "description": "List and search Action Board tickets filtered by project, status, track, assignee, parent, or free-text query.",
+        "description": "List and search Action Board tickets filtered by project, status, track, assignee, parent, or meaning-based / keyword / exact-ref query.",
         "command": "action_board.list_items",
         "effect": "read",
         "resourceScope": "mcp:action_board/read",
@@ -168,6 +168,39 @@
           "required": ["item", "updatedByAgentId", "updatedByAgentName"],
           "properties": {
             "item": { "type": "object", "additionalProperties": true },
+            "updatedByAgentId": { "type": "string" },
+            "updatedByAgentName": { "type": "string" }
+          }
+        }
+      },
+      {
+        "id": "label_item",
+        "title": "Add or remove a label on an Action Board ticket",
+        "description": "Add or remove a single label on an Action Board ticket. impact:* labels are validated against the fixed impact set (impact:major-feature, impact:overhaul, impact:architecture, impact:stability, impact:bug, impact:polish), and adding an impact:* label replaces any existing impact:* label.",
+        "command": "action_board.label_item",
+        "effect": "write",
+        "resourceScope": "mcp:action_board/write/{projectId}",
+        "timeoutMs": 15000,
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["itemId", "action", "label"],
+          "properties": {
+            "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "action": { "type": "string", "enum": ["add", "remove"] },
+            "label": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "expectedProjectId": { "type": "string", "maxLength": 128 },
+            "expectedUpdatedAt": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["item", "action", "label", "updatedByAgentId", "updatedByAgentName"],
+          "properties": {
+            "item": { "type": "object", "additionalProperties": true },
+            "action": { "type": "string", "enum": ["add", "remove"] },
+            "label": { "type": "string" },
             "updatedByAgentId": { "type": "string" },
             "updatedByAgentName": { "type": "string" }
           }

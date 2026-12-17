@@ -327,20 +327,21 @@ export function JobRolesPage() {
     <div className="lens-settings-stack">
       <SettingsGroup
         title="Job roles"
+        rowId="job-roles"
         hint="Skills and Jobs for a role are set per project, in Control Center → Roles."
         actions={
           <div className="lens-job-role-group-actions">
             <span className="lens-job-role-count-tag">
               {roles.length} {roles.length === 1 ? "role" : "roles"}
             </span>
-            <Button type="button" variant="ghost" size="sm" onClick={handleReset}>
+            <Button type="button" variant="ghost" size="sm" onClick={handleReset} data-settings-row="reset-defaults">
               <RotateCcw size={13} aria-hidden="true" />
               <span>Reset defaults</span>
             </Button>
           </div>
         }
       >
-        <form className="lens-job-role-add-bar" onSubmit={handleAdd} noValidate>
+        <form className="lens-job-role-add-bar" onSubmit={handleAdd} noValidate data-settings-row="new-role">
           <div className="lens-job-role-add-controls">
             <Popover open={newPickerOpen} onOpenChange={setNewPickerOpen}>
               <PopoverTrigger asChild>

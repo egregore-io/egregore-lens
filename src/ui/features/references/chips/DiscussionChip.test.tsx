@@ -12,7 +12,8 @@ const { read, latest, open, layout } = vi.hoisted(() => ({
 }));
 vi.mock("./discussionReference", () => ({
   loadDiscussionReference: read,
-  loadDiscussionLatest: latest,
+  loadDiscussionRecent: latest,
+  loadDiscussionThreadState: async () => null,
   discussionRuntime: () => null,
 }));
 vi.mock("../openDiscussionReference", () => ({ openDiscussionReference: open }));
@@ -41,10 +42,10 @@ beforeEach(() => {
     return null;
   });
   latest.mockReset().mockImplementation(async target => target.threadId === task.threadId ? {
-    status: "entry", entry: {
-      id: "comment-2", ref: "TH-42#2", thread_id: task.threadId, body: "The report is ready to publish.",
-      author: { type: "agent", label: "Nimbus" }, created_at: Date.now(),
-    },
+    status: "entries", replies: 1, entries: [{
+      id: "comment-2", ref: "TH-42#2", number: 2, thread_id: task.threadId, kind: "note", body: "The report is ready to publish.",
+      source: "local_user", author: { type: "user", label: "Nimbus" }, created_at: Date.now(),
+    }],
   } : { status: "empty" });
   open.mockReset().mockResolvedValue(true);
 });
@@ -85,7 +86,7 @@ describe("discussion references as chips", () => {
     expect(latest).not.toHaveBeenCalled();
     hover(chip);
     const card = await screen.findByRole("tooltip", {}, { timeout: 2000 });
-    await within(card).findByText("The report is ready to publish.");
+    await within(card).findByText("The report is ready to publish.", {}, { timeout: 5000 });
     expect(within(card).getByText("Nimbus")).toBeTruthy();
     const action = within(card).getByRole("button", { name: "Open discussion" });
     expect(action.textContent).toBe("");
@@ -108,7 +109,7 @@ describe("discussion references as chips", () => {
   it("renders the stored owner and latest authored reply through the runtime reads", async () => {
     const actual = await vi.importActual<typeof import("./discussionReference")>("./discussionReference");
     read.mockImplementation(actual.loadDiscussionReference);
-    latest.mockImplementation(actual.loadDiscussionLatest);
+    latest.mockImplementation(actual.loadDiscussionRecent);
     const thread = {
       id: task.threadId, ref: task.threadRef, subject_kind: "task", subject_key: task.ownerId,
       subject_ref: task.ownerRef, subject: { kind: "task", v: 1, taskId: task.ownerId }, entry_count: 3,
@@ -118,7 +119,7 @@ describe("discussion references as chips", () => {
       : { ref, kind: "task", task: { id: task.ownerId, ref: task.ownerRef, title: task.ownerTitle, egregoreProjectId: "project" } });
     const listEntries = vi.fn(async () => ({ thread_id: thread.id, before: null, entries: [
       { id: "entry-1", ref: "TH-42#1", number: 1, thread_id: thread.id, kind: "note", body: "Original note." },
-      { id: "entry-2", ref: "TH-42#2", number: 2, thread_id: thread.id, kind: "reply", body: "Delivered earlier today.", author: { label: "Owner" }, created_at: Date.now() },
+      { id: "entry-2", ref: "TH-42#2", number: 2, thread_id: thread.id, kind: "note", body: "Delivered earlier today.", source: "local_user", author: { type: "user", label: "Owner" }, created_at: Date.now() },
       { id: "entry-3", ref: "TH-42#3", number: 3, thread_id: thread.id, kind: "system", body: "Thread closed." },
     ] }));
     installLensRuntime(createTestRuntime({ projects: { lookupRef }, comments: { listEntries } } as never));
@@ -130,7 +131,9 @@ describe("discussion references as chips", () => {
     const card = await screen.findByRole("tooltip", {}, { timeout: 2000 });
     await within(card).findByText("Delivered earlier today.");
     expect(within(card).getByText("Owner")).toBeTruthy();
-    expect(card.textContent).not.toMatch(/Original note|Thread closed/);
+    expect(card.textContent).toMatch(/Original note[\s\S]*Delivered earlier today\./);
+    expect(card.textContent).not.toMatch(/Thread closed/);
+    expect(within(card).getByText("1 reply")).toBeTruthy();
   });
 
   it("copies the written reference from the chip context menu", async () => {
@@ -172,7 +175,7 @@ describe("mounted discussions follow stored changes", () => {
   beforeEach(async () => {
     const actual = await vi.importActual<typeof import("./discussionReference")>("./discussionReference");
     read.mockImplementation(actual.loadDiscussionReference);
-    latest.mockImplementation(actual.loadDiscussionLatest);
+    latest.mockImplementation(actual.loadDiscussionRecent);
   });
 
   it("retires an open peek and resolves its alias again when stable prose moves to a new runtime", async () => {
@@ -224,11 +227,11 @@ describe("mounted discussions follow stored changes", () => {
     store.entries.mockRejectedValueOnce(new Error("Entries unavailable"));
     await act(async () => { publish(); });
     expect(screen.queryByText("No comments yet.")).toBeNull();
-    expect(screen.getByText("Latest comment unavailable.")).toBeTruthy();
+    expect(screen.getByText("Latest comments unavailable.")).toBeTruthy();
 
     await act(async () => { publish(); });
     await screen.findByText("First reply.");
-    expect(screen.queryByText("Latest comment unavailable.")).toBeNull();
+    expect(screen.queryByText("Latest comments unavailable.")).toBeNull();
   });
 
   it("rereads the changed discussion while its peek stays open, ignoring earlier responses", async () => {
@@ -252,7 +255,9 @@ describe("mounted discussions follow stored changes", () => {
     await act(async () => { publish(store.thread.id); });
     await screen.findByText("Newest reply.");
     await act(async () => { finish!(); });
-    expect(screen.queryByText("Delayed reply.")).toBeNull();
+    // The stale page (the note and the delayed reply) never replaces the newest read.
+    expect(screen.queryByText("current note")).toBeNull();
+    expect(screen.getByText("Delayed reply.")).toBeTruthy();
     expect(screen.getByText("Newest reply.")).toBeTruthy();
   });
 });

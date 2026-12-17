@@ -1,3 +1,4 @@
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import type { ComponentProps } from "react";
 import { HoverCard as HoverCardPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
@@ -42,6 +43,7 @@ export function HoverCardContent({
   return (
     <HoverCardPrimitive.Portal>
       <HoverCardPrimitive.Content
+        {...useThemeScopeProps()}
         align={align}
         className={cn("lens-hovercard-content", className)}
         sideOffset={sideOffset}

@@ -1,0 +1,89 @@
+[data-pc-design="deco"] .lens-nerve-home:has(.nerve-deco) {
+  --spacing: var(--pc-form-gap);
+  --pad: var(--pc-form-pad);
+  --blue: var(--lens-text-secondary);
+  font-size: var(--lens-text-sm);
+
+  & .lens-project-wiki-title { letter-spacing: -.05em; font-weight: 550; font-size: var(--pc-form-title); }
+  & .lens-nerve-home-acts .lens-nerve-create,
+  & .lens-nerve-feature-meta button {
+    padding: .74em 1em;
+    border-radius: var(--lens-radius-xl);
+    background: color-mix(in srgb,var(--fg) 10%,var(--paper));
+    color: var(--fg);
+  }
+
+  & .nerve-deco {
+    grid-template-columns: minmax(13rem,.82fr) minmax(0,1.62fr) minmax(17rem,1fr);
+    align-items: stretch;
+    gap: var(--spacing);
+    & > * {
+      grid-area: auto;
+      margin: 0;
+      border: 1px solid var(--pc-form-line);
+      border-radius: var(--lens-radius-xl);
+      background: var(--pc-form-card);
+      padding: var(--pad);
+    }
+    & h2 { display: flex; align-items: center; gap: .6rem; font-size: 1.1rem; font-weight: 550; margin: 0; }
+    & h2 button { margin-left: auto; font-size: .85em; color: var(--lens-text-secondary); }
+    & .lens-nerve-feature {
+      display: flex; flex-direction: column; justify-content: end; align-items: start;
+      background: var(--pc-form-cover);
+      min-height: 31rem;
+      padding: clamp(1.5rem,2.4cqi,3rem);
+      gap: .8rem;
+    }
+    & .lens-nerve-feature-kind { color: var(--fg); }
+    & .lens-nerve-feature-byline { display: flex; gap: .65em; align-items: center; }
+    & .lens-nerve-feature-title {
+      margin-top: 0;
+      max-width: 100%; font-size: clamp(2.25rem,3.85cqi,4.45rem);
+      line-height: .99; font-weight: 550; letter-spacing: -.055em;
+      overflow-wrap: anywhere; text-shadow: 0 1px 6px var(--paper);
+    }
+    & .lens-nerve-feature .sky {
+      inset: -19% -11% auto auto; width: 96%; height: 90%;
+      background-size: cover; mask-image: linear-gradient(12deg,transparent 15%,black 55%);
+    }
+    & .lens-nerve-feature-meta { flex-direction: column; align-items: start; }
+    & .lens-nerve-contributors { grid-column: 1/-1; display: flex; flex-wrap: wrap; gap: 1em; padding: 1em 1.4em; }
+    & .lens-nerve-contributors > b { margin-right: auto; }
+    & .lens-nerve-person { background: none; color: var(--lens-text-secondary); padding: 0; }
+    & .lens-nerve-recent-list { gap: 0; }
+    & .lens-nerve-recent-list li + li { border-top: 1px solid var(--pc-form-line); }
+    & .lens-nerve-recent-item { padding: 1em 0; }
+    & .lens-nerve-recent-item :is(.lens-nerve-person,.lens-nerve-read) { display: none; }
+    & .lens-nerve-recent-item i { background: none; color: var(--lens-text-muted); }
+    & .nerve-shelf h2 { margin-bottom: .9em; }
+    & .nerve-shelf button { padding: .62rem .3rem; gap: .9rem; width: 100%; overflow-wrap: anywhere; }
+    & .nerve-shelf b { font-weight: 500; }
+    & .nerve-shelf small { margin-left: auto; color: var(--lens-text-muted); }
+    & .nerve-shelf i {
+      width: 2.55rem; height: 2.55rem; flex: none; border-radius: var(--lens-radius-md);
+      background: var(--lens-bg-primary) var(--book, url("../../design/projectDeco.svg#page")) center / cover;
+    }
+    & [data-section=plans] { --book: url("../../design/projectDeco.svg#active"); }
+    & [data-section=specs] { --book: url("../../design/projectDeco.svg#nerve"); }
+    & [data-section=briefs] { --book: url("../../design/projectDeco.svg#task"); }
+    & [data-section=reports] { --book: url("../../design/projectDeco.svg#script"); }
+    & [data-section=documents] { --book: url("../../design/projectDeco.svg#backlog"); }
+    & [data-section=decisions] { --book: url("../../design/projectDeco.svg#decision"); }
+    & [data-section=rcas] { --book: url("../../design/projectDeco.svg#review"); }
+    @container lens-nerve (max-width:1120px) {
+      grid-template-columns: minmax(15rem,1fr) minmax(0,1.7fr);
+      & .lens-nerve-recent { grid-column: 1/-1; }
+    }
+    @container lens-nerve (max-width:720px) {
+      grid-template-columns: minmax(0,1fr);
+      & .lens-nerve-feature { order: -1; min-height: 20rem; }
+      & .lens-nerve-feature .sky { inset: -7% -19% auto auto; width: 84%; height: 104%; mask-image: linear-gradient(35deg,transparent 24%,black 75%); }
+      & .nerve-shelf { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .25rem .75rem; }
+      & .nerve-shelf h2 { grid-column: 1/-1; }
+      & .nerve-shelf button { font-size: .85rem; gap: .5rem; }
+      & .nerve-shelf i { width: 1.9rem; height: 1.9rem; }
+      & .nerve-shelf small { display: none; }
+      & .lens-nerve-contributors > b { width: 100%; }
+    }
+  }
+}

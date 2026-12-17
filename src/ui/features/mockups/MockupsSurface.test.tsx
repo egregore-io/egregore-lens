@@ -14,9 +14,12 @@ import { PhoneDrawerContext } from "@/ui/workbench/layout/PhoneDrawerContext";
 import { resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
 import { requestMockupOpen } from "@/stores/workbench/mockups";
 import { mockupHeaderDeclaration, type MockupHeaderState } from "./mockupHeader";
-import { MockupsSurface, mockupFolder, mockupName } from "./MockupsSurface";
+import { MockupsSurface, TICKET_LOOKUP_TIMEOUT_MS, mockupFolder, mockupName } from "./MockupsSurface";
+import { folderRoot, folderRun, sampleRun } from "./designRun/designRunTestRun";
+import { DEFAULT_EXPERIMENTAL_SETTINGS, writeExperimentalSettings } from "@/stores/workbench/appChrome/experimentalSettings";
 
 const fixture = vi.hoisted(() => ({
+  onFileChange: null as null | ((path: string, file: never) => void),
   headerState: null as MockupHeaderState | null,
   runtime: null as Record<string, unknown> | null,
   visit: 7,
@@ -35,13 +38,16 @@ vi.mock("./MockupReviewHost", () => ({
     inSurfaceFrame,
     onHeaderChange,
     sourceAgent,
+    onFileChange,
   }: {
     path: string;
     name: string;
     inSurfaceFrame?: boolean;
     onHeaderChange?: (state: MockupHeaderState | null) => void;
     sourceAgent?: string | null;
+    onFileChange?: (path: string, file: never) => void;
   }) => {
+    fixture.onFileChange = onFileChange ?? null;
     useEffect(() => {
       if (fixture.headerState) onHeaderChange?.(fixture.headerState);
       return () => {
@@ -76,6 +82,7 @@ afterEach(async () => {
   fixture.headerState = null;
   fixture.runtime = null;
   fixture.visit = 7;
+  writeExperimentalSettings(DEFAULT_EXPERIMENTAL_SETTINGS);
   while (registered.length) await registered.pop()?.dispose();
 });
 
@@ -268,6 +275,328 @@ describe("MockupsSurface (C47)", () => {
     expect(container.querySelector(".mockups-list-view")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Close mock-ups drawer" }));
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("ends a run's ticket lookup with 'not in this project' when the lookup finds nothing", async () => {
+    const run = vi.fn(async () => ({ manifest: sampleRun, root: "/work/nexus-mockups", warning: null }));
+    const lookupRef = vi.fn(async () => ({ kind: "none" }));
+    fixture.runtime = { comments: { review: { run } }, projects: { lookupRef } };
+    render(<PhoneDrawerContext.Provider value={vi.fn()}><MockupsSurface active contract={contract} /></PhoneDrawerContext.Provider>);
+    await openMockup("/work/nexus-mockups/design-run.json");
+    await waitFor(() => expect(lookupRef).toHaveBeenCalledWith("T-1040"));
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    expect((await screen.findByRole("dialog")).textContent).toContain("Ticket T-1040 is not in this project.");
+    expect(screen.getByRole("dialog").textContent).not.toContain("Looking up");
+  });
+
+  it("ends a lookup that never answers after the timeout instead of 'Looking up…' forever", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const run = vi.fn(async () => ({ manifest: sampleRun, root: "/work/nexus-mockups", warning: null }));
+      const lookupRef = vi.fn(() => new Promise(() => undefined));
+      fixture.runtime = { comments: { review: { run } }, projects: { lookupRef } };
+      render(<PhoneDrawerContext.Provider value={vi.fn()}><MockupsSurface active contract={contract} /></PhoneDrawerContext.Provider>);
+      await openMockup("/work/nexus-mockups/design-run.json");
+      fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+      expect((await screen.findByRole("dialog")).textContent).toContain("Looking up the mock-up's ticket…");
+      await act(async () => {
+        vi.advanceTimersByTime(TICKET_LOOKUP_TIMEOUT_MS + 10);
+      });
+      await waitFor(() => expect(screen.getByRole("dialog").textContent).toContain("Ticket T-1040 is not in this project."));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe("run approvals per ticket and scope (Architect HOLD)", () => {
+    const ticketless = (() => {
+      const { ticket: _ticket, ...rest } = sampleRun;
+      return rest as typeof sampleRun;
+    })();
+    const ticketA = { id: "uuid-a", ref: "T-A", title: "First", egregoreProjectId: "p1", updatedAt: 10 } as unknown as PersistedActionItem;
+    const ticketB = { id: "uuid-b", ref: "T-B", title: "Second", egregoreProjectId: "p1", updatedAt: 20 } as unknown as PersistedActionItem;
+    function runFixture(hash: { current: string }) {
+      const { addBoardLink } = registerReviewBoard([ticketA, ticketB]);
+      const runScope = vi.fn(async ({ revision }: { revision: string }) => ({
+        path: `/work/run-mockups/.design-run/approvals/${revision}-${hash.current.slice(0, 16)}.json`,
+        sourceHash: hash.current, label: revision.toUpperCase(), revision, boards: 1, written: true,
+      }));
+      fixture.runtime = {
+        projects: {
+          list: vi.fn(async () => ({ projects: [{ id: "p1", name: "Lens", created_at: 1, updated_at: 1, session_count: 0 }] })),
+          get: vi.fn(async () => ({ project: { id: "p1", name: "Lens" }, resources: [] })),
+        },
+        actionItems: { addBoardLink },
+        workspace: { readTree: vi.fn(async () => ({ root: null })) },
+        comments: { review: { run: vi.fn(async () => ({ manifest: ticketless, root: "/work/run-mockups", warning: null })), runScope } },
+      };
+      return { addBoardLink, runScope };
+    }
+    async function openRun() {
+      render(<PhoneDrawerContext.Provider value={vi.fn()}><MockupsSurface active contract={contract} /></PhoneDrawerContext.Provider>);
+      await act(async () => {
+        requestMockupOpen("/work/run-mockups/design-run.json", { targetSurfaceId: "surface-mockups" });
+      });
+    }
+    // T-1774: the sheet's ticket is a searchable picker: type the ref, Enter picks the first match.
+    function pickTicket(sheet: HTMLElement, ref: string) {
+      const change = within(sheet).queryByRole("button", { name: /^Change ticket/ });
+      if (change) fireEvent.click(change);
+      const input = within(sheet).getByRole("combobox", { name: "Ticket" });
+      fireEvent.change(input, { target: { value: ref } });
+      fireEvent.keyDown(input, { key: "Enter" });
+    }
+    async function approveWith(ref: string) {
+      fireEvent.click(await screen.findByRole("button", { name: /^Approve/ }));
+      const sheet = await screen.findByRole("dialog");
+      pickTicket(sheet, ref);
+      const button = within(await screen.findByRole("dialog")).getByRole("button", { name: /^(Approve|Reopen review)$/ });
+      await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+      await act(async () => { fireEvent.click(button); });
+    }
+
+    it("never borrows ticket A's approval or history when the run is approved under ticket B", async () => {
+      const hash = { current: "a".repeat(64) };
+      const { addBoardLink } = runFixture(hash);
+      await openRun();
+      await approveWith("T-A");
+      await waitFor(() => expect(addBoardLink).toHaveBeenCalledTimes(1));
+      expect(addBoardLink.mock.calls[0]![0]).toMatchObject({ fromId: "uuid-a", metadata: { approved: true } });
+      await screen.findByRole("button", { name: "Approved" });
+      // Choose a fresh ticket B: A's approval is not shown, and Approve records an approval (not a reopen) on B.
+      fireEvent.click(screen.getByRole("button", { name: "Approved" }));
+      pickTicket(await screen.findByRole("dialog"), "T-B");
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Approved" })).toBeNull());
+      const button = within(screen.getByRole("dialog")).getByRole("button", { name: /^(Approve|Reopen review)$/ });
+      expect(button.textContent).toBe("Approve");
+      await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+      await act(async () => { fireEvent.click(button); });
+      await waitFor(() => expect(addBoardLink).toHaveBeenCalledTimes(2));
+      expect(addBoardLink.mock.calls[1]![0]).toMatchObject({ fromId: "uuid-b", metadata: { approved: true } });
+    });
+
+    it("refuses an approval when the scope changed after the sheet opened", async () => {
+      const hash = { current: "a".repeat(64) };
+      const { addBoardLink } = runFixture(hash);
+      await openRun();
+      fireEvent.click(await screen.findByRole("button", { name: /^Approve/ }));
+      pickTicket(await screen.findByRole("dialog"), "T-A");
+      const button = within(await screen.findByRole("dialog")).getByRole("button", { name: "Approve" });
+      await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+      hash.current = "b".repeat(64);
+      await act(async () => { fireEvent.click(button); });
+      expect(await screen.findByText(/C3 changed after this sheet opened/)).toBeTruthy();
+      expect(addBoardLink).not.toHaveBeenCalled();
+    });
+
+    it("re-checks the approval right after an edit on the board, without leaving the run", async () => {
+      const hash = { current: "a".repeat(64) };
+      const { runScope } = runFixture(hash);
+      await openRun();
+      await approveWith("T-A");
+      await screen.findByRole("button", { name: "Approved" });
+      // The structured board is live; its saves reach the run.
+      fireEvent.click(screen.getByRole("button", { name: "Structured" }));
+      await waitFor(() => expect(fixture.onFileChange).toBeTruthy());
+      // An edit is a new review version: the scope hash changes and the badge must follow at once.
+      hash.current = "c".repeat(64);
+      const before = runScope.mock.calls.length;
+      await act(async () => {
+        fixture.onFileChange?.("/work/run-mockups/revisions/x/agents-default.html", { versions: [{ number: 1 }], marks: [] } as never);
+      });
+      await act(async () => {
+        fixture.onFileChange?.("/work/run-mockups/revisions/x/agents-default.html", { versions: [{ number: 1 }, { number: 2 }], marks: [] } as never);
+      });
+      await waitFor(() => expect(runScope.mock.calls.length).toBeGreaterThan(before));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Approved" })).toBeNull());
+      expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+    });
+  });
+
+  describe("a plain mock-up folder opens in the Mock-ups design", () => {
+    const legacyPlaenm = `${folderRoot}/peek-v2.html`;
+    const ticket = (links: object[] = []) => ({
+      id: "uuid-1040", ref: "T-1040", title: "Peek", egregoreProjectId: "p1", updatedAt: 50, boardLinks: links,
+    }) as unknown as PersistedActionItem;
+    function folderFixture(t: PersistedActionItem) {
+      const { addBoardLink } = registerReviewBoard(t);
+      const review = {
+        run: vi.fn(async (path: string) => ({
+          manifest: folderRun, root: folderRoot, warning: null, broken: {}, derived: true,
+          board: path === legacyPlaenm ? { revision: "peek-v2", screen: "page", state: "default", viewport: "desktop" } : null,
+        })),
+        open: vi.fn(async (path: string) => ({ path, versions: [{ number: 1, source_hash: "h2", texts: {} }], marks: [], suggestions: [] })),
+        runScope: vi.fn(),
+        branchRun: vi.fn(),
+      };
+      fixture.runtime = {
+        projects: {
+          list: vi.fn(async () => ({ projects: [{ id: "p1", name: "Lens", created_at: 1, updated_at: 1, session_count: 0 }] })),
+          get: vi.fn(async () => ({ project: { id: "p1", name: "Lens" }, resources: [] })),
+        },
+        actionItems: { addBoardLink },
+        workspace: { readTree: vi.fn(async () => ({ root: null })) },
+        comments: { review },
+      };
+      return { addBoardLink, review };
+    }
+    async function openPage() {
+      render(<PhoneDrawerContext.Provider value={vi.fn()}><MockupsSurface active contract={contract} /></PhoneDrawerContext.Provider>);
+      await openMockup(legacyPlaenm);
+    }
+    it("draws the folder's pages as boards with no conversion step and no branch controls", async () => {
+      const { review } = folderFixture(ticket());
+      await openPage();
+      await screen.findByTestId("design-run");
+      expect(review.run).toHaveBeenCalledWith(legacyPlaenm);
+      expect(screen.queryByTestId("mockup-review")).toBeNull();
+      expect(screen.queryAllByRole("button", { name: /^(Branch from|New direction)/ })).toEqual([]);
+      // Branching and approval scopes write into the folder; a plain folder never calls them.
+      expect(review.branchRun).not.toHaveBeenCalled();
+      expect(review.runScope).not.toHaveBeenCalled();
+    });
+
+    it("shows the single-page viewer's existing approval of the file on its board", async () => {
+      folderFixture(ticket([{
+        id: "l", fromId: "uuid-1040", kind: "documented_by", toType: "document", state: "active", createdAt: 1, updatedAt: 1,
+        toRef: legacyPlaenm, toVersion: "v2", metadata: { docType: "mockup", docKind: "mockup", approved: true, sourceHash: "h2", approvedAt: "2026-12-16T00:00:00.000Z" },
+      }]));
+      await openPage();
+      await screen.findByTestId("design-run");
+      expect(await screen.findByRole("button", { name: "Approved" })).toBeTruthy();
+    });
+
+    it("approves a board with the same link the single-page Approve writes for that file", async () => {
+      const { addBoardLink, review } = folderFixture(ticket());
+      await openPage();
+      fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+      const button = within(await screen.findByRole("dialog")).getByRole("button", { name: "Approve" });
+      await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+      await act(async () => { fireEvent.click(button); });
+      await waitFor(() => expect(addBoardLink).toHaveBeenCalledTimes(1));
+      expect(addBoardLink).toHaveBeenCalledWith({
+        fromId: "uuid-1040", kind: "documented_by", toType: "document", toRef: legacyPlaenm,
+        toVersion: "v2", expectedProjectId: "p1", expectedUpdatedAt: 50,
+        metadata: { docType: "mockup", docKind: "mockup", sourceHash: "h2", approved: true, approvedAt: expect.any(String) },
+      });
+      expect(review.runScope).not.toHaveBeenCalled();
+      expect(await screen.findByRole("button", { name: "Approved" })).toBeTruthy();
+    });
+
+    it("keeps the single-page viewer everywhere with the Mock-ups design setting off (rollback)", async () => {
+      writeExperimentalSettings({ ...DEFAULT_EXPERIMENTAL_SETTINGS, designRuns: false });
+      const { review } = folderFixture(ticket());
+      render(<MockupsSurface active contract={contract} />);
+      await openMockup(legacyPlaenm);
+      expect((await screen.findByTestId("mockup-review")).textContent).toContain(legacyPlaenm);
+      expect(screen.queryByTestId("design-run")).toBeNull();
+      expect(review.run).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("Approve preselects the mock-up's ticket", () => {
+    const root = "/work/t1765-docked-notes-mockups";
+    const page = `${root}/peek-v2.html`;
+    const t = (n: number, updatedAt: number, links: object[] = []) => ({
+      id: `uuid-${n}`, ref: `T-${n}`, title: `Ticket ${n}`, egregoreProjectId: "p1", updatedAt, status: "todo", boardLinks: links,
+    }) as unknown as PersistedActionItem;
+    const folderLink = (from: number, toRef: string) => ({
+      id: `l-${from}`, fromId: `uuid-${from}`, kind: "documented_by", toType: "file", state: "active", createdAt: 1, updatedAt: 1,
+      toRef, metadata: { docKind: "folder", rule: "brief_parse" },
+    });
+    function fixtureFor(tickets: PersistedActionItem[], runRoot = root) {
+      const { addBoardLink } = registerReviewBoard(tickets);
+      fixture.runtime = {
+        projects: {
+          list: vi.fn(async () => ({ projects: [{ id: "p1", name: "Lens", created_at: 1, updated_at: 1, session_count: 0 }] })),
+          get: vi.fn(async () => ({ project: { id: "p1", name: "Lens" }, resources: [] })),
+        },
+        actionItems: { addBoardLink },
+        workspace: { readTree: vi.fn(async () => ({ root: null })) },
+        comments: { review: {
+          run: vi.fn(async () => ({
+            manifest: folderRun, root: runRoot, warning: null, broken: {}, derived: true,
+            board: { revision: "peek-v2", screen: "page", state: "default", viewport: "desktop" },
+          })),
+          open: vi.fn(async (path: string) => ({ path, versions: [{ number: 1, source_hash: "h2", texts: {} }], marks: [], suggestions: [] })),
+          runScope: vi.fn(), branchRun: vi.fn(),
+        } },
+      };
+      return addBoardLink;
+    }
+    async function openSheet(path = page) {
+      render(<PhoneDrawerContext.Provider value={vi.fn()}><MockupsSurface active contract={contract} /></PhoneDrawerContext.Provider>);
+      // Opened from a chat: no ticket named on the link.
+      await act(async () => { requestMockupOpen(path, { targetSurfaceId: "surface-mockups" }); });
+      await screen.findByTestId("design-run");
+      fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+      return screen.findByRole("dialog");
+    }
+    async function approve(sheet: HTMLElement) {
+      const button = within(sheet).getByRole("button", { name: "Approve" });
+      await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+      await act(async () => { fireEvent.click(button); });
+    }
+
+    it("second fallback: the t<N>- folder name preselects T-N as a chip and approval records on it", async () => {
+      const addBoardLink = fixtureFor([t(1800, 99), t(1765, 10)]);
+      const sheet = await openSheet();
+      const chip = await within(sheet).findByTestId("approve-ticket-chip");
+      expect(chip.textContent).toContain("T-1765");
+      expect(chip.textContent).toContain("Named in the folder");
+      expect(within(sheet).queryByRole("combobox", { name: "Ticket" })).toBeNull();
+      await approve(sheet);
+      await waitFor(() => expect(addBoardLink).toHaveBeenCalledTimes(1));
+      expect(addBoardLink.mock.calls[0]![0]).toMatchObject({ fromId: "uuid-1765", toRef: page, metadata: { approved: true } });
+    });
+
+    it("first fallback: a Design-field link to the folder wins over the folder name", async () => {
+      const addBoardLink = fixtureFor([t(1765, 10), t(1800, 5, [folderLink(1800, root)])]);
+      const sheet = await openSheet();
+      const chip = await within(sheet).findByTestId("approve-ticket-chip");
+      await waitFor(() => expect(chip.textContent).toContain("T-1800"));
+      expect(chip.textContent).toContain("Linked in its Design field");
+      await approve(sheet);
+      await waitFor(() => expect(addBoardLink).toHaveBeenCalledTimes(1));
+      expect(addBoardLink.mock.calls[0]![0]).toMatchObject({ fromId: "uuid-1800" });
+    });
+
+    it("Change opens the picker with likely matches first; the hand-picked ticket is the one recorded", async () => {
+      const addBoardLink = fixtureFor([t(1900, 50), t(1765, 10), t(1800, 5, [folderLink(1800, root)])]);
+      const sheet = await openSheet();
+      fireEvent.click(await within(sheet).findByRole("button", { name: "Change ticket (T-1800)" }));
+      const rows = within(sheet).getAllByRole("option").map((o) => o.textContent);
+      expect(rows[0]).toMatch(/^T-1800.*Linked in its Design field/);
+      expect(rows[1]).toMatch(/^T-1765.*Named in the folder/);
+      expect(rows[2]).toMatch(/^T-1900/);
+      const input = within(sheet).getByRole("combobox", { name: "Ticket" });
+      fireEvent.change(input, { target: { value: "1900" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() => expect(within(sheet).getByTestId("approve-ticket-chip").textContent).toContain("T-1900"));
+      await approve(sheet);
+      await waitFor(() => expect(addBoardLink).toHaveBeenCalledTimes(1));
+      expect(addBoardLink.mock.calls[0]![0]).toMatchObject({ fromId: "uuid-1900" });
+    });
+
+    it("a folder ref to a ticket not on the board is skipped: the picker asks", async () => {
+      const addBoardLink = fixtureFor([t(1765, 10)], "/work/t9999-gone-mockups");
+      const sheet = await openSheet("/work/t9999-gone-mockups/peek-v2.html");
+      expect(within(sheet).queryByTestId("approve-ticket-chip")).toBeNull();
+      expect(within(sheet).getByRole("combobox", { name: "Ticket" })).toBeTruthy();
+      expect(sheet.textContent).toContain("Choose a ticket to record approval on.");
+      expect((within(sheet).getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(true);
+      expect(addBoardLink).not.toHaveBeenCalled();
+    });
+  });
+
+  it("says why a run cannot open instead of treating its manifest as an unsupported file", async () => {
+    const run = vi.fn(async () => { throw new Error("[invalid_field] a run has 1–512 screens"); });
+    fixture.runtime = { comments: { review: { run } } };
+    render(<MockupsSurface active contract={contract} />);
+    await openMockup("/work/empty-mockups/design-run.json");
+    expect((await screen.findByRole("alert")).textContent).toMatch(/1–512 screens/);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(run.mock.calls.length).toBeGreaterThan(1));
   });
 
   it("waits for a mock-up, then reviews it", async () => {
@@ -592,6 +921,8 @@ describe("MockupsSurface (C47)", () => {
   });
 
   it("toggles All mock-ups list view, opens a card, and switches via Switch mock-up menu without exposing addresses", async () => {
+    // The single-page list (T-1743: with the Mock-ups design on, a folder is one card; see mockupDiscovery tests).
+    writeExperimentalSettings({ ...DEFAULT_EXPERIMENTAL_SETTINGS, designRuns: false });
     const ticket = {
       id: "uuid-1040",
       ref: "T-1040",

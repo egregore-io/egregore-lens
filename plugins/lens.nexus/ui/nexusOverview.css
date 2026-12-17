@@ -1,5 +1,8 @@
 /* Inherit the active Lens palette. The Nexus mark and charts follow foreground contrast. */
 .nx-home {
+  /* Match the Session Brief reading scale at every Lens UI size. */
+  font-size: var(--lens-text-xs);
+  line-height: var(--lens-line-normal);
   --nx-panel: color-mix(
     in srgb,
     var(--lens-bg-primary) 64%,
@@ -36,9 +39,9 @@
   pointer-events: none;
 }
 .nx-signal h1 {
-  font-size: clamp(2.25rem, 4cqi, 3.125rem);
+  font-size: var(--lens-text-xl);
   line-height: 1.08;
-  letter-spacing: -0.048em;
+  letter-spacing: -0.03em;
   font-weight: 540;
   margin: 1.0625rem 0 0.5625rem;
   color: var(--lens-text-primary);
@@ -76,7 +79,7 @@
 }
 .nx-signal p {
   color: var(--lens-text-secondary);
-  font-size: 0.9375rem;
+  font-size: var(--lens-text-xs);
   margin: 0;
   max-width: 27rem;
 }
@@ -126,7 +129,7 @@
   color: var(--lens-text-secondary);
 }
 .nx-census strong {
-  font-size: 1.6875rem;
+  font-size: 1.25rem;
   font-weight: 560;
   letter-spacing: -0.04em;
   color: var(--lens-text-primary);
@@ -154,7 +157,7 @@
 }
 .nx-call h2 {
   margin: var(--lens-space-3) 0 0;
-  font-size: 1.125rem;
+  font-size: var(--lens-text-base);
   font-weight: 560;
   letter-spacing: -0.024em;
   color: var(--lens-text-primary);
@@ -255,7 +258,7 @@
     display: none;
   }
   .nx-census strong {
-    font-size: 1.3125rem;
+    font-size: 1.125rem;
   }
 }
 @container nx-dash (max-width: 32rem) {
@@ -299,9 +302,6 @@
   }
 }
 @container nx-dash (max-width: 21rem) {
-  .nx-signal h1 {
-    font-size: 1.4375rem;
-  }
   .nx-signal .nx-hero-acts {
     flex-direction: column;
     align-items: stretch;
@@ -325,7 +325,7 @@
   text-transform: none;
   color: var(--lens-text-primary);
   letter-spacing: -0.025em;
-  font-size: var(--lens-text-xl);
+  font-size: 1.125rem;
 }
 .nx-chat-chooser .nx-chat-choice-list,
 .nx-side .nx-member-list {
@@ -373,4 +373,15 @@
 }
 .nx-inbox .nx-inbox-row[data-selected="true"] {
   background: var(--lens-bg-active);
+}
+
+/* Preserve the wave and identity marks. Only the surrounding planes change. */
+:root[data-lens-theme="obsidian-deco"] .nx-home {
+  --nx-edge: var(--lens-border-default);
+  --nx-panel: var(--lens-surface-panel);
+}
+
+:root[data-lens-theme="obsidian-deco"] .nx-home .nx-signal {
+  background-image: var(--lens-plate-top-light);
+  box-shadow: var(--lens-plate-rim);
 }

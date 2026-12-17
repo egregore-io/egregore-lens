@@ -5,7 +5,7 @@ import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { agentLifecycleTargetKey } from "../agentLifecycle";
 import type { AgentMemorySettingsResponse } from "../memorySettingsApi";
-import { makeDashboard } from "./Dashboard";
+import { makeDashboard, makeNexusSettings } from "./Dashboard";
 import { resetLoopsCacheForTest } from "../loopsApi";
 import { NexusSettingsView, normalizeNexusSettingsSection } from "./NexusSettingsView";
 import { AgentMemoryView } from "./AgentMemoryPage";
@@ -107,6 +107,8 @@ function makeUi(
 ) {
   let memoryState = initialMemory;
   const invoke = vi.fn().mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "devices_overview") throw new Error("No device service in this fixture");
+    if (cmd === "voice_models") return { models: [], cleanupModel: "codex" };
     if (cmd === "loops_list") {
       return {
         companion_ready: true,
@@ -663,5 +665,29 @@ describe("memory in use and restart history", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("admin_memory_usage", { windowHours: 24 }));
     expect(screen.getByText("Memory in use is not available yet")).toBeTruthy();
     expect(screen.getAllByText(/^No reading · /).length).toBe(2);
+  });
+});
+
+describe("Unified Settings Nexus page", () => {
+  it("uses the host tabs and fetches memory only when selected", async () => {
+    const { ui, invoke } = makeUi(makeSnapshot());
+    const Page = makeNexusSettings(ui);
+    const updateParams = vi.fn();
+    const page = (sectionId: string) => <Page active params={{ sectionId }} updateParams={updateParams} />;
+    const { container, rerender } = render(page("gateway"));
+    expect(await screen.findByTestId("nexus-settings-gateway")).toBeTruthy();
+    expect(container.querySelector('[data-settings-row="connection"]')).toBeTruthy();
+    fireEvent.click(screen.getByText("Remote access"));
+    expect(updateParams).toHaveBeenCalledWith({ sectionId: "devices" });
+    expect(screen.queryByLabelText("Nexus settings sections")).toBeNull();
+    expect(invoke.mock.calls.some(([cmd]) => cmd === "agent_memory_settings_get")).toBe(false);
+    rerender(page("memory"));
+    expect(await screen.findByLabelText("Slow down at (GB)")).toBeTruthy();
+    expect(screen.getByLabelText("Stop at (GB)")).toBeTruthy();
+    expect(container.querySelector('[data-settings-row="limits"]')).toBeTruthy();
+    rerender(page("devices"));
+    expect(await screen.findByTestId("nexus-settings-devices")).toBeTruthy();
+    rerender(page("voice"));
+    expect(await screen.findByTestId("nexus-settings-voice")).toBeTruthy();
   });
 });

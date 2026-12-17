@@ -399,6 +399,7 @@ export interface PluginContext {
     bind(id: string, owner: ScopedReferenceProvider): void;
   };
   nav: {
+    openSettings?(id: string, section?: string): boolean;
     openSurface(
       id: string,
       params?: Params,

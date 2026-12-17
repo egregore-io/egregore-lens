@@ -34,10 +34,10 @@
   display: flex;
   align-items: center;
   gap: var(--lens-space-2);
-  font-size: clamp(1.8rem, 3cqi, 2.5rem);
+  font-size: var(--lens-text-xl);
   font-weight: 570;
   line-height: 1.13;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.03em;
   color: var(--lens-text-primary);
   overflow-wrap: anywhere;
 }
@@ -105,7 +105,7 @@
   display: flex;
   align-items: center;
   gap: var(--lens-space-2);
-  font-size: 1.125rem;
+  font-size: var(--lens-text-base);
   font-weight: 560;
   letter-spacing: -0.025em;
   color: var(--lens-text-primary);
@@ -361,9 +361,9 @@ button.nx-list-row:disabled {
 }
 .nx-sheet-head h1 {
   margin: 0;
-  font-size: clamp(1.8rem, 3vw, 2.5rem);
+  font-size: 1.25rem;
   font-weight: 570;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.03em;
   line-height: 1.13;
   color: var(--lens-text-primary);
   overflow-wrap: anywhere;
@@ -579,9 +579,9 @@ button.nx-list-row:disabled {
 }
 .nx-focus h1 {
   margin: 0 0 calc(var(--lens-space-3) * -1);
-  font-size: 1.75rem;
+  font-size: var(--lens-text-xl);
   font-weight: 550;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.03em;
   color: var(--lens-text-primary);
 }
 .nx-focus > .nx-panel-note {

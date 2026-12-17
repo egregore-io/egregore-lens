@@ -6,6 +6,8 @@ export type ParsedMockupVersion = Readonly<{
   tag: string;
   order: number;
   suffix: string;
+  /** T-1773: `<stem>-vN-edit-M.html` is edit M of version N (0: not an edit). */
+  edit: number;
 }>;
 
 export type MockupSiblingVersion = Readonly<{
@@ -15,7 +17,9 @@ export type MockupSiblingVersion = Readonly<{
   isCurrent: boolean;
 }>;
 
-const VERSION_STEM_RE = /^(?<stem>.+?)[-_]v(?<num>\d+)(?<suffix>[a-z]?)\.html?$/i;
+// stem, a -vN (or _vN, with a letter: v2b), then an optional -edit-N: the edit sorts after its version
+// (as the folder derivation reads it, lens/domains/design_runs/folder.py).
+const VERSION_STEM_RE = /^(?<stem>.+?)[-_]v(?<num>\d+)(?<suffix>[a-z]?)(?:[-_]edit[-_]?(?<edit>\d+))?\.html?$/i;
 
 function basenameOf(filePath: string): string {
   return filePath.split(/[\\/]/).pop() ?? filePath;
@@ -34,11 +38,13 @@ export function parseMockupVersionStem(fileName: string): ParsedMockupVersion | 
   const stem = match.groups.stem.toLowerCase();
   const num = match.groups.num;
   const suffix = (match.groups.suffix ?? "").toLowerCase();
+  const edit = Number(match.groups.edit ?? 0);
   return {
     stem,
-    tag: `v${num}${suffix}`,
+    tag: edit ? `v${num}${suffix} edit ${edit}` : `v${num}${suffix}`,
     order: Number(num),
     suffix,
+    edit,
   };
 }
 
@@ -68,6 +74,7 @@ export function findSiblingVersions(
     (a, b) =>
       a.parsed.order - b.parsed.order ||
       a.parsed.suffix.localeCompare(b.parsed.suffix) ||
+      a.parsed.edit - b.parsed.edit ||
       a.name.localeCompare(b.name),
   );
 

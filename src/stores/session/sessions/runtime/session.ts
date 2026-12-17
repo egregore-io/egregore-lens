@@ -283,6 +283,16 @@ export function forgetRememberedActiveSessionId(sessionId?: string | null): void
   }
 }
 
+export function isSessionNotFoundError(error: unknown): boolean {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : String(error ?? "");
+  return /\bsession not found\b/i.test(message);
+}
+
 type SessionCacheEvictor = (sessionId: string) => void;
 const sessionCacheEvictors = new Set<SessionCacheEvictor>();
 

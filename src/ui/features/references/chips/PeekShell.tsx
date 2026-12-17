@@ -5,6 +5,7 @@
 // its own height, long content scrolls in the middle only.
 import { createContext, useContext, useState, type HTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { cn } from "@/lib/utils";
 
 /** undefined: not inside a shell. null: inside one, slot not mounted yet. */
@@ -19,7 +20,7 @@ type ShellProps = Omit<HTMLAttributes<HTMLDivElement>, "children"> & {
 export function PeekShell({ head, foot, children, className, ...rest }: ShellProps) {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   return (
-    <div {...rest} className={cn("lens-peek-shell", className)} data-peek-shell="">
+    <div {...useThemeScopeProps()} {...rest} className={cn("lens-peek-shell", className)} data-peek-shell="">
       {head ? <div className="lens-peek-shell-head" data-peek-part="head">{head}</div> : null}
       <ComposerSlot.Provider value={slot}>
         <div className="lens-peek-shell-body" data-peek-part="body" data-peek-scroll="">{children}</div>

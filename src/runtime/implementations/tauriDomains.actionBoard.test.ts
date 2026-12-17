@@ -178,6 +178,67 @@ describe("action board runtime domain: tracks", () => {
     ]);
   });
 
+  it("routes the Jira door to the board.jira_* wires with the locked shapes", async () => {
+    const api = createTauriPythonRuntime().actionItems;
+    const fakeToken = "FAKE-jira-token-0000-not-real";
+    await api.jiraConnections!();
+    await api.jiraStatus!({ projectId: "" });
+    await api.jiraConnect!({ projectId: "p", siteUrl: "https://fake.example.invalid", email: "a@example.invalid", token: fakeToken });
+    await api.jiraConnect!({ label: "Work Jira", siteUrl: "https://fake.example.invalid", email: "a@example.invalid", token: fakeToken });
+    await api.jiraConnect!({ connectionId: "jira_abc", label: "Renamed Jira" });
+    await api.jiraListProjects!({ projectId: "p" });
+    await api.jiraListProjects!({ connectionId: "jira_abc" });
+    await api.jiraProjectLinks!();
+    await api.jiraLinkProject!({ projectId: "p", connectionId: "jira_abc", jiraProjectKey: "DEMO", jiraProjectName: "Demo" });
+    await api.jiraLinkProject!({ projectId: "p", connectionId: null, jiraProjectKey: null });
+    await api.jiraListStatuses!({ projectId: "p" });
+    await api.jiraListStatuses!({ connectionId: "jira_abc", jiraProjectKey: "DEMO" });
+    await api.jiraSetProject!({ projectId: "p", projectKey: "DEMO" });
+    await api.jiraSetProject!({ projectId: "p", projectKey: "DEMO", projectName: "Demo" });
+    await api.jiraSetStatusMapping!({ projectId: "p", statusMapping: { todo: "10001", done: "10004" } });
+    await api.jiraDisconnectImpact!({ connectionId: "jira_abc" });
+    await api.jiraDisconnect!({ projectId: "p" });
+    await api.jiraDisconnect!({ connectionId: "jira_abc" });
+    await api.jiraSyncNow!({ projectId: "p" });
+    await api.jiraSyncNow!({ projectId: "p", itemId: "i" });
+    await api.jiraSyncNow!({ connectionId: "jira_abc" });
+    await api.searchBoardItems!({ query: "phone thing covering send button", projectId: "p", limit: 25 });
+    expect(vi.mocked(invokeBackend).mock.calls).toEqual([
+      ["board.jira_connections", {}],
+      ["board.jira_status", { projectId: "" }],
+      ["board.jira_connect", { projectId: "p", siteUrl: "https://fake.example.invalid", email: "a@example.invalid", token: fakeToken }],
+      ["board.jira_connect", { label: "Work Jira", siteUrl: "https://fake.example.invalid", email: "a@example.invalid", token: fakeToken }],
+      ["board.jira_connect", { connectionId: "jira_abc", label: "Renamed Jira" }],
+      ["board.jira_list_projects", { projectId: "p" }],
+      ["board.jira_list_projects", { connectionId: "jira_abc" }],
+      ["board.jira_project_links", {}],
+      ["board.jira_link_project", { projectId: "p", connectionId: "jira_abc", jiraProjectKey: "DEMO", jiraProjectName: "Demo" }],
+      ["board.jira_link_project", { projectId: "p", connectionId: null, jiraProjectKey: null }],
+      ["board.jira_list_statuses", { projectId: "p" }],
+      ["board.jira_list_statuses", { connectionId: "jira_abc", jiraProjectKey: "DEMO" }],
+      ["board.jira_set_project", { projectId: "p", projectKey: "DEMO" }],
+      ["board.jira_set_project", { projectId: "p", projectKey: "DEMO", projectName: "Demo" }],
+      ["board.jira_set_status_mapping", { projectId: "p", statusMapping: { todo: "10001", done: "10004" } }],
+      ["board.jira_disconnect_impact", { connectionId: "jira_abc" }],
+      ["board.jira_disconnect", { projectId: "p" }],
+      ["board.jira_disconnect", { connectionId: "jira_abc" }],
+      ["board.jira_sync_now", { projectId: "p" }],
+      ["board.jira_sync_now", { projectId: "p", itemId: "i" }],
+      ["board.jira_sync_now", { connectionId: "jira_abc" }],
+      [
+        "projects.action_items_search",
+        {
+          query: "phone thing covering send button",
+          project_id: "p",
+          include_closed: true,
+          include_ideas: true,
+          include_archived: false,
+          limit: 25,
+        },
+      ],
+    ]);
+  });
+
   it("routes the runtime contract's track methods to the track wires", async () => {
     const runtime = createTauriPythonRuntime();
 

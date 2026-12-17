@@ -157,8 +157,37 @@ export interface ReviewRestoreVersionResult {
   blob_path?: string | null;
 }
 
+/** C47 R: a design run read through `comments.design_run_read` (validated by the backend). */
+export interface DesignRunRead {
+  root: string;
+  manifest: import("@/ui/features/mockups/designRun/designRunModel").DesignRunManifest;
+  /** Why the newest generation was refused, when an older valid one is shown. */
+  warning?: string | null;
+  /** The board the opened file is, when a link named a file inside the run. */
+  board?: { revision: string; screen: string; state: string; viewport: string } | null;
+  /** A run file the link named that no board uses. */
+  missing?: string | null;
+  /** Board entries that cannot be shown, with the reason (plan 7.2). */
+  broken?: Record<string, string>;
+  /** The revision a branch created. */
+  created?: string | null;
+  /**
+   * T-1743: derived at read time from a plain mock-up folder (no design-run.json). Its boards are the
+   * folder's own pages, approvals stay on each file, and nothing (branch, scope) writes to the folder.
+   */
+  derived?: boolean;
+}
+
 export interface FileReviewRuntime {
   open(path: string): Promise<ReviewFile>;
+  /** The design run a manifest, run folder or file inside it belongs to (C47 R). */
+  run(path: string): Promise<DesignRunRead>;
+  /** The immutable approval scope of one revision; written only when approving (C47 R6). */
+  runScope(input: { path: string; revision: string; write: boolean }): Promise<{
+    path: string; sourceHash: string; label: string; revision: string; boards: number; written: boolean;
+  }>;
+  /** Branch a fresh direction from one exact revision (C47 R4). */
+  branchRun(input: { path: string; fromRevision: string; name: string; expectedGeneration: number }): Promise<DesignRunRead>;
   content(path: string, version: number): Promise<{ data_url: string }>;
   note(input: ReviewNoteInput): Promise<ReviewFile>;
   edit(input: {

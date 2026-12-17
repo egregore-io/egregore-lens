@@ -188,15 +188,29 @@ export function buildComposerTelemetry(
   if (context?.status === "observed") {
     const value = context.observation;
     // Preserve the harness display percentage, which may differ from used/capacity.
+    // When omitted, derive clamped [0, 100] remaining% from usedPercent or used/remaining + effectiveCapacityTokens.
     const remaining = value.remainingPercent;
     const used = value.usedPercent;
-    const remainingPercent = remaining?.value ?? (used && used.value <= 100 ? 100 - used.value : undefined);
+    const capTokens = value.effectiveCapacityTokens?.value;
+    const derivedFromTokens =
+      capTokens !== undefined && capTokens > 0
+        ? value.remainingTokens !== undefined
+          ? Math.min(100, Math.max(0, Math.round((value.remainingTokens.value / capTokens) * 100)))
+          : value.usedTokens !== undefined
+            ? Math.min(100, Math.max(0, Math.round((Math.max(0, capTokens - value.usedTokens.value) / capTokens) * 100)))
+            : undefined
+        : undefined;
+    const remainingPercent =
+      remaining?.value ??
+      (used !== undefined ? Math.min(100, Math.max(0, 100 - used.value)) : undefined) ??
+      derivedFromTokens;
+    const derived = !remaining && (used !== undefined || derivedFromTokens !== undefined);
     const metric = remaining ?? used ?? value.remainingTokens ?? value.usedTokens ?? value.effectiveCapacityTokens;
     const provenance = metric?.provenance;
     result.context = {
-      state: provenance === "estimated" ? "Estimated" : provenance === "derived" || (!remaining && used) ? "Derived" : "Live",
+      state: provenance === "estimated" ? "Estimated" : provenance === "derived" || derived ? "Derived" : "Live",
       ...(remainingPercent !== undefined ? { remainingPercent } : {}),
-      summary: remainingPercent !== undefined ? `${count(remainingPercent)}% remaining · ${!remaining && used && provenance === "native" ? "derived" : provenance}` : contextRow(value).summary,
+      summary: remainingPercent !== undefined ? `${count(remainingPercent)}% remaining · ${derived && provenance === "native" ? "derived" : provenance}` : contextRow(value).summary,
       note: [metric?.basis, value.metadata.source, `Reported ${telemetryTimestamp(value.metadata.observedAt)}`].filter(Boolean).join(" · "),
     };
   } else if (context?.status === "invalid") result.context.state = "Unavailable";

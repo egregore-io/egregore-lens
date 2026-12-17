@@ -258,7 +258,9 @@ export class LaneInboxReads {
     if (entry.persisted && entry.gateway) {
       void this.deps.invoke("inbox_seen", {
         expectedGatewayUrl: entry.gateway, agentId, sessionId, items: [id], state: "anchor",
-      }).catch(() => {});
+      }).catch((err) => {
+        console.warn("[lens.nexus] inbox_seen anchor persistence failed:", err);
+      });
     }
     this.emit();
   }
@@ -296,7 +298,9 @@ export class LaneInboxReads {
       void this.deps.invoke("inbox_seen", {
         expectedGatewayUrl: entry.gateway, agentId: entry.agentId, sessionId: entry.sessionId,
         items: ids.slice(start, start + 256), state,
-      }).catch(() => {});
+      }).catch((err) => {
+        console.warn("[lens.nexus] inbox_seen batch persistence failed:", err);
+      });
     }
   }
 }

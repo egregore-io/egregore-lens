@@ -1,5 +1,13 @@
 # Lens Contracts — the registry
 
+[T-1788 · Plugin settings sections](./settings.md#manifest-sections-and-rows-t-1788) connects plugin pages to native Settings search and navigation.
+[T-1785 · Workspace Projects preferences](./project-workspace-links.md#workspace-projects-preferences-t-1785) defines the scope of pins, overview width and Projects sync.
+[T-1748 · Project designs](./project-workspace-links.md#center-themes-t-1138) defines per-tab Deco and Starlight selection.
+
+[T-1740 · Theme inheritance](./overlay-host.md#theme-inheritance-across-placements-t-1740) covers scoped portals, floating surfaces and [project defaults](./project-workspace-links.md#center-themes-t-1138).
+
+[T-1699 · Ticket previews](./agent-peek-chat.md) keeps ticket previews outside Action Board and preserves direct navigation inside it.
+
 [T-1535 · Pane tab avatars](./surface-header-descriptor.md#pane-tab-avatars-t-1535) uses the current instance’s verified avatar.
 
 [T-1534 · Session tools](./surface-frame.md#agent-session-tools-t-1534) defines desktop session strip preferences.
@@ -28,7 +36,7 @@
 
 
 [T-1321 Jump to latest](pact-viewport-stream.md) floats above the composer without changing transcript geometry.
-[T-1271/T-1327 Files](surface-frame.md) keeps one tab row and a per-pane, initially closed desktop tree.
+[T-1690 Files](surface-frame.md) keeps document tabs and editor controls together above a transient desktop tree drawer.
 [Mock-ups](mockups-pane.md) keep the [right tab strip](surface-frame.md) above their toolbar. [Phone Back](mobile-workbench.md) returns to the tree.
 
 [Late assistant deltas across turn end](./pact-viewport-stream.md#producer-identity-savedlive-merge-december-2) follow C28.
@@ -310,6 +318,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-12-16 — T-1561 adds [C47 design runs](./mockups-pane.md#design-runs-r--t-1561): a validated, versioned run manifest (R1–R2), atomic publication into immutable revision folders (R3), review binding per board file (R4) and the legacy folder fallback (R5).
 - 2026-12-14 — T-1138 covers [first visit and creation](./project-workspace-links.md#first-visit-and-creation-t-1138), [center themes](./project-workspace-links.md#center-themes-t-1138), [agent launch and channel actions](./project-runtime-link-port.md), [Float placement](./surface-frame.md) and [C40 agent filtering](./comment-threads-ui.md#project-agent-filter-t-1138).
 - 2026-12-14 — T-1138 adds [C45 project pages and history](./nerve-center.md#t-1138-page-commands-and-templates), [C39 page anchors and ownership](./comment-threads.md#t-1140-page-ownership-and-anchors) and [C37 writing checks](./action-board-store.md#t-1104-writing-checks).
 

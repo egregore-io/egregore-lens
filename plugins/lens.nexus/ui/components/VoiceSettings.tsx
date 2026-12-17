@@ -351,7 +351,7 @@ function VoiceMain({
         </InsetBox>
       ) : null}
       <div className="nx-split">
-        <Panel title="Dictation">
+        <Panel data-settings-row="dictation" title="Dictation">
           <div className="nx-mgr-form">
             <FormField className="nx-field" label="Speech recognition">
               <Select value={dictation} disabled={saving} onChange={(e) => setDictation(e.currentTarget.value)}>
@@ -396,6 +396,7 @@ function VoiceMain({
           </div>
         </Panel>
         <Panel
+          data-settings-row="models"
           title="Voice models"
           action={
             !phone && settings && settings.models.length < 16 ? (

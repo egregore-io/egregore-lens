@@ -12,7 +12,7 @@ import bundledThemes from "@/ui/features/app-pages/settings/bundledThemes.json";
 // Bundled entries are DATA (bundledThemes.json); sourcing the test knobs
 // through normalizePresetKnobs keeps the JSON in lockstep with the compiler.
 function bundledKnobs(id: string) {
-  const entry = bundledThemes.themes.find((theme) => theme.id === id);
+  const entry = [...bundledThemes.themes, ...bundledThemes.presets].find((theme) => theme.id === id);
   if (!entry || !("settings" in entry)) throw new Error(`no bundled entry ${id}`);
   return normalizePresetKnobs(entry.settings as Record<string, unknown>);
 }

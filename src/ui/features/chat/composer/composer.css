@@ -168,6 +168,14 @@
     line-height: 1.35;
   }
 
+  .lens-composer-voice-preview {
+    padding: 0 calc(var(--lens-space-1) * 1.5);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
   .lens-composer-file-input {
     display: none;
   }
@@ -1206,6 +1214,18 @@
     border-radius: 50%;
     flex-shrink: 0;
     background: var(--lens-good);
+  }
+
+  .lens-aux-working-dot--stopping {
+    background: var(--lens-warning);
+  }
+
+  .lens-aux-working-dot--stopped {
+    background: var(--lens-text-muted);
+  }
+
+  .lens-aux-working-dot--failed {
+    background: var(--lens-danger, var(--lens-warning));
   }
 
   .lens-aux-working-elapsed {

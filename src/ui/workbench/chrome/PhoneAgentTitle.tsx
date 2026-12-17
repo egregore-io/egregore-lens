@@ -1,9 +1,12 @@
-import { useMemo, useState } from "react";
-import { ArrowRight, Folder, Inbox, Info, PanelsTopLeft } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { ArrowRight, ChevronsUpDown, Folder, Inbox, Info, PanelsTopLeft, X } from "lucide-react";
 import { usePhonePreview } from "@/lib/phoneHistory";
 import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { PhoneTitleSlot } from "../frame/phoneTitleSlot";
-import type { SurfaceHeaderIdentity, SurfaceHeaderItem } from "../frame/surfaceHeader";
+import type { PhoneAgentSwitcher, SurfaceHeaderIdentity, SurfaceHeaderItem } from "../frame/surfaceHeader";
+import { SWITCHER_RISE, useHeaderSwipe } from "./phoneHeaderSwipe";
 
 const PHONE_STATUS_RENAMES: Record<string, string> = {
   held: "Paused",
@@ -27,27 +30,47 @@ export function formatPhoneAgentSubtitle(subtitle: string): string {
     .join(" · ");
 }
 
-export function PhoneAgentTitle({ agent, surfaceId, title, identity, items, brief, files, tabs, forward }: {
+export function PhoneAgentTitle({ agent, surfaceId, title, identity, items, brief, files, tabs, forward, marks }: {
   agent: NonNullable<SurfaceHeaderIdentity["phoneAgent"]>;
   surfaceId: string; title: string; identity: SurfaceHeaderIdentity;
   items?: readonly SurfaceHeaderItem[];
   brief?: () => void; files(): void; tabs(): void; forward?: () => void;
+  /** Status marks the surface keeps in the phone head (items with `phone`). */
+  marks?: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const [sheet, setSheet] = useState<"settings" | "switcher" | null>(null);
+  const open = sheet === "settings";
   const [seat, setSeat] = useState<HTMLElement | null>(null);
   const [stopping, setStopping] = useState(false);
+  const switcher = agent.switcher;
+  const seen = switcher?.seen;
+  useEffect(() => { seen?.(); }, [seen]);
+  const follow = useSwitcherFollow(() => setSheet("switcher"));
+  const swipe = useHeaderSwipe(follow);
+  const hasSwitcher = !!switcher;
   const controls = useMemo(() => ({
-    open: () => setOpen(true),
-    close: () => { setOpen(false); setStopping(false); },
+    open: () => setSheet("settings"),
+    close: () => { setSheet(null); setStopping(false); },
     target: open ? seat : null,
-  }), [open, seat]);
-  usePhonePreview(open, controls.close);
+    ...(hasSwitcher ? { switcher: { open: () => setSheet("switcher"), swipe } } : {}),
+  }), [open, seat, hasSwitcher, swipe]);
+  usePhonePreview(sheet !== null, controls.close);
   function run(action?: () => void) { controls.close(); action?.(); }
+  const switcherControls = useMemo(() => ({
+    close: () => setSheet(null),
+    settings: () => setSheet("settings"),
+  }), []);
   return <>
     <PhoneTitleSlot surfaceId={surfaceId} title={title} mark={identity.mark} agent={controls} />
-    <button className="lens-phone-identity" aria-label={"Agent settings: " + title} onClick={controls.open}>
-      {identity.mark}<strong>{title}</strong>
-    </button>
+    {switcher ?
+      <button className="lens-phone-identity" data-agent-switch="" aria-haspopup="dialog"
+        aria-label={"Switch agent: " + title} onClick={controls.switcher!.open} {...swipe}>
+        {identity.mark}<strong>{title}</strong><ChevronsUpDown className="lens-phone-switch-cue" aria-hidden="true" />
+      </button> :
+      <button className="lens-phone-identity" aria-label={"Agent settings: " + title} onClick={controls.open}>
+        {identity.mark}<strong>{title}</strong>
+      </button>}
+    {marks}
     <button aria-label="Forward" disabled={!forward} onClick={forward}><ArrowRight /></button>
     {open && <PhoneSheet label={title} subtitle={formatPhoneAgentSubtitle(agent.subtitle)} mark={identity.mark} onClose={controls.close}>
       <div className="lens-agent-settings">
@@ -70,5 +93,83 @@ export function PhoneAgentTitle({ agent, surfaceId, title, identity, items, brie
             }}>{item.icon}{item.label}</button>)}
       </div>
     </PhoneSheet>}
+    {switcher && sheet === "switcher" &&
+      <PhoneSheet label="Switch agent" subtitle={switcher.subtitle} onClose={controls.close}>
+        {switcher.render(switcherControls)}
+      </PhoneSheet>}
+    {switcher && follow.state && <SwitcherFollow follow={follow} switcher={switcher} />}
   </>;
+}
+
+const NO_CONTROLS = { close() {}, settings() {} };
+const SETTLE_MS = 180;
+
+type Follow = ReturnType<typeof useSwitcherFollow>;
+
+/** The sheet tracks the finger while the header is swiped up, then opens or
+ * springs back. Painted through refs, never one render per move. */
+function useSwitcherFollow(opened: () => void) {
+  const [state, setState] = useState<"drag" | "settle" | null>(null);
+  const sheet = useRef<HTMLDivElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  const travel = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const latest = useRef(opened);
+  latest.current = opened;
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const paint = () => {
+    const node = sheet.current;
+    if (!node) return;
+    const height = node.offsetHeight || window.innerHeight;
+    const shown = Math.min(height, travel.current * SWITCHER_RISE);
+    node.style.setProperty("--sheet-drag", `${height - shown}px`);
+    if (backdrop.current) backdrop.current.style.opacity = String(height ? shown / height : 0);
+  };
+  return {
+    state, sheet, backdrop, paint,
+    start() {
+      clearTimeout(timer.current);
+      // A re-grab during the 180 ms settle must not inherit its transition.
+      sheet.current?.removeAttribute("data-settle");
+      travel.current = 0;
+      setState("drag");
+    },
+    move(next: number) {
+      travel.current = next;
+      paint();
+    },
+    end(open: boolean) {
+      const node = sheet.current;
+      setState("settle");
+      if (node) {
+        node.setAttribute("data-settle", "");
+        node.style.setProperty("--sheet-drag", open ? "0px" : "100%");
+      }
+      if (backdrop.current) backdrop.current.style.opacity = open ? "1" : "0";
+      timer.current = setTimeout(() => {
+        setState(null);
+        if (open) latest.current();
+      }, SETTLE_MS);
+    },
+  };
+}
+
+function SwitcherFollow({ follow, switcher }: { follow: Follow; switcher: PhoneAgentSwitcher }) {
+  const theme = useThemeScopeProps();
+  // The first move can land before this mounts.
+  useLayoutEffect(() => { follow.paint(); }, []);
+  return createPortal(
+    <div className="lens-phone-switch-follow" aria-hidden="true" {...theme}>
+      <div ref={follow.backdrop} className="lens-phone-sheet-overlay" style={{ opacity: 0 }} />
+      <div ref={follow.sheet} className="lens-phone-sheet" style={{ "--sheet-drag": "100%" } as CSSProperties}>
+        <div className="lens-phone-sheet-grip" />
+        <div className="lens-phone-sheet-head">
+          <div><h2>Switch agent</h2>{switcher.subtitle && <small>{switcher.subtitle}</small>}</div>
+          <button type="button" tabIndex={-1}><X size={18} /></button>
+        </div>
+        {switcher.render(NO_CONTROLS)}
+      </div>
+    </div>,
+    document.body,
+  );
 }

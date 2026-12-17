@@ -7,8 +7,10 @@ import type { NexusUi } from "../runtime";
 import {
   harnessLabel,
   isLivePresence,
+  isSignInRequiredPresence,
   isUnreachablePresence,
   memberShortName,
+  SIGN_IN_REQUIRED_LABEL,
   remoteNodeOf,
   visibleMembers,
 } from "../model";
@@ -30,6 +32,8 @@ import { memberProject, openProfile } from "./NexusDirectory";
 import { HarnessMark } from "./HarnessMark";
 import { AgentActivity } from "./AgentActivityBars";
 import { SearchField, StatePanel, StatusPill, agentStatus } from "./kit";
+import { SignInRequiredMark } from "./SignInRequiredMark";
+import { openAgentHealthLane } from "../agentHealth";
 
 const NOOP_SUBSCRIBE = () => () => {};
 
@@ -121,9 +125,14 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
             : 0;
         const resolvedJobRole = resolveJobRole(jobRoles, member.jobRole);
         const status = agentStatus(member.presence, offline);
+        // T-198: a sign-in-required card opens the agent's lane, where its
+        // sign-in alert and terminal are (the Needs-you action), not the profile.
+        const signIn = !offline && isSignInRequiredPresence(member.presence);
         const canOpen = Boolean(member.agentId && snapshot.status?.gatewayUrl && !offline);
         const work = offline
           ? null
+          : signIn
+            ? "Open its terminal to sign in"
           : !isLivePresence(member.presence)
             ? member.currentWork?.trim() || "Offline"
             : member.currentWork?.trim() || (member.presence === "busy" ? "Working" : "Available");
@@ -134,11 +143,17 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
             {...(canOpen
               ? {
                   type: "button" as const,
-                  "aria-label": `View profile for ${member.name}`,
-                  onClick: () => openProfile(ui, member),
+                  "aria-label": signIn
+                    ? `${member.name}, ${SIGN_IN_REQUIRED_LABEL}. Open its lane to sign in`
+                    : `View profile for ${member.name}`,
+                  onClick: () => {
+                    if (signIn && openAgentHealthLane(ui, member)) return;
+                    openProfile(ui, member);
+                  },
                 }
               : {})}
             className="nx-agent-card"
+            data-sign-in={signIn ? "true" : undefined}
             key={`${remoteNode ? `remote:${remoteNode}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
           >
             <div className="nx-agent-head">
@@ -185,8 +200,15 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
               ) : (
                 <StatusPill
                   tone={status.tone}
-                  data-testid={isUnreachablePresence(member.presence) && !offline ? `nexus-agent-card-unreachable-${member.name}` : undefined}
+                  data-testid={
+                    isUnreachablePresence(member.presence) && !offline
+                      ? `nexus-agent-card-unreachable-${member.name}`
+                      : signIn
+                        ? `nexus-agent-card-sign-in-${member.name}`
+                        : undefined
+                  }
                 >
+                  {signIn ? <SignInRequiredMark /> : null}
                   {status.label}
                 </StatusPill>
               )}

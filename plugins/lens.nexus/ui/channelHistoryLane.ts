@@ -357,6 +357,13 @@ export class ChannelLanes {
     return () => this.listeners.delete(listener);
   };
 
+  /** Sync every open non-disposed channel lane (e.g. after a mobile reconnect). */
+  syncAll(): void {
+    for (const lane of this.lanes.values()) {
+      if (!lane.isDisposed) void lane.sync();
+    }
+  }
+
   /** Another operator or source: nothing held belongs to it. */
   clear(): void {
     if (this.lanes.size === 0) return;

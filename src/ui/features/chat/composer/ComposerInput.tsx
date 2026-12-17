@@ -34,6 +34,7 @@ import {
   Box,
   Brain,
   ChevronDown,
+  ChevronsUpDown,
   ChevronsDownUp,
   Cpu,
   Eraser,
@@ -235,6 +236,8 @@ export type CaptureDraftSelection = () => {
   after: string;
   collapsed: boolean;
   current(): boolean;
+  /** Fires when text/submission state invalidates this capture (never on attachment changes). */
+  watchText?: (onChange: () => void) => () => void;
   replace(text: string, voiceContext?: ComposerDraft["voiceContext"]): boolean;
 } | null;
 export type ComposerDraftAction = (capture: CaptureDraftSelection) => ReactNode;
@@ -506,8 +509,8 @@ export function ComposerInput({
   const [preview, setPreview] = useState("");
   useLayoutEffect(() => () => { actionVisit.current++; }, [actionOwner]);
   useLayoutEffect(() => {
-    if (!phone || !actionOwner || hasDraftContent) setPhoneDraftActionActive(false);
-  }, [phone, actionOwner, hasDraftContent]);
+    if (!phone || !actionOwner) setPhoneDraftActionActive(false);
+  }, [phone, actionOwner]);
   const captureSelection: CaptureDraftSelection = () => {
     const input = textareaRef.current;
     if (!actionOwner || !draftStore || !input) return null;
@@ -525,6 +528,9 @@ export function ComposerInput({
     if (!current()) return null;
     return {
       before, selection: text.slice(start, end), after, collapsed: start === end, current,
+      watchText: (onChange) => draftStore.subscribe(() => {
+        if (!current()) onChange();
+      }),
       preview: setPreview,
       replace(insertion, voiceContext) {
         if (!current()) return false;
@@ -1304,6 +1310,11 @@ export function ComposerInput({
       />
       {imageFileInput}
       {!phone && composerInput}
+      {preview && draft ? (
+        <div className="lens-composer-voice-preview" role="status" aria-live="polite">
+          {preview}
+        </div>
+      ) : null}
       {mentions.status}
       {attachmentPreview}
       {attachmentErrorRow}
@@ -1350,13 +1361,18 @@ export function ComposerInput({
         )}
         {!phone && actionOwner && <Fragment key={actionOwner}>{draftAction?.(captureSelection)}</Fragment>}
         <span className="lens-composer-send-slot">
-          {phone && actionOwner && !hasDraftContent && (phoneDraftActionActive || (!showStop && !hasPendingContent))
-            ? <PhoneDraftActionActive.Provider value={setPhoneDraftActionActive}>
-                <PhoneDraftActionFallback.Provider key={actionOwner} value={sendButton}>
-                  {draftAction?.(captureSelection) ?? sendButton}
-                </PhoneDraftActionFallback.Provider>
-              </PhoneDraftActionActive.Provider>
-            : sendButton}
+          {phone && actionOwner && (phoneDraftActionActive || hasDraftContent || (!showStop && !hasPendingContent)) ? (
+            <PhoneDraftActionActive.Provider key={actionOwner} value={setPhoneDraftActionActive}>
+              <PhoneDraftActionFallback.Provider
+                value={hasDraftContent || (!phoneDraftActionActive && (showStop || hasPendingContent)) ? null : sendButton}
+              >
+                {draftAction?.(captureSelection) ?? (!hasDraftContent ? sendButton : null)}
+              </PhoneDraftActionFallback.Provider>
+            </PhoneDraftActionActive.Provider>
+          ) : null}
+          {(!phone || !actionOwner || hasDraftContent || (!phoneDraftActionActive && (showStop || hasPendingContent)))
+            ? sendButton
+            : null}
         </span>
       </div>
     </>
@@ -1375,7 +1391,15 @@ function PhoneAgentControls({ title, picker }: { title: PhoneTitle; picker: Reac
   const effort = options?.controls.find(control => control.role === "reasoning");
   const door = contract.core.composer.terminalDoor;
   return <>
-    {createPortal(
+    {createPortal(agent.switcher ?
+      // T-1750: the header switches agents; settings sit on the current agent's row.
+      <button type="button" className="lens-phone-identity" data-agent-switch="" aria-haspopup="dialog"
+        aria-label={`Switch agent: ${title.title}`} onClick={agent.switcher.open} {...agent.switcher.swipe}>
+        {title.mark && <span aria-hidden="true">{title.mark}</span>}
+        <strong>{title.title}</strong>
+        {label && <span className="lens-phone-model"> · {label}</span>}
+        <ChevronsUpDown className="lens-phone-switch-cue" aria-hidden="true" />
+      </button> :
       <button type="button" className="lens-phone-identity" aria-haspopup="dialog"
         aria-expanded={!!agent.target} onClick={agent.open}>
         {title.mark && <span aria-hidden="true">{title.mark}</span>}

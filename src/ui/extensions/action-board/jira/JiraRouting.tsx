@@ -1,0 +1,259 @@
+import { useEffect, useMemo, useState } from "react";
+import { ArrowRight } from "lucide-react";
+import { ConfirmDialog } from "@/ui/design/patterns";
+import type { JiraProjectSummary, JiraStatusMappingError, JiraWorkflowStatus } from "@/runtime/types/projects";
+import { statusLabel } from "../actionBoardModel";
+import {
+  jiraCall, pickMappingErrors, pickProjects, pickStatuses, resolveJiraDoor, useJiraBoard, useNow,
+  type JiraBoardDoor, type JiraConnectionView, type JiraLinkView,
+} from "./jiraBoard";
+import { shortJiraReason, siteHost, syncedAgo } from "./jiraText";
+import { openJiraConnections, ROUTING_ROWS } from "../settings/actionBoardSettingsIds";
+import "./jira.css";
+
+/**
+ * T-1768 (v9): a project's Jira routing. Pick a connection, then a Jira
+ * project, save; then map each Lens stage to a Jira status ("Auto" clears).
+ * Statuses can only be listed for a saved route (board.jira_list_statuses
+ * reads the project's link), so the mapping appears once the route is saved.
+ */
+export const LENS_STAGES = ["backlog", "todo", "in_progress", "in_review", "blocked", "done", "cancelled"] as const;
+
+const AUTO = "";
+
+export function JiraRouting({ projectId, door: explicit, manageConnections = openJiraConnections }: {
+  projectId: string;
+  door?: JiraBoardDoor;
+  manageConnections?(connectionId?: string): void;
+}) {
+  const door = resolveJiraDoor(explicit);
+  const board = useJiraBoard(door);
+  const link = board.links.find(row => row.projectId === projectId) ?? null;
+  if (board.phase === "unavailable") return <p className="lens-jira-empty">{board.error}</p>;
+  if (board.phase === "loading") return <p className="lens-jira-empty" role="status">Checking…</p>;
+  if (board.phase === "error") return <div className="lens-jira-alert" data-tone="bad" role="alert">
+    <span className="lens-jira-dot" data-tone="bad" aria-hidden="true" /><span>{board.error}</span>
+  </div>;
+  // Re-key on the saved route so a change elsewhere resets the draft.
+  const saved = `${projectId}:${link?.connectionId ?? ""}:${link?.jiraProjectKey ?? ""}`;
+  return <Routing key={saved} projectId={projectId} door={door} connections={board.connections} links={board.links}
+    link={link} reload={board.reload} manageConnections={manageConnections} />;
+}
+
+function Routing({ projectId, door, connections, links, link, reload, manageConnections }: {
+  projectId: string; door: JiraBoardDoor | undefined; connections: JiraConnectionView[]; links: JiraLinkView[];
+  link: JiraLinkView | null; reload(): Promise<void>; manageConnections(connectionId?: string): void;
+}) {
+  const [connectionId, setConnectionId] = useState(link?.connectionId ?? "");
+  const [key, setKey] = useState(link?.jiraProjectKey ?? "");
+  const [projects, setProjects] = useState<{ forId: string; list: JiraProjectSummary[] | null; error: string | null }>();
+  const [busy, setBusy] = useState<"save" | "remove" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [sharedAfterSave, setSharedAfterSave] = useState<string[] | null>(null);
+  const connection = connections.find(c => c.connectionId === connectionId) ?? null;
+  const usable = connection !== null && !connection.tokenRejected;
+  const now = useNow();
+
+  useEffect(() => {
+    if (!usable || !connection) return;
+    let live = true;
+    const forId = connection.connectionId;
+    setProjects({ forId, list: null, error: null });
+    void jiraCall(door?.jiraListProjects && (() => door.jiraListProjects!({ connectionId: forId })),
+      raw => pickProjects(raw.projects), "Could not list Jira projects.").then(answer => {
+      if (!live) return;
+      setProjects(answer.ok ? { forId, list: answer.value, error: null } : { forId, list: [], error: answer.error });
+    });
+    return () => { live = false; };
+  }, [door, usable, connection?.connectionId]); // keyed by id: a re-read connection object must not refetch
+
+  const list = projects?.forId === connectionId ? projects.list : null;
+  // The saved key stays choosable while the list loads or if Jira no longer lists it.
+  const options = useMemo(() => {
+    const out = [...(list ?? [])];
+    if (link?.jiraProjectKey && link.connectionId === connectionId && !out.some(p => p.key === link.jiraProjectKey)) {
+      out.unshift({ key: link.jiraProjectKey, name: link.jiraProjectName ?? link.jiraProjectKey });
+    }
+    return out;
+  }, [list, link, connectionId]);
+  const picked = options.find(p => p.key === key) ?? null;
+  const isSaved = Boolean(link?.jiraProjectKey) && link?.connectionId === connectionId && link?.jiraProjectKey === key;
+  const dirty = !isSaved && Boolean(connectionId && key);
+  const name = (id: string) => links.find(row => row.projectId === id)?.projectName ?? (id || "Default board");
+  const sharedNow = isSaved
+    ? (sharedAfterSave ?? link?.sharedWithProjectIds ?? [])
+    : links.filter(row => row.projectId !== projectId && row.connectionId === connectionId && row.jiraProjectKey === key && key)
+      .map(row => row.projectId);
+
+  async function save() {
+    if (!connection || !picked || busy) return;
+    setBusy("save");
+    setError(null);
+    const answer = await jiraCall(door?.jiraLinkProject && (() => door.jiraLinkProject!({
+      projectId, connectionId: connection.connectionId, jiraProjectKey: picked.key, jiraProjectName: picked.name,
+    })), raw => (Array.isArray(raw.sharedWithProjectIds) ? raw.sharedWithProjectIds.filter((p): p is string => typeof p === "string") : []),
+    "Could not save the routing.");
+    setBusy(null);
+    if (!answer.ok) { setError(shortJiraReason(answer.error).text); return; }
+    setSharedAfterSave(answer.value);
+    void reload();
+  }
+  async function remove() {
+    setBusy("remove");
+    const answer = await jiraCall(door?.jiraLinkProject && (() => door.jiraLinkProject!({
+      projectId, connectionId: null, jiraProjectKey: null,
+    })), () => true, "Could not remove the routing.");
+    setBusy(null);
+    if (!answer.ok) { setError(shortJiraReason(answer.error).text); return; }
+    setConfirmRemove(false);
+    void reload();
+  }
+  const projectNote = !connectionId
+    ? (connections.length ? "Select a site and account to see its Jira projects." : "Add a connection in Action Board to get started.")
+    : connection?.tokenRejected ? null
+      : projects?.forId === connectionId && projects.error ? shortJiraReason(projects.error).text
+        : connection ? `Connected · ${connection.email}` : null;
+  return <div className="lens-jira-routing">
+    <div className="lens-jira-top">
+      <h2>Destination</h2>
+      <button type="button" className="lens-jira-btn" data-variant="quiet" onClick={() => manageConnections()}>
+        Manage connections<ArrowRight aria-hidden="true" />
+      </button>
+    </div>
+    <section className="lens-jira lens-jira-box">
+      <label className="lens-jira-field" data-settings-row={ROUTING_ROWS.connection}>Connection
+        <select className="lens-jira-input" aria-label="Connection" value={connectionId} disabled={busy !== null}
+          onChange={event => { setConnectionId(event.target.value); setKey(""); setError(null); setSharedAfterSave(null); }}>
+          <option value="">Choose a connection</option>
+          {connections.map(c => <option key={c.connectionId} value={c.connectionId}>
+            {siteHost(c.siteUrl)} · {c.email}{c.tokenRejected ? " (token rejected)" : ""}
+          </option>)}
+        </select>
+      </label>
+      {connection?.tokenRejected ? <div className="lens-jira-alert" data-tone="warn" role="status">
+        <span className="lens-jira-dot" data-tone="warn" aria-hidden="true" />
+        <span>Token rejected. Replace it in Action Board before routing tickets.</span>
+        <button type="button" className="lens-jira-btn" data-size="sm" onClick={() => manageConnections(connection.connectionId)}>Reconnect</button>
+      </div> : projectNote && <p className="lens-jira-say">{projectNote}</p>}
+      {usable && <label className="lens-jira-field" data-settings-row={ROUTING_ROWS.project}>Jira project
+        <select className="lens-jira-input" aria-label="Jira project" value={key} disabled={busy !== null || (!list && !options.length)}
+          onChange={event => { setKey(event.target.value); setError(null); setSharedAfterSave(null); }}>
+          <option value="">{!list && !options.length ? "Loading projects…" : options.length ? "Choose a Jira project" : "No projects found"}</option>
+          {options.map(p => <option key={p.key} value={p.key}>{p.key} · {p.name}</option>)}
+        </select>
+      </label>}
+      {sharedNow.length > 0 && <div className="lens-jira-alert" data-tone="warn" role="status">
+        <span className="lens-jira-dot" data-tone="warn" aria-hidden="true" />
+        <span>{key} is also routed from {sharedNow.map(name).join(", ")}. Tickets from {sharedNow.length > 1 ? "these projects" : "both projects"} land in the same Jira project.</span>
+      </div>}
+      {isSaved && link && <p className="lens-jira-say">Last synced {syncedAgo(link.lastSyncAt, now)}
+        {link.linkedCount ? ` · ${link.linkedCount} ${link.linkedCount === 1 ? "ticket" : "tickets"} linked` : ""}</p>}
+      {error && <div className="lens-jira-alert" data-tone="bad" role="alert">
+        <span className="lens-jira-dot" data-tone="bad" aria-hidden="true" /><span>{error}</span>
+      </div>}
+    </section>
+    {isSaved && link && !connection?.tokenRejected && <StatusMapping projectId={projectId} door={door} link={link} reload={reload} />}
+    <div className="lens-jira-actions lens-jira-foot">
+      {link?.jiraProjectKey && <button type="button" className="lens-jira-btn" data-variant="danger-text"
+        disabled={busy !== null} onClick={() => setConfirmRemove(true)}>Remove routing</button>}
+      <button type="button" className="lens-jira-btn" data-variant="quiet" disabled={!dirty || busy !== null}
+        onClick={() => { setConnectionId(link?.connectionId ?? ""); setKey(link?.jiraProjectKey ?? ""); setError(null); }}>Reset</button>
+      <button type="button" className="lens-jira-btn" data-variant="primary" disabled={!dirty || !picked || !usable || busy !== null}
+        onClick={() => void save()}>{busy === "save" ? <><span className="lens-jira-spin" aria-hidden="true" />Saving…</> : "Save routing"}</button>
+    </div>
+    <ConfirmDialog open={confirmRemove} destructive title="Remove routing?"
+      description={`Sync stops for ${name(projectId)}. Existing tickets and the shared Jira connection stay in place.`}
+      confirmLabel="Remove routing" busy={busy === "remove"} error={null}
+      onCancel={() => setConfirmRemove(false)} onConfirm={() => void remove()} />
+  </div>;
+}
+
+/** Lens stage -> Jira status, per row; "Auto" leaves it to Lens's name matching. */
+function StatusMapping({ projectId, door, link, reload }: {
+  projectId: string; door: JiraBoardDoor | undefined; link: JiraLinkView; reload(): Promise<void>;
+}) {
+  const [statuses, setStatuses] = useState<JiraWorkflowStatus[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Record<string, string>>(link.statusMapping);
+  const [errors, setErrors] = useState<JiraStatusMappingError[]>(link.statusMappingErrors);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ tone: "bad" | "good"; text: string } | null>(null);
+  const savedJson = JSON.stringify(link.statusMapping);
+  useEffect(() => {
+    setDraft(link.statusMapping);
+    setErrors(link.statusMappingErrors);
+  }, [savedJson]);
+  useEffect(() => {
+    let live = true;
+    void jiraCall(door?.jiraListStatuses && (() => door.jiraListStatuses!({ projectId })),
+      raw => pickStatuses(raw.statuses), "Could not read the Jira statuses.").then(answer => {
+      if (!live) return;
+      if (answer.ok) setStatuses(answer.value);
+      else { setStatuses([]); setLoadError(shortJiraReason(answer.error).text); }
+    });
+    return () => { live = false; };
+  }, [door, projectId]);
+  const known = new Set((statuses ?? []).map(s => s.id));
+  const broken = new Set(errors.map(e => e.lensStatus));
+  // A mapped id Jira no longer lists needs remapping, even before the backend says so.
+  if (statuses?.length) for (const [stage, id] of Object.entries(draft)) if (!known.has(id)) broken.add(stage);
+  const dirty = JSON.stringify(clean(draft)) !== JSON.stringify(clean(link.statusMapping));
+  async function save() {
+    setBusy(true);
+    setMessage(null);
+    const statusMapping = clean(draft);
+    const answer = await jiraCall(door?.jiraSetStatusMapping && (() => door.jiraSetStatusMapping!({ projectId, statusMapping })),
+      raw => pickMappingErrors(raw.statusMappingErrors), "Could not save the status mapping.");
+    setBusy(false);
+    if (!answer.ok) { setMessage({ tone: "bad", text: shortJiraReason(answer.error).text }); return; }
+    setErrors(answer.value);
+    setMessage({ tone: "good", text: "Status mapping saved." });
+    void reload();
+  }
+  return <>
+    <div className="lens-jira-top">
+      <h2 data-settings-row={ROUTING_ROWS.statusMapping}>Status mapping</h2>
+      <span className="lens-jira-count">Lens → Jira</span>
+    </div>
+    <section className="lens-jira lens-jira-box lens-jira-map" aria-busy={statuses === null || undefined}>
+      {loadError && <div className="lens-jira-alert" data-tone="bad" role="alert">
+        <span className="lens-jira-dot" data-tone="bad" aria-hidden="true" /><span>{loadError}</span>
+      </div>}
+      {LENS_STAGES.map(stage => {
+        const label = statusLabel(stage, { egregoreProjectId: projectId });
+        const value = draft[stage] ?? AUTO;
+        const stale = broken.has(stage);
+        return <label key={stage} className="lens-jira-maprow" data-stage={stage} data-stale={stale || undefined}>
+          <span className="lens-jira-mapname">{label}{stale && <span className="lens-jira-badge" data-tone="warn">Needs remapping</span>}</span>
+          <ArrowRight aria-hidden="true" />
+          <select className="lens-jira-input" aria-label={`Jira status for ${label}`} value={value}
+            disabled={busy || statuses === null}
+            onChange={event => {
+              const next = { ...draft };
+              if (event.target.value === AUTO) delete next[stage];
+              else next[stage] = event.target.value;
+              setDraft(next);
+              setMessage(null);
+            }}>
+            <option value={AUTO}>Auto</option>
+            {value && !known.has(value) && <option value={value}>{statuses === null ? "Loading…" : `Missing status (${value})`}</option>}
+            {(statuses ?? []).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        </label>;
+      })}
+    </section>
+    <div className="lens-jira-actions lens-jira-foot">
+      {message && <span className="lens-jira-result" role={message.tone === "bad" ? "alert" : "status"}
+        data-tone={message.tone === "bad" ? "warn" : undefined}>{message.text}</span>}
+      <button type="button" className="lens-jira-btn" data-variant="quiet" disabled={!dirty || busy}
+        onClick={() => { setDraft(link.statusMapping); setMessage(null); }}>Reset</button>
+      <button type="button" className="lens-jira-btn" data-variant="primary" disabled={!dirty || busy || statuses === null}
+        onClick={() => void save()}>{busy ? <><span className="lens-jira-spin" aria-hidden="true" />Saving…</> : "Save mapping"}</button>
+    </div>
+  </>;
+}
+
+function clean(mapping: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(mapping).filter(([, id]) => id).sort(([a], [b]) => a.localeCompare(b)));
+}

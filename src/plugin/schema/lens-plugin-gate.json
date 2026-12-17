@@ -252,7 +252,7 @@
     },
     "projectIntegrationIdInvalid": {
       "violation": "project integration id is invalid",
-      "fix": "Use \"action-board\", \"nexus\", or \"video\""
+      "fix": "Use \"action-board\" or \"nexus\""
     },
     "projectIntegrationContractInvalid": {
       "violation": "project integration contract is invalid",
@@ -341,6 +341,10 @@
     "settingKeywordsInvalid": {
       "violation": "settings keywords must be an array of strings",
       "fix": "Use a JSON array of keyword strings"
+    },
+    "settingSectionsInvalid": {
+      "violation": "invalid settings sections or rows",
+      "fix": "Use unique section keys and row ids, give each row a declared section and use sectionTabs only with sections"
     },
     "settingRailInvalid": {
       "violation": "settings rail must be an object",

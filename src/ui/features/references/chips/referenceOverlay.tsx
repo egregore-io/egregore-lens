@@ -10,6 +10,7 @@
 //   conversation" (kind: "reference-overlay").
 // All modals render through the single centralized OverlayHost + escapeCoordinator
 // (T-639 Step 6: zero separate createPortal or ReferenceOverlayRoot).
+import { loadPeekCardsModule } from "./peekCardsLoader";
 import { AgentLaneOpened, ReferenceRailAvailable } from "@/ui/features/references/ReferenceScope";
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowUpRight, Copy, X } from "lucide-react";
@@ -759,7 +760,7 @@ export function ReferenceOverlayShell({
 const DecisionOverlayCard = lazy(() =>
   import("@/ui/extensions/projects-dashboard/ProjectNeedsYouPanel").then((module) => ({ default: module.DecisionOverlayCard })),
 );
-const DecisionSummary = lazy(() => import("./peekCards").then((module) => ({ default: module.DecisionSummary })));
+const DecisionSummary = lazy(() => loadPeekCardsModule().then((module) => ({ default: module.DecisionSummary })));
 
 function DecisionOverlay({
   alias,

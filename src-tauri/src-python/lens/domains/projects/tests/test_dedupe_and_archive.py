@@ -843,7 +843,7 @@ def test_corrupt_derived_cache_and_embed_timeout_degrade_safely(env: dict[str, A
     )
 
     # 1. Corrupt the derived SQLite cache file -> ticket creation still succeeds via pure lexical scoring.
-    cache_path = Path(env["db"]).parent / "ticket-dedupe-index.sqlite3"
+    cache_path = Path(env["db"]).parent / "ticket-search-index.sqlite3"
     cache_path.write_bytes(b"not a valid sqlite database file!!!")
     monkeypatch.setattr(action_dedupe, "_TEST_EMBEDDER", None)
     monkeypatch.setenv("LENS_DEDUPE_DISABLE_VECTOR", "1")
@@ -855,21 +855,29 @@ def test_corrupt_derived_cache_and_embed_timeout_degrade_safely(env: dict[str, A
     )
     assert t2.id
 
-    # 2. Stalled embed worker hits bounded read timeout and degrades cleanly to None.
-    monkeypatch.delenv("LENS_DEDUPE_DISABLE_VECTOR", raising=False)
-    monkeypatch.setenv("LENS_DEDUPE_EMBED_TIMEOUT_S", "0.1")
-    stall_bin = tmp_path / "fake-stalled-embed"
-    stall_bin.write_text("#!/bin/sh\nsleep 10\n", encoding="utf-8")
-    stall_bin.chmod(0o755)
-    monkeypatch.setenv("PACT_MEMORY_MCP_BIN", str(stall_bin))
-    monkeypatch.setattr(action_dedupe, "_EMBED_WORKER_UNAVAILABLE_UNTIL", 0.0)
-    action_dedupe._close_worker_locked()
+    # 2. Missing local ONNX model / failing Lens embed provider degrades cleanly to None without PACT.
+    from lens.domains.projects import ticket_search_index
 
-    started = time.monotonic()
+    monkeypatch.delenv("LENS_DEDUPE_DISABLE_VECTOR", raising=False)
+    monkeypatch.setenv("LENS_TICKET_SEARCH_MODEL_DIR", str(tmp_path / "missing-onnx-model"))
+    monkeypatch.setenv("LENS_LOG_EMBEDDING_MODEL_DIR", str(tmp_path / "missing-onnx-model"))
+    monkeypatch.setenv("PACT_VECTOR_SEARCH_MODEL_CACHE", str(tmp_path / "missing-onnx-model"))
+    monkeypatch.setattr(ticket_search_index, "_EMBED_PROVIDER", None)
+    ticket_search_index.reset_index_state()
+
+    class _UnavailableProvider:
+        model = "test-unavailable"
+        dimensions = 384
+
+        def available_reason(self) -> str:
+            return "simulated missing local model"
+
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            raise RuntimeError("should not be called")
+
+    monkeypatch.setattr(ticket_search_index, "_EMBED_PROVIDER", _UnavailableProvider())
     res = action_dedupe._embed_texts(["hello world"])
-    elapsed = time.monotonic() - started
     assert res is None
-    assert elapsed < 3.0
 
 
 def test_legacy_iso_timestamps_do_not_break_dedupe_or_create(env: dict[str, Any]) -> None:

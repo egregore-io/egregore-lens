@@ -272,7 +272,7 @@ def _has_approved_mockup(conn: Any, item_id: str) -> bool:
     rows = conn.execute(
         """
         SELECT metadata_json FROM board_links
-        WHERE from_id = ? AND kind = 'documented_by' AND state = 'active'
+        WHERE from_id = ? AND kind IN ('documented_by', 'approved_mockup') AND state = 'active'
         """,
         (item_id,),
     ).fetchall()

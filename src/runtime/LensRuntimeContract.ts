@@ -153,6 +153,8 @@ export interface LensProjectsRuntime {
   /** Saves a new version; a save from an old version is refused. */
   saveSkillFile: typeof SkillFiles.saveProjectSkillFile;
   openWorkspaceFolder: typeof Domain.openProjectWorkspaceFolder;
+  /** T-1747: the project's own mock-ups folder, read-only (optional: older hosts lack it). */
+  mockupsPath?: typeof Domain.readProjectMockupsPath;
   gitChanges: typeof Domain.projectGitChanges;
   statusDigest: typeof Domain.projectStatusDigest;
   ensureConciergeSession: typeof Domain.ensureProjectConciergeSession;
@@ -219,6 +221,19 @@ export interface LensActionItemsRuntime {
   setSyncConfig?: typeof Domain.setSyncConfig;
   getClosePolicy?: typeof Domain.getClosePolicy;
   setClosePolicy?: typeof Domain.setClosePolicy;
+  /** T-1733 / T-1754 board-level Jira connections & per-project routing. Optional: web/mobile runtimes without it read as unavailable. */
+  jiraConnections?: typeof Domain.listJiraConnections;
+  jiraStatus?: typeof Domain.getJiraStatus;
+  jiraConnect?: typeof Domain.connectJira;
+  jiraListProjects?: typeof Domain.listJiraProjects;
+  jiraProjectLinks?: typeof Domain.listJiraProjectLinks;
+  jiraLinkProject?: typeof Domain.linkJiraProject;
+  jiraListStatuses?: typeof Domain.listJiraStatuses;
+  jiraSetProject?: typeof Domain.setJiraProject;
+  jiraSetStatusMapping?: typeof Domain.setJiraStatusMapping;
+  jiraDisconnectImpact?: typeof Domain.getJiraDisconnectImpact;
+  jiraDisconnect?: typeof Domain.disconnectJira;
+  jiraSyncNow?: typeof Domain.syncJiraNow;
   listBoardLinks?: typeof Domain.listBoardLinks;
   addBoardLink?: typeof Domain.addBoardLink;
   getNudgePause?: typeof Domain.getNudgePause;

@@ -1,0 +1,69 @@
+/* T-1732: an Action Board comment relayed as a DM (chat DM lane, Agent Brief DM preview). */
+.nx-abc {
+  min-width: 0;
+  margin-block: var(--lens-space-1, 4px);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-control);
+  background: var(--lens-surface-raised);
+}
+.nx-abc-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--lens-space-2, 8px);
+  min-width: 0;
+  padding: var(--lens-space-1, 4px) var(--lens-space-2, 8px);
+  border-bottom: 1px solid var(--lens-border-subtle);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+.nx-abc-glyph {
+  flex: none;
+  color: var(--lens-accent);
+}
+.nx-abc-title {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.nx-abc-source {
+  color: var(--lens-text-primary);
+  font-weight: 575;
+}
+.nx-abc .nx-abc-author {
+  color: var(--lens-text-primary);
+  font-size: inherit;
+  font-weight: 575;
+}
+.nx-abc-thread {
+  flex: none;
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-micro);
+}
+.nx-abc-body {
+  min-width: 0;
+  padding: var(--lens-space-1, 4px) var(--lens-space-2, 8px);
+  overflow-wrap: anywhere;
+}
+.nx-abc-body p:last-child {
+  margin-bottom: 0;
+}
+.nx-abc[data-compact="true"] .nx-abc-body {
+  max-height: 7.5em;
+  overflow: hidden;
+}
+.nx-abc-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 var(--lens-space-2, 8px) var(--lens-space-1, 4px);
+}
+.nx-abc-open {
+  border: 0;
+  background: none;
+  color: var(--lens-accent);
+  font-size: var(--lens-text-xs);
+  cursor: pointer;
+}
+.nx-abc-open:hover,
+.nx-abc-open:focus-visible {
+  text-decoration: underline;
+}

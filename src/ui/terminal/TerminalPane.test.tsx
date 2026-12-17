@@ -14,7 +14,7 @@ import {
 } from "./provider/terminalProviderRegistry";
 import { TerminalPane } from "./TerminalPane";
 import { localShellTerminalBinding, sessionShellOpenInput } from "./localShell";
-import { captureOperatorShellFocus, clearTerminalSessionsForTest, operatorShellAttachmentId, resetTerminalConnectionAfterPrepare } from "./terminalSessionRegistry";
+import { captureOperatorShellFocus, clearTerminalSessionsForTest, operatorShellAttachmentId, resetTerminalConnectionAfterPrepare, setTerminalAttachTimeoutForTest } from "./terminalSessionRegistry";
 
 const terminalMockState = vi.hoisted(() => ({
   engines: [] as Array<{
@@ -378,6 +378,7 @@ describe("TerminalPane", () => {
     expect(terminalMockState.engines[0]!.snapshotText().includes("INITIAL-HEADER")).toBe(true);
   });
   afterEach(() => {
+    setTerminalAttachTimeoutForTest(null);
     cleanup();
     clearTerminalSessionsForTest();
     clearTerminalProvidersForTest();
@@ -2264,6 +2265,134 @@ describe("TerminalPane", () => {
       { text: "AFTER-100x30\r\n", size: [100, 30] },
     ]);
     view.unmount();
+  });
+
+  it("shows Attaching status, times out a hung attach with a Retry button, and recovers on Retry", async () => {
+    setTerminalAttachTimeoutForTest(50);
+    let attempt = 0;
+    const connect = vi.fn(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return new Promise<never>(() => undefined);
+      }
+      return {
+        onOutput(listener: (data: string | Uint8Array) => void) {
+          listener("RECOVERED AFTER RETRY\r\n");
+          return () => undefined;
+        },
+        write: vi.fn(),
+        resize: vi.fn(),
+        close: vi.fn(),
+      };
+    });
+    registerTerminalProvider("lens.plugins.nexus.terminal", { connect });
+
+    render(<TerminalPane pane={pane} />);
+    expect(screen.getByTestId("terminal-pane-attaching").textContent).toContain("Attaching");
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Timed out attaching to terminal");
+    });
+    const retryBtn = screen.getByTestId("terminal-pane-retry");
+    act(() => {
+      retryBtn.click();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("terminal-pane").textContent).toContain("RECOVERED AFTER RETRY");
+    });
+    expect(screen.queryByTestId("terminal-pane-attaching")).toBeNull();
+    expect(connect).toHaveBeenCalledTimes(2);
+  });
+
+  it("surfaces mid-session provider error with Retry button", async () => {
+    let emitErr: ((msg: string) => void) | null = null;
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          onOutput(listener: (data: string | Uint8Array) => void) {
+            listener("LIVE\r\n");
+            return () => undefined;
+          },
+          onError(listener: (msg: string) => void) {
+            emitErr = listener;
+            return () => undefined;
+          },
+          write: vi.fn(),
+          resize: vi.fn(),
+          close: vi.fn(),
+        };
+      },
+    });
+
+    render(<TerminalPane pane={pane} />);
+    await waitFor(() => expect(emitErr).not.toBeNull());
+    act(() => {
+      emitErr?.("daemon restarted mid-session");
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("daemon restarted mid-session");
+      expect(screen.getByTestId("terminal-pane-retry")).toBeTruthy();
+    });
+  });
+
+  it("closes late-resolving connection after attach timeout and skips start on buffered early onError", async () => {
+    setTerminalAttachTimeoutForTest(40);
+    let resolveLate!: (conn: {
+      onOutput: (l: (d: string | Uint8Array) => void) => () => void;
+      write: (data: string) => void;
+      resize: (cols: number, rows: number) => void;
+      close: () => void;
+    }) => void;
+    const lateClose = vi.fn();
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      connect() {
+        return new Promise((resolve) => {
+          resolveLate = resolve;
+        });
+      },
+    });
+
+    const first = render(<TerminalPane pane={pane} />);
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Timed out attaching to terminal");
+    });
+    resolveLate({
+      onOutput: () => () => undefined,
+      write: vi.fn(),
+      resize: vi.fn(),
+      close: lateClose,
+    });
+    await waitFor(() => expect(lateClose).toHaveBeenCalledOnce());
+    first.unmount();
+    clearTerminalSessionsForTest();
+    clearTerminalProvidersForTest();
+
+    setTerminalAttachTimeoutForTest(null);
+    const earlyClose = vi.fn();
+    const startSpy = vi.fn(async () => undefined);
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          onOutput: () => () => undefined,
+          onSize: () => () => undefined,
+          onError(listener: (msg: string) => void) {
+            listener("buffered early daemon error");
+            return () => undefined;
+          },
+          start: startSpy,
+          write: vi.fn(),
+          resize: vi.fn(),
+          close: earlyClose,
+        };
+      },
+    });
+    render(<TerminalPane pane={pane} />);
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("buffered early daemon error");
+    });
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(earlyClose).toHaveBeenCalledOnce();
   });
 
 });

@@ -572,7 +572,7 @@ describe("PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", 
     expect(screen.getByTestId("nexus-links-local-node").textContent).toContain("dev-host.example.invalid");
     expect(screen.getByTestId("nexus-links-local-node").textContent).toContain("This machine");
     expect(screen.getByTestId("nexus-links-local-node").textContent).toContain("Local");
-    expect(screen.getByTestId("nexus-link-status-laptop").textContent).toBe("Linked");
+    expect(screen.getByTestId("nexus-link-status-laptop").textContent).toBe("Connected");
     expect(screen.getByTestId("nexus-links-lead").textContent).toContain("dev-host.example.invalid ↔ laptop");
     // Talk-only occupancy strip and approval controls stay absent on owner-only pin
     expect(screen.queryByTestId("nexus-link-in-use-laptop")).toBeNull();

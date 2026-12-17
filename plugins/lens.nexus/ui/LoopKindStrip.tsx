@@ -131,6 +131,7 @@ export function LoopKindStrip({
             <button
               type="button"
               key={kind}
+              data-kind={kind}
               aria-label={collections[kind] + " " + count}
               title={summary?.(kind) ?? action}
               aria-pressed={selected === kind}

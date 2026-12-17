@@ -11,12 +11,11 @@ import type {
 import type { ChatPaneBinding } from "@/ui/workbench/protocol/chatPaneBinding";
 import type { ExtensionCapabilityRegistry } from "./ExtensionPort";
 
-export type ProjectIntegrationId = "action-board" | "nexus" | "video";
+export type ProjectIntegrationId = "action-board" | "nexus";
 
 export type ProjectIntegrationContractId =
   | "lens.project-action-board"
-  | "lens.project-nexus"
-  | "lens.project-video";
+  | "lens.project-nexus";
 
 export type ProjectIntegrationRuntimeLink = Readonly<ProjectRuntimeLink>;
 

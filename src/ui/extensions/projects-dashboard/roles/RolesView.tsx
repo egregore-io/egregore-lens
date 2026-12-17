@@ -11,12 +11,12 @@ import {
 } from "@/ui/design/patterns/badges/jobRoleVisuals";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import {
-  addJobRole,
-  deleteJobRole,
-  resetJobRoles,
-  resolveJobRole,
-  updateJobRole,
-  useJobRoles,
+  addProjectJobRole,
+  deleteProjectJobRole,
+  resetProjectJobRoles,
+  resolveProjectJobRole,
+  updateProjectJobRole,
+  useProjectJobRoles,
   type JobRoleDefinition,
 } from "@/ui/extensions/host";
 import {
@@ -27,8 +27,11 @@ import {
   hydrateProjectRoles,
   removeBaseSkill,
   removeRoleSkill,
+  resolveEffectiveProjectMemberRole,
   roleSetup,
   roleSkillFile,
+  setProjectMemberRole,
+  syncProjectMemberRoles,
   useProjectRoles,
   type ProjectJobRow,
   type RoleAgentDriver,
@@ -91,7 +94,7 @@ function nextRoleLabel(roles: readonly JobRoleDefinition[]): string {
   return `New role ${n}`;
 }
 
-function LookPicker({ role }: { role: JobRoleDefinition }) {
+function LookPicker({ projectId, role }: { projectId: string; role: JobRoleDefinition }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -110,7 +113,7 @@ function LookPicker({ role }: { role: JobRoleDefinition }) {
               aria-label={`${color.label} colour`}
               aria-pressed={role.color === color.id}
               style={{ backgroundColor: color.token }}
-              onClick={() => updateJobRole(role.id, { color: color.id })}
+              onClick={() => updateProjectJobRole(projectId, role.id, { color: color.id })}
             />
           ))}
         </div>
@@ -124,7 +127,7 @@ function LookPicker({ role }: { role: JobRoleDefinition }) {
               aria-label={`${icon.label} icon`}
               aria-pressed={role.icon === icon.id}
               style={{ color: role.icon === icon.id ? jobRoleColorVar(role.color) : undefined }}
-              onClick={() => updateJobRole(role.id, { icon: icon.id })}
+              onClick={() => updateProjectJobRole(projectId, role.id, { icon: icon.id })}
             >
               <JobRoleIcon icon={icon.id} size={13} />
             </button>
@@ -135,7 +138,17 @@ function LookPicker({ role }: { role: JobRoleDefinition }) {
   );
 }
 
-function RoleTitle({ role, renaming, setRenaming }: { role: JobRoleDefinition; renaming: boolean; setRenaming: (on: boolean) => void }) {
+function RoleTitle({
+  projectId,
+  role,
+  renaming,
+  setRenaming,
+}: {
+  projectId: string;
+  role: JobRoleDefinition;
+  renaming: boolean;
+  setRenaming: (on: boolean) => void;
+}) {
   const [value, setValue] = useState(role.label);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -148,7 +161,7 @@ function RoleTitle({ role, renaming, setRenaming }: { role: JobRoleDefinition; r
     const next = value.trim();
     if (next && next !== role.label) {
       try {
-        updateJobRole(role.id, { label: next });
+        updateProjectJobRole(projectId, role.id, { label: next });
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
         return;
@@ -195,7 +208,7 @@ function RoleTitle({ role, renaming, setRenaming }: { role: JobRoleDefinition; r
 export function RolesView({
   projectId,
   projectName,
-  agents,
+  agents: rawAgents,
   driver,
   by = "you",
 }: {
@@ -205,11 +218,33 @@ export function RolesView({
   driver: RoleAgentDriver | null;
   by?: string;
 }) {
-  const roles = useJobRoles();
+  const roles = useProjectJobRoles(projectId);
   const state = useProjectRoles(projectId);
   useEffect(() => {
     void hydrateProjectRoles(projectId);
   }, [projectId]);
+  useEffect(() => {
+    if (!driver?.readAgentConfig || !projectId) return;
+    let live = true;
+    driver.readAgentConfig({ project: projectId }).then(
+      (read) => {
+        if (!live || read.projectMembers === undefined) return;
+        syncProjectMemberRoles(projectId, read.projectMembers[projectId] ?? {});
+      },
+      () => undefined,
+    );
+    return () => { live = false; };
+  }, [driver, projectId]);
+  const agents = useMemo(
+    () =>
+      rawAgents.map((agent) => {
+        const eff = resolveEffectiveProjectMemberRole(state, agent.agentId, agent.jobRole);
+        return eff.memberPresent
+          ? { ...agent, jobRole: eff.effectiveRoleId, memberPresent: true }
+          : { ...agent, jobRole: eff.effectiveRoleId, memberPresent: agent.memberPresent ?? false };
+      }),
+    [rawAgents, state],
+  );
   const [selection, setSelection] = useState<Selection>("base");
   const [renaming, setRenaming] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -217,9 +252,9 @@ export function RolesView({
   const jobRows = useProjectJobRows(driver, projectId, agents.map((agent) => agent.name));
 
   const roleOf = useMemo(() => (agent: RolesAgent): JobRoleDefinition | null => {
-    const resolved = resolveJobRole(roles, agent.jobRole);
+    const resolved = resolveProjectJobRole(projectId, agent.jobRole, { roles });
     return resolved && !resolved.custom ? roles.find((role) => role.id === resolved.id) ?? null : null;
-  }, [roles]);
+  }, [projectId, roles]);
   const holders = (roleId: string) => agents.filter((agent) => roleOf(agent)?.id === roleId);
   const noRole = agents.filter((agent) => !roleOf(agent));
 
@@ -247,21 +282,31 @@ export function RolesView({
   }, [selection]);
 
   function addRole() {
-    const role = addJobRole({ label: nextRoleLabel(roles), icon: "tag", color: JOB_ROLE_COLORS[roles.length % (JOB_ROLE_COLORS.length - 1)].id });
+    const role = addProjectJobRole(projectId, { label: nextRoleLabel(roles), icon: "tag", color: JOB_ROLE_COLORS[roles.length % (JOB_ROLE_COLORS.length - 1)].id });
     setSelection(role.id);
     setRenaming(true);
   }
 
   async function removeRole(role: JobRoleDefinition) {
     const held = holders(role.id);
-    deleteJobRole(role.id);
+    deleteProjectJobRole(projectId, role.id);
     setSelection("agents");
     if (driver) {
-      // Each holder is cleared on its own link's Gateway, fenced on the role
+      // Each holder is cleared inside THIS project only, fenced on the role
       // this page showed; one changed elsewhere meanwhile is left alone.
-      await Promise.allSettled(held.map((agent) => agent.gatewayUrl
-        ? driver.setJobRole({ agentId: agent.agentId, name: agent.name, gatewayUrl: agent.gatewayUrl }, null, { expected: agent.jobRole })
-        : Promise.resolve()));
+      await Promise.allSettled(held.map(async (agent) => {
+        if (!agent.gatewayUrl) return;
+        await driver.setJobRole(
+          { agentId: agent.agentId, name: agent.name, gatewayUrl: agent.gatewayUrl },
+          null,
+          {
+            expected: agent.jobRole,
+            projectId,
+            expectedMemberPresent: agent.memberPresent ?? false,
+          },
+        );
+        setProjectMemberRole(projectId, agent.agentId, null);
+      }));
     }
     setStatus(held.length
       ? `Deleted ${role.label}. ${held.map((a) => a.name).join(", ")} now ${held.length > 1 ? "have" : "has"} no role.`
@@ -313,7 +358,7 @@ export function RolesView({
         type="button"
         className="lens-roles-reset"
         onClick={() => {
-          resetJobRoles();
+          resetProjectJobRoles(projectId);
           setStatus("Roles reset to the nine defaults.");
         }}
       >
@@ -361,9 +406,9 @@ export function RolesView({
     detail = (
       <>
         <div className="lens-roles-head">
-          <LookPicker role={role} />
+          <LookPicker projectId={projectId} role={role} />
           <div className="lens-roles-head-mid">
-            <RoleTitle role={role} renaming={renaming} setRenaming={setRenaming} />
+            <RoleTitle projectId={projectId} role={role} renaming={renaming} setRenaming={setRenaming} />
             <p className="lens-roles-sub">A role never limits what an agent can do. It only preloads these skills.</p>
           </div>
           <Button

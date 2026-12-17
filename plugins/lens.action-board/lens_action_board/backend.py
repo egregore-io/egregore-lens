@@ -31,6 +31,7 @@ from lens.domains.projects.action_item_updates import (
     action_item_update_add_impl,
     action_item_updates_list_impl,
 )
+from lens.domains.projects.action_item_labels import normalize_label
 from lens.domains.projects.action_items import (
     ActionItemProjectMismatchError,
     _read_connection,
@@ -38,6 +39,7 @@ from lens.domains.projects.action_items import (
     _write_transaction,
     action_item_create_impl,
     action_item_delete_impl,
+    action_item_label_impl,
     action_item_update_impl,
     action_items_list_impl,
 )
@@ -58,6 +60,7 @@ from lens.schemas import (
     ActionItemCreateArgs,
     ActionItemDeleteArgs,
     ActionItemDocumentAddArgs,
+    ActionItemLabelArgs,
     ActionItemLinkAddArgs,
     ActionItemOrigin,
     ActionItemUpdateAddArgs,
@@ -275,7 +278,8 @@ async def _list_items(
     track_id = arguments.get("trackId")
     assignee = arguments.get("assignee")
     parent_id = arguments.get("parentId")
-    query = str(arguments.get("query") or "").strip().lower()
+    query_raw = str(arguments.get("query") or "").strip()
+    query = query_raw.lower()
     include_closed = arguments.get("includeClosed", True)
     limit = int(arguments.get("limit", 50))
 
@@ -284,27 +288,52 @@ async def _list_items(
         parent_row = _resolve_ticket_row(parent_id)
         resolved_parent = parent_row[0] if parent_row is not None else parent_id.strip()
 
+    def _passes_filters(item: ActionItem, columns: ColumnsCache) -> bool:
+        if project_id is not None and item.egregoreProjectId != project_id:
+            return False
+        if status is not None and item.status != status:
+            return False
+        if track_id is not None and (item.trackId or "") != track_id:
+            return False
+        if assignee is not None:
+            item_assignee = (item.assignee.id if item.assignee else "") or item.owner or ""
+            if item_assignee != assignee:
+                return False
+        if resolved_parent is not None and (item.parent_id or "") != resolved_parent:
+            return False
+        if not include_closed:
+            scope = columns.get(item.egregoreProjectId or "")
+            if scope.kind_of(item.status) in _TERMINAL_KINDS:
+                return False
+        return True
+
     with _read_connection() as conn, _snapshot(conn):
         columns = ColumnsCache(conn)
         matched: list[dict[str, Any]] = []
-        for item in listed.items:
-            if project_id is not None and item.egregoreProjectId != project_id:
-                continue
-            if status is not None and item.status != status:
-                continue
-            if track_id is not None and (item.trackId or "") != track_id:
-                continue
-            if assignee is not None:
-                item_assignee = (item.assignee.id if item.assignee else "") or item.owner or ""
-                if item_assignee != assignee:
+        if query_raw:
+            from lens.domains.projects.ticket_search_index import search_tickets_in_conn
+
+            by_id = {item.id: item for item in listed.items}
+            seen_ids: set[str] = set()
+            search_res = search_tickets_in_conn(
+                conn,
+                query=query_raw,
+                project_id=project_id,
+                include_closed=bool(include_closed),
+                include_ideas=True,
+                include_archived=False,
+                limit=200,
+            )
+            for hit in search_res.matches:
+                item = by_id.get(hit.item_id)
+                if item is None or item.id in seen_ids or not _passes_filters(item, columns):
                     continue
-            if resolved_parent is not None and (item.parent_id or "") != resolved_parent:
-                continue
-            if not include_closed:
-                scope = columns.get(item.egregoreProjectId or "")
-                if scope.kind_of(item.status) in _TERMINAL_KINDS:
+                seen_ids.add(item.id)
+                matched.append(to_jsonable(item))
+            # Preserve exact substring hits (e.g. assignee IDs or uncommon tokens) after semantic hits.
+            for item in listed.items:
+                if item.id in seen_ids or not _passes_filters(item, columns):
                     continue
-            if query:
                 haystack = " ".join(
                     part
                     for part in (
@@ -317,9 +346,14 @@ async def _list_items(
                     )
                     if part
                 ).lower()
-                if query not in haystack:
+                if query in haystack:
+                    seen_ids.add(item.id)
+                    matched.append(to_jsonable(item))
+        else:
+            for item in listed.items:
+                if not _passes_filters(item, columns):
                     continue
-            matched.append(to_jsonable(item))
+                matched.append(to_jsonable(item))
 
     total = len(matched)
     page = matched[:limit]
@@ -430,6 +464,8 @@ async def _create_item(
             ),
             app_handle,
         )
+    except ValueError as err:
+        raise ToolInvalidInputError(str(err)) from err
     except ActionItemProjectMismatchError as err:
         raise ToolConflictError(
             "linked parent ticket project changed before commit",
@@ -518,6 +554,8 @@ async def _update_item(
             ),
             app_handle,
         )
+    except ValueError as err:
+        raise ToolInvalidInputError(str(err)) from err
     except ActionItemProjectMismatchError as err:
         raise ToolConflictError(
             "target ticket project changed before commit",
@@ -525,6 +563,45 @@ async def _update_item(
         ) from err
     return {
         "item": to_jsonable(updated),
+        "updatedByAgentId": caller.agent_id,
+        "updatedByAgentName": caller.name,
+    }
+
+
+async def _label_item(
+    arguments: dict[str, Any],
+    caller: PluginToolCaller,
+    app_handle: Any,
+) -> dict[str, Any]:
+    item_id, expected_project_id, _ref = _bind_existing_ticket_fence(arguments, effect="write")
+    action = str(arguments.get("action") or "").strip()
+    if action not in ("add", "remove"):
+        raise ToolInvalidInputError("label_item action must be 'add' or 'remove'")
+    try:
+        normalized_label = normalize_label(arguments.get("label", ""))
+        updated = await action_item_label_impl(
+            ActionItemLabelArgs(
+                id=item_id,
+                action=action,  # type: ignore[arg-type]
+                label=normalized_label,
+                expected_project_id=expected_project_id,
+                expected_updated_at=arguments.get("expectedUpdatedAt"),
+                update_author=caller.name,
+                update_source="cli",
+            ),
+            app_handle,
+        )
+    except ValueError as err:
+        raise ToolInvalidInputError(str(err)) from err
+    except ActionItemProjectMismatchError as err:
+        raise ToolConflictError(
+            "target ticket project changed before commit",
+            resource_scope=f"mcp:action_board/write/{_scope_seg(expected_project_id)}",
+        ) from err
+    return {
+        "item": to_jsonable(updated),
+        "action": action,
+        "label": normalized_label,
         "updatedByAgentId": caller.agent_id,
         "updatedByAgentName": caller.name,
     }
@@ -994,6 +1071,7 @@ def register(host: BackendHost) -> None:
     host.tool("get_item", _get_item)
     host.tool("create_item", _create_item, scope_resolver=_create_scope_resolver)
     host.tool("update_item", _update_item, scope_resolver=_ticket_write_scope_resolver)
+    host.tool("label_item", _label_item, scope_resolver=_ticket_write_scope_resolver)
     host.tool("close_item", _close_item, scope_resolver=_ticket_write_scope_resolver)
     host.tool("comment_item", _comment_item, scope_resolver=_ticket_write_scope_resolver)
     host.tool("add_update", _add_update, scope_resolver=_ticket_write_scope_resolver)

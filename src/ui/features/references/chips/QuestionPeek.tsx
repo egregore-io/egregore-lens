@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { Check, CircleHelp, MessageSquare, SendHorizontal } from "lucide-react";
+import { ArrowUp, Check, CircleHelp, MessageSquare } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { askUserElementType, useAskUserState } from "../../chat/askUser/AskUserElement";
 import { answerText, MAX_OTHER_CHARS, MAX_REPLY_CHARS, questionValue } from "../../chat/askUser/askUserModel";
@@ -14,8 +14,9 @@ import { interactiveElementKey } from "../../chat/interactive/interactiveElement
 import { interactiveElementPreferences } from "../../chat/interactive/interactiveElementPreferences";
 import { useDiscardPeekReply, usePeekDiscussion, type PeekTarget, type PeekActions } from "./ReferencePeek";
 import { isAsk, type AskInstance } from "./QuestionReference";
-import { PeekFoot } from "./PeekFoot";
-import { PeekComposer, PeekShell, revealInPeek } from "./PeekShell";
+import { PeekFoot, PeekHeaderTools } from "./PeekFoot";
+import { PeekShell, revealInPeek } from "./PeekShell";
+import "./decisionPeekOptions.css";
 import "./question-peek.css";
 
 type Props = {
@@ -23,6 +24,7 @@ type Props = {
   actions: PeekActions;
   expanded: boolean;
   onExpand(): void;
+  onClose?(): void;
 };
 
 export function QuestionPeek({ target, ...foot }: Props) {
@@ -92,26 +94,49 @@ function OwnedQuestionPeek({ instance, questionId, ...foot }: Omit<Props, "targe
   }
   const discussionLabel = "Discussion about " + question.header;
   return <PeekShell head={
-    <div className="lens-peek-row">
-      <span className="lens-peek-lead"><Icon aria-hidden="true" /></span>
-      <div className="lens-peek-main">
-        <div className="lens-peek-l1"><span className="lens-peek-who">{questionId ?? set.setId}</span><span className="lens-peek-state">{stateLabel}</span></div>
-        <strong>{complex && !questionId ? `${set.questions.length} question${set.questions.length === 1 ? "" : "s"} from ${agentName}` : question.question}</strong>
-        <div className="lens-question-by"><Identicon seed={agentName} />{agentName}</div>
+    <header className="lens-peek-v2-header">
+      <div className="lens-peek-v2-bar">
+        <Icon aria-hidden="true" size={16} />
+        {set.questions.length > 1 && !questionId ? "Questions" : "Question"}
+        {(questionId || set.questions.length === 1) && <span className="lens-peek-scope">{questionId ?? question.id}</span>}
+        <PeekHeaderTools {...foot} />
       </div>
-    </div>
+      <div className="lens-peek-title">
+        {set.questions.length > 1 && !questionId ? `${set.questions.length} questions` : question.question}
+      </div>
+      <div className="lens-peek-meta lens-question-by">
+        <Identicon seed={agentName} />{agentName}
+        {entries.length > 0 && <span>· {entries.length} {entries.length === 1 ? "reply" : "replies"}</span>}
+        {!pending && <span className="lens-peek-state">{stateLabel}</span>}
+      </div>
+    </header>
   } foot={
-    <PeekFoot {...foot} controls={<button type="button" className="lens-peek-discuss" data-peek-discuss
+    <PeekFoot {...foot} hideExpand controls={<>
+      {sender && (freeAnswer || discussionOpen) && <form className="lens-question-reply" onSubmit={submit}>
+        <input ref={input} aria-label={freeAnswer ? "Answer " + question.header : "Reply about " + question.header}
+          placeholder={freeAnswer ? "Other answer…" : "Reply or ask"} disabled={sending} maxLength={freeAnswer ? MAX_OTHER_CHARS : MAX_REPLY_CHARS} value={text}
+          onChange={event => {
+            if (freeAnswer) setAskUserQuestionDraft(key, question.id, {...draft, other:event.target.value,skipped:false});
+            else reply.setText(event.target.value);
+            setSent(false);
+          }} />
+        <button type="submit" aria-label="Send" disabled={!text.trim() || sending || (!freeAnswer && reply.sending)}><ArrowUp aria-hidden="true" /></button>
+      </form>}
+      <button type="button" className="lens-peek-discuss" data-peek-discuss
       aria-label={discussionLabel} aria-expanded={discussionOpen}
       onClick={() => { setDiscussionOpen(!discussionOpen); if (!discussionOpen) requestAnimationFrame(() => input.current?.focus({preventScroll:true})); }}>
-      <MessageSquare aria-hidden="true" />{entries.length || null}
-    </button>} />
+      <MessageSquare aria-hidden="true" />
+      </button>
+    </>} />
   }>
     {pending && complex ? <div className="lens-question-complex">
       <askUserElementType.Render instance={{...instance,host:{ownerLabel:instance.host.ownerLabel,sendPrompt: sender ? sendAnswerPrompt : undefined}}} placement="inline" />
-    </div> : pending ? <div className="lens-question-options">
-      {question.options.map(option => <button type="button" key={option.label} data-peek-initial disabled={!sender || sending}
-        title={option.description ?? undefined} onClick={() => sendAnswer(option.label)}>{option.label}</button>)}
+    </div> : pending ? <div className="lens-question-options lens-peek-options">
+      {question.options.map((option, index) => <button className="lens-peek-option" type="button" key={option.label} data-peek-initial disabled={!sender || sending}
+        title={option.description ?? undefined} onClick={() => sendAnswer(option.label)}>
+        <span className="lens-peek-option-key" aria-hidden="true">{index < 26 ? String.fromCharCode(65 + index) : index + 1}</span>
+        <span>{option.label}</span>
+      </button>)}
     </div> : phase === "accept" ? <div className="lens-question-answer">{set.questions.map(q => {
       const value = questionValue(answers, q.id);
       return value === undefined ? null : <p key={q.id}>{complex && <b>{q.header} · </b>}{answerText(value)}</p>;
@@ -125,16 +150,6 @@ function OwnedQuestionPeek({ instance, questionId, ...foot }: Omit<Props, "targe
       {entries.slice(foot.expanded ? 0 : -2).map(entry => <div className="lens-question-comment" key={entry.rowKey}>
         <Identicon seed={entry.mine ? "You" : agentName} /><div><small>{entry.mine ? "You" : agentName}</small><p>{entry.text}</p></div>
       </div>)}
-      {sender && <PeekComposer className="lens-question-composer"><form className="lens-question-reply" onSubmit={submit}>
-        <input ref={input} aria-label={freeAnswer ? "Answer " + question.header : "Reply about " + question.header}
-          placeholder={freeAnswer ? "Answer" : "Reply or ask"} disabled={sending} maxLength={freeAnswer ? MAX_OTHER_CHARS : MAX_REPLY_CHARS} value={text}
-          onChange={event => {
-            if (freeAnswer) setAskUserQuestionDraft(key, question.id, {...draft, other:event.target.value,skipped:false});
-            else reply.setText(event.target.value);
-            setSent(false);
-          }} />
-        <button type="submit" aria-label="Send" disabled={!text.trim() || sending || (!freeAnswer && reply.sending)}><SendHorizontal aria-hidden="true" /></button>
-      </form></PeekComposer>}
       {!entries.length && !sender && <span>No discussion yet</span>}
     </div>}
   </PeekShell>;

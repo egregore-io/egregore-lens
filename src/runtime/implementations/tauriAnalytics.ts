@@ -6,7 +6,8 @@
  */
 import { invokeBackend } from "../transports/nativeBackend";
 
-export type AnalyticsWindow = "24h" | "7d" | "14d" | "30d";
+export type AnalyticsWindow = "24h" | "7d" | "14d" | "30d" | "90d";
+export type UsageSource = "proxy" | "harness";
 export type AttributionSource = "pact_episode" | "board_interval" | "unattributed";
 export type ActiveTimeSource = "pact_and_proxy" | "proxy_latency" | "none";
 export type BudgetScopeKind = "global" | "project" | "agent" | "role" | "team";
@@ -205,6 +206,7 @@ export interface AnalyticsSourcesInfo {
   nexusLogsDbAvailable: boolean;
   pactIndexAvailable: boolean;
   boardDbAvailable: boolean;
+  harnessUsageAvailable?: boolean;
   truncated: boolean;
   scannedEvents: number;
   windowStartMs: number;
@@ -311,6 +313,7 @@ export interface RequestLogRow {
   episodeId: string | null;
   inReviewRound: boolean;
   attributionSource: AttributionSource;
+  source?: UsageSource;
 }
 
 export interface AnalyticsRequestLogArgs {

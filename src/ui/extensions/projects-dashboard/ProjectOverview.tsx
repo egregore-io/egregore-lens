@@ -1,3 +1,7 @@
+import {
+  overviewStorage, RAIL_MIN, RAIL_DEFAULT, RAIL_MAX, clampRailWidth,
+  readRailWidth, saveRailWidth, subscribeRailWidth,
+} from "./overviewWidth";
 import { projectTrackers } from "./overviewTrackers";
 export { projectTrackers, type ProjectTracker } from "./overviewTrackers";
 import {
@@ -30,7 +34,7 @@ import { Chip, EmptyState, PanelSurface, ResizeHandle, SectionHeaderCount, Style
 import { Button, TooltipProvider } from "@/ui/design/primitives";
 import { setPanelDragActive } from "@/ui/extensions/host";
 import {
-  actionItemKind, countedActionItems, createExtensionStorage, isActionItemDone, NeedsYouGroupHeading,
+  actionItemKind, countedActionItems, isActionItemDone, NeedsYouGroupHeading,
   useActionColumns, WaitingAgentGroup,
 } from "@/ui/extensions/host";
 import type {
@@ -131,26 +135,6 @@ const WIDGET_GLYPHS: Record<ProjectOverviewWidgetId, LucideIcon> = {
 
 type PendingFocus = Readonly<{ control: "add" | "remove"; id: ProjectOverviewWidgetId }>;
 
-const overviewStorage = createExtensionStorage("projects-dashboard");
-const RAIL_WIDTH_KEY = "overview:rail-width:v1";
-const RAIL_MIN = 256;
-const RAIL_DEFAULT = 416;
-const RAIL_MAX = 560;
-
-function clampRailWidth(width: number) {
-  return Math.max(RAIL_MIN, Math.min(RAIL_MAX, Math.round(width)));
-}
-
-function readRailWidth() {
-  try {
-    const saved = overviewStorage.readJson<unknown>(RAIL_WIDTH_KEY, null);
-    if (typeof saved === "number" && Number.isFinite(saved)) return clampRailWidth(saved);
-  } catch {
-    // A blocked store still allows resizing for this visit.
-  }
-  return RAIL_DEFAULT;
-}
-
 function OverviewGrid({ main, below, rail, railId }: {
   main: ReactNode;
   below: ReactNode;
@@ -158,6 +142,7 @@ function OverviewGrid({ main, below, rail, railId }: {
   railId: string;
 }) {
   const [width, setWidth] = useState(readRailWidth);
+  useEffect(() => subscribeRailWidth(() => setWidth(readRailWidth())), []);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{
     pointer: number;
@@ -188,7 +173,7 @@ function OverviewGrid({ main, below, rail, railId }: {
     applyLiveRailWidth(bounded, handle);
     setWidth(bounded);
     try {
-      overviewStorage.writeJson(RAIL_WIDTH_KEY, bounded);
+      saveRailWidth(bounded);
     } catch {
       // Keep the current width when storage is unavailable.
     }
@@ -385,7 +370,7 @@ export function ProjectOverview(props: ProjectOverviewProps) {
       ?.focus();
   }, [removed, added]);
   // Everything waiting on the person (Actionables): one list for the Action
-  // Board widget's top block and the stats strip's count.
+  // Board widget's first section and the stats strip's count.
   const actionables = useOverviewActionables(props);
   const removeControl = (id: ProjectOverviewWidgetId) =>
     props.editing ? <WidgetRemoveButton id={id} onRemove={() => remove(id)} /> : null;

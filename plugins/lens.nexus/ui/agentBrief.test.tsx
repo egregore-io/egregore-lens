@@ -238,9 +238,9 @@ describe("AgentBrief", () => {
       });
       expect(ui.store.getSnapshot().members.find(member => member.name === "harbor")?.presence).toBe(presence);
       expect(pill().dataset.state).toBe("warning");
-      expect(pill().textContent).toBe(presence === "needs_setup" ? "Needs setup" : "Not responding");
+      expect(pill().textContent).toBe(presence === "needs_setup" ? "Sign-in required" : "Not responding");
       tab("Session");
-      expect(kvValue("Supervision", "nexus-agent-brief-status")).toBe(presence === "needs_setup" ? "Needs setup" : "Not responding");
+      expect(kvValue("Supervision", "nexus-agent-brief-status")).toBe(presence === "needs_setup" ? "Sign-in required" : "Not responding");
       fireEvent.click(screen.getByRole("button", { name: "Open terminal" }));
       expect(terminalOpen).toHaveBeenCalledTimes(1);
     } finally { rendered.unmount(); ui.dispose(); }
@@ -1369,6 +1369,27 @@ describe("AgentBrief", () => {
       expect(bodies).toEqual(["Third", "Newest"]);
       // The v5 placeholder is gone.
       expect(screen.queryByText(/Message previews are not available yet/)).toBeNull();
+      ui.dispose();
+    });
+
+    it("draws an Action Board comment relay as the comment card, never its JSON", async () => {
+      const relay = JSON.stringify({ type: "message-thread", source: "action-board", payload: {
+        id: "D-118/TH-617", type: "decision", seq: 2, content: "Ship **Postgres**",
+        history: "python3 -I /opt/lens_thread.py --home /data/lens history D-118/TH-617" } });
+      const dm = { entries: [
+        { messageId: "m1", from: "Operator", when: 1_000, body: relay },
+        { messageId: "m2", from: "harbor", when: 2_000, body: '{"type":"message-thread","source":"other"}' },
+      ] };
+      const { ui } = await fakeUi({ dm });
+      render(<AgentBrief ui={ui} name="harbor" />);
+      const panel = await screen.findByTestId("nexus-agent-brief-dm");
+      const card = await within(panel).findByTestId("action-board-comment");
+      expect(card.querySelector(".nx-abc-title")?.textContent).toBe("Action Board · comment by Operator on D-118");
+      expect(await within(card).findByText("Postgres", { selector: "strong" })).toBeTruthy();
+      expect(card.textContent).not.toMatch(/message-thread|payload|python3|lens_thread|history/);
+      // Another source's JSON stays as written.
+      expect([...panel.querySelectorAll(".nx-ab-msg > div > p")].map((p) => p.textContent))
+        .toEqual(['{"type":"message-thread","source":"other"}']);
       ui.dispose();
     });
 

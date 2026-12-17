@@ -17,8 +17,9 @@
 .mockups-surface:has(> [data-phone-drawer-header]) {
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
-  & .mockups-canvas { padding: 0; overflow: hidden; }
-  & .mockups-artboard:has(iframe.mockups-webview) {
+  /* A design run's boards keep V2's frame, label and scale on the phone (designRun.css). */
+  & .mockups-canvas:not(.dr-stage *) { padding: 0; overflow: hidden; }
+  & .mockups-artboard:not([data-board]):has(iframe.mockups-webview) {
     /* The phone guest owns scrolling, not the desktop zoom canvas. */
     width: 100% !important;
     height: 100% !important;
@@ -854,4 +855,12 @@
     & .lens-file-owner-prefix,
     & .lens-file-owner-label { display: none; }
   }
+}
+
+/* C47 R: a design run board keeps V2's frame. The page scrolls inside the clip; the label sits above. */
+.mockups-board-clip {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
 }

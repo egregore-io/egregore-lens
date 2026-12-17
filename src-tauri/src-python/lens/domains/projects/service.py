@@ -21,6 +21,12 @@ from lens.domains.projects.project_roles import (
     ProjectRolesReadArgs,
     ProjectRolesSaveArgs,
 )
+from lens.domains.projects.mockups import (
+    ProjectMockupsNewArgs,
+    ProjectMockupsNewResult,
+    ProjectMockupsPathArgs,
+    ProjectMockupsPathResult,
+)
 from lens.domains.projects.role_skills import (
     ProjectSkillFile,
     ProjectSkillFileArgs,
@@ -64,6 +70,10 @@ from lens.schemas import (
     ActionItemCheckDuplicatesResult,
     ActionItemRestoreArgs,
     ActionItemsArchivedListArgs,
+    ActionItemsSearchArgs,
+    ActionItemsSearchRebuildArgs,
+    ActionItemsSearchRebuildResult,
+    ActionItemsSearchResult,
     ActionItemAssociationsResult,
     ActionItemCreateArgs,
     ActionItemDeleteArgs,
@@ -78,6 +88,7 @@ from lens.schemas import (
     ActionItemLinkAddArgs,
     ActionItemLinkRemoveArgs,
     ActionItemLinkUpdateArgs,
+    ActionItemLabelArgs,
     ActionItemUpdate,
     ActionItemUpdateAddArgs,
     ActionItemUpdateArgs,
@@ -530,6 +541,18 @@ class ProjectsService(CommandService):
         return await plan_comments_resolve_impl(body, app_handle)
 
     @register_command
+    async def project_mockups_path(self, body: ProjectMockupsPathArgs, app_handle: "AppHandle") -> ProjectMockupsPathResult:
+        """wire: projects.project_mockups_path"""
+        from lens.domains.projects.mockups import project_mockups_path_impl
+        return await project_mockups_path_impl(body, app_handle)
+
+    @register_command
+    async def project_mockups_new(self, body: ProjectMockupsNewArgs, app_handle: "AppHandle") -> ProjectMockupsNewResult:
+        """wire: projects.project_mockups_new"""
+        from lens.domains.projects.mockups import project_mockups_new_impl
+        return await project_mockups_new_impl(body, app_handle)
+
+    @register_command
     async def open_project_workspace(self, body: ProjectWorkspaceArgs, app_handle: "AppHandle") -> ProjectWorkspaceResult:
         """wire: projects.open_project_workspace"""
         from lens.domains.projects.workspace import open_project_workspace_impl
@@ -755,6 +778,12 @@ class ProjectsService(CommandService):
         return await action_item_update_impl(body, app_handle)
 
     @register_command
+    async def action_item_label(self, body: ActionItemLabelArgs, app_handle: "AppHandle") -> ActionItem:
+        """wire: projects.action_item_label"""
+        from lens.domains.projects.action_items import action_item_label_impl
+        return await action_item_label_impl(body, app_handle)
+
+    @register_command
     async def action_item_delete(self, body: ActionItemDeleteArgs, app_handle: "AppHandle") -> bool:
         """wire: projects.action_item_delete"""
         from lens.domains.projects.action_items import action_item_delete_impl
@@ -791,6 +820,22 @@ class ProjectsService(CommandService):
         """wire: projects.action_items_archived_list"""
         from lens.domains.projects.action_dedupe import action_items_archived_list_impl
         return await action_items_archived_list_impl(body, app_handle)
+
+    @register_command
+    async def action_items_search(
+        self, body: ActionItemsSearchArgs, app_handle: "AppHandle"
+    ) -> ActionItemsSearchResult:
+        """wire: projects.action_items_search"""
+        from lens.domains.projects.ticket_search_index import action_items_search_impl
+        return await action_items_search_impl(body, app_handle)
+
+    @register_command
+    async def action_items_search_rebuild(
+        self, body: ActionItemsSearchRebuildArgs, app_handle: "AppHandle"
+    ) -> ActionItemsSearchRebuildResult:
+        """wire: projects.action_items_search_rebuild"""
+        from lens.domains.projects.ticket_search_index import action_items_search_rebuild_impl
+        return await action_items_search_rebuild_impl(body, app_handle)
 
     @register_command
     async def action_dedupe_sweep(

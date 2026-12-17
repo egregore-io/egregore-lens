@@ -1,5 +1,5 @@
 import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { ArrowRight, ArrowUpRight, Clock, ChevronRight } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Clock, ChevronRight, Library } from "lucide-react";
 import { Identicon, identiconMark } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
 import type { ProjectDocSummary } from "@/ui/extensions/host";
@@ -9,7 +9,9 @@ import { docRefOf, nerveAge, nerveSectionIcon, type NerveDocRef } from "./Projec
 import { nerveContributors, nerveContributorsLine, nerveByline, nerveSectionOfDoc } from "./projectWikiModel";
 import { sectionLabelFrom, type NerveSectionRecord } from "./nerveHomeApi";
 import { SectionArt } from "./SectionArt";
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import "./nerve-showcase.css";
+import "./nerveDeco.css";
 
 function Person({ name }: { name?: string | null }) {
   if (!name) return null;
@@ -20,12 +22,12 @@ function Person({ name }: { name?: string | null }) {
   );
 }
 
-function pageDate(doc: ProjectDocSummary, full = false) {
+function pageDate(doc: ProjectDocSummary, full = false, dateOnly = false) {
   const ticket = doc.header?.ticket ?? doc.metadata?.ticket;
   const date = doc.updated_at ? new Date(doc.updated_at).toLocaleDateString("en-GB", {
     day: "numeric", month: "short", year: full ? "numeric" : undefined,
   }) : "";
-  return [typeof ticket === "string" ? ticket : "", date].filter(Boolean).join(" · ");
+  return dateOnly ? date : [typeof ticket === "string" ? ticket : "", date].filter(Boolean).join(" · ");
 }
 
 export function NerveShowcase({
@@ -44,6 +46,7 @@ export function NerveShowcase({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [latest, setLatest] = useState(false);
+  const deco = useThemeScopeProps()["data-pc-design"] === "deco" && layout === "horizon";
   const writers = useMemo(() => nerveContributors(docs), [docs]);
   const label = (id: string) => sectionLabelFrom(sections, id);
   const icon = (id: string) => nerveSectionIcon(id, sections.find(s => s.id === id)?.icon);
@@ -54,11 +57,25 @@ export function NerveShowcase({
   const featured = (preferred && groups.get(preferred)?.[0]) || docs[0];
   const kind = featured ? nerveSectionOfDoc(featured) : "specs";
   const Icon = icon(kind);
+  const written = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (deco) for (const doc of docs) {
+      for (const person of nerveContributors([doc])) {
+        const key = person.toLowerCase();
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [deco, docs]);
   const contributors = (
     <aside className="lens-nerve-contributors" aria-label="Who writes here" title={nerveContributorsLine(writers)}>
       <b>Contributors</b>
       {writers.length === 0 && <span>{loaded ? "No contributors yet" : "—"}</span>}
-      {writers.slice(0, expanded ? undefined : 4).map(name => <Person key={name} name={name} />)}
+      {writers.slice(0, expanded ? undefined : 4).map(name => {
+        const count = written.get(name.toLowerCase());
+        return count ? <span key={name}><Person name={name} /> <small>{count} {count === 1 ? "page" : "pages"}</small></span>
+          : <Person key={name} name={name} />;
+      })}
       {writers.length > 4 && (
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           {expanded ? "Show fewer" : `+${writers.length - 4}`}
@@ -72,7 +89,7 @@ export function NerveShowcase({
       {layout === "horizon" ? <HorizonSky /> : <SectionArt section={kind} />}
       {featured ? (
         <button type="button" className="lens-nerve-feature-kind" onClick={() => onOpenSection(kind)}>
-          <Icon aria-hidden="true" size={17} />{label(kind)}<ChevronRight aria-hidden="true" size={17} />
+          <Icon aria-hidden="true" size={17} />{deco ? kind === "plans" ? "Featured plan" : "Featured page" : label(kind)}<ChevronRight aria-hidden="true" size={17} />
         </button>
       ) : <span className="lens-nerve-feature-kind"><Icon size={17} />{projectName}</span>}
       <button type="button" className="lens-nerve-feature-title" aria-label={featured ? `Read ${featured.title}` : "Start a page"}
@@ -81,20 +98,21 @@ export function NerveShowcase({
       </button>
       {featured && <>
         <p className="lens-nerve-feature-byline">
-          {layout === "reader" && <Person name={nerveByline(featured)} />}
-          {pageDate(featured, true)}
+          {(deco || layout === "reader") && <Person name={nerveByline(featured)} />}
+          {pageDate(featured, !deco, deco)}
         </p>
         <div className="lens-nerve-feature-meta">
-          {layout !== "reader" && <Person name={nerveByline(featured)} />}
-          <button type="button" onClick={() => onOpenDocument(docRefOf(featured))}>{layout === "horizon" ? "View details" : "Read page"} <ArrowRight size={17} /></button>
+          {!deco && layout !== "reader" && <Person name={nerveByline(featured)} />}
+          <button type="button" onClick={() => onOpenDocument(docRefOf(featured))}>{deco ? kind === "plans" ? "Read plan" : "Read page" : layout === "horizon" ? "View details" : "Read page"} <ArrowRight size={17} /></button>
         </div>
       </>}
     </section>
   );
-  const limit = ["spotlight", "library", "mosaic", "reader"].includes(layout) ? 4 : layout === "sections" ? 5 : 6;
+  const limit = deco ? 5 : ["spotlight", "library", "mosaic", "reader"].includes(layout) ? 4 : layout === "sections" ? 5 : 6;
   const recent = (
     <section className="lens-nerve-recent" aria-label="Recently updated">
-      <h2>Recently updated pages</h2>
+      <h2>{deco ? <><Clock size={16} /> Recently updated
+        {groups.has("reports") && <button type="button" onClick={() => onOpenSection("reports")}>Reports</button>}</> : "Recently updated pages"}</h2>
       {!loaded ? failed ? <p>Not read.</p> : <LoadingPlaceholder label="Loading pages..." />
         : !docs.length ? <p>Nothing written yet.</p> : (
           <ul className="lens-nerve-recent-list">
@@ -106,7 +124,7 @@ export function NerveShowcase({
                   <i><Symbol size={17} aria-hidden="true" /></i>
                   <span className="lens-nerve-recent-main">
                     <b>{doc.title}</b>
-                    <small>{label(id)} · {pageDate(doc)}</small>
+                    <small>{label(id)} · {pageDate(doc, false, deco)}</small>
                     <span className="lens-nerve-sr-only">{label(id)} · {nerveAge(doc.updated_at)}</span>
                   </span>
                   <span className="lens-nerve-read">Read <ArrowRight size={15} /></span>
@@ -116,6 +134,23 @@ export function NerveShowcase({
             })}
           </ul>
         )}
+    </section>
+  );
+  if (deco) return (
+    <section className="lens-nerve-bento nerve-deco" data-style="deco" aria-label="Page collections">
+      <section className="nerve-shelf">
+        <h2><Library size={16} /> Sections</h2>
+        {Array.from(groups, ([id, pages]) => (
+          <button type="button" key={id} data-section={id}
+            aria-label={`Open ${label(id)}, ${loaded ? pages.length : "loading"} ${pages.length === 1 ? "page" : "pages"}`}
+            onClick={() => onOpenSection(id)}>
+            <i aria-hidden="true" /><b>{label(id)}</b><small>{loaded ? pages.length : "—"}</small>
+          </button>
+        ))}
+      </section>
+      {lead}
+      {recent}
+      {contributors}
     </section>
   );
   const books = (

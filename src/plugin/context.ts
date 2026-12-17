@@ -131,6 +131,7 @@ export type PluginNavSurfacePlacement = Readonly<{
 }>;
 
 export interface PluginNav {
+  openSettings?(id: string, section?: string): boolean;
   openSurface(
     id: string,
     params?: Params,

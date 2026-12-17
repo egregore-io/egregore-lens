@@ -38,6 +38,7 @@ import {
 } from "./actionBoardStore";
 
 import { statusLabel, type ActionItem } from "./actionBoardModel";
+import { useTicketViewPrefs } from "./settings/ticketViewPrefs";
 
 type ActionBoardFilter =
   | "all"
@@ -99,8 +100,9 @@ export function ActionBoardRail({
     typeof activeParams.project === "string"
       ? activeParams.project
       : "";
-  // Picking a filter opens the list (the Projects view is retired, C-094).
-  const filterView = "list";
+  // Picking a filter opens Settings > Action Board's default view (List
+  // unless changed; the Projects view is retired, C-094).
+  const filterView = useTicketViewPrefs().defaultView;
   const openFilter = useCallback(
     (filter: ActionBoardFilter) => {
       openActionBoardRailSurface({
@@ -127,11 +129,11 @@ export function ActionBoardRail({
           project: project.name,
           projectId: project.id,
           q: "",
-          view: "list",
+          view: filterView,
         },
       });
     },
-    [extension.id, navigation],
+    [extension.id, filterView, navigation],
   );
 
   return (

@@ -1,3 +1,5 @@
+import { registerSettingsContribution } from "@/ui/extensions/host";
+import { ProjectsPreferencesSurface } from "./ProjectsPreferences";
 import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
 import { FolderKanban } from "lucide-react";
 import type { ExtensionHost, ExtensionMeta } from "@/ports";
@@ -113,4 +115,40 @@ export function registerProjectsExtension(host: ExtensionHost): void {
     companionOf: "project-coding",
     Render: ProjectCodingPanelsSurface,
   });
+  host.surfaces.register({
+    id: "projects-preferences",
+    headerInset: "offset",
+    label: "Projects preferences",
+    description: "Workspace preferences for Projects.",
+    listed: false,
+    preferredChrome: "main",
+    preferredSlot: "main",
+    Render: ProjectsPreferencesSurface,
+  });
+  const preferences = {
+    scope: "workspace",
+    sectionTabs: true,
+    sections: [
+      { key: "general", title: "General" },
+      { key: "appearance", title: "Appearance" },
+      { key: "sync", title: "Sync" },
+    ],
+    rows: [
+      { id: "pinned-projects", section: "general", label: "Pinned projects" },
+      { id: "project-links", section: "general", label: "Open Project Center" },
+      { id: "overview-width", section: "appearance", label: "Overview column width" },
+      { id: "projects-sync", section: "sync", label: "Projects sync" },
+    ],
+    id: "plugin:lens.projects:preferences",
+    owner: "plugin:lens.projects",
+    title: "Projects",
+    description: "Workspace preferences for Projects.",
+    category: "Plugins",
+    keywords: ["Pinned projects", "Overview column width", "Projects sync", "Open Project Center"],
+    route: { pageId: "plugin:lens.projects:preferences" },
+    rail: { label: "Projects", icon: "Layers", group: "Plugins", order: 220 },
+    dataBoundary: { kind: "plugin" },
+    render: { surfaceId: "extension:lens.projects:projects-preferences" },
+  } as const;
+  registerSettingsContribution(preferences);
 }

@@ -18,21 +18,25 @@ def test_registers_under_themes_namespace():
 
 def test_discover_empty_root_serves_the_bundled_lineup(tmp_path, monkeypatch):
     """A fresh install ships the bundled lineup: Void is the foundations
-    default (no theme file); Prism/Nocturne (inline cards) and Dracula/
+    default (no theme file); Starlight/Deco/Prism/Nocturne (inline cards) and Dracula/
     One Dark (More-presets modal) are bundled theme dirs."""
     monkeypatch.setenv("LENS_CONFIG_DIR", str(tmp_path))
     svc = ThemesService()
     res = _run(svc.discover(body=None, app_handle=object()))
     assert [t.id for t in res.themes] == [
         "dracula",
+        "obsidian-deco",
         "obsidian-nocturne",
         "obsidian-prism",
+        "obsidian-starlight",
         "one-dark",
     ]
     assert [t.name for t in res.themes] == [
         "Dracula",
+        "Obsidian Deco",
         "Obsidian Nocturne",
         "Obsidian Prism",
+        "Obsidian Starlight",
         "One Dark",
     ]
     assert res.snippets == [] and res.root == str(tmp_path)
@@ -60,6 +64,20 @@ def test_read_css_falls_back_to_bundled(tmp_path, monkeypatch):
     css = _run(svc.read_css(body=ThemeAssetArgs(asset_id="obsidian-nocturne"), app_handle=object()))
     assert "--lens-accent: #82a6e8" in css.css
     assert "!important" not in css.css
+
+
+def test_starlight_inherits_obsidian_surfaces(tmp_path, monkeypatch):
+    monkeypatch.setenv("LENS_CONFIG_DIR", str(tmp_path))
+    asset = _run(ThemesService().read_css(
+        body=ThemeAssetArgs(asset_id="obsidian-starlight"), app_handle=object()
+    ))
+    tokens = {line.strip().split(":", 1)[0] for line in asset.css.splitlines()
+              if line.strip().startswith("--lens-")}
+    assert "--lens-accent" in tokens
+    assert not any(token.startswith(("--lens-bg-", "--lens-surface-", "--lens-plate-"))
+                   for token in tokens)
+    assert tokens.isdisjoint({"--lens-text-primary", "--lens-chrome-bg", "--lens-stage-base",
+                              "--lens-border-default", "--lens-row-selected"})
 
 
 def test_discover_reads_community_presets_and_skips_bad_entries(tmp_path, monkeypatch):

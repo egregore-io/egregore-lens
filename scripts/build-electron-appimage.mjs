@@ -59,13 +59,33 @@ await buildAppImage();
 console.log(`Electron AppImage: ${path.relative(root, outputPath)}`);
 
 async function prepareAppDir() {
+  const prealphaPythonDir = path.join(prealphaDir, "resources", "python");
+  await assertDirectory(prealphaPythonDir, "bundled Python runtime");
+
   await fs.rm(appDir, { recursive: true, force: true });
   await fs.mkdir(payloadDir, { recursive: true });
   await fs.cp(prealphaDir, payloadDir, {
     recursive: true,
     dereference: true,
+    filter: (source) => {
+      if (source === prealphaPythonDir || source.startsWith(prealphaPythonDir + path.sep)) {
+        return false;
+      }
+      return shouldCopyPayloadFile(source);
+    },
+  });
+  // Preserve internal relative symlinks inside resources/python (e.g. python3 -> python3.x,
+  // libpython3.x.so -> libpython3.x.so.1.0) so the AppImage stays compact and relocatable.
+  await fs.cp(prealphaPythonDir, path.join(payloadDir, "resources", "python"), {
+    recursive: true,
+    dereference: false,
+    verbatimSymlinks: true,
     filter: shouldCopyPayloadFile,
   });
+  await assertExecutable(
+    path.join(payloadDir, "resources", "python", "bin", "python3"),
+    "AppDir bundled Python interpreter",
+  );
 
   await fs.mkdir(path.join(appDir, "usr", "bin"), { recursive: true });
   await fs.symlink("../lib/egregore-lens/egregore-lens", path.join(appDir, "usr", "bin", "egregore-lens"));
@@ -97,23 +117,16 @@ StartupWMClass=Egregore Lens
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-APPIMAGE_PATH="\${APPIMAGE:-\${ARGV0:-}}"
+BUNDLED_PYTHON="$HERE/usr/lib/egregore-lens/resources/python/bin/python3"
 
-if [[ -z "\${LENS_PYTHON:-}" && -z "\${VIRTUAL_ENV:-}" ]]; then
-  candidates=()
-  if [[ -n "$APPIMAGE_PATH" ]]; then
-    image_dir="$(cd "$(dirname "$APPIMAGE_PATH")" 2>/dev/null && pwd || true)"
-    if [[ -n "$image_dir" ]]; then
-      candidates+=("$image_dir/../.venv" "$image_dir/../../.venv")
-    fi
+if [[ -z "\${LENS_PYTHON:-}" ]]; then
+  if [[ ! -x "$BUNDLED_PYTHON" ]]; then
+    echo "Egregore Lens: bundled Python runtime missing at $BUNDLED_PYTHON" >&2
+    exit 1
   fi
-  candidates+=("${root}/.venv")
-  for candidate in "\${candidates[@]}"; do
-    if [[ -x "$candidate/bin/python" ]]; then
-      export VIRTUAL_ENV="$candidate"
-      break
-    fi
-  done
+  export LENS_PYTHON="$BUNDLED_PYTHON"
+  export PYTHONNOUSERSITE=1
+  unset PYTHONHOME VIRTUAL_ENV
 fi
 
 export NODE_ENV=production
@@ -190,6 +203,16 @@ async function assertDirectory(dir, label) {
     // handled below
   }
   throw new Error(`${label} not found at ${path.relative(root, dir)}`);
+}
+
+async function assertExecutable(filePath, label) {
+  try {
+    await fs.access(filePath, fs.constants.X_OK);
+    return;
+  } catch {
+    // handled below
+  }
+  throw new Error(`${label} not found or not executable at ${path.relative(root, filePath)}`);
 }
 
 function shouldCopyPayloadFile(source) {

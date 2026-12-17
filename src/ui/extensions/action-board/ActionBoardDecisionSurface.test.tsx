@@ -2,7 +2,7 @@
 // The right-panel tab a decision's comment tile opens: the decision named by
 // `D-<n>`, its comment threads with the requested one expanded and a live
 // composer, through the real runtime bindings and the fake backend.
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtensionSurfaceRenderProps, RegisteredExtension } from "@/ports";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
@@ -57,6 +57,29 @@ it("registers an independent right-panel tab addressed by the decision and threa
   });
 });
 
+it("uses the resolved decision project default and clears it on a projectless retarget", async () => {
+  const get = vi.fn(async (id: string) => ({
+    project: { id, metadata: { appearance: {
+      defaults: { accent: "Coral" },
+      board: { accent: "Gold", finish: "Solid", layout: "cards" },
+    } } },
+  }));
+  installLensRuntime(createTestRuntime({
+    actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime(),
+    projects: { lookupRef: domain.lookupRef, get } as never,
+  }));
+  const owned = backend.seedDecision({ project_id: "p1", title: "Owned" });
+  const loose = backend.seedDecision({ title: "Loose" });
+  const { navigate } = decisionTab({ decisionRef: owned.ref, projectId: "untrusted" });
+  const section = await screen.findByRole("region", { name: `Decision ${owned.ref}` });
+  await waitFor(() => expect(section.dataset.pcAccent).toBe("Coral"));
+  expect(get).toHaveBeenCalledWith("p1");
+  navigate({ decisionRef: loose.ref });
+  const next = await screen.findByRole("region", { name: `Decision ${loose.ref}` });
+  expect(next.dataset.pcAccent).toBeUndefined();
+  expect(get).not.toHaveBeenCalledWith("untrusted");
+});
+
 it("opens the decision at its comment thread, with its title and a live composer", async () => {
   const decision = backend.seedDecision({ project_id: "p1", title: "Pick a database" });
   const earlier = await domain.openCommentThread({ kind: "decision", v: 1, decisionId: decision.id });
@@ -68,7 +91,7 @@ it("opens the decision at its comment thread, with its title and a live composer
   const { updateParams } = decisionTab({ decisionRef: decision.ref, threadRef: thread.ref });
 
   expect(await screen.findByRole("heading", { name: "Pick a database" })).toBeTruthy();
-  expect(updateParams).toHaveBeenCalledWith({}, { title: `${decision.ref} · Pick a database` });
+  await waitFor(() => expect(updateParams).toHaveBeenCalledWith({}, { title: `${decision.ref} · Pick a database` }));
   const discussion = await screen.findByRole("article", { name: `Comment thread ${thread.ref}` });
   expect(discussion.querySelector("details")?.open).toBe(true);
   expect(within(discussion).getByRole("textbox", { name: `Comment on ${thread.ref}` })).toBeTruthy();

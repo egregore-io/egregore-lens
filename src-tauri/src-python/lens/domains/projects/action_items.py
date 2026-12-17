@@ -33,6 +33,7 @@ from lens.schemas import (
     ActionItem,
     ActionItemCreateArgs,
     ActionItemDeleteArgs,
+    ActionItemLabelArgs,
     ActionItemsGroupIntoStoryArgs,
     ActionItemsGroupIntoStoryResult,
     ActionItemUpdateArgs,
@@ -146,6 +147,7 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
         item.pop(derived_key, None)
     item.pop("latestUpdate", None)
     item.pop("updateCount", None)
+    item.pop("assignedAt", None)
     priority = str(item.get("priority") or "").strip()
     item["priority"] = priority if priority in _ACTION_PRIORITIES else "medium"
     assignee = item.get("assignee")
@@ -183,7 +185,11 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     track_id = item.get("trackId")
     item["trackId"] = (track_id.strip() or None) if isinstance(track_id, str) else None
     item["repo"] = str(item.get("repo") or "")
-    item["metadata"] = _flat_primitive_metadata(item.get("metadata"))
+    raw_metadata = item.get("metadata")
+    if isinstance(raw_metadata, dict) and "jira" in raw_metadata:
+        # Output-only Jira sync projection (T-1733); never stored in action_items.metadata.
+        raw_metadata = {k: v for k, v in raw_metadata.items() if k != "jira"}
+    item["metadata"] = _flat_primitive_metadata(raw_metadata)
     item["owner"] = str(item.get("owner") or "unassigned")
     item["executionMode"] = str(item.get("executionMode") or "manual")
     item["source"] = str(item.get("source") or "lens")
@@ -578,7 +584,11 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
 
 def _action_items_list_sync(*, include_archived: bool = False) -> ActionItemsListResult:
     from lens.domains.projects.action_item_associations import attach_item_association_summaries
-    from lens.domains.projects.action_item_updates import batch_update_summaries
+    from lens.domains.projects.action_item_updates import (
+        batch_latest_assigned_at,
+        batch_update_summaries,
+        resolve_assigned_at,
+    )
     from lens.domains.board.store import batch_project_active_reviews_conn
 
     # Items, columns, and update summaries come from one snapshot: a concurrent
@@ -598,6 +608,7 @@ def _action_items_list_sync(*, include_archived: bool = False) -> ActionItemsLis
             }
         columns = ColumnsCache(conn)
         summaries = batch_update_summaries(conn)
+        assigned_map = batch_latest_assigned_at(conn)
         active_reviews = batch_project_active_reviews_conn(conn)
 
         items = []
@@ -611,11 +622,15 @@ def _action_items_list_sync(*, include_archived: bool = False) -> ActionItemsLis
                 "latestUpdate": latest,
                 "updateCount": count,
                 "activeReview": active_review,
+                "assignedAt": resolve_assigned_at(served, assigned_map.get(served.id)),
             }
             if include_archived and served.canonicalItemId:
                 updates["canonicalItemRef"] = ref_by_id.get(served.canonicalItemId)
             items.append(served.model_copy(update=updates))
         items = attach_item_association_summaries(conn, columns, items)
+        from lens.domains.board.jira_sync import attach_jira_metadata_models_conn
+
+        items = attach_jira_metadata_models_conn(conn, items)
         try:
             head_row = conn.execute(
                 "SELECT head_seq FROM lens_bus_lane_heads WHERE lane = ?",
@@ -665,7 +680,10 @@ async def action_item_create_impl(
         resolve_stored_agent_id,
     )
 
+    from lens.domains.projects.action_item_labels import validate_labels_for_write
+
     item = _action_item_json(body.item)
+    item["labels"] = validate_labels_for_write(item.get("labels"))
     item["trackId"] = track_id
     item["parent_id"] = parent_id
     raw_assignee_id = str((item.get("assignee") or {}).get("id") or "")
@@ -815,13 +833,23 @@ async def action_item_create_impl(
                 f"Created as distinct ticket: {dedupe_distinct_reason}",
                 origin_actor,
             )
+        from lens.domains.projects.action_item_updates import resolve_assigned_at
+
         served = served_item(columns, _action_item_model(item, ref_number))
+        assigned_at = resolve_assigned_at(served, None)
+        if assigned_at is not None:
+            served = served.model_copy(update={"assignedAt": assigned_at})
         payload: dict[str, Any] = {"id": item["id"], "created": True}
         if track_id is not None:
             payload["trackId"] = track_id
         board_lane.stage(conn, "item", item["id"], payload)
         from lens.domains.board import store as board_store
-        board_store.sync_legacy_action_item(conn, item, ref_number)
+        board_store.sync_legacy_action_item(
+            conn,
+            item,
+            ref_number,
+            sync_brief_links=not bool(board_links),
+        )
         if parent_id is not None or board_links:
             now_s = time.time()
             if parent_id is not None:
@@ -854,6 +882,18 @@ async def action_item_create_impl(
                     to_ref=l_to_ref,
                     to_version=str(l_to_ver) if l_to_ver else None,
                     metadata=l_meta,
+                    now=now_s,
+                )
+            if board_links and str(item.get("description") or "").strip():
+                from lens.domains.board.brief_links import sync_brief_links_conn
+
+                alias = f"T-{int(ref_number)}" if ref_number is not None else None
+                sync_brief_links_conn(
+                    conn,
+                    item_id=item["id"],
+                    description=str(item.get("description") or ""),
+                    ref=alias,
+                    actor=origin_actor,
                     now=now_s,
                 )
     return served
@@ -981,10 +1021,14 @@ async def action_item_update_impl(
         patch.pop("statusRaw", None)
         # Owned by the store: a client's echo (it sends whole items) is never a request.
         patch.pop("statusChangedAt", None)
+        patch.pop("assignedAt", None)
         for archive_key in ("archivedAt", "archivedBy", "archiveReason", "canonicalItemId", "canonicalItemRef"):
             patch.pop(archive_key, None)
         if "kind" in patch:
             _require_kind(patch["kind"])
+        if "labels" in patch:
+            from lens.domains.projects.action_item_labels import validate_labels_for_write
+            patch["labels"] = validate_labels_for_write(patch["labels"])
         if "idea" in patch and not isinstance(patch["idea"], bool):
             raise RuntimeError("invalid idea flag")
         _ideas_after_update(conn, previous, patch)
@@ -1013,10 +1057,12 @@ async def action_item_update_impl(
         ref_number = _upsert_action_item(conn, item)
         served = served_item(columns, _action_item_model(item, ref_number))
         from lens.domains.projects.action_item_updates import (
+            batch_latest_assigned_at,
             batch_update_summaries,
             insert_update,
             is_redundant_auto_note,
             record_auto_updates,
+            resolve_assigned_at,
         )
 
         prev_scope = columns.get(item_scope(previous))
@@ -1059,7 +1105,13 @@ async def action_item_update_impl(
                 now_s=patch["updatedAt"] / 1000.0,
             )
         latest, count = batch_update_summaries(conn, [action_id]).get(action_id, (None, 0))
-        served = served.model_copy(update={"latestUpdate": latest, "updateCount": count})
+        assigned_at = resolve_assigned_at(
+            served,
+            batch_latest_assigned_at(conn, [action_id]).get(action_id),
+        )
+        served = served.model_copy(
+            update={"latestUpdate": latest, "updateCount": count, "assignedAt": assigned_at}
+        )
         from lens.domains.projects.action_item_associations import attach_item_association_summaries
         served = attach_item_association_summaries(conn, columns, [served])[0]
         # Done or dropped closes the ticket's open discussions in this write.
@@ -1076,6 +1128,73 @@ async def action_item_update_impl(
         sync_legacy_action_item(conn, item, ref_number, before_dict=previous, actor=resolved_author or "user")
     lifecycle.announce(app_handle, closed)
     return served
+
+
+async def action_item_label_impl(
+    body: ActionItemLabelArgs,
+    app_handle: "AppHandle",
+) -> ActionItem:
+    """Add or remove a single label on a ticket with impact:* validation (T-1745)."""
+    from lens.domains.projects.action_item_labels import apply_label_change
+    from lens.domains.projects.action_item_updates import batch_update_summaries
+
+    action_id = str(body.id or "").strip()
+    if not action_id:
+        raise RuntimeError("action item id cannot be empty")
+    # Validate action + label up front before touching the database.
+    apply_label_change([], action=body.action, label=body.label)
+
+    for attempt in range(3):
+        with _read_connection() as conn, _snapshot(conn):
+            row = conn.execute(
+                "SELECT item_json, ref_number FROM action_items WHERE id = ?",
+                (action_id,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError(f"action item not found: {action_id}")
+            current = _stored_item(row)
+            if (
+                body.expected_project_id is not None
+                and str(current.get("egregoreProjectId") or "") != body.expected_project_id
+            ):
+                raise ActionItemProjectMismatchError(action_id)
+            if body.expected_updated_at is not None and current["updatedAt"] != body.expected_updated_at:
+                raise RuntimeError("This ticket changed. Review its latest version and try again.")
+            next_labels, changed = apply_label_change(
+                current.get("labels"),
+                action=body.action,
+                label=body.label,
+            )
+            if not changed:
+                columns = ColumnsCache(conn)
+                served = served_item(columns, _action_item_from_row(row))
+                latest, count = batch_update_summaries(conn, [action_id]).get(action_id, (None, 0))
+                served = served.model_copy(update={"latestUpdate": latest, "updateCount": count})
+                from lens.domains.projects.action_item_associations import attach_item_association_summaries
+                return attach_item_association_summaries(conn, columns, [served])[0]
+            cas_updated_at = current["updatedAt"]
+
+        try:
+            return await action_item_update_impl(
+                ActionItemUpdateArgs(
+                    id=action_id,
+                    patch={"labels": next_labels},
+                    expected_project_id=body.expected_project_id,
+                    expected_updated_at=cas_updated_at,
+                    update_author=body.update_author,
+                    update_source=body.update_source,
+                ),
+                app_handle,
+            )
+        except RuntimeError as err:
+            if (
+                body.expected_updated_at is None
+                and attempt < 2
+                and "This ticket changed" in str(err)
+            ):
+                continue
+            raise
+    raise RuntimeError("This ticket changed. Review its latest version and try again.")
 
 
 def _delete_task_threads(conn: Any, task_id: str, delete_threads: bool) -> int:

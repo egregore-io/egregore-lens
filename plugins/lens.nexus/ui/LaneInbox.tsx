@@ -41,6 +41,7 @@ import {
 } from "lucide-react";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import { ReferenceText } from "@/ui/features/references/ReferenceLink";
+import { NexusWave } from "./components/NexusWave";
 import { Identicon } from "./identicon";
 import { formatFileDiscussionBadge, isDecisionDiscussion, isFileDiscussion } from "./messageThread";
 import {
@@ -176,6 +177,7 @@ function When({ item, now }: { item: InboxItem; now: number }) {
 }
 
 function Row({
+  peek = false,
   item,
   reads,
   fresh,
@@ -189,6 +191,7 @@ function Row({
   onShow,
   rowRef,
 }: {
+  peek?: boolean;
   item: InboxItem;
   reads: InboxReads | null;
   fresh: boolean;
@@ -228,7 +231,7 @@ function Row({
         <Avatar item={item} />
         <span className="nx-inbox-main">
           <span className="nx-inbox-line">
-            <span className="nx-inbox-who">{person ? item.from : inboxTitle(item)}</span>
+            <span className="nx-inbox-who">{person || (peek && !item.failure) ? item.from : inboxTitle(item)}</span>
             <PlaceMark item={item} />
             {item.failure ? (
               <span className="nx-inbox-pill" data-tone={failed ? "danger" : undefined}>not delivered</span>
@@ -237,7 +240,7 @@ function Row({
             <When item={item} now={now} />
           </span>
           <span className="nx-inbox-snip">
-            {item.category === "notification" ? <span className="nx-inbox-srcname">{item.from}</span> : null}
+            {item.category === "notification" && (!peek || item.failure) ? <span className="nx-inbox-srcname">{item.from}</span> : null}
             <ReferenceText code text={firstLine(item.body)} />
           </span>
         </span>
@@ -959,20 +962,31 @@ export function LaneInbox({
           role="region"
           aria-label="Newest in the inbox"
           onMouseEnter={peekOn}
+          onFocus={peekOn}
+          onBlur={peekOff}
           onMouseLeave={peekOff}
         >
+          <div className="nx-inbox-peek-head">
+            <NexusWave />
+            <Inbox size={16} aria-hidden="true" />
+            Inbox
+            <span className="nx-inbox-peek-n">
+              {peekNotifications === 1 ? "1 notification" : `${peekNotifications} notifications`}
+            </span>
+            <button type="button" aria-label="Dismiss inbox preview" onClick={() => setPeek(false)}>
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
           {peekList.length ? peekList.map((item) => (
-            <Row key={item.id} item={item} reads={reads} fresh={fresh.has(item.id)} selected={false} narrow={false} now={now}
+            <Row peek key={item.id} item={item} reads={reads} fresh={fresh.has(item.id)} selected={false} narrow={false} now={now}
               onSelect={() => openPanel(item.category, item.id)} />
           )) : <p className="nx-inbox-empty">Nothing yet.</p>}
           <div className="nx-inbox-peek-foot">
-            <span className="nx-inbox-peek-n">
-              <Bell aria-hidden="true" />
-              {peekNotifications === 1 ? "1 notification" : `${peekNotifications} notifications`}
-            </span>
+            <button type="button" onClick={() => openPanel(INBOX_CATEGORIES.find((category) => countOf(counts, category) > 0) ?? "dm")}>
+              <Inbox size={15} aria-hidden="true" />
+              Open inbox
+            </button>
             {counts.failed ? <span className="nx-inbox-pill" data-tone="danger">{counts.failed} not delivered</span> : null}
-            <span className="nx-inbox-fill" />
-            <span className="nx-inbox-hint">click to open</span>
           </div>
         </div>
       ) : null}

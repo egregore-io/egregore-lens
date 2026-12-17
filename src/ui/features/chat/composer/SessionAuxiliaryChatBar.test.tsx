@@ -532,15 +532,17 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
       </ChatContractProvider>,
     );
 
-    expect(
-      screen.getByText("3 queued in agent · 1 waiting in Nexus"),
-    ).toBeTruthy();
+    // T-974 (Owner): bus deliveries are not counted or shown in the queue bar;
+    // only the operator's own tray row remains.
+    expect(screen.getByText("1 queued in agent")).toBeTruthy();
     // D-91 (a): read-only terminal queue rows show "In terminal queue" with an edit-in-terminal note.
-    expect(screen.getAllByText("In terminal queue")).toHaveLength(2);
-    expect(screen.getAllByText("Edit in terminal")).toHaveLength(2);
-    expect(screen.getByText("Waiting in Nexus")).toBeTruthy();
-    expect(screen.getByText("Bus · 2 msgs ·")).toBeTruthy();
-    expect(screen.getByText("pulse ·")).toBeTruthy();
+    expect(screen.getAllByText("In terminal queue")).toHaveLength(1);
+    expect(screen.getAllByText("Edit in terminal")).toHaveLength(1);
+    expect(screen.queryByText("Waiting in Nexus")).toBeNull();
+    expect(screen.queryByText(/Bus/)).toBeNull();
+    expect(screen.queryByText(/peeta/)).toBeNull();
+    expect(screen.queryByText("triage ping")).toBeNull();
+    expect(screen.queryByText("overflow from pulse")).toBeNull();
     // Read-only tray and bus overflow rows must not expose edit/cancel buttons.
     expect(screen.queryByRole("button", { name: "Edit queued message" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel queued message" })).toBeNull();
@@ -575,8 +577,9 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
         <AuxiliaryChatBar />
       </ChatContractProvider>,
     );
-    expect(screen.getByText("Auto-sending 10 to agent…")).toBeTruthy();
-    expect(screen.getAllByText("Sending")).toHaveLength(2);
+    // 10 tray messages minus the 2-message bus batch: only the operator's 8.
+    expect(screen.getByText("Auto-sending 8 to agent…")).toBeTruthy();
+    expect(screen.getAllByText("Sending")).toHaveLength(1);
     const sendingBtn = screen.getByRole("button", {
       name: "Sending…",
     }) as HTMLButtonElement;
@@ -686,12 +689,13 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
       </ChatContractProvider>,
     );
 
-    // Reported TUI count stays 1 (NOT inflated to 2 by cmd_durable_unmatched!).
+    // Reported TUI count is NOT inflated by cmd_durable_unmatched, and (T-974)
+    // the bus tray/overflow rows are subtracted from the tray/Nexus counts.
     expect(
-      screen.getByText(
-        "1 queued in agent · 1 waiting in Nexus · 1 queued · 1 need attention",
-      ),
+      screen.getByText("1 queued · 1 need attention"),
     ).toBeTruthy();
+    expect(screen.queryByText("synthetic bus tray row")).toBeNull();
+    expect(screen.queryByText("synthetic bus overflow row")).toBeNull();
 
     // Only the command-backed read-only row (cmd_unconfirmed) offers Dismiss — NOT synthetic tray/overflow rows.
     const dismissButtons = screen.getAllByRole("button", {
@@ -701,5 +705,189 @@ describe("SessionAuxiliaryChatBar unified control requests and queue rows", () =
     fireEvent.click(dismissButtons[0]!);
     expect(removeQueuedMessage).toHaveBeenCalledTimes(1);
     expect(removeQueuedMessage).toHaveBeenCalledWith("cmd_unconfirmed");
+  });
+
+  describe("bus deliveries never appear in the queue bar", () => {
+    const sendQueuedNow = vi.fn(async () => {});
+    // The exact raw shape Owner saw: a bus batch the TUI tray holds, whose
+    // preview is the injected <nexus-batch> envelope.
+    const busTrayRow: PendingMessage = {
+      id: "native-tray:bus:m_a1,m_a2",
+      content:
+        '<nexus-batch count="2"> <nexus id="m_a1" from="triage" thread="t_1">ping</nexus>…',
+      timestamp: 0,
+      state: "completed",
+      deliveryEvidence: "native_queued",
+      queueOrigin: "bus",
+      queueLocation: "agent_tray",
+      queueMessageCount: 2,
+      readOnly: true,
+      dismissible: false,
+    };
+    const busOverflowRow: PendingMessage = {
+      id: "native-overflow:bus:m_b9",
+      content: '<nexus id="m_b9" from="nimbus">review done</nexus>',
+      timestamp: 1700,
+      state: "queued",
+      deliveryEvidence: "nexus_overflow",
+      queueOrigin: "bus",
+      queueLocation: "nexus_overflow",
+      queueFrom: "nimbus",
+      queueMessageCount: 1,
+      readOnly: true,
+      dismissible: false,
+    };
+    const ownTrayRow: PendingMessage = {
+      id: "cmd_own",
+      commandId: "cmd_own",
+      content: "also check the release notes",
+      timestamp: 1000,
+      state: "completed",
+      deliveryEvidence: "native_queued",
+      queueOrigin: "operator",
+      queueLocation: "agent_tray",
+      queueMessageCount: 1,
+      readOnly: true,
+    };
+    const tuiTrayRow: PendingMessage = {
+      id: "native-tray:terminal:2:typed in tui",
+      content: "typed in tui",
+      timestamp: 0,
+      state: "completed",
+      deliveryEvidence: "native_queued",
+      queueOrigin: "terminal",
+      queueLocation: "agent_tray",
+      queueMessageCount: 1,
+      readOnly: true,
+      dismissible: false,
+    };
+    const ownDurableRow: PendingMessage = {
+      id: "cmd_durable",
+      commandId: "cmd_durable",
+      content: "queued while the agent works",
+      timestamp: 1100,
+      state: "queued",
+      mode: "queue",
+    };
+    const contractWith = (
+      pendingMessages: PendingMessage[],
+      nativeQueueSummary?: {
+        trayCount: number;
+        trayMessageCount: number;
+        trayCapacity: number;
+        overflowCount: number;
+        sending: boolean;
+        sendNowAvailable: boolean;
+      },
+    ): ChatContract =>
+      buildChatContract({
+        ...makeSessionContract(),
+        addOns: {
+          ...createUnavailableChatAddOns(),
+          queue: {
+            available: true,
+            authority: "runtime",
+            redirectMode: "native_steer",
+            pendingMessages,
+            sendQueuedNow,
+            ...(nativeQueueSummary ? { nativeQueueSummary } : {}),
+          },
+        },
+      });
+
+    it("renders no queue bar at all when only bus deliveries are pending", () => {
+      render(
+        <ChatContractProvider
+          contract={contractWith([busTrayRow, busOverflowRow], {
+            trayCount: 1,
+            trayMessageCount: 2,
+            trayCapacity: 16,
+            overflowCount: 1,
+            sending: false,
+            sendNowAvailable: true,
+          })}
+        >
+          <AuxiliaryChatBar />
+        </ChatContractProvider>,
+      );
+      expect(screen.queryByTestId("durable-command-queue")).toBeNull();
+      expect(screen.queryByText(/Bus/)).toBeNull();
+      expect(screen.queryByText(/nexus/)).toBeNull();
+      expect(screen.queryByText(/waiting in Nexus/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Send queued now" })).toBeNull();
+    });
+
+    it("does not show Sending N to agent for a tray flush that only carries bus deliveries", () => {
+      render(
+        <ChatContractProvider
+          contract={contractWith(
+            [{ ...busTrayRow, state: "started", deliveryEvidence: "dispatching" }],
+            {
+              trayCount: 1,
+              trayMessageCount: 2,
+              trayCapacity: 16,
+              overflowCount: 0,
+              sending: true,
+              sendNowAvailable: false,
+            },
+          )}
+        >
+          <AuxiliaryChatBar />
+        </ChatContractProvider>,
+      );
+      expect(screen.queryByTestId("durable-command-queue")).toBeNull();
+      expect(screen.queryByText(/Sending/)).toBeNull();
+    });
+
+    it("keeps the operator's own, TUI-typed and durable rows and excludes bus rows from every count", () => {
+      render(
+        <ChatContractProvider
+          contract={contractWith(
+            [ownTrayRow, busTrayRow, tuiTrayRow, busOverflowRow, ownDurableRow],
+            {
+              trayCount: 3,
+              trayMessageCount: 4,
+              trayCapacity: 16,
+              overflowCount: 1,
+              sending: false,
+              sendNowAvailable: true,
+            },
+          )}
+        >
+          <AuxiliaryChatBar />
+        </ChatContractProvider>,
+      );
+      const bar = screen.getByTestId("durable-command-queue");
+      // 4 tray messages minus the 2-message bus batch; the bus overflow row is
+      // not "waiting in Nexus" for the operator.
+      expect(screen.getByText("2 queued in agent · 1 queued")).toBeTruthy();
+      expect(screen.getByText("also check the release notes")).toBeTruthy();
+      expect(screen.getByText("typed in tui")).toBeTruthy();
+      expect(screen.getByText("TUI ·")).toBeTruthy();
+      expect(screen.getByText("queued while the agent works")).toBeTruthy();
+      expect(bar.textContent).not.toMatch(/Bus|nexus|trisha|neon|Waiting in Nexus/);
+      // Send now still targets the operator's own tray rows.
+      expect(screen.getByRole("button", { name: "Send queued now" })).toBeTruthy();
+    });
+
+    it("leaves a bus-free queue (own rows, steering) untouched", () => {
+      const steering: PendingMessage = {
+        ...ownDurableRow,
+        id: "cmd_steer",
+        commandId: "cmd_steer",
+        content: "steer: stop and fix the test first",
+        mode: "redirect",
+      };
+      render(
+        <ChatContractProvider
+          contract={contractWith([ownDurableRow, steering])}
+        >
+          <AuxiliaryChatBar />
+        </ChatContractProvider>,
+      );
+      expect(screen.getByTestId("durable-command-queue")).toBeTruthy();
+      expect(screen.getByText("queued while the agent works")).toBeTruthy();
+      expect(screen.getByText("steer: stop and fix the test first")).toBeTruthy();
+    });
   });
 });

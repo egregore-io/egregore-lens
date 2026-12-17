@@ -40,12 +40,14 @@ export function formatEffortLabel(id: string): string {
 
 export { NO_COMPACTION_SIGNAL_HARNESSES };
 
+// T-1763: prefer the harness's selected (`configured`) model over per-turn or per-response
+// fallback so auxiliary/side-call responses never override the selected model.
 export const MODEL_REPORT_SLOTS = [
-  ["responseReported", "response"],
-  ["turnSelected", "turn selection"],
   ["configured", "configured"],
+  ["turnSelected", "turn selection"],
+  ["responseReported", "response"],
 ] as const satisfies readonly [
-  keyof Pick<RuntimeModelReport, "responseReported" | "turnSelected" | "configured">,
+  keyof Pick<RuntimeModelReport, "configured" | "turnSelected" | "responseReported">,
   string,
 ][];
 
@@ -174,10 +176,13 @@ export function resolveBriefModelFact({
     return EMPTY_MODEL_FACT;
   }
 
-  if (!modelId && currentCatalog?.reported) {
-    modelId = currentCatalog.reported.modelId;
-    sourceLabel =
-      currentCatalog.reported.kind === "responseReported" ? "response" : "configured";
+  if (currentCatalog?.reported) {
+    if (!modelId || (currentCatalog.reported.kind === "configured" && sourceLabel !== "configured")) {
+      modelId = currentCatalog.reported.modelId;
+      sourceLabel =
+        currentCatalog.reported.kind === "responseReported" ? "response" : "configured";
+      historical = false;
+    }
   }
 
   if (!modelId && currentCatalog?.current) {
@@ -260,9 +265,20 @@ export function resolveBriefContextFact({
     const observation = slot.observation;
     const remaining = observation.remainingPercent;
     const usedPct = observation.usedPercent;
+    const capTokens = observation.effectiveCapacityTokens?.value;
+    const derivedFromTokens =
+      capTokens !== undefined && capTokens > 0
+        ? observation.remainingTokens !== undefined
+          ? Math.min(100, Math.max(0, Math.round((observation.remainingTokens.value / capTokens) * 100)))
+          : observation.usedTokens !== undefined
+            ? Math.min(100, Math.max(0, Math.round((Math.max(0, capTokens - observation.usedTokens.value) / capTokens) * 100)))
+            : undefined
+        : undefined;
     const remainingPercent =
       remaining?.value ??
-      (usedPct && usedPct.value <= 100 ? 100 - usedPct.value : undefined);
+      (usedPct !== undefined ? Math.min(100, Math.max(0, 100 - usedPct.value)) : undefined) ??
+      derivedFromTokens;
+    const derived = !remaining && (usedPct !== undefined || derivedFromTokens !== undefined);
     const primaryMetric =
       remaining ??
       usedPct ??
@@ -270,7 +286,7 @@ export function resolveBriefContextFact({
       observation.usedTokens ??
       observation.effectiveCapacityTokens;
     const provenance =
-      !remaining && usedPct && primaryMetric?.provenance === "native"
+      derived && primaryMetric?.provenance === "native"
         ? "derived"
         : primaryMetric?.provenance;
     return {

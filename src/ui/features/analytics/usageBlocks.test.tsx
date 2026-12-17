@@ -1,15 +1,22 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LensAnalyticsRuntime } from "@/runtime";
 import { AgentUsageCard } from "./AgentUsageCard";
-import { TicketUsageFold } from "./TicketUsageFold";
+import { TicketAnalyticsLink } from "./TicketAnalyticsLink";
 import { ProjectModelUsage } from "./ProjectModelUsage";
 import { TeamUsageCells, teamUsageFrom } from "./TeamUsage";
 import { createFixtureAnalytics, fixtureSummary } from "./analyticsFixtures";
 import { requestPaneActivation } from "@/ui/workbench/routing/paneActivation";
+import { ProjectWorkUsage } from "./ProjectWorkUsage";
+import { openProjectWork, projectWorkViewRef, takePendingProjectWork } from "./projectWorkLink";
 
 vi.mock("@/ui/workbench/routing/paneActivation", () => ({ requestPaneActivation: vi.fn() }));
+const navigation = vi.hoisted(() => ({ to: vi.fn(), current: true as boolean }));
+vi.mock("@/stores/workbench/navigation/NavigationProvider", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/workbench/navigation/NavigationProvider")>()),
+  useNavigationOptional: () => (navigation.current ? navigation : null),
+}));
 
 afterEach(cleanup);
 
@@ -25,41 +32,90 @@ function spied(opts: Parameters<typeof createFixtureAnalytics>[0] = {}): LensAna
   };
 }
 
-describe("Ticket details · Usage fold", () => {
-  it("shows the ticket's totals, review rounds and per-agent split", async () => {
+describe("Ticket details · Analytics link", () => {
+  it("shows only a link and opens Projects analytics (Work, by ticket) on the ticket's project", () => {
     const api = spied();
-    render(<TicketUsageFold api={api} ticketRef="T-1626" ticketTitle="Per-agent analytics" />);
-    await screen.findByTestId("tu-tokens");
-    expect(api.ticketUsage).toHaveBeenCalledWith(expect.objectContaining({ ticketRef: "T-1626" }));
-    expect(screen.getByTestId("tu-tokens").textContent).toBe("Tokens6.8M");
-    expect(screen.getByTestId("tu-cost").textContent).toBe("Est. cost$58.10");
-    expect(screen.getByTestId("tu-active").textContent).toBe("Active turn time7h 50m");
-    expect(screen.getByTestId("tu-rounds").textContent).toBe("Review rounds2 1 held");
-    // Rounds in order, whatever order the timeline arrives in.
-    expect(screen.getAllByText(/^Round \d/).map((el) => el.textContent)).toEqual(["Round 1 · Held", "Round 2 · Passed"]);
-    const agents = screen.getAllByTestId("tu-agent");
-    expect(agents.map((a) => a.textContent)).toEqual([
-      "kernelBuilder4.1M · 4h 46m$39.202 models",
-      "runnerReviewer1.9M · 1h 58m$12.602 review verdicts",
-      "OrbitUI builder800K · 1h 06m$6.301 model",
-    ]);
-    // Summary count and no ticket number anywhere.
-    expect(screen.getAllByText("6.8M")).toHaveLength(2);
-    expect(document.body.textContent).not.toContain("T-1626");
-
-    fireEvent.click(screen.getByRole("button", { name: /View in analytics/ }));
-    expect(requestPaneActivation).toHaveBeenCalledWith("context_explorer");
+    const work = vi.fn();
+    const nexus = vi.fn();
+    window.addEventListener("lens:project-work-focus", (e) => work((e as CustomEvent).detail));
+    window.addEventListener("lens:analytics-focus", (e) => nexus((e as CustomEvent).detail));
+    render(<TicketAnalyticsLink api={api} ticketRef="T-1626" ticketTitle="Per-agent analytics" projectId="p_lens" />);
+    expect(api.ticketUsage).not.toHaveBeenCalled();
+    expect(screen.queryByText("Usage")).toBeNull();
+    expect(document.body.textContent).toBe("View in Analytics");
+    fireEvent.click(screen.getByRole("button", { name: /View in Analytics/ }));
+    expect(work).toHaveBeenCalledWith({ projectId: "p_lens", group: "Ticket", ticketRef: "T-1626", ticketTitle: "Per-agent analytics" });
+    expect(navigation.to).toHaveBeenCalledWith(projectWorkViewRef("p_lens"));
+    expect(navigation.to).toHaveBeenCalledWith(expect.objectContaining({ params: { projectId: "p_lens" }, subView: { tab: "statistics" } }));
+    // Not Nexus Analytics.
+    expect(nexus).not.toHaveBeenCalled();
+    expect(requestPaneActivation).not.toHaveBeenCalled();
   });
 
-  it("says when the ticket has no usage or the proxy log is missing", async () => {
-    render(<TicketUsageFold api={spied({ empty: true })} ticketRef="T-1" />);
-    await screen.findByText("No proxy usage recorded on this ticket yet.");
-    cleanup();
-    render(<TicketUsageFold api={spied({ proxyMissing: true })} ticketRef="T-1" />);
-    await screen.findByText(/Proxy log unavailable/);
-    cleanup();
-    const { container } = render(<TicketUsageFold api={null} ticketRef="T-1" />);
+  it("renders nothing without an analytics runtime, a project or navigation", () => {
+    const { container } = render(<TicketAnalyticsLink api={null} ticketRef="T-1" projectId="p" />);
     expect(container.textContent).toBe("");
+    cleanup();
+    expect(render(<TicketAnalyticsLink api={spied()} ticketRef="T-1" projectId={null} />).container.textContent).toBe("");
+    cleanup();
+    navigation.current = false;
+    expect(render(<TicketAnalyticsLink api={spied()} ticketRef="T-1" projectId="p" />).container.textContent).toBe("");
+    navigation.current = true;
+  });
+});
+
+describe("Projects analytics · Work", () => {
+  // A link clicked above with no Work view open leaves its focus waiting.
+  beforeEach(() => void takePendingProjectWork("p_lens"));
+  it("reads this project's usage and groups it by ticket, role, episode and review round", async () => {
+    const api = spied();
+    render(<ProjectWorkUsage api={api} projectId="p_lens" days={14} timezone="UTC" />);
+    const card = screen.getByTestId("project-work-usage");
+    await within(card).findByText("Per-agent and per-ticket analytics from proxy usage");
+    expect(api.summary).toHaveBeenCalledWith(expect.objectContaining({ window: "14d", projectId: "p_lens", ticketRef: null }));
+    const groups = within(card).getByRole("group", { name: "Group by" });
+    // No Project grouping: the view is per project (no workspace-level Projects analytics exists).
+    expect(within(groups).getAllByRole("button").map((b) => b.textContent)).toEqual(["Ticket", "Role", "Episode", "Review rounds"]);
+    expect(within(card).getByText("Unattributed")).toBeTruthy();
+    expect(within(card).getByLabelText("2 held, 1 passed")).toBeTruthy();
+    expect(card.textContent).not.toMatch(/T-\d+/);
+    fireEvent.click(within(groups).getByRole("button", { name: "Role" }));
+    expect(within(card).getByText("Project manager")).toBeTruthy();
+    fireEvent.click(within(groups).getByRole("button", { name: "Episode" }));
+    expect(within(card).getAllByText(/^Episode · /, { selector: ".lens-an-work-name" })).toHaveLength(4);
+    fireEvent.click(within(groups).getByRole("button", { name: "Review rounds" }));
+    expect(within(card).getByText("18 rounds · 12 passed · 6 held")).toBeTruthy();
+  });
+
+  it("focuses the ticket a link names, on mount and when already open", async () => {
+    const api = spied();
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    openProjectWork({ projectId: "p_lens", group: "Ticket", ticketRef: "T-1580", ticketTitle: "Gallery images" }, navigation);
+    render(<ProjectWorkUsage api={api} projectId="p_lens" days={7} timezone="UTC" />);
+    await screen.findByRole("button", { name: "Clear ticket Gallery images" });
+    // Brought into sight once its usage is in; the waiting focus is used up.
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+    expect(takePendingProjectWork("p_lens")).toBeNull();
+    expect(api.summary).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: "p_lens", ticketRef: "T-1580" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear ticket Gallery images" }));
+    await waitFor(() => expect(api.summary).toHaveBeenLastCalledWith(expect.objectContaining({ ticketRef: null })));
+
+    // Already open: a ticket link on another group switches back to Ticket.
+    fireEvent.click(screen.getByRole("button", { name: "Role" }));
+    act(() => openProjectWork({ projectId: "p_lens", group: "Ticket", ticketRef: "T-1544", ticketTitle: "Push lanes" }, navigation));
+    await screen.findByRole("button", { name: "Clear ticket Push lanes" });
+    expect(screen.getByRole("button", { name: "Ticket" }).getAttribute("aria-pressed")).toBe("true");
+    expect(api.summary).toHaveBeenLastCalledWith(expect.objectContaining({ ticketRef: "T-1544" }));
+
+    // Another project's link is not this view's.
+    act(() => openProjectWork({ projectId: "p_nexus", ticketRef: "T-1", ticketTitle: "Other" }, navigation));
+    expect(screen.queryByRole("button", { name: "Clear ticket Other" })).toBeNull();
+  });
+
+  it("says when the Board is missing for tickets and review rounds", async () => {
+    render(<ProjectWorkUsage api={spied({ boardMissing: true })} projectId="p_lens" days={7} timezone="UTC" />);
+    await screen.findByText(/Action Board unavailable: tickets and review rounds/);
   });
 });
 
@@ -106,7 +162,7 @@ describe("Project Statistics · Model usage", () => {
 });
 
 describe("Session Brief usage card", () => {
-  it("switches range, disables 90d and shows the agent's daily budget", async () => {
+  it("switches range, offers 90d as weekly and shows the agent's daily budget", async () => {
     const api = spied();
     render(<AgentUsageCard api={api} agentId="a_orbit" agentName="Orbit" />);
     await screen.findByText("Hourly");
@@ -114,11 +170,14 @@ describe("Session Brief usage card", () => {
     expect(screen.getByText("1.72M")).toBeTruthy();
     expect(screen.getByText("56% of daily")).toBeTruthy();
     const range = screen.getByRole("group", { name: "Range" });
-    expect((within(range).getByRole("button", { name: "90d" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(range).getByRole("button", { name: "90d" }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(within(range).getByRole("button", { name: "7d" }));
     await screen.findByText("Daily");
     expect(api.agentUsage).toHaveBeenLastCalledWith(expect.objectContaining({ window: "7d" }));
     expect(screen.getByText("11.1M")).toBeTruthy();
+    fireEvent.click(within(range).getByRole("button", { name: "90d" }));
+    await screen.findByText("Weekly");
+    expect(api.agentUsage).toHaveBeenLastCalledWith(expect.objectContaining({ window: "90d" }));
     // No Nexus role on the brief.
     expect(screen.queryByText("UI builder")).toBeNull();
   });

@@ -44,6 +44,8 @@ it("links only a unique real question of the owning conversation, by source set 
 });
 it("quick answer posts the canonical answer to this set and locks on receipt", async () => {
   render(<InteractiveElementsProvider ownerKey={owner} elements={[element()]}>{card}</InteractiveElementsProvider>);
+  expect(screen.queryByText(setId)).toBeNull();
+  expect(screen.getByText("Q-12")).toBeTruthy();
   fireEvent.click(screen.getByRole("button",{name:"On hover only"}));
   await waitFor(()=>expect(screen.getByText("Answered")).toBeTruthy());
   expect(parseAskUserMarker(send.mock.calls[0][0])).toMatchObject({kind:"answers",setId,answers:{"Q-12":"On hover only"}});

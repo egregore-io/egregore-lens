@@ -1,16 +1,43 @@
 import { useSyncExternalStore } from "react";
+import {
+  isJobRoleColorToken,
+  isJobRoleIconId,
+  type JobRoleColorToken,
+  type JobRoleIconId,
+} from "@/ui/design/patterns/badges/jobRoleVisuals";
 
 /**
- * Per-project role setup (T-646, register R). The role LIST (id, name, icon,
- * colour) is the one shared catalogue in
- * `@/stores/workbench/appChrome/jobRolesSettings`; this store holds only what
- * a role means inside one project, keyed by the catalogue's stable role id:
- * the skills every agent preloads here, the skills each role preloads here,
- * the Jobs each role brings here, and the project's record of role changes.
+ * Per-project role definitions & setup (T-646, T-1611, T-1769). Each project
+ * owns its own role definitions (id, label, icon, colour, retired tombstones)
+ * alongside what each role means inside that project (base skills, per-role
+ * skills, MCP servers, Hub tool grants, Jobs, and role-change history),
+ * persisted durably in `LENS_DATA_HOME/projects/<projectId>/roles.json`.
  *
  * Nothing here limits what an agent may do: no permission or Gateway auth
  * role is read or written.
  */
+
+export type ProjectRoleDefinition = Readonly<{
+  id: string;
+  label: string;
+  icon: JobRoleIconId;
+  color: JobRoleColorToken;
+}>;
+
+export const DEFAULT_PROJECT_ROLE_DEFINITIONS: readonly ProjectRoleDefinition[] = Object.freeze([
+  { id: "pm", label: "PM", icon: "compass", color: "amber" },
+  { id: "designer", label: "Designer", icon: "palette", color: "pink" },
+  { id: "builder-backend", label: "Builder backend", icon: "server", color: "blue" },
+  { id: "builder-ui", label: "Builder UI", icon: "layout", color: "indigo" },
+  { id: "reviewer", label: "Reviewer", icon: "shield-check", color: "purple" },
+  { id: "evaluator", label: "Evaluator", icon: "gauge", color: "green" },
+  { id: "integrator", label: "Integrator", icon: "git-merge", color: "orange" },
+  { id: "researcher", label: "Researcher", icon: "search", color: "red" },
+  { id: "assistant", label: "Assistant", icon: "sparkles", color: "neutral" },
+]);
+
+const LEGACY_GLOBAL_ROLES_STORAGE_KEY = "lens.agent-job-roles.v1";
+export const PROJECT_ROLE_DEFINITIONS_MIGRATED_KEY = "lens.project-role-definitions.migrated.v1";
 
 export type RoleJobKind = "routine" | "notice";
 /** "each": every holder runs its own copy (default). "one": it runs once,
@@ -62,6 +89,17 @@ export type RoleChange = Readonly<{
 export type ProjectRolesState = Readonly<{
   /** Skills every agent in this project preloads, after the base skill. */
   baseSkills: readonly string[];
+  /** Per-project role definitions (names, icons, colours) (T-1769). */
+  definitions?: readonly ProjectRoleDefinition[];
+  /** Role IDs retired (deleted) inside this project only (T-1769). */
+  retiredRoleIds?: readonly string[];
+  /** Preserved metadata for retired role IDs so history stays resolvable (T-1769). */
+  retiredDefinitions?: readonly ProjectRoleDefinition[];
+  /** True once this project's role definitions were explicitly stored/migrated. */
+  definitionsMigrated?: boolean;
+  /** Per-project agent role assignments preserving three-state semantics (T-1770):
+   *  absent key = legacy fallback; key -> null = explicitly unassigned; key -> roleId = assigned. */
+  memberRoles?: Readonly<Record<string, string | null>>;
   roles: Readonly<Record<string, ProjectRoleSetup>>;
   /** Jobs created from a role page in this project. */
   jobs: readonly RoleJob[];
@@ -81,7 +119,12 @@ const HUB_GRANT_TARGET_RE = /^(\*|[A-Za-z0-9_-]{1,64}(\/[A-Za-z0-9_-]{1,64})?)$/
 export type ProjectRolesPersistenceDoc = Readonly<{
   exists: boolean;
   revision: number;
+  definitionsMigrated?: boolean;
   baseSkills: readonly string[];
+  definitions?: readonly ProjectRoleDefinition[];
+  retiredRoleIds?: readonly string[];
+  retiredDefinitions?: readonly ProjectRoleDefinition[];
+  memberRoles?: Readonly<Record<string, string | null>>;
   roles: Readonly<Record<string, ProjectRoleSetup>>;
   jobs: readonly RoleJob[];
   changes: readonly RoleChange[];
@@ -107,6 +150,7 @@ const snapshots = new Map<string, ProjectRolesState>();
 let persistence: ProjectRolesPersistence | null = null;
 const revisions = new Map<string, number>();
 const saveChains = new Map<string, Promise<void>>();
+const syncedProjectMembers = new Set<string>();
 let globalDefaultsCache: Readonly<Record<string, ProjectRoleSetup>> = Object.freeze({});
 
 function uniqueStrings(input: unknown, valid: (value: string) => boolean): string[] {
@@ -208,6 +252,95 @@ function normalizeChange(input: unknown): RoleChange | null {
   };
 }
 
+function normalizeRoleDefinitionsList(input: unknown): ProjectRoleDefinition[] | undefined {
+  if (!Array.isArray(input)) return undefined;
+  const seen = new Set<string>();
+  const out: ProjectRoleDefinition[] = [];
+  for (const item of input) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    const id = typeof record.id === "string" ? record.id.trim().toLowerCase() : "";
+    const label = typeof record.label === "string" ? record.label.trim() : "";
+    if (!id || !label || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      label,
+      icon: isJobRoleIconId(record.icon) ? record.icon : "tag",
+      color: isJobRoleColorToken(record.color) ? record.color : "neutral",
+    });
+  }
+  return out;
+}
+
+function normalizeRetiredRoleIdsList(
+  input: unknown,
+  active: readonly ProjectRoleDefinition[] | undefined,
+): string[] {
+  if (!Array.isArray(input)) return [];
+  const activeIds = new Set((active ?? []).map((r) => r.id.toLowerCase()));
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of input) {
+    if (typeof item !== "string") continue;
+    const clean = item.trim().toLowerCase();
+    if (!clean || activeIds.has(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+function readLegacyGlobalRoleSnapshot(): {
+  roles: ProjectRoleDefinition[];
+  retiredIds: string[];
+  hasCustomStorage: boolean;
+} {
+  const defaults = DEFAULT_PROJECT_ROLE_DEFINITIONS.map((r) => ({ ...r }));
+  if (typeof window === "undefined") {
+    return { roles: defaults, retiredIds: [], hasCustomStorage: false };
+  }
+  try {
+    const raw = window.localStorage.getItem(LEGACY_GLOBAL_ROLES_STORAGE_KEY);
+    if (!raw) return { roles: defaults, retiredIds: [], hasCustomStorage: false };
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      const roles = normalizeRoleDefinitionsList(parsed) ?? defaults;
+      return { roles, retiredIds: [], hasCustomStorage: true };
+    }
+    if (parsed && typeof parsed === "object") {
+      const rec = parsed as Record<string, unknown>;
+      if (Array.isArray(rec.roles)) {
+        const roles = normalizeRoleDefinitionsList(rec.roles) ?? defaults;
+        return {
+          roles,
+          retiredIds: normalizeRetiredRoleIdsList(rec.retiredIds, roles),
+          hasCustomStorage: true,
+        };
+      }
+    }
+  } catch {
+    // Fall back to defaults on corrupt legacy localStorage.
+  }
+  return { roles: defaults, retiredIds: [], hasCustomStorage: false };
+}
+
+function normalizeMemberRolesMap(input: unknown): Record<string, string | null> | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const out: Record<string, string | null> = {};
+  for (const [rawAid, rawRole] of Object.entries(input as Record<string, unknown>)) {
+    const aid = rawAid.trim();
+    if (!aid) continue;
+    if (rawRole === null) {
+      out[aid] = null;
+    } else if (typeof rawRole === "string") {
+      const clean = rawRole.trim();
+      out[aid] = clean || null;
+    }
+  }
+  return out;
+}
+
 export function normalizeProjectRolesState(input: unknown): ProjectRolesState {
   if (!input || typeof input !== "object" || Array.isArray(input)) return defaultState();
   const record = input as Record<string, unknown>;
@@ -227,10 +360,23 @@ export function normalizeProjectRolesState(input: unknown): ProjectRolesState {
   const changes = Array.isArray(record.changes)
     ? record.changes.map(normalizeChange).filter((c): c is RoleChange => c !== null).slice(0, MAX_CHANGES)
     : [];
+  const definitions = normalizeRoleDefinitionsList(record.definitions);
+  const retiredRoleIds = normalizeRetiredRoleIdsList(record.retiredRoleIds, definitions);
+  const retiredDefinitions = normalizeRoleDefinitionsList(record.retiredDefinitions);
+  const definitionsMigrated =
+    typeof record.definitionsMigrated === "boolean"
+      ? record.definitionsMigrated
+      : definitions !== undefined;
+  const memberRoles = normalizeMemberRolesMap(record.memberRoles);
   return {
     baseSkills: Array.isArray(record.baseSkills)
       ? uniqueStrings(record.baseSkills, (s) => SKILL_NAME_RE.test(s))
       : [...DEFAULT_BASE_SKILLS],
+    ...(definitions !== undefined ? { definitions } : {}),
+    ...(retiredRoleIds.length > 0 ? { retiredRoleIds } : {}),
+    ...(retiredDefinitions && retiredDefinitions.length > 0 ? { retiredDefinitions } : {}),
+    ...(definitionsMigrated ? { definitionsMigrated: true } : {}),
+    ...(memberRoles !== undefined ? { memberRoles } : {}),
     roles,
     jobs,
     changes,
@@ -362,23 +508,118 @@ function readLegacyLocalEntry(projectId: string): ProjectRolesState | null {
   }
 }
 
-/** Hydrate one project's durable role setup from disk, performing an idempotent one-time
- *  import from legacy browser localStorage (`lens.project-roles.v1`) when disk has no file yet. */
+function readDefinitionsMigratedSet(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = window.localStorage.getItem(PROJECT_ROLE_DEFINITIONS_MIGRATED_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function markDefinitionsMigrated(projectId: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    const set = readDefinitionsMigratedSet();
+    set.add(projectId);
+    window.localStorage.setItem(PROJECT_ROLE_DEFINITIONS_MIGRATED_KEY, JSON.stringify([...set]));
+  } catch {
+    // ignore storage quota / private mode
+  }
+}
+
+/** Update per-project role definitions & retired tombstones atomically with durable persistence (T-1769). */
+export function updateProjectRoleDefinitionsState(
+  projectId: string,
+  change: (current: {
+    definitions: readonly ProjectRoleDefinition[];
+    retiredRoleIds: readonly string[];
+    retiredDefinitions: readonly ProjectRoleDefinition[];
+  }) => {
+    definitions: readonly ProjectRoleDefinition[];
+    retiredRoleIds: readonly string[];
+    retiredDefinitions: readonly ProjectRoleDefinition[];
+  },
+): ProjectRolesState {
+  return update(projectId, (state) => {
+    const fallbackGlobal = state.definitions === undefined ? readLegacyGlobalRoleSnapshot() : null;
+    const baseDefs = state.definitions ?? fallbackGlobal?.roles ?? DEFAULT_PROJECT_ROLE_DEFINITIONS;
+    const baseRetired = state.retiredRoleIds ?? fallbackGlobal?.retiredIds ?? [];
+    const baseRetiredDefs = state.retiredDefinitions ?? [];
+    const next = change({
+      definitions: baseDefs,
+      retiredRoleIds: baseRetired,
+      retiredDefinitions: baseRetiredDefs,
+    });
+    const normDefs = next.definitions.map((d) => ({ ...d }));
+    const normRetired = normalizeRetiredRoleIdsList(next.retiredRoleIds, normDefs);
+    const activeSet = new Set(normDefs.map((d) => d.id.toLowerCase()));
+    const normRetiredDefs = next.retiredDefinitions
+      .filter((d) => !activeSet.has(d.id.toLowerCase()))
+      .map((d) => ({ ...d }));
+    return {
+      ...state,
+      definitions: normDefs,
+      retiredRoleIds: normRetired,
+      retiredDefinitions: normRetiredDefs,
+      definitionsMigrated: true,
+    };
+  });
+}
+
+/** Hydrate one project's durable role setup & definitions from disk, performing an idempotent
+ *  one-time import from legacy browser localStorage (`lens.project-roles.v1` and global
+ *  `lens.agent-job-roles.v1`) without overwriting durable disk truth. */
 export async function hydrateProjectRoles(projectId: string): Promise<ProjectRolesState> {
   const driver = persistence;
   if (!driver || !projectId) return readProjectRoles(projectId);
   let doc = await driver.read(projectId);
-  if (!doc.exists && !readMigratedSet().has(projectId)) {
+  const legacyGlobal = readLegacyGlobalRoleSnapshot();
+  const needsLegacySetupImport = !doc.exists && !readMigratedSet().has(projectId);
+  const needsGlobalDefsImport =
+    !doc.definitionsMigrated &&
+    !readDefinitionsMigratedSet().has(projectId) &&
+    legacyGlobal.hasCustomStorage;
+  if (needsLegacySetupImport) {
     const legacy = readLegacyLocalEntry(projectId);
-    if (legacy) {
-      doc = await driver.importLegacy(projectId, legacy);
+    if (legacy || needsGlobalDefsImport) {
+      const merged: ProjectRolesState = {
+        ...(legacy ?? defaultState()),
+        ...(legacy?.definitions
+          ? {}
+          : needsGlobalDefsImport
+            ? {
+                definitions: legacyGlobal.roles,
+                retiredRoleIds: legacyGlobal.retiredIds,
+              }
+            : {}),
+      };
+      doc = await driver.importLegacy(projectId, merged);
     }
     markMigrated(projectId);
-  } else if (doc.exists) {
-    markMigrated(projectId);
+  } else {
+    if (doc.exists) markMigrated(projectId);
+    if (needsGlobalDefsImport) {
+      doc = await driver.importLegacy(projectId, {
+        baseSkills: doc.baseSkills,
+        roles: doc.roles,
+        jobs: doc.jobs,
+        changes: doc.changes,
+        definitions: legacyGlobal.roles,
+        retiredRoleIds: legacyGlobal.retiredIds,
+      });
+    }
   }
+  if (doc.definitionsMigrated) markDefinitionsMigrated(projectId);
   const normalized = normalizeProjectRolesState({
     baseSkills: doc.baseSkills,
+    definitions: doc.definitions,
+    retiredRoleIds: doc.retiredRoleIds,
+    retiredDefinitions: doc.retiredDefinitions,
+    definitionsMigrated: doc.definitionsMigrated,
+    memberRoles: doc.memberRoles,
     roles: doc.roles,
     jobs: doc.jobs,
     changes: doc.changes,
@@ -392,8 +633,12 @@ export async function hydrateProjectRoles(projectId: string): Promise<ProjectRol
     globalDefaultsCache = normGlobal;
   }
   const all = readAll();
-  writeAll({ ...all, [projectId]: normalized });
-  return normalized;
+  const merged =
+    syncedProjectMembers.has(projectId) && all[projectId]?.memberRoles !== undefined
+      ? { ...normalized, memberRoles: all[projectId].memberRoles }
+      : normalized;
+  writeAll({ ...all, [projectId]: merged });
+  return merged;
 }
 
 export async function flushProjectRolesSavesForTest(projectId?: string): Promise<void> {
@@ -544,6 +789,111 @@ export function createRoleJob(
   return job;
 }
 
+export type EffectiveProjectMemberRole = Readonly<{
+  /** True when an explicit per-project entry exists (including explicit null). */
+  memberPresent: boolean;
+  /** Raw stored per-project roleId (null if absent or explicitly unassigned). */
+  storedRoleId: string | null;
+  /** Effective raw roleId for this project (never falls back to fleet when memberPresent is true). */
+  effectiveRoleId: string | null;
+}>;
+
+/** Resolve one agent's three-state role assignment in one project (T-1770):
+ *  - Absent entry: falls back to `legacyFleetRole` (unless retired in this project).
+ *  - Explicit `null`: unassigned (`effectiveRoleId: null`), NEVER falls back to legacy fleet role.
+ *  - Explicit role ID: assigned (`effectiveRoleId: roleId`). */
+export function resolveEffectiveProjectMemberRole(
+  state: ProjectRolesState | null | undefined,
+  agentId: string,
+  legacyFleetRole: string | null | undefined,
+): EffectiveProjectMemberRole {
+  const cleanAgent = agentId.trim();
+  const map = state?.memberRoles;
+  if (cleanAgent && map && Object.prototype.hasOwnProperty.call(map, cleanAgent)) {
+    const stored = map[cleanAgent] ?? null;
+    return {
+      memberPresent: true,
+      storedRoleId: stored,
+      effectiveRoleId: stored,
+    };
+  }
+  const fallback = typeof legacyFleetRole === "string" && legacyFleetRole.trim()
+    ? legacyFleetRole.trim()
+    : null;
+  if (
+    fallback &&
+    state?.retiredRoleIds?.some((rid) => rid.toLowerCase() === fallback.toLowerCase())
+  ) {
+    return {
+      memberPresent: false,
+      storedRoleId: null,
+      effectiveRoleId: null,
+    };
+  }
+  return {
+    memberPresent: false,
+    storedRoleId: null,
+    effectiveRoleId: fallback,
+  };
+}
+
+/** Persist one agent's explicit per-project role assignment (including explicit `null` for unassigned) (T-1770). */
+export function setProjectMemberRole(
+  projectId: string,
+  agentId: string,
+  roleId: string | null,
+): void {
+  const cleanAgent = agentId.trim();
+  if (!cleanAgent) return;
+  const cleanRole = typeof roleId === "string" && roleId.trim() ? roleId.trim() : null;
+  update(projectId, (state) => ({
+    ...state,
+    memberRoles: { ...(state.memberRoles ?? {}), [cleanAgent]: cleanRole },
+  }));
+}
+
+/** Remove an explicit per-project member role entry back to absent (used when compensating a refused first write).
+ *  Preserves an explicit `{}` when the last entry is removed so durable `roles.json` clears the stale key on disk. */
+export function clearProjectMemberRoleEntry(projectId: string, agentId: string): void {
+  const cleanAgent = agentId.trim();
+  if (!cleanAgent) return;
+  update(projectId, (state) => {
+    if (!state.memberRoles || !Object.prototype.hasOwnProperty.call(state.memberRoles, cleanAgent)) {
+      return state;
+    }
+    const next = { ...state.memberRoles };
+    delete next[cleanAgent];
+    return { ...state, memberRoles: next };
+  });
+}
+
+/** Reconcile authoritative `agent_config.projectMembers[projectId]` into the local project store
+ *  (adding/updating present entries AND pruning removed members) without redundant writes when
+ *  values already match (T-1770). */
+export function syncProjectMemberRoles(
+  projectId: string,
+  members: Readonly<Record<string, Readonly<{ roleId: string | null }>>> | null | undefined,
+): void {
+  if (!projectId || members === null || members === undefined) return;
+  syncedProjectMembers.add(projectId);
+  const current = readProjectRoles(projectId);
+  const existing = current.memberRoles ?? {};
+  const next: Record<string, string | null> = {};
+  for (const [rawAid, entry] of Object.entries(members)) {
+    const aid = rawAid.trim();
+    if (!aid || !entry || typeof entry !== "object") continue;
+    const roleId = typeof entry.roleId === "string" && entry.roleId.trim() ? entry.roleId.trim() : null;
+    next[aid] = roleId;
+  }
+  const existingKeys = Object.keys(existing);
+  const nextKeys = Object.keys(next);
+  const same =
+    existingKeys.length === nextKeys.length &&
+    nextKeys.every((aid) => Object.prototype.hasOwnProperty.call(existing, aid) && existing[aid] === next[aid]);
+  if (same) return;
+  update(projectId, (state) => ({ ...state, memberRoles: next }));
+}
+
 export function recordRoleChange(projectId: string, change: Omit<RoleChange, "id">): RoleChange {
   const entry: RoleChange = { ...change, id: `${change.at}-${change.agentId}` };
   update(projectId, (state) => ({ ...state, changes: [entry, ...state.changes].slice(0, MAX_CHANGES) }));
@@ -572,11 +922,13 @@ export function resetProjectRolesStoreForTest(): void {
   persistence = null;
   revisions.clear();
   saveChains.clear();
+  syncedProjectMembers.clear();
   globalDefaultsCache = Object.freeze({});
   if (typeof window !== "undefined") {
     try {
       window.localStorage.removeItem(PROJECT_ROLES_STORAGE_KEY);
       window.localStorage.removeItem(PROJECT_ROLES_MIGRATED_KEY);
+      window.localStorage.removeItem(PROJECT_ROLE_DEFINITIONS_MIGRATED_KEY);
     } catch {
       // ignore
     }

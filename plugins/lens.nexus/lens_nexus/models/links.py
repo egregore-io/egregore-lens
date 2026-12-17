@@ -57,7 +57,14 @@ class PeerLink(WireModel):
     roster_synced: bool = Field(default=False, alias="rosterSynced")
     roster_revision: int = Field(default=0, alias="rosterRevision")
     remote_node_id: str | None = Field(default=None, alias="remoteNodeId")
+    # The peer's last-reported Nexus version; older peers never report one.
+    remote_nexus_version: str | None = Field(
+        default=None, alias="remoteNexusVersion", exclude_if=lambda value: value is None
+    )
     remote_agent_count: int = Field(default=0, alias="remoteAgentCount")
+    # DMs waiting in this Gateway's outbox for the peer. Absent (None) on a
+    # Gateway without the DM queue, which the UI reads as "cannot queue".
+    queued_dm_count: int | None = Field(default=None, alias="queuedDmCount", exclude_if=lambda value: value is None)
     last_connected_at: int | None = Field(default=None, alias="lastConnectedAt")
     last_disconnected_at: int | None = Field(default=None, alias="lastDisconnectedAt")
     last_error: str | None = Field(default=None, alias="lastError")
@@ -70,6 +77,9 @@ class PeerLinksPage(WireModel):
     node: str | None = None
     owner_name: str | None = Field(default=None, alias="ownerName")
     fingerprint: str | None = None
+    local_nexus_version: str | None = Field(
+        default=None, alias="localNexusVersion", exclude_if=lambda value: value is None
+    )
     links: list[PeerLink] = Field(default_factory=list)
 
 
@@ -165,6 +175,9 @@ class PeerSharedThreadsPage(WireModel):
 
 class PeerLinkDetailResult(WireModel):
     link: PeerLink
+    local_nexus_version: str | None = Field(
+        default=None, alias="localNexusVersion", exclude_if=lambda value: value is None
+    )
     grants: list[PeerGrant] = Field(default_factory=list)
     shared_threads: list[PeerSharedThread] = Field(default_factory=list, alias="sharedThreads")
     remote_agents: list[dict[str, Any]] = Field(default_factory=list, alias="remoteAgents")

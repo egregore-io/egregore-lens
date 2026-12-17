@@ -1,8 +1,13 @@
 import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useSurfaceFrameKey } from "./surfaceHeader";
+import type { HeaderSwipe } from "../chrome/phoneHeaderSwipe";
 
 type Title = { title: string; mark?: ReactNode; onBrief?: () => void;
-  agent?: { open(): void; close(): void; target: HTMLElement | null };
+  agent?: {
+    open(): void; close(): void; target: HTMLElement | null;
+    /** T-1750: the header's tap and swipe up open the agent switcher. */
+    switcher?: { open(): void; swipe: HeaderSwipe };
+  };
 };
 export type PhoneTitle = Title & { target: HTMLElement };
 const slots = new Map<string, PhoneTitle>();

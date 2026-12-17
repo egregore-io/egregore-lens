@@ -3,6 +3,9 @@ type RestoreRememberedActiveSessionDeps = {
   loadSession: (sessionId: string) => Promise<unknown>;
   locationSearch?: string;
   readRememberedActiveSessionId: () => string | null;
+  listSessions?: () => Promise<{ sessions: ReadonlyArray<{ id: string }> }>;
+  forgetRememberedSession?: (sessionId: string) => void;
+  clearLocalSessionCaches?: (sessionId: string) => void;
 };
 
 export async function restoreRememberedActiveSessionOnBoot({
@@ -10,11 +13,32 @@ export async function restoreRememberedActiveSessionOnBoot({
   loadSession,
   locationSearch,
   readRememberedActiveSessionId,
+  listSessions,
+  forgetRememberedSession,
+  clearLocalSessionCaches,
 }: RestoreRememberedActiveSessionDeps): Promise<boolean> {
   if (!shouldRestoreRememberedActiveSession(locationSearch)) return false;
   if (currentSessionId()) return false;
   const remembered = readRememberedActiveSessionId();
   if (!remembered) return false;
+  if (listSessions) {
+    let sessions: ReadonlyArray<{ id: string }> | null = null;
+    try {
+      const res = await listSessions();
+      if (Array.isArray(res?.sessions)) {
+        sessions = res.sessions;
+      }
+    } catch {
+      // Transient backend startup/list failure: preserve the remembered session
+      // ID and let loadSession handle validation when the backend is ready.
+    }
+    if (sessions !== null && !sessions.some((session) => session.id === remembered)) {
+      forgetRememberedSession?.(remembered);
+      clearLocalSessionCaches?.(remembered);
+      return false;
+    }
+    if (currentSessionId()) return false;
+  }
   await loadSession(remembered);
   return true;
 }

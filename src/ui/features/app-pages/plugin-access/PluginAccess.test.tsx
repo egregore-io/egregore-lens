@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InteropManagementCatalogEntry, InteropPairDecision, PluginInteropOperation } from "@/plugin/interopTypes";
-import { nativeSettingsRenderers, registerNativeSettingsContributions } from "./nativeSettingsContributions";
-import { getSettingsContributionById } from "./settingsContribution";
+import { nativeSettingsRenderers, registerNativeSettingsContributions } from "../settings/nativeSettingsContributions";
+import { getSettingsContributionById, listSettingsContributions } from "../settings/settingsContribution";
+import { PluginAccess } from "./PluginAccess";
 
 const mocks = vi.hoisted(() => ({
   catalog: vi.fn(), decisions: vi.fn(), decide: vi.fn(), decideDiscovery: vi.fn(),
@@ -25,8 +27,7 @@ let catalog: InteropManagementCatalogEntry[];
 let decisions: InteropPairDecision[];
 
 function Page() {
-  const Render = (nativeSettingsRenderers as Record<string, ComponentType>).plugins;
-  return Render ? <Render /> : <p>Plugins renderer unavailable</p>;
+  return <PluginAccess />;
 }
 
 beforeEach(() => {
@@ -50,17 +51,30 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe("Plugins settings registration", () => {
-  it("registers a native Plugins page in the existing settings rail and main content model", () => {
+describe("Plugin access leaves Settings", () => {
+  it("registers no Settings > Plugins page; access lives in the Plugins marketplace page", () => {
     registerNativeSettingsContributions();
-    expect(getSettingsContributionById("core.plugins")).toMatchObject({
-      owner: "core",
-      title: "Plugins",
-      route: { pageId: "plugins" },
-      rail: { label: "Plugins" },
-      render: { componentId: "plugins" },
-    });
-    expect(nativeSettingsRenderers).toHaveProperty("plugins");
+    expect(getSettingsContributionById("core.plugins")).toBeNull();
+    expect(listSettingsContributions().some((entry) => entry.route.pageId === "plugins")).toBe(false);
+    expect(nativeSettingsRenderers).not.toHaveProperty("plugins");
+  });
+
+  it("leaves no source that still routes plugin access into Settings", () => {
+    const root = path.join(process.cwd(), "src");
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const full = path.join(dir, name);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (/\.(ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name)) files.push(full);
+      }
+    };
+    walk(root);
+    const offenders = files.filter((file) => {
+      const text = readFileSync(file, "utf8");
+      return /setSection\(\s*["']plugins["']\s*\)|pageId:\s*["']plugins["']|lens:\/\/settings\/plugins|PluginsSettings|core\.plugins/.test(text);
+    }).map((file) => path.relative(root, file));
+    expect(offenders).toEqual([]);
   });
 });
 

@@ -11,7 +11,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
-AnalyticsWindow = Literal["24h", "7d", "14d", "30d"]
+AnalyticsWindow = Literal["24h", "7d", "14d", "30d", "90d"]
+UsageSource = Literal["proxy", "harness"]
 AttributionSource = Literal["pact_episode", "board_interval", "unattributed"]
 ActiveTimeSource = Literal["pact_and_proxy", "proxy_latency", "none"]
 BudgetScopeKind = Literal["global", "project", "agent", "role", "team"]
@@ -233,6 +234,7 @@ class AnalyticsSourcesInfo(_AnalyticsModel):
     nexus_logs_db_available: bool = Field(alias="nexusLogsDbAvailable")
     pact_index_available: bool = Field(alias="pactIndexAvailable")
     board_db_available: bool = Field(alias="boardDbAvailable")
+    harness_usage_available: bool = Field(default=False, alias="harnessUsageAvailable")
     truncated: bool = False
     scanned_events: int = Field(default=0, alias="scannedEvents")
     window_start_ms: int = Field(alias="windowStartMs")
@@ -341,6 +343,7 @@ class RequestLogRow(_AnalyticsModel):
     episode_id: str | None = Field(default=None, alias="episodeId")
     in_review_round: bool = Field(default=False, alias="inReviewRound")
     attribution_source: AttributionSource = Field(default="unattributed", alias="attributionSource")
+    source: UsageSource = "proxy"
 
 
 class AnalyticsRequestLogArgs(_AnalyticsModel):

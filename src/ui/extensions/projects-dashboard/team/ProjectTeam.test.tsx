@@ -345,4 +345,85 @@ describe("Team page", () => {
     renderTeam([], ANALYST, "access", { driver: { ...fixtureTeamDriver(), readAgentAccessSummary: undefined } });
     expect(await screen.findByText("Access is not available yet.")).toBeTruthy();
   });
+
+  it("scopes Team member role display and config refresh to per-project assignment and role definition changes", async () => {
+    const writes: RoleAgentConfigSetScopeInput[] = [];
+    const baseDriver = fixtureTeamDriver(writes);
+    const readSpy = vi.spyOn(baseDriver, "readAgentConfig");
+
+    // Kernel has legacy fleet jobRole="builder-backend", but in this project is explicitly cleared (null)
+    const clearedRolesState = {
+      ...FIXTURE_ROLES_STATE,
+      memberRoles: { [ANALYST]: null },
+    };
+    const { rerender } = render(
+      <TeamView
+        projectId={FIXTURE_PROJECT}
+        projectName="Lens"
+        projectIcon={Network}
+        coverIndex={1}
+        agents={FIXTURE_AGENTS}
+        roles={readJobRoles()}
+        rolesState={clearedRolesState}
+        driver={baseDriver}
+        tickets={fixtureTickets()}
+        onSettings={() => undefined}
+        initialAgentId={ANALYST}
+        initialTab="role"
+      />,
+    );
+    await waitFor(() => expect(readSpy.mock.calls.some(([a]) => a.agentId === ANALYST)).toBe(true));
+    // Must not fall back to fleet jobRole ("builder-backend") when project assignment is explicitly null
+    const analystCalls = () => readSpy.mock.calls.filter(([a]) => a.agentId === ANALYST).map(([a]) => a);
+    expect(analystCalls()[0]).toMatchObject({
+      project: FIXTURE_PROJECT,
+      agentId: ANALYST,
+    });
+    expect(analystCalls()[0].role).toBeNull();
+    expect(screen.getAllByText("No role").length).toBeGreaterThan(0);
+
+    // Updating role definitions triggers a fresh effective config read
+    const callsBefore = analystCalls().length;
+    const renamedRoles = readJobRoles().map((r) => (r.id === "pm" ? { ...r, label: "Product Lead" } : r));
+    rerender(
+      <TeamView
+        projectId={FIXTURE_PROJECT}
+        projectName="Lens"
+        projectIcon={Network}
+        coverIndex={1}
+        agents={FIXTURE_AGENTS}
+        roles={renamedRoles}
+        rolesState={{ ...FIXTURE_ROLES_STATE, memberRoles: { [ANALYST]: "pm" } }}
+        driver={baseDriver}
+        tickets={fixtureTickets()}
+        onSettings={() => undefined}
+        initialAgentId={ANALYST}
+        initialTab="role"
+      />,
+    );
+    await waitFor(() => expect(analystCalls().length).toBeGreaterThan(callsBefore));
+    const lastCall = analystCalls()[analystCalls().length - 1];
+    expect(lastCall).toMatchObject({ project: FIXTURE_PROJECT, agentId: ANALYST, role: "pm" });
+    expect(screen.getByText("Product Lead")).toBeTruthy();
+  });
+
+  it("prunes stale cached memberRoles when readAgentConfig returns projectMembers without this project key", async () => {
+    const { readProjectRoles, setProjectMemberRole, resetProjectRolesStoreForTest } = await import("@/ui/extensions/host");
+    resetProjectRolesStoreForTest();
+    setProjectMemberRole(FIXTURE_PROJECT, ANALYST, "reviewer");
+    expect(readProjectRoles(FIXTURE_PROJECT).memberRoles).toEqual({ [ANALYST]: "reviewer" });
+
+    const baseDriver = fixtureTeamDriver([]);
+    const readOrig = baseDriver.readAgentConfig!.bind(baseDriver);
+    const driver = {
+      ...baseDriver,
+      readAgentConfig: vi.fn(async (args) => {
+        const res = await readOrig(args);
+        return { ...res, projectMembers: {} };
+      }),
+    };
+
+    renderTeam([], ANALYST, "role", { driver });
+    await waitFor(() => expect(readProjectRoles(FIXTURE_PROJECT).memberRoles).toEqual({}));
+  });
 });

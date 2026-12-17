@@ -7,9 +7,14 @@ import { PluginInterfaces } from "./PluginInterfaces";
 import { AccessControls, matchesDependency, PluginMark, readInteropPages } from "./pluginInteropPresentation";
 import "./plugin-access.css";
 
-export function PluginsSettings({ reviewPair, onReviewBack }: {
+/** T-1771: installed plugins and their access to one another, hosted by the
+ * Plugins marketplace page (moved unchanged from Settings > Plugins). */
+export function PluginAccess({ reviewPair, onReviewBack, reviewBackLabel }: {
   reviewPair?: PluginAccessReviewPair | null;
-  onReviewBack?: () => void;
+  /** Back from a review; `fromRequest` is true for the pair `reviewPair` asked for. */
+  onReviewBack?: (fromRequest: boolean) => void;
+  /** Label for Back on a review a link opened (defaults to "Back to plugins"). */
+  reviewBackLabel?: string;
 } = {}) {
   const management = useMemo(() => getPluginInteropManagement(), []);
   const [catalog, setCatalog] = useState<InteropManagementCatalogEntry[]>([]);
@@ -42,7 +47,7 @@ export function PluginsSettings({ reviewPair, onReviewBack }: {
   }, [pair]);
 
   function openPair(consumerId: string, providerId: string, button: HTMLButtonElement) {
-    const scrollParent = button.closest<HTMLElement>(".lens-settings-main");
+    const scrollParent = button.closest<HTMLElement>("[data-plugin-access-scroll]");
     origin.current = { button, scrollParent, scrollTop: scrollParent?.scrollTop ?? 0 };
     setPair({ consumerId, providerId });
     if (scrollParent) scrollParent.scrollTop = 0;
@@ -96,6 +101,6 @@ export function PluginsSettings({ reviewPair, onReviewBack }: {
         </section>;
       })}
     </div>
-    {pair && consumer ? <PluginInterfaces key={`${pair.consumerId}:${pair.providerId}`} consumer={consumer} provider={catalog.find((entry) => entry.pluginId === pair.providerId)} providerId={pair.providerId} onBack={() => { setPair(null); onReviewBack?.(); }} /> : null}
+    {pair && consumer ? <PluginInterfaces key={`${pair.consumerId}:${pair.providerId}`} consumer={consumer} provider={catalog.find((entry) => entry.pluginId === pair.providerId)} providerId={pair.providerId} backLabel={pair === reviewPair ? reviewBackLabel : undefined} onBack={() => { const fromRequest = pair === reviewPair; setPair(null); onReviewBack?.(fromRequest); }} /> : null}
   </div>;
 }

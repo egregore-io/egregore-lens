@@ -248,3 +248,17 @@ def test_attach_input_and_resize_reach_daemon(tmp_path):
         await server.wait_closed()
 
     asyncio.run(scenario())
+
+
+def test_attach_open_times_out_when_dial_hangs(monkeypatch, tmp_path):
+    async def hanging_open_unix_connection(_path):
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(asyncio, "open_unix_connection", hanging_open_unix_connection)
+    ep = TerminalEndpoint(session_id="s1", path=str(tmp_path / "hung.sock"), token="tok")
+
+    async def scenario():
+        with pytest.raises(TimeoutError, match="timed out"):
+            await TerminalAttach.open(ep, lambda _e: None, attach_id="a_hang", timeout=0.05)
+
+    asyncio.run(scenario())

@@ -46,11 +46,6 @@ const OFFICIAL = {
     contract: "lens.project-nexus",
     version: 1,
   },
-  video: {
-    pluginId: "lens.video",
-    contract: "lens.project-video",
-    version: 1,
-  },
 } as const;
 
 /** Every official project integration slot, in a stable order. */

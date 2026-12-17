@@ -31,6 +31,13 @@
 // may spend MAX_NOTICE_PARSE_STEPS steps (characters scanned and tags
 // read). The grammar is single-pass, so a valid notice costs a few steps
 // per character; exceeding either budget yields null (ordinary row).
+//
+// T-974 (2026-12-17): Claude's slash-command echo turns (<command-name>,
+// <command-message>, <command-args>, <local-command-stdout>) exist only in
+// Claude's JSONL transcript. Nexus records Claude user input from the
+// UserPromptSubmit hook alone (nexus harness/claude native/transcript.rs),
+// which carries the typed "/cmd" (see gateway_user_replay.ndjson: "/login"),
+// so those tags never reach a lane and need no grammar here.
 
 export const MAX_NOTICE_INPUT_CHARS = 262_144;
 export const MAX_NOTICE_PARSE_STEPS = 16 * MAX_NOTICE_INPUT_CHARS;

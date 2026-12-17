@@ -1,15 +1,21 @@
-import { isLivePresence, isUnreachablePresence } from "../../model";
+import {
+  isLivePresence,
+  isSignInRequiredPresence,
+  isUnreachablePresence,
+  SIGN_IN_REQUIRED_LABEL,
+} from "../../model";
 import type { StatusPillTone } from "./NexusKit";
 
 export type StatusLabel = { label: string; tone: StatusPillTone };
 
-/** Agent presence as the v5 pills read it: Working, Idle, Offline. */
+/** Agent presence as the v5 pills read it: Working, Idle, Sign-in required, Offline. */
 export function agentStatus(
   presence: string | null | undefined,
   gatewayOffline = false,
 ): StatusLabel {
   if (gatewayOffline) return { label: "Offline", tone: "default" };
   if (isUnreachablePresence(presence)) return { label: "Unreachable", tone: "warning" };
+  if (isSignInRequiredPresence(presence)) return { label: SIGN_IN_REQUIRED_LABEL, tone: "warning" };
   if (presence === "busy") return { label: "Working", tone: "good" };
   if (isLivePresence(presence)) return { label: "Idle", tone: "default" };
   return { label: "Offline", tone: "default" };

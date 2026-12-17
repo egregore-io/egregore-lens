@@ -102,6 +102,26 @@ describe("ArchivedChatsPage silent-failure surfacing", () => {
     archivePort.deleteSession.mockResolvedValue(undefined);
   });
 
+  it("filters by project and title and allows retrying a failed transcript", async () => {
+    archivePort.listSessions.mockResolvedValueOnce([
+      archivedSession({ id: "a", title: "Roadmap", project_id: "p" }),
+      archivedSession({ id: "b", title: "Release" }),
+    ]);
+    archivePort.listProjects.mockResolvedValueOnce([project({ id: "p", name: "Atlas" })]);
+    archivePort.getSessionTranscript.mockRejectedValueOnce(new Error("offline"));
+    render(<ArchivedChatsPage />);
+    const input = await screen.findByRole("searchbox");
+    fireEvent.change(input, { target: { value: "atlas" } });
+    expect(screen.queryByText("Release")).toBeNull();
+    fireEvent.click(screen.getByText("Roadmap"));
+    fireEvent.click(await screen.findByText("Retry"));
+    expect(await screen.findByText("No cached transcript for this chat.")).toBeTruthy();
+    expect(archivePort.getSessionTranscript).toHaveBeenCalledTimes(2);
+    fireEvent.change(input, { target: { value: "rele" } });
+    expect(screen.getByText("Release")).toBeTruthy();
+    expect(screen.queryByText("Roadmap")).toBeNull();
+  });
+
   it("surfaces project-list failures while preserving archived sessions", async () => {
     archivePort.listSessions.mockResolvedValueOnce([
       archivedSession({ id: "arch-1", title: "Archived one", project_id: "p1" }),

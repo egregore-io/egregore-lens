@@ -1,3 +1,4 @@
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { FocusScope } from "@radix-ui/react-focus-scope";
 import { X } from "lucide-react";
 import type {
@@ -70,6 +71,7 @@ export function ModalDialog({
   placement,
 }: ModalDialogProps & { placement?: "center" | "sheet" }) {
   const generatedTitleId = useId();
+  const theme = useThemeScopeProps();
   if (!open) return null;
 
   const resolvedTitleId = title ? (titleId ?? generatedTitleId) : titleId;
@@ -120,6 +122,7 @@ export function ModalDialog({
 
   const panel = formProps ? (
     <form
+      {...theme}
       {...formProps}
       {...(placement && { "data-placement": placement })}
       role="dialog"
@@ -132,6 +135,7 @@ export function ModalDialog({
     </form>
   ) : (
     <section
+      {...theme}
       {...panelProps}
       {...(placement && { "data-placement": placement })}
       role="dialog"

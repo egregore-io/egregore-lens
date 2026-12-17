@@ -15,6 +15,7 @@ export type SlidesViewState = {
   activeSlideIndex: number;
   zoom: SlideZoom;
   filmstripOpen: boolean;
+  toolsPinned?: boolean;
   notesOpen: boolean;
   selectedDataPath: string | null;
   inlineTextDraft?: SlidesPendingTextDraft | null;

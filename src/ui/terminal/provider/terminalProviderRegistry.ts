@@ -34,6 +34,8 @@ export type TerminalConnection = {
   onSize?(listener: (size: { cols: number; rows: number }) => void): () => void;
   /** Optional authoritative end of a one-shot terminal, separate from its output bytes. */
   onExit?(listener: (exit: TerminalExit) => void): () => void;
+  /** Optional runtime error channel surfaced by the terminal backend after attach. */
+  onError?(listener: (message: string) => void): () => void;
   /** Arm a deferred output reader after size/output listeners are installed (C18 §9). */
   start?(): Promise<void>;
   write(data: string): void | Promise<void>;

@@ -1,4 +1,6 @@
+import { useEffect } from "react";
 import { UsageMonitorHost } from "@/ports/usage/UsagePort";
+import { recordLensPerfMark } from "@/lib/perfMarks";
 import "@/ui/scaffolds";
 import "@/ui/workbench/views";
 import "@/ui/workbench/overlays/register";
@@ -27,6 +29,31 @@ import { createAppTestRuntime } from "@/runtime/implementations/appTestRuntime";
 const lensRuntime = createTauriPythonRuntime();
 const testRuntime = createTestRuntime();
 const appTestRuntime = createAppTestRuntime();
+const APP_BOOT_START_MS = typeof performance !== "undefined" ? performance.now() : 0;
+let coldOpenMarkRecorded = false;
+
+function ColdOpenPerfMark() {
+  useEffect(() => {
+    if (coldOpenMarkRecorded) return;
+    coldOpenMarkRecorded = true;
+    const emit = () => {
+      const now = typeof performance !== "undefined" ? performance.now() : 0;
+      recordLensPerfMark("cold_open", now, {
+        source: "app.mount",
+        details: {
+          mountDeltaMs: Math.round(Math.max(0, now - APP_BOOT_START_MS) * 100) / 100,
+        },
+      });
+    };
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      const id = window.requestAnimationFrame(emit);
+      return () => window.cancelAnimationFrame(id);
+    }
+    emit();
+    return undefined;
+  }, []);
+  return null;
+}
 
 function WorkbenchToasts({ startBackgroundRequests = false }: { startBackgroundRequests?: boolean }) {
   useHookRequestPluginActivation(startBackgroundRequests);
@@ -85,6 +112,7 @@ export default function App() {
         <WindowStoreProvider>
           <SessionStoreProvider>
             <TooltipProvider>
+              <ColdOpenPerfMark />
               <UsageMonitorHost />
               <PhoneBannerProvider>
                 <WorkbenchShell toasts={<WorkbenchToasts startBackgroundRequests />} />

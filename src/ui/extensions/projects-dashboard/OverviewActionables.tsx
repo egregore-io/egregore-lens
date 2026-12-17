@@ -1,3 +1,4 @@
+import { ProjectThemeScope } from "./ProjectThemeScope";
 // The Overview's Actionables, wired: the host's one actionables source fed
 // with what the page already reads (the project's tickets, its open
 // decisions, its ticket comment threads), the block at the very top of the
@@ -71,12 +72,14 @@ export function OverviewDecisionModal({ close }: OverlayRenderProps<"overview-de
   );
   if (!active) return null;
   return (
-    <DecisionPopup
-      decision={active.decision}
-      decisions={active.decisions}
-      opener={active.opener}
-      onClose={() => close()}
-    />
+    <ProjectThemeScope projectId={active.decision.projectId}>
+      <DecisionPopup
+        decision={active.decision}
+        decisions={active.decisions}
+        opener={active.opener}
+        onClose={() => close()}
+      />
+    </ProjectThemeScope>
   );
 }
 

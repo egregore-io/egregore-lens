@@ -1,3 +1,4 @@
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import {
   forwardRef,
   type ComponentProps,
@@ -38,6 +39,7 @@ export function PopoverContent({
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content
+        {...useThemeScopeProps()}
         align={align}
         className={cn("lens-popover-content", className)}
         sideOffset={sideOffset}

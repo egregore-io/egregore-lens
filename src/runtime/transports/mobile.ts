@@ -35,7 +35,9 @@ const tracedCommands = new Set(admission.sendCommands);
 const pendingSends = new Map<string, Pending>();
 let interruptedSend = false;
 export function hasInterruptedSend() { return interruptedSend; }
-const RETRY_DELAYS = [150, 500, 1500, 4000, 8000, 15000];
+export const MOBILE_RETRY_DELAYS_MS = [1000, 2000, 4000, 5500] as const;
+const PROBE_TIMEOUT_MS = 4500;
+const RETRY_DELAYS = MOBILE_RETRY_DELAYS_MS;
 const observers = new Set<() => void>();
 const subscriptions = new Map<string, Set<Listener>>();
 const channels = new Map<string, Channel>();
@@ -65,7 +67,7 @@ let stable: ReturnType<typeof setTimeout> | undefined;
 let probe: ReturnType<typeof setTimeout> | undefined;
 let keepalive: ReturnType<typeof setInterval> | undefined;
 let sequence = 0;
-type CloseCause = "socket" | "offline" | "pageshow" | "probe" | "restore" | "frame";
+type CloseCause = "socket" | "offline" | "network" | "pageshow" | "probe" | "restore" | "frame";
 type SocketTrace = { connectionId: string; startedAt: number; backgrounded: boolean; networkChanged: boolean };
 let socketTrace: SocketTrace | undefined;
 let previousClose: {
@@ -393,6 +395,7 @@ function receive(data: unknown) {
   const frame = JSON.parse(data);
   if (frame?.type === "pong") {
     clearTimeout(probe);
+    probe = undefined;
     return;
   }
   if (frame?.type === "event" && typeof frame.event === "string") {
@@ -439,8 +442,10 @@ function disconnect(code: number, cause: CloseCause = "socket", wasClean = false
   }
   socketTrace = undefined;
   clearTimeout(probe);
+  probe = undefined;
   clearTimeout(stable);
   clearTimeout(retry);
+  retry = undefined;
   clearInterval(keepalive);
   keepalive = undefined;
   socket = undefined;
@@ -576,7 +581,7 @@ export function retryMobileConnection(): void {
   refused = false;
   authRequired = false;
   attempts = 0;
-  publish("connecting");
+  publish(hasConnectedBefore ? "reconnecting" : "connecting");
   connect();
 }
 
@@ -615,11 +620,67 @@ export function installMobileTransport(): Promise<void> {
     disconnect(1006, cause);
     stale.close();
   };
+  const retireStuckHandshakeAndReconnect = (cause: CloseCause) => {
+    const stale = socket;
+    if (!stale || stale === peer) return;
+    if (socketTrace && !previousClose) {
+      const closedAt = Date.now();
+      const { connectionId, startedAt, backgrounded, networkChanged } = socketTrace;
+      previousClose = {
+        code: 1006, cause, connectionId, closedAt, ageMs: Math.max(0, closedAt - startedAt),
+        hidden: pageHidden(), backgrounded, networkChanged, wasClean: false,
+      };
+    }
+    socketTrace = undefined;
+    clearTimeout(probe);
+    probe = undefined;
+    clearTimeout(stable);
+    clearTimeout(retry);
+    retry = undefined;
+    socket = undefined;
+    stale.close();
+    attempts = 0;
+    publish(hasConnectedBefore ? "reconnecting" : "connecting");
+    connect();
+  };
+  const probeLiveSocket = (owner: WebSocket) => {
+    if (probe !== undefined) return;
+    // Mobile OSes may suspend timers and network activity without closing the
+    // socket. Probe once on foreground/network return; retire if unanswered.
+    try {
+      send({ type: "ping" });
+      probe = setTimeout(() => {
+        probe = undefined;
+        if (owner === socket) retire("probe");
+      }, PROBE_TIMEOUT_MS);
+    } catch {
+      probe = undefined;
+      retire("probe");
+    }
+  };
+  const wakeOrRecover = (trigger: "online" | "network" | "foreground" | "pageshow") => {
+    if (refused) return;
+    const owner = socket;
+    if (!owner) {
+      resume();
+      return;
+    }
+    if (owner === peer && owner.readyState === WebSocket.OPEN) {
+      probeLiveSocket(owner);
+      return;
+    }
+    if ((trigger === "online" || trigger === "network") && owner !== peer) {
+      retireStuckHandshakeAndReconnect(trigger === "online" ? "offline" : "network");
+    }
+  };
   // Only a hint: a quality estimate can change without a network switch.
   // Never inspect the network type, name or measurements.
   const networkChanged = () => { if (socketTrace) socketTrace.networkChanged = true; };
   const network = (globalThis.navigator as Navigator & { connection?: EventTarget })?.connection;
-  network?.addEventListener?.("change", networkChanged);
+  network?.addEventListener?.("change", () => {
+    networkChanged();
+    if (!pageHidden()) wakeOrRecover("network");
+  });
   window.addEventListener?.("lens-voice-stage", event => {
     if (!peer) return;
     try {
@@ -628,28 +689,20 @@ export function installMobileTransport(): Promise<void> {
     } catch { /* Never queue diagnostics across disconnects. */ }
   });
   window.addEventListener?.("offline", () => { networkChanged(); retire("offline"); });
-  window.addEventListener?.("online", () => { networkChanged(); resume(); });
+  window.addEventListener?.("online", () => { networkChanged(); wakeOrRecover("online"); });
+  window.addEventListener?.("focus", () => {
+    if (!pageHidden()) wakeOrRecover("foreground");
+  });
   window.addEventListener?.("pageshow", event => {
     if (event.persisted) retire("pageshow");
-    resume();
+    wakeOrRecover("pageshow");
   });
   if (typeof document !== "undefined") document.addEventListener?.("visibilitychange", () => {
     clearTimeout(probe);
+    probe = undefined;
     if (socketTrace && pageHidden()) socketTrace.backgrounded = true;
     if (document.visibilityState !== "visible") return;
-    const owner = socket;
-    if (!owner) return resume();
-    if (owner !== peer || owner.readyState !== WebSocket.OPEN) return;
-    // Android may suspend timers and network activity without closing the
-    // socket. Probe once on return, never on a background timer.
-    try {
-      send({ type: "ping" });
-      probe = setTimeout(() => {
-        if (owner === socket) retire("probe");
-      }, 5000);
-    } catch {
-      retire("probe");
-    }
+    wakeOrRecover("foreground");
   });
   retryMobileConnection();
   return ready;

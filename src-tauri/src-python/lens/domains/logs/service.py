@@ -45,6 +45,8 @@ from lens.schemas import (
     LogAppendInteractionsResult,
     LogAppendNexusEventsArgs,
     LogAppendNexusEventsResult,
+    LogAppendPerfMarksArgs,
+    LogAppendPerfMarksResult,
     LogAppendRendererEventsArgs,
     LogAppendRendererEventsResult,
     LogColumnFilters,
@@ -67,6 +69,8 @@ from lens.stores.log_index import LogIndexStore
 
 logger = logging.getLogger(__name__)
 from lens.trace_context import LENS_NEXUS_LOG_FILE, emit_lens_nexus_event
+
+PERF_MARKS_LOG_FILE = "perf-marks.jsonl"
 
 if TYPE_CHECKING:
     from pytauri import AppHandle
@@ -404,6 +408,17 @@ class LogsService(CommandService):
         return LogAppendNexusEventsResult(appended=appended, path=str(path))
 
     @register_command
+    async def append_perf_marks(
+        self,
+        body: LogAppendPerfMarksArgs,
+        app_handle: "AppHandle",
+    ) -> LogAppendPerfMarksResult:
+        """Persist T-1692 / T-586 client perf marks (cold_open, chat_switch, refresh) to 0600 JSONL."""
+        path = self.logs_root / PERF_MARKS_LOG_FILE
+        appended = _append_perf_marks_jsonl(path, body.entries)
+        return LogAppendPerfMarksResult(appended=appended, path=str(path))
+
+    @register_command
     async def search(
         self,
         body: LogSearchArgs,
@@ -654,6 +669,41 @@ def _append_ndjson(path: Path, entries: list[object], stream: str) -> int:
         _rotate_ndjson_if_needed(path)
         with path.open("a", encoding="utf-8") as handle:
             for entry in entries[:500]:
+                payload = (
+                    entry.model_dump(exclude_none=True)
+                    if hasattr(entry, "model_dump")
+                    else dict(entry)
+                )
+                handle.write(
+                    json.dumps(
+                        payload,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                        default=str,
+                    )
+                )
+                handle.write("\n")
+                appended += 1
+    return appended
+
+
+def _append_perf_marks_jsonl(path: Path, entries: list[object]) -> int:
+    """Append T-1692 perf marks to 0600 JSONL (always active in dev & prod, symlink-safe)."""
+    if not entries:
+        return 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    appended = 0
+    flags = os.O_CREAT | os.O_APPEND | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+    with _NDJSON_WRITE_LOCK:
+        _rotate_ndjson_if_needed(path)
+        fd = os.open(path, flags, 0o600)
+        try:
+            handle = os.fdopen(fd, "a", encoding="utf-8")
+        except Exception:
+            os.close(fd)
+            raise
+        with handle:
+            for entry in entries[:200]:
                 payload = (
                     entry.model_dump(exclude_none=True)
                     if hasattr(entry, "model_dump")

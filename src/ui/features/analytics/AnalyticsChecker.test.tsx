@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LensAnalyticsRuntime } from "@/runtime";
-import { AnalyticsChecker } from "./AnalyticsChecker";
+import { AnalyticsChecker, trendRows } from "./AnalyticsChecker";
 import { createFixtureAnalytics, fixtureSummary } from "./analyticsFixtures";
 import { openAnalytics } from "./analyticsLink";
 import { formatTokens, formatUsd } from "./analyticsFormat";
@@ -28,7 +28,7 @@ function spied(opts: Parameters<typeof createFixtureAnalytics>[0] = {}) {
 const metric = (name: string) => screen.getByTestId(`an-metric-${name}`);
 
 describe("Analytics Checker", () => {
-  it("switches the window and keeps 90d visible but disabled until the engine supports it", async () => {
+  it("switches the window, including 90d as weekly buckets", async () => {
     const api = spied();
     render(<AnalyticsChecker api={api} onSource={vi.fn()} />);
     await screen.findByText("50M");
@@ -44,12 +44,25 @@ describe("Analytics Checker", () => {
     await waitFor(() => expect(api.summary).toHaveBeenLastCalledWith(expect.objectContaining({ window: "24h" })));
 
     const ninety = within(range).getByRole("button", { name: "90d" }) as HTMLButtonElement;
-    expect(ninety.disabled).toBe(true);
-    expect(ninety.title).toBe("Needs a newer analytics engine");
-    const calls = vi.mocked(api.summary).mock.calls.length;
+    expect(ninety.disabled).toBe(false);
+    expect(ninety.title).toBe("");
     fireEvent.click(ninety);
-    expect(vi.mocked(api.summary).mock.calls.length).toBe(calls);
-    expect(vi.mocked(api.summary).mock.calls.some(([args]) => (args?.window as string) === "90d")).toBe(false);
+    await waitFor(() => expect(api.summary).toHaveBeenLastCalledWith(expect.objectContaining({ window: "90d" })));
+    const quarter = fixtureSummary({ window: "90d" });
+    await waitFor(() => expect(within(metric("tokens")).getByText(formatTokens(quarter.totals.totalTokens))).toBeTruthy());
+    expect(screen.getByRole("heading", { name: "Tokens · Weekly" })).toBeTruthy();
+  });
+
+  it("labels 90d buckets by week start, with the week's days on hover", () => {
+    const series = fixtureSummary({ window: "90d" }).series;
+    expect(series).toHaveLength(13);
+    const rows = trendRows(series, "90d", false);
+    const first = new Date(series[0].bucketStartMs);
+    const short = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+    expect(rows[0].label).toBe(short(first));
+    const end = new Date(series[0].bucketStartMs + 6 * 86_400_000);
+    expect(rows[0].title?.split("\n")[0]).toBe(`${short(first)} – ${short(end)}`);
+    expect(rows[12].title).not.toMatch(/today, partial/);
   });
 
   it("shows a dash, never $0.00, for unpriced usage", async () => {
@@ -80,8 +93,6 @@ describe("Analytics Checker", () => {
 
     render(<AnalyticsChecker api={spied({ boardMissing: true })} onSource={vi.fn()} />);
     await screen.findByText("Action Board unavailable");
-    fireEvent.click(screen.getByRole("tab", { name: "Work" }));
-    await screen.findByText(/Action Board unavailable: tickets and review rounds/);
   });
 
   it("pages the body-free request log", async () => {
@@ -157,7 +168,7 @@ describe("Analytics Checker", () => {
     await waitFor(() => expect(vi.mocked(api.summary).mock.calls.length).toBeGreaterThan(summaryCalls));
   });
 
-  it("renders budgets, alerts and the Work breakdown without ticket numbers", async () => {
+  it("renders budgets and alerts, with no Work tab or ticket grouping", async () => {
     render(<AnalyticsChecker api={spied()} onSource={vi.fn()} />);
     await screen.findByText("50M");
     // Alerts strip on the overview: Over and the warning.
@@ -170,13 +181,28 @@ describe("Analytics Checker", () => {
     expect(screen.getByText("Alert line at 80%")).toBeTruthy();
     expect(screen.getByText(/crossed weekly budget/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Work" }));
-    expect(screen.getByText("Per-agent and per-ticket analytics from proxy usage")).toBeTruthy();
-    expect(screen.getByText("Unattributed")).toBeTruthy();
-    expect(screen.getByLabelText("2 held, 1 passed")).toBeTruthy();
-    expect(document.body.textContent).not.toMatch(/T-\d+/);
-    fireEvent.click(screen.getByRole("button", { name: "Review rounds" }));
-    expect(screen.getByText("18 rounds · 12 passed · 6 held")).toBeTruthy();
+    // Nexus is the broker: model and agent usage only.
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Overview", "Spend", "Budgets", "Request log"]);
+    expect(screen.queryByRole("tab", { name: "Work" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Spend" }));
+    const groups = within(screen.getByRole("group", { name: "Group by" })).getAllByRole("button");
+    expect(groups.map((b) => b.textContent)).toEqual(["Model", "Agent"]);
+    expect(document.body.textContent).not.toMatch(/Per-agent and per-ticket analytics|Review rounds|Episode/);
+  });
+
+  it("lands an old Work focus on Overview and drops the ticket", async () => {
+    const api = spied();
+    render(<AnalyticsChecker api={api} onSource={vi.fn()} initialFocus={{ tab: "work", group: "Ticket", ticketRef: "T-1626" } as never} />);
+    await screen.findByText("50M");
+    expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+    expect(api.summary).toHaveBeenLastCalledWith(expect.not.objectContaining({ ticketRef: "T-1626" }));
+    expect(screen.queryByRole("button", { name: /Clear filter/ })).toBeNull();
+
+    // A held or late deep link to the old tab does the same.
+    fireEvent.click(screen.getByRole("tab", { name: "Spend" }));
+    act(() => openAnalytics({ tab: "work", group: "Review rounds", ticketRef: "T-1580" } as never));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true"));
+    expect(screen.queryByRole("button", { name: /Clear filter/ })).toBeNull();
   });
 
   it("follows a deep link from usage elsewhere", async () => {

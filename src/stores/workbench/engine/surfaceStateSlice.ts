@@ -21,6 +21,14 @@ export const PERSISTED_SINGLETON_SURFACE_KEYS: ReadonlySet<string> = new Set([
   "native:mockups",
 ]);
 
+/** Multi-instance surface definition keys whose state persists per open pane
+ * (`byId` only, never `byKey`) across Lens restarts without leaking to newly
+ * opened sibling panes. */
+export const PERSISTED_INSTANCE_SURFACE_KEYS: ReadonlySet<string> = new Set([
+  "extension:lens.projects:projects-dashboard",
+  "extension:lens.projects:project-document",
+]);
+
 export type SurfaceStateRecord = {
   definition: SurfaceInstanceStateDefinition | null;
   initial: JsonObject;
@@ -414,10 +422,14 @@ export function createSurfaceStateStore(): SurfaceStateStore {
         byKey[key] = sanitizeSnapshotForPersistence(key, snap);
       }
       for (const [surfaceId, record] of Object.entries(state.records)) {
-        if (!PERSISTED_SINGLETON_SURFACE_KEYS.has(record.surfaceKey)) continue;
+        const isSingleton = PERSISTED_SINGLETON_SURFACE_KEYS.has(record.surfaceKey);
+        const isInstance = PERSISTED_INSTANCE_SURFACE_KEYS.has(record.surfaceKey);
+        if (!isSingleton && !isInstance) continue;
         const clean = sanitizeSnapshotForPersistence(record.surfaceKey, record.snapshot);
         byId[surfaceId] = clean;
-        byKey[record.surfaceKey] = clean;
+        if (isSingleton) {
+          byKey[record.surfaceKey] = clean;
+        }
       }
       const envelope: PersistedSurfaceStateEnvelope = {
         schemaVersion: 1,

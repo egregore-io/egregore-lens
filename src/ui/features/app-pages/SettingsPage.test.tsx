@@ -163,7 +163,7 @@ describe("SettingsPage contribution shell", () => {
     expect(screen.getByLabelText("New job role name")).toBeTruthy();
   });
 
-  it("renders the compact section switcher menu and Back to app action in SettingsContentPane", async () => {
+  it("renders the phone Settings bar whose drawer switches pages and goes Back to app", async () => {
     registerSettingsContribution({
       id: "core.job-roles",
       owner: "core",
@@ -178,14 +178,15 @@ describe("SettingsPage contribution shell", () => {
     render(<SettingsContentPane />);
 
     const switcher = screen.getByTestId("settings-section-switcher");
-    expect(switcher.textContent).toContain("Custom experimental");
+    expect(switcher.getAttribute("aria-label")).toContain("Custom experimental");
+    expect(screen.getByRole("button", { name: "Find a setting" })).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId("settings-compact-back"));
+    fireEvent.click(switcher);
+    fireEvent.click(await screen.findByTestId("settings-compact-back"));
     expect(closeSettingsSpy).toHaveBeenCalledTimes(1);
 
-    fireEvent.pointerDown(switcher, { pointerType: "mouse", button: 0 });
-    const jobRolesItem = await screen.findByTestId("settings-switcher-item-job-roles");
-    fireEvent.click(jobRolesItem);
+    fireEvent.click(switcher);
+    fireEvent.click(await screen.findByTestId("settings-drawer-job-roles"));
     expect(setSectionSpy).toHaveBeenCalledWith("job-roles");
   });
 

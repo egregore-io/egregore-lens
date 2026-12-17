@@ -31,7 +31,8 @@ import {
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { openAsTabInMain, useLayoutPort } from "@/stores/workbench/layout";
 import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
-import { useSettings } from "@/stores/workbench/appChrome";
+import { openPluginAccessReview } from "@/ui/features/app-pages/plugin-access/pluginAccessStore";
+import { isPluginsPageMain, showPluginsPage } from "@/ui/features/app-pages/plugin-access/pluginsPageView";
 import { regionHasExclusiveOccupant } from "@/ui/workbench/protocol/surfaceCardinality";
 import type { AgentHealthSource, WaitingAgentSource } from "@/ports/attention";
 import { registerAgentHealthSource, registerWaitingAgentSource } from "@/stores/attention";
@@ -153,6 +154,7 @@ import {
   registerPanePickerContribution,
   unregisterPanePickerContributionsByOwner,
 } from "@/ui/workbench/protocol/panePickerContribution";
+import { openSettingsLink } from "@/ui/features/app-pages/settings/settingsLinks";
 import { registerSettingsContribution } from "@/ui/features/app-pages/settings/settingsContribution";
 import {
   registerScopedReferenceKind,
@@ -208,6 +210,9 @@ function registerManifestSettingsContributions(manifest: PluginManifest): void {
       title: item.title,
       ...(item.description ? { description: item.description } : {}),
       category: item.category,
+      sections: item.sections,
+      rows: item.rows,
+      sectionTabs: item.sectionTabs,
       ...(item.keywords ? { keywords: item.keywords } : {}),
       route: { pageId: `plugin:${manifest.id}:${item.id}` },
       rail: {
@@ -645,11 +650,10 @@ export function PluginNavBridge() {
   const navigation = useNavigation();
   const layout = useLayoutPort();
   useEffect(registerTaskDiscussionResolver, []);
-  const { openPluginAccessReview } = useSettings();
-  const reviewTarget = useRef({ navigation, openPluginAccessReview });
+  const reviewTarget = useRef({ navigation, layout });
   useLayoutEffect(() => {
-    reviewTarget.current = { navigation, openPluginAccessReview };
-  }, [navigation, openPluginAccessReview]);
+    reviewTarget.current = { navigation, layout };
+  }, [navigation, layout]);
   // C35: new side targets open in the right panel; an exact existing tab
   // is revealed through the layout wherever the user placed it.
   const sideLayout = useRef(layout);
@@ -664,9 +668,13 @@ export function PluginNavBridge() {
     [],
   );
   // Binding identity belongs to this mounted shell, not its reactive nav value.
+  // T-1771: access reviews open in the Plugins marketplace page on the exact
+  // pair; Back returns to the view that asked, unless that was this page.
   useEffect(() => bindPluginAccessReviewNavigation((pair) => {
-    reviewTarget.current.openPluginAccessReview(pair);
-    reviewTarget.current.navigation.to({ kind: "takeover", viewDefId: "settings", params: {} });
+    const { navigation: nav, layout: current } = reviewTarget.current;
+    const returnOnBack = !isPluginsPageMain(current.state);
+    openPluginAccessReview(pair, { returnOnBack });
+    showPluginsPage((ref) => nav.to(ref));
   }), []);
   useEffect(() => {
     const open: OpenPluginSurface = (extensionId, surfaceId, params, placement, paneContextBinding) => {
@@ -1117,6 +1125,11 @@ function buildCtx(
       },
     },
     nav: {
+      openSettings: (id, section) => {
+        const page = manifest.contributes?.settings?.find(item => item.id === id);
+        if (!page || (section && !page.sections?.some(item => item.key === section))) return false;
+        return openSettingsLink({ pageId: `plugin:${manifest.id}:${id}`, section });
+      },
       openSurface: (id, params, placement, paneContextBinding) => {
         // C35 discussion tiles use the qualified surface address from door-symmetry I1.
         const separator = id.indexOf(":");

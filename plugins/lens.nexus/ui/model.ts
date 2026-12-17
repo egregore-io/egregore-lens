@@ -73,6 +73,10 @@ export type NexusMember = {
   /** Unqualified remote agent name on its home node (e.g. "bravo" for "bravo@laptop"). */
   remoteName?: string | null;
   subagents?: readonly NexusSubagent[];
+  /** Shared foreground-turn activity flag from Nexus (T-1184). */
+  turnActive?: boolean;
+  /** Count of live non-subagent background processes/tasks from Nexus (T-1184). */
+  backgroundTasks?: number;
 };
 
 export function memberIdentity(member: NexusMember): string {
@@ -119,6 +123,10 @@ export type NexusRuntime = {
   /** Optional daemon supervision report (`reason: "operator_stop"` distinguishes operator stop). */
   supervisionReport?: NexusSupervisionReport | null;
   subagents?: readonly NexusSubagent[];
+  /** Shared foreground-turn activity flag from Nexus (T-1184). */
+  turnActive?: boolean;
+  /** Count of live non-subagent background processes/tasks from Nexus (T-1184). */
+  backgroundTasks?: number;
 };
 
 function isRuntimeLiveForSubagents(
@@ -330,6 +338,30 @@ export function isUnreachablePresence(presence: string | null | undefined): bool
   return presence === "unreachable";
 }
 
+/** Presence words the daemon uses when an agent's harness is on a setup or
+ * sign-in screen (T-546). `needs_setup` is the one Nexus sends today. */
+const SIGN_IN_PRESENCE = new Set(["needs_setup", "setup_required", "needs_login", "login_required", "needs_sign_in"]);
+
+/** T-198: the agent needs the person to sign in (or finish setup) in its
+ * terminal. Never live, never plain offline: every surface (Fleet rail,
+ * Agents list and cards, project team) reads it through this one rule. */
+export function isSignInRequiredPresence(presence: string | null | undefined): boolean {
+  return SIGN_IN_PRESENCE.has(presence?.trim().toLowerCase() ?? "");
+}
+
+/** The one word every roster surface shows for a sign-in-required agent. */
+export const SIGN_IN_REQUIRED_LABEL = "Sign-in required";
+
+/** Roster bucket for counts and groupings: sign-in required never counts as offline. */
+export type PresenceBucket = "working" | "idle" | "sign_in" | "offline";
+
+export function presenceBucket(presence: string | null | undefined): PresenceBucket {
+  if (presence === "busy") return "working";
+  if (isLivePresence(presence)) return "idle";
+  if (isSignInRequiredPresence(presence)) return "sign_in";
+  return "offline";
+}
+
 export function isHumanKind(kind: string | null | undefined): boolean {
   return kind === "human" || (typeof kind === "string" && kind.endsWith(".human"));
 }
@@ -370,6 +402,7 @@ export function memberShortName(
 
 export function presenceLabel(presence: string | null | undefined): string {
   if (isUnreachablePresence(presence)) return "Unreachable";
+  if (isSignInRequiredPresence(presence)) return SIGN_IN_REQUIRED_LABEL;
   if (presence === "busy") return "Busy";
   if (presence === "online") return "Online";
   if (isWaitingPresence(presence)) return "Waiting";
@@ -529,6 +562,9 @@ export function agentActivityLine(member: NexusMember): string {
   if (isUnreachablePresence(member.presence)) {
     const node = remoteNodeOf(member);
     return node ? `Unreachable — link to ${node} is offline` : "Unreachable — peer link offline";
+  }
+  if (isSignInRequiredPresence(member.presence)) {
+    return `${SIGN_IN_REQUIRED_LABEL} — open its terminal to finish`;
   }
   const work = member.currentWork?.trim();
   if (work) return work;

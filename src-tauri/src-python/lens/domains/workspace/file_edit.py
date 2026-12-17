@@ -348,7 +348,57 @@ def _link_reason(canonical: str, selected: str | None = None) -> str | None:
     return None
 
 
-def _admission_reason(selected: str, visit_id: str | None) -> str | None:
+_MOCKUP_EDIT_RE = re.compile(r"^(?P<base>.+?)-edit-(?P<n>\d{1,6})(?P<ext>\.html?)(?P<sidecar>\.edits\.json)?$", re.IGNORECASE)
+
+
+def _mockup_edit_copy(canonical: str, dest: str | None) -> bool:
+    """T-1773: Mock-ups' "Save as new version" may create one new file beside a reviewed page in a
+    project's own ``mockups/`` folder: ``<stem>-edit-N.html`` or its ``<stem>-edit-N.html.edits.json``.
+
+    Only that. The source is an existing HTML page directly in ``<projects>/<id>/mockups/`` or one folder
+    below it; the new file is in the same real folder, named after the source's stem (an edit of an edit
+    keeps the base stem); no part of the path is a link. Everything else in a project home stays
+    refused (project pages are still edited only through their own door), and the copy door still
+    creates exclusively, never over an existing file.
+    """
+    if not dest:
+        return False
+    from lens.domains.workspace.project_documents import projects_root
+
+    root = projects_root().rstrip(os.sep) + os.sep
+    if not canonical.startswith(root) or not canonical.lower().endswith((".html", ".htm")):
+        return False
+    parts = canonical[len(root):].split(os.sep)
+    if len(parts) not in (3, 4) or parts[1] != "mockups" or any(p in ("", ".", "..") or p.startswith(".") for p in parts):
+        return False
+    folder = os.path.dirname(canonical)
+    if os.path.dirname(dest) != folder or os.path.realpath(folder) != folder:
+        return False
+    for depth in range(1, len(parts)):
+        if os.path.islink(os.path.join(root, *parts[:depth])):
+            return False
+    match = _MOCKUP_EDIT_RE.match(os.path.basename(dest))
+    if not match:
+        return False
+    stem = os.path.splitext(os.path.basename(canonical))[0]
+    base = re.sub(r"-edit-\d+$", "", stem, flags=re.IGNORECASE)
+    return match.group("base") == base and match.group("ext").lower() == os.path.splitext(canonical)[1].lower()
+
+
+def _copy_link_reason(canonical: str, selected: str | None, dest: str | None) -> str | None:
+    """`_link_reason` for a new sibling copy: a Mock-ups edit version is admitted in a project's mockups
+    folder (T-1773); a read-only link covering the folder still refuses it."""
+    if _mockup_edit_copy(canonical, dest):
+        covering = [
+            trust.strip().lower()
+            for root, trust in linked_workspace_roots()
+            if canonical == root or canonical.startswith(root.rstrip(os.sep) + os.sep)
+        ]
+        return "Its linked folder is read-only." if any(t in _READ_ONLY_TRUST for t in covering) else None
+    return _link_reason(canonical, selected=selected)
+
+
+def _admission_reason(selected: str, visit_id: str | None, copy_path: str | None = None) -> str | None:
     with _lock:
         shown = _state.visits.get(str(visit_id), {}).get(selected) if visit_id else None
     if shown is None:
@@ -356,6 +406,8 @@ def _admission_reason(selected: str, visit_id: str | None) -> str | None:
     canonical = os.path.realpath(selected)
     if canonical != shown:
         return "It is not the file Files showed for this path. Open it again, then press Edit."
+    if copy_path:
+        return _copy_link_reason(canonical, selected, os.path.normpath(os.path.join(os.path.dirname(canonical), copy_path)))
     return _link_reason(canonical, selected=selected)
 
 
@@ -388,12 +440,15 @@ def admit_file_edit(
     *,
     cwd: str | None = None,
     default_cwd: str | None = None,
+    copy_path: str | None = None,
 ) -> str | None:
-    """Why the host does not admit this selected path for editing, or None."""
+    """Why the host does not admit this selected path for editing, or None.
+
+    ``copy_path``: the admission is for a new sibling copy at that path (save_binary_file_copy)."""
     from lens.domains.workspace.project_documents import PolicyUnavailable
 
     try:
-        return _admission_reason(_absolute(raw_path, cwd, default_cwd), visit_id)
+        return _admission_reason(_absolute(raw_path, cwd, default_cwd), visit_id, copy_path)
     except PolicyUnavailable:
         return _POLICY_UNAVAILABLE
 
@@ -2271,7 +2326,7 @@ def save_binary_file_copy(
             )
 
         try:
-            reason = _link_reason(src_canonical, selected=requested_src)
+            reason = _copy_link_reason(src_canonical, requested_src, dest_spec or None)
         except PolicyUnavailable:
             return WorkspaceBinaryFileCopyResult(
                 path=src_canonical, status="refused", refusal="policy_unavailable", message=_POLICY_UNAVAILABLE

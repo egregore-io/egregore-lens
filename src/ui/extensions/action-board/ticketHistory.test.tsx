@@ -363,3 +363,26 @@ it("displays git provenance on push/commit links and moves a link to another tic
   }));
   await waitFor(() => expect(screen.queryByText("kernel · codex · o3")).toBeNull());
 });
+
+it("renders multiple linked mock-ups in briefOrder inside the Design row", () => {
+  const second = {
+    id: "m2", fromId: item.id, kind: "approved_mockup", toType: "mockup",
+    toRef: "/tmp/analytics-mockups/usage-blocks-v1.html",
+    state: "active", metadata: { docType: "mockup", docKind: "mockup", label: "usage-blocks-v1.html", briefOrder: 1, origin: "auto", rule: "brief_parse" },
+    toVersion: null, createdAt: 1, updatedAt: 5,
+  };
+  const first = {
+    id: "m1", fromId: item.id, kind: "approved_mockup", toType: "mockup",
+    toRef: "/tmp/analytics-mockups/checker-v1.html",
+    state: "active", metadata: { docType: "mockup", docKind: "mockup", label: "checker-v1.html", briefOrder: 0, origin: "auto", rule: "brief_parse" },
+    toVersion: null, createdAt: 2, updatedAt: 2,
+  };
+  render(<TicketPage item={{ ...item, boardLinks: [second, first] }}
+    editing={false} story="Story" subtasks={null} comments={null} related={null} />);
+  const storyEl = document.querySelector(".ticket-story")!;
+  expect(storyEl.textContent).not.toContain("No mock-up linked");
+  const chips = Array.from(storyEl.querySelectorAll(".ticket-evidence-item")).map(el => el.textContent?.trim() ?? "");
+  expect(chips).toHaveLength(2);
+  expect(chips[0]).toContain("checker-v1.html");
+  expect(chips[1]).toContain("usage-blocks-v1.html");
+});

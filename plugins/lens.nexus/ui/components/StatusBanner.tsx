@@ -64,8 +64,25 @@ export function GatewayForm({
 export function GatewayOfflineMark({ onRetry }: { onRetry: () => void }) {
   return (
     <div className="nx-offline-mark" role="status">
-      <span title="Showing saved data. Lens retries the connection automatically.">Gateway offline</span>
+      <span title="Showing cached messages. Lens retries the connection automatically.">Gateway offline</span>
       <button type="button" className="nx-ghostbtn" onClick={onRetry} title="Retry Gateway connection">Retry</button>
+    </div>
+  );
+}
+
+export function CachedHistoryMark({ reconnecting = false }: { reconnecting?: boolean }) {
+  return (
+    <div
+      className="nx-cached-mark"
+      role="status"
+      data-testid="nexus-cached-history-banner"
+    >
+      <span className="nx-cached-badge">Cached</span>
+      <span>
+        {reconnecting
+          ? "Showing cached messages while Gateway reconnects"
+          : "Showing cached messages until live history loads"}
+      </span>
     </div>
   );
 }

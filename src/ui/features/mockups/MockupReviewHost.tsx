@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MessageSquarePlus, MousePointer2 } from "lucide-react";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import { useLensRuntimeOptional } from "@/runtime";
@@ -6,7 +6,7 @@ import type { ReviewFile, ReviewMark, ReviewVersion as StoredVersion } from "@/r
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useOperatorIdentity } from "@/stores/extensions/operatorIdentity";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { canSend } from "@/ui/features/comments/sendComment";
+import { canSend, resolveCommentRecipients, sendThrough } from "@/ui/features/comments/sendComment";
 import { reviewEntryAuthor } from "@/ui/features/explorer/review/reviewAuthor";
 import { ReviewLayer } from "@/ui/features/explorer/review/ReviewLayer";
 import {
@@ -15,10 +15,12 @@ import {
   reviewNoteSentTo,
   reviewSendRoutes,
 } from "@/ui/features/explorer/review/reviewMentions";
-import type { ReviewNote } from "@/ui/features/explorer/review/reviewTypes";
+import type { ReviewAnchor, ReviewNote } from "@/ui/features/explorer/review/reviewTypes";
 import { sendWaitingReviewNotes } from "@/ui/features/explorer/review/sendReviewNote";
 import { reviewSnapshotItems } from "@/ui/features/explorer/review/sendReviewSnapshot";
 import { MockupCanvas } from "./MockupCanvas";
+import type { MockupEditSpec } from "./MobileMockupFrame";
+import type { ElementInfo } from "./elementEdit/elementEditModel";
 import { MockupCompareView, type ComparePane } from "./MockupCompareView";
 import type { MockupHeaderState, MockupHeaderVersionOption } from "./mockupHeader";
 import { countChangedTextRuns, useSiblingMockupVersions } from "./mockupVersions";
@@ -52,8 +54,34 @@ export type MockupReviewHostProps = Readonly<{
   }) => void;
   onHeaderChange?: (state: MockupHeaderState | null) => void;
   onSelectPath?: (path: string) => void;
+  /** Every review file this host reads or saves (a run's Notes panel counts from it at once). */
+  onFileChange?: (path: string, file: ReviewFile) => void;
   /** The agent whose chat message opened the mock-up: its default owner (T-1172). */
   sourceAgent?: string | null;
+  /** A design run board (C47 R): constant viewport size, V2 label, its guest reported for previews. */
+  board?: { width: number; height: number; displayWidth: number };
+  boardLabel?: ReactNode;
+  onGuest?: (guestId: number | null) => void;
+  /** C47 R: Edit text picks go to the design run's V2 sheet with the shown review version. */
+  /** Open one note from a design run's Notes panel. */
+  openNoteRequest?: { id: string; serial: number } | null;
+  /** G8: open this review version first (a run link's `version`); the latest otherwise. */
+  initialVersion?: number;
+  /** T-1574: pick at this point (fractions of the board) once this board is live. */
+  pickAt?: { x: number; y: number; serial: number } | null;
+  onPickAtDone?: () => void;
+  onEditPick?: (pick: { anchor: ReviewAnchor; original: string; current: string; version: number; path: string }) => void;
+  /** T-1765: a design run's docked note linked to this board (outline its element, light its pin). */
+  linkedNoteId?: string | null;
+  linkPulse?: boolean;
+  /** T-1765: centre this note's element in the board without opening its card. */
+  revealNote?: { id: string; serial: number } | null;
+  /** T-1773: Edit (an element) on this board: the change set the page previews and its reports. */
+  elementEdit?: {
+    edit: MockupEditSpec | null;
+    onInspect: (info: ElementInfo | null, failed: string[]) => void;
+    editBar?: { rect: [number, number, number, number]; node: ReactNode } | null;
+  } | null;
 }>;
 
 type Served =
@@ -168,14 +196,27 @@ function MockupReviewVisit({
   onReviewStateChange,
   onHeaderChange,
   onSelectPath,
+  onFileChange,
   sourceAgent = null,
+  board,
+  boardLabel,
+  onGuest,
+  onEditPick,
+  openNoteRequest,
+  initialVersion,
+  pickAt = null,
+  onPickAtDone,
+  linkedNoteId = null,
+  linkPulse = false,
+  revealNote = null,
+  elementEdit = null,
 }: MockupReviewHostProps) {
   const api = useLensRuntimeOptional()?.comments.review;
   const port = useRuntimeCommentsPort();
   const siblings = useSiblingMockupVersions(path);
   const [file, setFile] = useState<ReviewFile | null>(null);
   const [readError, setReadError] = useState("");
-  const [chosenVersion, setChosenVersion] = useState<number | null>(null);
+  const [chosenVersion, setChosenVersion] = useState<number | null>(initialVersion ?? null);
   const [editingVersion, setEditingVersion] = useState<number | null>(null);
   const [canvasMode, setCanvasMode] = useState<"look" | "note">(initialCanvasMode);
   const [reviewTool, setReviewTool] = useState<"note" | "edit">(initialReviewTool);
@@ -313,12 +354,27 @@ function MockupReviewVisit({
     [delivery],
   );
   const ownerControl = owner.chip;
+  // T-1773: Send to the owner. The same resolution and Nexus send a note's Send uses (T-981): the
+  // file owner by its stored id against the delivery current at the click, one ordinary DM.
+  const sendToOwner = useCallback(async (text: string, key: string) => {
+    const now = deliveryNow.current;
+    if (!now) throw new Error("Agent delivery is unavailable.");
+    const addressing = resolveCommentRecipients(now, "");
+    const owner = addressing.recipients.find((recipient) => recipient.role === "owner");
+    if (!owner) throw new Error(addressing.unreachable[0]?.reason ?? "This mock-up has no owner to send to. Choose one in Notes.");
+    const outcome = await sendThrough(now, owner.target, { text, key });
+    if (outcome.status !== "accepted") throw new Error(outcome.reason);
+    return owner.target.label;
+  }, []);
 
+  const fileChanged = useRef(onFileChange);
+  fileChanged.current = onFileChange;
   const publish = useCallback((next: ReviewFile) => {
     canonical.current = next.path;
     setFile(next);
     setReadError("");
-  }, []);
+    fileChanged.current?.(path, next);
+  }, [path]);
   const refresh = useCallback(async () => {
     if (!api) return;
     const mine = ++generation.current;
@@ -514,6 +570,9 @@ function MockupReviewVisit({
       zoom,
       fitZoom,
       ...(ownerControl ? { ownerControl } : {}),
+      ...(owner.target?.label ? { ownerLabel: owner.target.label } : {}),
+      ...(operator?.name ? { operatorName: operator.name } : {}),
+      sendToOwner,
       onVersionChange: selectVersion,
       onSelectLook: enterLook,
       onSelectNote: enterNote,
@@ -540,6 +599,9 @@ function MockupReviewVisit({
     zoom,
     fitZoom,
     ownerControl,
+    owner.target?.label,
+    operator?.name,
+    sendToOwner,
     selectVersion,
     enterLook,
     enterNote,
@@ -646,6 +708,7 @@ function MockupReviewVisit({
         />
       ) : (
         <ReviewLayer
+        openNoteRequest={openNoteRequest}
         mockupDock={inSurfaceFrame ? (ready?.partition === "lens-mobile" ? "phone" : "desktop") : undefined}
         notesOperator={operator?.name}
         fileName={name}
@@ -680,6 +743,18 @@ function MockupReviewVisit({
               partition={ready.partition}
               texts={shown.texts}
               picking={canvasMode === "note"}
+              board={board}
+              boardLabel={boardLabel}
+              pickAt={pickAt}
+              onPickAtDone={onPickAtDone}
+              linkedNoteId={linkedNoteId}
+              linkPulse={linkPulse}
+              reveal={revealNote}
+              edit={elementEdit?.edit ?? null}
+              onInspect={elementEdit?.onInspect}
+              editBar={elementEdit?.editBar ?? null}
+              onGuest={onGuest}
+              onEditPick={onEditPick ? (pick) => onEditPick({ ...pick, version: shown.number, path }) : undefined}
               overlay={
                 inSurfaceFrame ? undefined : (
                   <div aria-label="Canvas tool" className="mockups-island mockups-tools-island" role="group">

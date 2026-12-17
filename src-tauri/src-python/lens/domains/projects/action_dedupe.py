@@ -1,9 +1,9 @@
-"""Semantic + lexical ticket duplicate detection, derived vector cache, and non-destructive archive (T-1335).
+"""Semantic + lexical ticket duplicate detection, derived vector cache, and non-destructive archive (T-1335, T-1757).
 
 Product data lives in ``ui-cache.sqlite3`` (``action_items`` archive columns,
 ``action_item_links``, ``board_links``, ``action_item_updates``). The vector/FTS
-index lives strictly in a separate derived cache file
-(``ticket-dedupe-index.sqlite3``) next to the store and can be rebuilt at any
+index lives strictly in Lens's separate derived cache file
+(``ticket-search-index.sqlite3``) next to the store and can be rebuilt at any
 time without touching product tables.
 """
 from __future__ import annotations
@@ -14,12 +14,8 @@ import logging
 import math
 import os
 import re
-import select
-import shutil
 import sqlite3
 import struct
-import subprocess
-import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -80,10 +76,6 @@ _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 # Optional test hook: (texts: list[str]) -> tuple[str, list[list[float]]] | None
 _TEST_EMBEDDER: Callable[[list[str]], tuple[str, list[list[float]]] | None] | None = None
-_EMBED_WORKER_LOCK = threading.Lock()
-_EMBED_WORKER_PROC: subprocess.Popen[str] | None = None
-_EMBED_WORKER_BIN: str | None = None
-_EMBED_WORKER_UNAVAILABLE_UNTIL: float = 0.0
 
 
 def set_embedder_for_testing(
@@ -92,6 +84,9 @@ def set_embedder_for_testing(
     """Install or clear a deterministic embedder callback for offline unit tests."""
     global _TEST_EMBEDDER
     _TEST_EMBEDDER = fn
+    from lens.domains.projects import ticket_search_index
+
+    ticket_search_index.set_embedder_for_testing(fn)
 
 
 class ActionItemDuplicateBlockedError(RuntimeError):
@@ -286,167 +281,37 @@ def _combine_scores(
     return max(0.0, min(1.0, base + anchor_bonus))
 
 
-def _find_embed_binary() -> str | None:
-    env_bin = os.environ.get("PACT_MEMORY_MCP_BIN", "").strip()
-    if env_bin and os.path.isfile(env_bin) and os.access(env_bin, os.X_OK):
-        return env_bin
-    home_bin = Path.home() / ".local" / "bin" / "pact-memory-mcp"
-    if home_bin.is_file() and os.access(home_bin, os.X_OK):
-        return str(home_bin)
-    found = shutil.which("pact-memory-mcp")
-    return found
-
-
-def _close_worker_locked() -> None:
-    global _EMBED_WORKER_PROC, _EMBED_WORKER_BIN
-    proc = _EMBED_WORKER_PROC
-    _EMBED_WORKER_PROC = None
-    _EMBED_WORKER_BIN = None
-    if proc is not None:
-        try:
-            if proc.stdin:
-                proc.stdin.close()
-        except Exception:
-            pass
-        try:
-            proc.terminate()
-            proc.wait(timeout=1.0)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-
-
-def _embed_timeout_secs() -> float:
-    raw = os.environ.get("LENS_DEDUPE_EMBED_TIMEOUT_S", "").strip()
-    if raw:
-        try:
-            return max(0.05, float(raw))
-        except ValueError:
-            pass
-    return 15.0
-
-
-def _readline_with_timeout(stream: Any, timeout_s: float) -> str | None:
-    """Read a line from a subprocess pipe with a bounded POSIX select timeout."""
-    try:
-        ready, _, _ = select.select([stream], [], [], timeout_s)
-    except (OSError, ValueError):
-        return None
-    if not ready:
-        return None
-    return stream.readline()
-
-
 def _embed_texts(texts: list[str]) -> tuple[str, list[list[float]]] | None:
-    """Embed texts locally via pact-memory-mcp (bge-small-en-v1.5) or test hook.
+    """Embed texts locally via Lens's own on-device ONNX BGE-small provider or test hook.
 
-    Returns ``(model_id, vectors)`` or ``None`` on unavailable/timeout so callers
-    degrade transparently to ``lexical_fallback``.
+    Returns ``(model_id, vectors)`` or ``None`` on unavailable/error so callers
+    degrade transparently to ``lexical_fallback``. Never invokes ``pact-memory-mcp``.
     """
     if not texts:
         return ("", [])
     if _TEST_EMBEDDER is not None:
         return _TEST_EMBEDDER(texts)
-    if os.environ.get("LENS_DEDUPE_DISABLE_VECTOR", "").strip() in ("1", "true", "yes"):
+    if os.environ.get("LENS_DEDUPE_DISABLE_VECTOR", "").strip().lower() in ("1", "true", "yes"):
         return None
-    global _EMBED_WORKER_PROC, _EMBED_WORKER_BIN, _EMBED_WORKER_UNAVAILABLE_UNTIL
-    now = time.monotonic()
-    if now < _EMBED_WORKER_UNAVAILABLE_UNTIL:
-        return None
-    bin_path = _find_embed_binary()
-    if not bin_path:
-        _EMBED_WORKER_UNAVAILABLE_UNTIL = now + 30.0
-        return None
-    with _EMBED_WORKER_LOCK:
-        for attempt in range(2):
-            try:
-                if (
-                    _EMBED_WORKER_PROC is None
-                    or _EMBED_WORKER_PROC.poll() is not None
-                    or _EMBED_WORKER_BIN != bin_path
-                ):
-                    _close_worker_locked()
-                    env = dict(os.environ)
-                    env.setdefault("ORT_NUM_THREADS", "2")
-                    env.setdefault("OMP_NUM_THREADS", "2")
-                    _EMBED_WORKER_PROC = subprocess.Popen(
-                        [
-                            bin_path,
-                            "--provider",
-                            "fastembed-onnx",
-                            "--model",
-                            "BAAI/bge-small-en-v1.5",
-                            "--dimensions",
-                            "384",
-                            "embed-texts",
-                            "--stream",
-                        ],
-                        stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL,
-                        text=True,
-                        bufsize=1,
-                        env=env,
-                    )
-                    _EMBED_WORKER_BIN = bin_path
-                proc = _EMBED_WORKER_PROC
-                assert proc is not None and proc.stdin is not None and proc.stdout is not None
-                req = json.dumps({"texts": texts, "kind": "document"}, ensure_ascii=False)
-                proc.stdin.write(req + "\n")
-                proc.stdin.flush()
-                line = _readline_with_timeout(proc.stdout, _embed_timeout_secs())
-                if line is None:
-                    logger.debug("ticket dedupe vector worker timed out after %.2fs", _embed_timeout_secs())
-                    _close_worker_locked()
-                    _EMBED_WORKER_UNAVAILABLE_UNTIL = time.monotonic() + 30.0
-                    return None
-                if not line:
-                    _close_worker_locked()
-                    if attempt == 0:
-                        continue
-                    _EMBED_WORKER_UNAVAILABLE_UNTIL = time.monotonic() + 30.0
-                    return None
-                resp = json.loads(line)
-                provider_id = str(resp.get("provider") or "")
-                vectors = resp.get("vectors")
-                model_id = str(resp.get("model") or "BAAI/bge-small-en-v1.5")
-                if (
-                    provider_id == "hash-dev"
-                    or not isinstance(vectors, list)
-                    or len(vectors) != len(texts)
-                ):
-                    _close_worker_locked()
-                    _EMBED_WORKER_UNAVAILABLE_UNTIL = time.monotonic() + 30.0
-                    return None
-                return model_id, [[float(x) for x in vec] for vec in vectors]
-            except Exception as exc:
-                logger.debug("ticket dedupe vector worker fallback: %s", exc)
-                _close_worker_locked()
-                if attempt == 0:
-                    continue
-                _EMBED_WORKER_UNAVAILABLE_UNTIL = time.monotonic() + 30.0
-                return None
-    return None
+    from lens.domains.projects import ticket_search_index
+
+    return ticket_search_index.embed_texts(texts, is_query=False)
 
 
 def _derived_cache_path(conn: sqlite3.Connection) -> Path | None:
-    """Place the derived dedupe index beside the main SQLite DB (isolated per profile/test)."""
-    try:
-        for _seq, name, filename in conn.execute("PRAGMA database_list").fetchall():
-            if name == "main" and filename:
-                return Path(filename).resolve().parent / "ticket-dedupe-index.sqlite3"
-    except Exception:
-        pass
-    return None
+    """Share Lens's derived ticket search index beside the main SQLite DB (isolated per profile/test)."""
+    from lens.domains.projects import ticket_search_index
+
+    return ticket_search_index.index_path_for_connection(conn)
 
 
 def _open_derived_cache(conn: sqlite3.Connection) -> sqlite3.Connection:
+    from lens.domains.projects import ticket_search_index
+
     cache_path = _derived_cache_path(conn)
     target = str(cache_path) if cache_path is not None else ":memory:"
     if cache_path is not None:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        ticket_search_index._ensure_private_file_no_symlink(cache_path)
     cache_conn = sqlite3.connect(target, timeout=5.0)
     cache_conn.execute("PRAGMA journal_mode = WAL")
     cache_conn.execute("PRAGMA synchronous = NORMAL")
@@ -695,6 +560,11 @@ def sync_derived_index(
         cache = _open_derived_cache(conn)
         # 1. Sync FTS5 rows incrementally via content_hash check.
         existing_hashes: dict[str, tuple[str, str, int, bytes]] = {}
+        if cache.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='search_items'").fetchone():
+            for iid, chash, model_id, dim, blob in cache.execute(
+                "SELECT item_id, content_hash, model_id, dim, vector_blob FROM search_items WHERE vector_blob IS NOT NULL AND dim > 0"
+            ).fetchall():
+                existing_hashes[str(iid)] = (str(chash), str(model_id), int(dim), bytes(blob))
         for iid, chash, model_id, dim, blob in cache.execute(
             "SELECT item_id, content_hash, model_id, dim, vector_blob FROM ticket_vectors"
         ).fetchall():
@@ -1281,7 +1151,11 @@ async def action_items_archived_list_impl(
     app_handle: "AppHandle",
 ) -> ActionItemsListResult:
     from lens.domains.projects.action_item_associations import attach_item_association_summaries
-    from lens.domains.projects.action_item_updates import batch_update_summaries
+    from lens.domains.projects.action_item_updates import (
+        batch_latest_assigned_at,
+        batch_update_summaries,
+        resolve_assigned_at,
+    )
     from lens.domains.projects.action_items import (
         _action_item_from_row,
         _read_connection,
@@ -1312,6 +1186,7 @@ async def action_items_archived_list_impl(
             }
             columns = ColumnsCache(conn)
             summaries = batch_update_summaries(conn)
+            assigned_map = batch_latest_assigned_at(conn)
             q_lower = (body.query or "").strip().lower()
             items: list[ActionItem] = []
             for item_json, ref_num, arch_at, arch_by, arch_reason, canon_id in rows:
@@ -1333,6 +1208,7 @@ async def action_items_archived_list_impl(
                         "canonicalItemRef": canon_ref,
                         "latestUpdate": latest,
                         "updateCount": count,
+                        "assignedAt": resolve_assigned_at(served, assigned_map.get(served.id)),
                     }
                 )
                 if q_lower:

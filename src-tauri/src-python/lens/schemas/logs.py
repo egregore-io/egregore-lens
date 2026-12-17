@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -167,6 +167,27 @@ class LogAppendNexusEventsArgs(BaseModel):
 
 
 class LogAppendNexusEventsResult(BaseModel):
+    appended: int
+    path: str
+
+
+class LogPerfMarkDto(BaseModel):
+    schemaVersion: int = 1
+    ts_ms: int
+    kind: Literal["cold_open", "chat_switch", "refresh"]
+    duration_ms: float = Field(ge=0.0)
+    target_ms: float = Field(gt=0.0)
+    within_target: bool
+    source: str = Field(default="lens", max_length=80)
+    renderer: str = Field(default="", max_length=32)
+    details: dict[str, Any] | None = None
+
+
+class LogAppendPerfMarksArgs(BaseModel):
+    entries: list[LogPerfMarkDto] = Field(default_factory=list, max_length=200)
+
+
+class LogAppendPerfMarksResult(BaseModel):
     appended: int
     path: str
 

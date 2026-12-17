@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ProjectThemes } from "./ProjectThemes";
 import { DEFAULT_APPEARANCE } from "./projectAppearance";
@@ -116,7 +116,7 @@ it("opens Action Board and Jobs independently in the project tab order", () => {
   const navigate = vi.fn();
   render(<ProjectThemes project={project} active="control" preview={DEFAULT_APPEARANCE}
     change={change} navigate={navigate} onSaved={saved} close={vi.fn()} />);
-  const tabs = screen.getAllByRole("button").filter(el => el.hasAttribute("aria-pressed"));
+  const tabs = within(screen.getByRole("group", { name: "Theme tabs" })).getAllByRole("button").filter(el => el.hasAttribute("aria-pressed"));
   expect(tabs.map(el => el.textContent)).toEqual(["Control Center", "Nerve Center", "Action Board", "Jobs", "Threads"]);
   fireEvent.click(button("Action Board"));
   fireEvent.click(button("Jobs"));

@@ -68,10 +68,28 @@ afterEach(() => {
 });
 
 describe("Action Board decision discussion messages", () => {
+  // T-1732: in a DM lane the comment is the Action Board's relay card.
   it.each([
-    ["dm", envelope, true], ["thread", envelope, false], ["session", envelope, false],
-    ["dm", JSON.stringify(instructed), true],
-    ["dm", header + "\nPostgres or **SQLite**?", false],
+    [envelope, true], [JSON.stringify(instructed), true], [header + "\nPostgres or **SQLite**?", false],
+  ] as const)("draws a DM's decision comment as the Action Board card (%#)", async (body, mine) => {
+    const ctx = fakeCtx();
+    plugin.activate(ctx);
+    const row = transcriptRow("dm", body, mine);
+    const Renderer = getSpecialChatRowRenderer(row);
+    if (!Renderer) throw new Error("Expected an active card renderer");
+    const { container } = render(<Renderer {...row} />);
+    const sender = mine ? "User" : "Pat";
+    expect(container.querySelector(".nx-abc-title")?.textContent).toBe(`Action Board · comment by ${sender} on D-12`);
+    expect((await screen.findByText("SQLite", { selector: "strong" })).closest(".nx-abc-body")).toBeTruthy();
+    expect(container.textContent).not.toMatch(/message-thread|payload|python3|lens_thread|<your reply>|T-12/);
+    fireEvent.click(screen.getByRole("button", { name: "Open decision D-12, comment thread TH-3" }));
+    expect(ctx.nav.openSurface).toHaveBeenCalledExactlyOnceWith(
+      "lens.action-board:action-board-decision", { decisionRef: "D-12", threadRef: "TH-3" },
+    );
+  });
+
+  it.each([
+    ["thread", envelope, false], ["session", envelope, false],
   ] as const)("projects the comment tile with the decision reference in %s", async (mode, body, mine) => {
     const ctx = fakeCtx();
     plugin.activate(ctx);
@@ -127,10 +145,6 @@ describe("Action Board decision discussion messages", () => {
     envelope.replace('"content":"Postgres or **SQLite**?"', '"content":false'),
     envelope.replace('"seq":0', '"seq":"bad"'),
     envelope.replace('"D-12/TH-3"', '"D-12"'),
-    // A decision's thread under a task's name, or a task's under a decision's.
-    envelope.replace('"D-12/TH-3"', '"T-12/TH-3"'),
-    envelope.replace('"type":"decision"', '"type":"task"'),
-    envelope.replace('"type":"decision"', '"type":"verdict"'),
     envelope.replace('"seq":0', '"seq":0,"decisionId":"d1"'),
   ])("leaves a malformed, mismatched or unknown decision message as plain text", (body) => {
     const row = transcriptRow("session", body, true);

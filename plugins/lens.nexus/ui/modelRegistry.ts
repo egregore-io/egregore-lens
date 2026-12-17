@@ -8,6 +8,7 @@ export type RegisteredModel = {
   location: string;
   enabled: boolean;
   revision: string;
+  disabledReason?: "disabled" | "api_key_unsupported" | null;
 };
 export type ModelRegistry = { models: RegisteredModel[] };
 type Backend = PluginContext["backend"];

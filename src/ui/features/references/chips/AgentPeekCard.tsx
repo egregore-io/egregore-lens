@@ -10,12 +10,12 @@ import {
 } from "react";
 import {
   ArrowUp,
+  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronUp,
   CircleHelp,
   Folder,
-  MessagesSquare,
   MessageSquareWarning,
   Moon,
   PanelRight,
@@ -51,6 +51,8 @@ import {
 } from "./agentPeekDrafts";
 import { AgentMark, peerColour, splitPeerAgentName } from "./ReferenceChip";
 import { HarnessIcon } from "./HarnessIcon";
+import { WaveLines } from "@/ui/design/primitives/WaveLines";
+import "./agentPeek.css";
 import { PeekMessageBody } from "./PeekMessageBody";
 import { decodePeekMessageText, peekPreviewSnippet } from "./peekMessageContent";
 import { usePeekPin, type PeekActions, type PeekTarget } from "./ReferencePeek";
@@ -272,6 +274,7 @@ export function AgentPeekCard({
     return (
       <PeekShell className="lens-agent-peek" data-expanded={expanded ? "true" : "false"} head={
         <div className="lens-peek-row lens-agent-peek-head">
+          <WaveLines className="lens-peek-wave" />
           {headerPrimaryAction ? (
             <button
               type="button"
@@ -414,6 +417,7 @@ export function AgentPeekCard({
 
   const head = (
       <div className="lens-peek-row lens-agent-peek-head">
+        <WaveLines className="lens-peek-wave" />
         {headerPrimaryAction ? (
           <button
             type="button"
@@ -449,8 +453,10 @@ export function AgentPeekCard({
                 @{peerNode}
               </span>
             ) : null}
-            {!phone && <HarnessIcon harness={data.harness} />}
+          </div>
+          <div className="lens-agent-peek-subline">
             {visualState ? <StateBadge state={visualState} /> : null}
+            {!phone && data.harness ? <HarnessIcon harness={data.harness} /> : null}
           </div>
           {phone ? null : visualState?.kind === "working" && data.liveTool ? (
             <div className="lens-agent-peek-live" title={`Running now: ${data.liveTool.title}`}>
@@ -480,15 +486,15 @@ export function AgentPeekCard({
               {peekPin.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
             </button>
           ) : null}
-          {!phone && onOpenMain ? (
+          {onOpenMain ? (
             <button
               type="button"
               className="lens-agent-peek-icb"
-              aria-label="Open in main area"
-              title="Open in main area"
+              aria-label={phone ? "Open chat" : "Open in main area"}
+              title={phone ? "Open chat" : "Open in main area"}
               onClick={triggerOpenMain}
             >
-              <SquareArrowOutUpRight aria-hidden="true" />
+              {phone ? <ArrowUpRight aria-hidden="true" /> : <SquareArrowOutUpRight aria-hidden="true" />}
             </button>
           ) : null}
           {onOpenRail ? (
@@ -618,6 +624,13 @@ export function AgentPeekCard({
                   className={message.mine ? "lens-agent-peek-msg is-mine" : "lens-agent-peek-msg"}
                   data-streaming={message.streaming ? "true" : undefined}
                 >
+                  {!message.mine && (
+                    <div className="lens-agent-peek-by">
+                      <Identicon seed={message.author || name} />
+                      <b>{message.author || displayName}</b>
+                      {!phone && message.when ? <time>{clock(message.when)}</time> : null}
+                    </div>
+                  )}
                   <PeekMessageBody
                     content={message.body}
                     scope={target.scope}
@@ -625,7 +638,7 @@ export function AgentPeekCard({
                     streaming={message.streaming}
                     alreadyDecoded
                     showCopy
-                    whenLabel={!phone && message.when ? clock(message.when) : undefined}
+                    whenLabel={message.mine && !phone && message.when ? clock(message.when) : undefined}
                   />
                 </div>
               ))
@@ -750,11 +763,6 @@ export function AgentPeekCard({
 
   const foot = (
     <>
-      {phone && headerPrimaryAction && (
-        <button type="button" className="lens-phone-sheet-action" onClick={triggerPrimaryHeader}>
-          <MessagesSquare size={20} aria-hidden="true" /> Open chat
-        </button>
-      )}
       {expanded ? (
         <>
           {sendError ? (

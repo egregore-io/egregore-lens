@@ -8,6 +8,7 @@ import { expectDiscussionMarkdown, markdownFollowup, discussionVerification } fr
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import { ThemeScope } from "@/ui/design/ThemeScope";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import {
@@ -95,6 +96,32 @@ afterEach(async () => {
 });
 
 describe("Threads tab: reply in place", () => {
+  it("opens the newest discussion in Deco and preserves source navigation and selection after search", async () => {
+    const onOpen = vi.fn();
+    const release = await threadOn(RELEASE, "Release day", 1);
+    const ship = await threadOn(SHIP, "Approved", 2);
+    render(<ThemeScope value={{ "data-pc-design": "deco" }}>
+      <ProjectCommentThreads projectId="p1" rows={[release, ship]} unavailable={false} onOpen={onOpen} />
+    </ThemeScope>);
+    expect(toggle("T-113 Ship it").getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("button", {name:"View source"}));
+    expect(onOpen).toHaveBeenCalledWith(SHIP.id, ship.threadId);
+    fireEvent.change(screen.getByLabelText("Find threads"), {target:{value:"Release"}});
+    expect(toggle("T-2 Release notes").getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("button", {name:"View source"}));
+    expect(onOpen).toHaveBeenCalledWith(RELEASE.id, release.threadId);
+    await screen.findByRole("article", { name: "Comment thread TH-1" });
+  });
+
+  it.each(["focus", "compact"])("keeps the %s thread layout under Deco", async layout => {
+    const row = await threadOn(SHIP, "Ready?", 1);
+    const { container } = render(<ThemeScope value={{ "data-pc-design": "deco", "data-pc-layout": layout }}>
+      <ProjectCommentThreads projectId="p1" rows={[row]} unavailable={false} onOpen={vi.fn()} />
+    </ThemeScope>);
+    expect(toggle("T-113 Ship it")).toBeTruthy();
+    expect(container.querySelector(".pc-deco-message")).toBeNull();
+  });
+
   it("uses the project operator only for placeholder local message headers", async () => {
     host.operator = "Alpha";
     const row = await threadOn(SHIP, "Ready?", 1);

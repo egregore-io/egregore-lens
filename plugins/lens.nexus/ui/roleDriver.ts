@@ -53,11 +53,36 @@ const NOTE_LOST = "Nexus did not confirm the note";
 export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
   return {
     async setJobRole(agent, roleId, fence) {
-      // Fence: re-read the roster and write only if the stored role is still
-      // the one this write was decided against.
+      // Fence: verify the agent is still pinned to its exact Gateway.
       await ui.store.refresh();
       const found = pinned(ui.store.getSnapshot(), agent);
       if ("refused" in found) throw new Error(found.refused);
+      const projectId = fence.projectId?.trim();
+      if (projectId) {
+        // T-1770: Persist per-project `(projectId, agentId)` role assignment without mutating
+        // global fleet `metadata.role`, other projects, or Gateway authorization.
+        try {
+          await ui.ctx.backend.invoke("agent_config_set_project_member", {
+            projectId,
+            agentId: agent.agentId,
+            roleId,
+            ...(fence.expectedMemberPresent !== undefined
+              ? { expectedMemberPresent: fence.expectedMemberPresent }
+              : {}),
+            ...(fence.expectedMemberPresent === true
+              ? { expectedRoleId: fence.expected?.trim() || null }
+              : {}),
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          if (/changed elsewhere/i.test(msg)) {
+            throw new RoleChangedElsewhereError(msg);
+          }
+          throw error;
+        }
+        return;
+      }
+      // Legacy non-project fallback: re-read roster and write only if global jobRole matches.
       const stored = found.member.jobRole?.trim() || null;
       if (stored !== (fence.expected?.trim() || null)) {
         throw new RoleChangedElsewhereError(
@@ -178,14 +203,26 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
       });
     },
     async setProjectMember(args): Promise<unknown> {
-      return ui.ctx.backend.invoke("agent_config_set_project_member", {
-        projectId: args.projectId,
-        agentId: args.agentId,
-        ...(args.roleId !== undefined ? { roleId: args.roleId } : {}),
-        ...(args.setDefaultProject ? { setDefaultProject: true } : {}),
-        ...(args.remove ? { remove: true } : {}),
-        ...(args.clearOverrides ? { clearOverrides: true } : {}),
-      });
+      try {
+        return await ui.ctx.backend.invoke("agent_config_set_project_member", {
+          projectId: args.projectId,
+          agentId: args.agentId,
+          ...(args.roleId !== undefined ? { roleId: args.roleId } : {}),
+          ...(args.setDefaultProject ? { setDefaultProject: true } : {}),
+          ...(args.expectedMemberPresent !== undefined
+            ? { expectedMemberPresent: args.expectedMemberPresent }
+            : {}),
+          ...(args.expectedRoleId !== undefined ? { expectedRoleId: args.expectedRoleId } : {}),
+          ...(args.remove ? { remove: true } : {}),
+          ...(args.clearOverrides ? { clearOverrides: true } : {}),
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (/changed elsewhere/i.test(msg)) {
+          throw new RoleChangedElsewhereError(msg);
+        }
+        throw error;
+      }
     },
     supportsAgentAvatar(gatewayUrl?: string | null): boolean {
       const st = ui.store.getSnapshot().status;

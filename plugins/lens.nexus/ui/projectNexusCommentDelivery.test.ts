@@ -69,6 +69,8 @@ function link(fields: Partial<ProjectIntegrationRuntimeLink> = {}): ProjectInteg
 }
 
 const MESSAGE = '{"type":"message-thread","source":"action-board","payload":{"id":"T-1/TH-1","type":"task","seq":0,"content":"Check the redirect"}}';
+// T-1732: the operator's Action Board comment is marked as the board relaying it.
+const RELAY = { source: "action-board", thread: "T-1/TH-1", author: "operator" };
 
 async function deliver(responses: Record<string, unknown>, target = link()) {
   const { ctx, invoke } = fakeCtx(responses);
@@ -94,7 +96,7 @@ describe("Nexus comment delivery", () => {
     expect(invoke).toHaveBeenCalledWith("dm_agent", {
       agentId: "a_triage", name: "triage", expectedGatewayUrl: GATEWAY,
       message: MESSAGE, idempotencyKey: "lens-comment:snap-1",
-      metadata: { origin: "voice", voiceContext },
+      metadata: { origin: "voice", voiceContext, relay: RELAY },
     });
   });
   it("DMs the linked agent by its stable id on the link's Gateway and returns the receipt", async () => {
@@ -111,6 +113,7 @@ describe("Nexus comment delivery", () => {
           message: MESSAGE,
           idempotencyKey: "lens-comment:snap-1",
           expectedGatewayUrl: GATEWAY,
+          metadata: { relay: RELAY },
         },
       ],
     ]);
@@ -269,7 +272,7 @@ describe("Nexus standalone file owner delivery", () => {
     const dms = invoke.mock.calls.filter((call) => call[0] === "dm_agent");
     expect(dms).toEqual([["dm_agent", {
       agentId: peer.agentId, name: peer.name, node: peer.node, message: MESSAGE,
-      expectedGatewayUrl: GATEWAY, idempotencyKey: request.idempotencyKey,
+      expectedGatewayUrl: GATEWAY, idempotencyKey: request.idempotencyKey, metadata: { relay: RELAY },
     }]]);
   });
 

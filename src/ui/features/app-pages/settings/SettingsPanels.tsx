@@ -1,37 +1,41 @@
+import { DEFAULT_EXPERIMENTAL_SETTINGS } from "@/stores/workbench/appChrome/experimentalSettings";
 import { useSettings } from "@/stores/workbench/appChrome";
 import { PREVIEW_BUILD } from "@/ui/features/editor/vimSettings";
-import { NumberRow, SettingsGroup, TextInputRow, ToggleRow } from "./controls";
+import { useState } from "react";
+import { Input } from "@/ui/design/primitives";
+import "./nativePanels.css";
+import { SettingRow, SettingsGroup, ToggleRow } from "./controls";
 
 export function ExperimentalPage() {
   const { experimental, updateExperimental } = useSettings();
 
   return (
-    <div>
+    <div className="lens-native-panels">
       <SettingsGroup title="External tools">
-        <TextInputRow
-          label="External editor command"
-          hint="Optional. Leave blank to use the OS default opener; use {path} if the command needs a placeholder."
-          value={experimental.externalEditorCommand}
-          placeholder="xdg-open {path}"
-          onChange={(externalEditorCommand) =>
-            updateExperimental({ externalEditorCommand })
-          }
-        />
+        <SettingRow label="External editor command" hint="Leave blank for your system default. Use {path} for the filename.">
+          <Input
+            className="lens-settings-input-wide"
+            aria-label="External editor command"
+            value={experimental.externalEditorCommand}
+            placeholder="xdg-open {path}"
+            onChange={(event) => updateExperimental({ externalEditorCommand: event.target.value })}
+          />
+        </SettingRow>
       </SettingsGroup>
       <SettingsGroup title="Editor">
         <ToggleRow
           label="Vim keys in the editor"
-          hint='Modal Vim keybindings in the editor. The system clipboard registers ("+ and "*) are not available.'
+          hint='Use modal editing. System clipboard registers are unavailable.'
           checked={experimental.editorVim}
           testid="editor-vim-switch"
           onChange={(editorVim) => updateExperimental({ editorVim })}
         />
       </SettingsGroup>
       {PREVIEW_BUILD ? (
-        <SettingsGroup title="Editor preview">
+        <SettingsGroup title="Editor preview" actions={<small>Prealpha</small>}>
           <ToggleRow
             label="Editor preview features"
-            hint="Try editor features that are still in preview. Dev and prealpha builds only."
+            hint="Available in development and prealpha builds."
             checked={experimental.editorPreview}
             testid="editor-preview-switch"
             onChange={(editorPreview) => updateExperimental({ editorPreview })}
@@ -43,38 +47,75 @@ export function ExperimentalPage() {
 }
 
 export function ContextExplorerSettingsPage() {
+  const [draft, setDraft] = useState<string | null>(null);
   const { experimental, updateExperimental } = useSettings();
 
   return (
-    <div>
+    <div className="lens-native-panels">
       <SettingsGroup title="Inspector">
         <ToggleRow
           label="Show context comparison"
-          hint="Controls the side-panel inspector. The provider request is still redacted before it reaches the UI."
+          hint="Compare the context with the redacted provider request."
           checked={experimental.contextExplorerEnabled}
           onChange={(contextExplorerEnabled) =>
             updateExperimental({ contextExplorerEnabled })
           }
         />
-        <NumberRow
-          label="Preview character limit"
-          hint="Maximum JSON characters shown per side before truncation."
-          value={experimental.contextExplorerMaxChars}
-          onChange={(value) =>
-            updateExperimental({
-              contextExplorerMaxChars: value ?? 24_000,
-            })
-          }
-        />
+        <SettingRow label="Preview character limit" hint="Characters per side · 2,000 to 100,000">
+          <Input
+            type="number"
+            aria-label="Preview character limit"
+            min={2000}
+            max={100000}
+            value={draft ?? experimental.contextExplorerMaxChars}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+            onBlur={({ currentTarget }) => {
+              if (draft === null) return;
+              setDraft(null);
+              if (currentTarget.validity.badInput) return;
+              const limit = draft === ""
+                ? DEFAULT_EXPERIMENTAL_SETTINGS.contextExplorerMaxChars
+                : currentTarget.valueAsNumber;
+              if (!Number.isFinite(limit)) return;
+              updateExperimental({
+                contextExplorerMaxChars: Math.max(2_000, Math.min(100_000, Math.trunc(limit))),
+              });
+            }}
+          />
+        </SettingRow>
         <ToggleRow
           label="Show request metadata"
-          hint="Provider, capture time, message count, and tool count."
+          hint="Provider, capture time, messages and tools."
           checked={experimental.contextExplorerShowMetadata}
           onChange={(contextExplorerShowMetadata) =>
             updateExperimental({ contextExplorerShowMetadata })
           }
         />
       </SettingsGroup>
+      <SettingsGroup title="Inspector preview" rowId="inspector-preview" actions={<small>Sample</small>}>
+        <div className="lens-inspector-sample">
+          {experimental.contextExplorerShowMetadata && <small>OpenAI · 10:42 AM · 8 messages · 3 tools</small>}
+          <div className="lens-inspector-pair">
+            {experimental.contextExplorerEnabled && <InspectorSample context />}
+            <InspectorSample />
+          </div>
+        </div>
+      </SettingsGroup>
+    </div>
+  );
+}
+
+function InspectorSample({ context = false }: { context?: boolean }) {
+  return (
+    <div>
+      <h3>{context ? "Context" : "Provider request"}</h3>
+      <pre>
+        {"{\n  "}<span>"role"</span>: <b>"user"</b>{",\n  "}
+        <span>{context ? '"text"' : '"content"'}</span>: <b>"Review the design."</b>{"\n}"}
+      </pre>
     </div>
   );
 }

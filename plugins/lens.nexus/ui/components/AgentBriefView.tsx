@@ -40,17 +40,27 @@ import type {
 import { AgentUsageCard } from "@/ui/features/analytics/AgentUsageCard";
 import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
 import { avatarForMember, type NexusSnapshot } from "../store";
-import { isLivePresence, isRemoteMember, remoteNodeOf, shortSession, type NexusMember } from "../model";
+import {
+  isLivePresence,
+  isRemoteMember,
+  isSignInRequiredPresence,
+  remoteNodeOf,
+  shortSession,
+  SIGN_IN_REQUIRED_LABEL,
+  type NexusMember,
+} from "../model";
 import { classifyRuntimeTransport } from "../sessionRuntimeMode";
 import { formatRelativeSeen } from "../linksApi";
 import { Identicon } from "../identicon";
 import type { AgentBriefFacts } from "../agentBrief";
 import type { DmPreview, DmPreviewMessage } from "../dmPreview";
+import { ActionBoardCommentCard } from "../ActionBoardCommentCard";
 import type { AccountView } from "../nexusManagerApi";
 import { useAgentAutoApprove, type AutoApproveScope } from "./AgentAutoApprove";
 import { ActivityBars, useAgentActivity } from "./AgentActivityBars";
 import { memberBinding } from "./AgentActionsMenu";
 import { HarnessMark } from "./HarnessMark";
+import { SignInRequiredMark } from "./SignInRequiredMark";
 import { NexusWave } from "./NexusWave";
 import { openAgentPage, openProfile } from "./NexusDirectory";
 import { DetailPage, StatusPill, type StatusPillTone } from "./kit";
@@ -115,7 +125,7 @@ export function briefState(facts: AgentBriefFacts, offline: boolean): BriefState
     return { label: reason, tone: "default", state: "disconnected", working: false, stale: true };
   }
   if (facts.runtimeStopped) return { label: "Stopped", tone: "default", state: "stopped", working: false, stale: true };
-  if (facts.presence === "needs_setup") return { label: "Needs setup", tone: "warning", state: "warning", working: false, stale: true };
+  if (isSignInRequiredPresence(facts.presence)) return { label: SIGN_IN_REQUIRED_LABEL, tone: "warning", state: "warning", working: false, stale: true };
   if (facts.presence === "not_responding") return { label: "Not responding", tone: "warning", state: "warning", working: false, stale: true };
   // Readings can age while the session itself is fine (an inactive observer).
   const readingsStale = Boolean(
@@ -132,7 +142,7 @@ export function supervisionLabel(facts: AgentBriefFacts): string {
   if (facts.runtimeStopped) return "Stopped";
   if (facts.connection) return "Unknown while disconnected";
   if (isLivePresence(facts.presence)) return "Running";
-  if (facts.presence === "needs_setup") return "Needs setup";
+  if (isSignInRequiredPresence(facts.presence)) return SIGN_IN_REQUIRED_LABEL;
   if (facts.presence === "not_responding") return "Not responding";
   return "Offline";
 }
@@ -396,7 +406,11 @@ function DmMessage({ ui, snapshot, message }: { ui: NexusUi; snapshot: NexusSnap
       <div>
         <b>{message.from}</b>
         <time dateTime={new Date(toMs(message.when)).toISOString()}>{clock(message.when)}</time>
-        <p>{message.body}</p>
+        {message.comment ? (
+          <ActionBoardCommentCard comment={message.comment} author={author?.name ?? message.from} compact />
+        ) : (
+          <p>{message.body}</p>
+        )}
       </div>
     </div>
   );
@@ -1052,6 +1066,7 @@ export function AgentBriefView({
                 title={contract.hero.status.label}
                 data-testid="nexus-agent-brief-status-pill"
               >
+                {state.label === SIGN_IN_REQUIRED_LABEL ? <SignInRequiredMark /> : null}
                 {state.label}
               </StatusPill>
             </div>

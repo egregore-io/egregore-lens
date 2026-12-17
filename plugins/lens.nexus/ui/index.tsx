@@ -50,10 +50,11 @@ import {
   makeThreadBriefSurface,
 } from "./components/Conversation";
 import { makeConversationHeaderRightControls } from "./components/ChannelMembersHeader";
+import { connectBannerSilenceBackend } from "./bannerSilence";
 import { makeFramedConversation } from "./laneHeader";
 import { makeArchivedThreadsPage } from "./components/ArchivedThreadsPage";
 import { makeConversationHeader } from "./conversationHeader";
-import { makeDashboard } from "./components/Dashboard";
+import { makeDashboard, makeNexusSettings } from "./components/Dashboard";
 import { makeNexusUsageStrip } from "./components/NexusUsageStrip";
 import { makeNexusPane } from "./components/NexusPane";
 import { makeNexusContextPane } from "./components/NexusContextPane";
@@ -85,6 +86,7 @@ let unlistenOpenLane: (() => void) | null = null;
 let unregisterConversationResolver: (() => void) | null = null;
 let disposeWaitingRequests: (() => void) | null = null;
 let disposePaletteItems: (() => void) | null = null;
+let disconnectBannerSilence: (() => void) | null = null;
 let activeUi: NexusUi | null = null;
 let unregisterRoleDriver: (() => void) | null = null;
 let unregisterCommentVoice: (() => void) | null = null;
@@ -123,6 +125,9 @@ const plugin: LensPlugin = {
     activeUi?.dispose();
     const ui = new NexusUi(ctx);
     activeUi = ui;
+    // T-1758: banner silences are shared through this backend (all devices).
+    disconnectBannerSilence?.();
+    disconnectBannerSilence = connectBannerSilenceBackend(ctx.backend);
     unregisterCommentVoice?.();
     unregisterCommentVoice = registerCommentVoice(function TicketVoice({ capture, fallback }) {
       const phone = usePhoneLayout();
@@ -345,6 +350,7 @@ const plugin: LensPlugin = {
     );
 
     ctx.surfaces.bind("nexus", makeDashboard(ui));
+    ctx.surfaces.bind("nexus-settings", makeNexusSettings(ui));
     ctx.surfaces.bind("nexus-archived-threads", makeArchivedThreadsPage(ui));
     // The surface frame draws the lane's/channel's own header items in every
     // placement (laneHeader.tsx); the lane flips in place to its terminal.
@@ -423,6 +429,8 @@ const plugin: LensPlugin = {
     unregisterRoleDriver = null;
     activeUi?.dispose();
     activeUi = null;
+    disconnectBannerSilence?.();
+    disconnectBannerSilence = null;
     unregisterChannelMessage?.();
     unregisterChannelMessage = null;
     unregisterChannelIntro?.();

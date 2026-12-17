@@ -18,7 +18,18 @@ import httpx
 from pydantic import Field
 
 from lens.plugin import PluginCommandError
-from .voice_commands import Choose, Model, Transcript, VoiceCommands, Wire
+from .local_voice import LocalVoiceSupervisor
+from .voice_commands import (
+    Choose,
+    ERR_API_KEY_UNSUPPORTED,
+    ERR_LOCAL_DOWN,
+    ERR_MODEL_CHANGED,
+    Model,
+    Transcript,
+    VoiceCommands,
+    Wire,
+    err_no_model,
+)
 
 
 class Route(Choose):
@@ -29,6 +40,7 @@ class Route(Choose):
 class Entry(Route):
     location: str
     enabled: bool
+    disabledReason: Literal["disabled", "api_key_unsupported"] | None = None
 
 
 class ComposerContext(Wire):
@@ -68,6 +80,10 @@ class Stream(Wire):
     stream: str = Field(pattern="^[0-9a-f]{48}$")
 
 
+class UploadAck(Stream):
+    preview: str = Field(default="", max_length=65536)
+
+
 class Upload(Stream):
     index: int = Field(ge=0, le=1023)
     mimeType: Literal["audio/webm", "audio/ogg", "audio/mp4", "audio/wav"]
@@ -87,9 +103,19 @@ def managed(model: Model):
 
 
 def describe(model: Model):
+    if not model.enabled:
+        reason: Literal["disabled", "api_key_unsupported"] | None = "disabled"
+    elif model.keyRef:
+        reason = "api_key_unsupported"
+    else:
+        reason = None
     return Entry(name=model.name, type=model.type, enabled=bool(model.enabled) and not model.keyRef,
+                 disabledReason=reason,
                  location="colab" if managed(model) else "custom",
                  revision=hashlib.sha256(model.model_dump_json().encode()).hexdigest())
+
+
+PREVIEW_MIN_INTERVAL_SEC = 0.7
 
 
 class Session:
@@ -104,12 +130,25 @@ class Session:
         self.index = 0
         self.mime = ""
         self.reading = False
+        self.buffered = False
+        self.buffer = bytearray()
+        self.preview = ""
+        self.preview_task: asyncio.Task | None = None
+        self.preview_bytes = 0
+        self.last_preview_at = 0.0
 
 
 class ModelHub:
-    def __init__(self, voice: VoiceCommands, transport=None, realtime=None):
+    def __init__(
+        self,
+        voice: VoiceCommands,
+        transport=None,
+        realtime=None,
+        local_supervisor: LocalVoiceSupervisor | None = None,
+    ):
         self.voice = voice
         self.transport = transport
+        self.local_supervisor = local_supervisor or getattr(voice, "local_supervisor", None) or LocalVoiceSupervisor()
         self.streams: dict[str, Session] = {}
         self.realtime = realtime
         self._probe = None
@@ -150,14 +189,18 @@ class ModelHub:
             if (entry.type, entry.name) == (route.type, route.name):
                 if entry.enabled and entry.revision == route.revision:
                     return model
-                break
-        raise PluginCommandError("Model changed or unavailable")
+                if entry.disabledReason == "api_key_unsupported":
+                    raise PluginCommandError(ERR_API_KEY_UNSUPPORTED)
+                if not entry.enabled:
+                    raise PluginCommandError(err_no_model(route.type))
+                raise PluginCommandError(ERR_MODEL_CHANGED)
+        raise PluginCommandError(err_no_model(route.type))
 
     def client(self, model, timeout=120):
         root = model.endpoint
         transport = self.transport
         if managed(model):
-            path = Path.home() / ".local/state/egregore-lens/model-hub/voice.sock"
+            path = self.local_supervisor.socket_path()
             transport = transport or httpx.AsyncHTTPTransport(uds=str(path))
             root = "http://localhost/v1"
         if not root.endswith("/v1"):
@@ -175,15 +218,37 @@ class ModelHub:
             return Ready()
         return await self._worker_ready(model)
 
-    async def _worker_ready(self, model):
+    async def _probe_worker_once(self, model) -> Ready | None:
         try:
             async with self.client(model, 4) as client:
                 response = await client.post("ready")
                 if response.status_code in (202, 204):
                     return Ready(warming=response.status_code == 202)
         except httpx.HTTPError:
-            pass
-        raise PluginCommandError("Voice worker unreachable")
+            return None
+        return None
+
+    async def _worker_ready(self, model):
+        if model.type == "text-to-speech" and self.transport is None and self.local_supervisor.is_running():
+            raise PluginCommandError(
+                "Voice unavailable: local text-to-speech service is not running — "
+                "configure a text-to-speech model in Voice settings."
+            )
+        probe = await self._probe_worker_once(model)
+        if probe is not None:
+            return probe
+        if self.transport is None and model.type == "speech-to-text":
+            started, reason = await self.local_supervisor.ensure_started()
+            if started:
+                probe = await self._probe_worker_once(model)
+                if probe is not None:
+                    return probe
+            raise PluginCommandError(reason or ERR_LOCAL_DOWN)
+        raise PluginCommandError(
+            ERR_LOCAL_DOWN
+            if model.type == "speech-to-text"
+            else "Voice unavailable: local text-to-speech service is not running — configure a text-to-speech model in Voice settings."
+        )
 
     def _open(self, route):
         if len(self.streams) >= 12:
@@ -205,6 +270,10 @@ class ModelHub:
         session = self.streams.pop(key, None)
         if session:
             session.expiry.cancel()
+            if session.preview_task:
+                session.preview_task.cancel()
+                session.preview_task = None
+            session.buffer.clear()
             if session.task:
                 session.task.cancel()
             if session.queue.empty():
@@ -229,7 +298,7 @@ class ModelHub:
         ref, session = self._open(body)
         return ref
 
-    async def model_upload(self, body: Upload) -> Stream:
+    async def model_upload(self, body: Upload) -> UploadAck:
         session = self._get(body)
         if (session.finished or session.route.type != "speech-to-text" or body.index != session.index
                 or (session.mime and session.mime != body.mimeType)):
@@ -242,13 +311,82 @@ class ModelHub:
         except ValueError:
             self._close(body.stream)
             raise PluginCommandError("Invalid recording") from None
+        if session.index == 0 and managed(model) and self.transport is None and self.local_supervisor.is_running():
+            session.buffered = True
         session.mime = body.mimeType
         session.received += len(data)
         session.index += 1
+        if session.buffered:
+            session.buffer.extend(data)
+            self._maybe_schedule_preview(session, model)
+            return UploadAck(stream=body.stream, preview=session.preview)
         if not session.task:
             session.task = asyncio.create_task(self._produce(session, model))
         await self._enqueue(body, session, data)
-        return Stream(stream=body.stream)
+        return UploadAck(stream=body.stream)
+
+    def _maybe_schedule_preview(self, session: Session, model: Model) -> None:
+        if session.finished or not session.buffer:
+            return
+        if session.preview_task is not None and not session.preview_task.done():
+            return
+        now = asyncio.get_running_loop().time()
+        if session.last_preview_at and (now - session.last_preview_at) < PREVIEW_MIN_INTERVAL_SEC:
+            return
+        if len(session.buffer) <= session.preview_bytes:
+            return
+        session.last_preview_at = now
+        session.preview_bytes = len(session.buffer)
+        snapshot = bytes(session.buffer)
+        session.preview_task = asyncio.create_task(self._run_preview(session, model, snapshot))
+
+    async def _run_preview(self, session: Session, model: Model, audio_bytes: bytes) -> None:
+        try:
+            ext = session.mime.split("/")[1]
+            data: dict[str, str] = {"model": model.name, "mode": "preview"}
+            hint = dictation_hint(session, model)
+            if hint:
+                data["prompt"] = hint
+            async with asyncio.timeout(12), self.client(model, timeout=12) as client:
+                response = await client.post(
+                    "audio/transcriptions",
+                    data=data,
+                    files={"file": (f"voice.{ext}", audio_bytes, session.mime)},
+                )
+                if response.status_code != 200 or session.finished:
+                    return
+                payload = response.json()
+                text = payload.get("text") if isinstance(payload, dict) else None
+                if isinstance(text, str):
+                    cleaned = text.strip()
+                    if cleaned and len(cleaned) <= 65536 and not session.finished:
+                        session.preview = cleaned
+        except (asyncio.CancelledError, Exception):
+            return
+
+    async def _produce_buffered(self, session: Session, model: Model, audio_bytes: bytes) -> None:
+        try:
+            ext = session.mime.split("/")[1]
+            data: dict[str, str] = {"model": model.name, "mode": "final"}
+            hint = dictation_hint(session, model)
+            if hint:
+                data["prompt"] = hint
+            async with asyncio.timeout(210), self.client(model) as client:
+                response = await client.post(
+                    "audio/transcriptions",
+                    data=data,
+                    files={"file": (f"voice.{ext}", audio_bytes, session.mime)},
+                )
+                response.raise_for_status()
+                if len(response.content) > 262144:
+                    raise ValueError
+                transcript = response.json()["text"]
+                if not isinstance(transcript, str) or len(transcript) > 65536:
+                    raise ValueError
+                terminal = Frame(text=transcript, done=True)
+        except Exception:
+            terminal = Frame(done=True, failed=True)
+        await session.queue.put(terminal)
 
     async def _enqueue(self, body, session, data):
         try:
@@ -263,8 +401,15 @@ class ModelHub:
         session = self._get(body)
         if session.finished or not session.received:
             raise PluginCommandError("Invalid recording")
-        await self.resolve(session.route)
+        model = await self.resolve(session.route)
         session.finished = True
+        if session.buffered:
+            if session.preview_task and not session.preview_task.done():
+                session.preview_task.cancel()
+            audio_bytes = bytes(session.buffer)
+            session.buffer.clear()
+            session.task = asyncio.create_task(self._produce_buffered(session, model, audio_bytes))
+            return body
         await self._enqueue(body, session, None)
         return body
 
@@ -362,13 +507,19 @@ class ModelHub:
         return Transcript(text=body.text)
 
 
+def dictation_hint(session, model) -> str | None:
+    if managed(model) and isinstance(session.route, Dictation):
+        return ("Egregore, Lens, Nexus, Action Board, Bob, vega, kalman, rudy, trisha, "
+                "ticket IDs like T-1311. " + session.route.recent)[-1024:]
+    return None
+
+
 async def multipart(session, model, boundary):
     # Only finalize a complete recording. The managed worker discards any
     # partial upload when cancellation closes the private connection.
     ext = session.mime.split("/")[1]
-    if managed(model) and isinstance(session.route, Dictation):
-        hint = ("Egregore, Lens, Nexus, Action Board, Bob, vega, kalman, rudy, trisha, "
-                "ticket IDs like T-1311. " + session.route.recent)[-1024:]
+    hint = dictation_hint(session, model)
+    if hint:
         yield (f'--{boundary}\r\nContent-Disposition: form-data; name="prompt"\r\n\r\n'
                f'{hint}\r\n').encode()
     yield (f'--{boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\n'

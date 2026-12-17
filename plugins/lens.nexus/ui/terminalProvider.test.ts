@@ -204,4 +204,91 @@ describe("createNexusTerminalProvider", () => {
     await expect(connection.start?.()).rejects.toThrow("closed");
   });
 
+  it("retries transient daemon-restarting socket errors and times out hung terminal_attach", async () => {
+    vi.useFakeTimers();
+    const invoke = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("triage's terminal socket is not accepting connections (daemon may be restarting)"))
+      .mockResolvedValueOnce({ attachId: "a-recovered" });
+    const provider = createNexusTerminalProvider({
+      backend: { invoke },
+      events: { on: vi.fn(() => vi.fn()) },
+    } as NexusTerminalDeps);
+
+    const connecting = provider.connect({
+      providerId: "lens.plugins.nexus.terminal",
+      endpointId: "agent:triage",
+    });
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(connecting).resolves.toBeTruthy();
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    const hungInvoke = vi.fn(() => new Promise<never>(() => undefined));
+    const hungProvider = createNexusTerminalProvider({
+      backend: { invoke: hungInvoke },
+      events: { on: vi.fn(() => vi.fn()) },
+    } as NexusTerminalDeps);
+    const hungPromise = hungProvider.connect({
+      providerId: "lens.plugins.nexus.terminal",
+      endpointId: "agent:triage",
+    });
+    const assertion = expect(hungPromise).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(6_500);
+    await assertion;
+  });
+
+  it("detaches a late-resolving terminal_attach after timeout without leaking", async () => {
+    vi.useFakeTimers();
+    let resolveLate!: (val: { attachId: string }) => void;
+    const invoke = vi.fn((verb: string) => {
+      if (verb === "terminal_attach") {
+        return new Promise<{ attachId: string }>((resolve) => {
+          resolveLate = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true });
+    });
+    const provider = createNexusTerminalProvider({
+      backend: { invoke },
+      events: { on: vi.fn(() => vi.fn()) },
+    } as NexusTerminalDeps);
+
+    const connecting = provider.connect({
+      providerId: "lens.plugins.nexus.terminal",
+      endpointId: "agent:triage",
+    });
+    const timedOut = expect(connecting).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(6_500);
+    await timedOut;
+
+    resolveLate({ attachId: "late-leaked-id" });
+    await Promise.resolve();
+    expect(invoke).toHaveBeenCalledWith("terminal_detach", { attachId: "late-leaked-id" });
+  });
+
+  it("surfaces daemon error frames via onError", async () => {
+    let handler: ((e: unknown) => void) | undefined;
+    const invoke = vi.fn(async (verb: string) =>
+      verb === "terminal_attach" ? { attachId: "a-err" } : { ok: true },
+    );
+    const provider = createNexusTerminalProvider({
+      backend: { invoke },
+      events: {
+        on: (_stream: "terminal", fn: (e: unknown) => void) => {
+          handler = fn;
+          return vi.fn();
+        },
+      },
+    } as NexusTerminalDeps);
+
+    const conn = await provider.connect({
+      providerId: "lens.plugins.nexus.terminal",
+      endpointId: "agent:triage",
+    });
+    const errors: string[] = [];
+    conn.onError?.((msg) => errors.push(msg));
+    handler?.({ attachId: "a-err", seq: 1, kind: "error", message: "terminal backend timed out during attach" });
+    expect(errors).toEqual(["terminal backend timed out during attach"]);
+  });
+
 });

@@ -3,6 +3,7 @@ import type {
   SurfaceInstanceStateDefinition,
 } from "@/ui/workbench/contracts";
 import type { MockupDocument } from "./mockupHeader";
+import type { DesignRunSelection } from "./designRun/designRunModel";
 
 export type MockupsViewMode = "canvas" | "list" | "pages";
 export type MockupsCanvasMode = "look" | "note";
@@ -14,6 +15,9 @@ export type MockupsSurfaceState = {
   notesOpen: boolean;
   canvasMode: MockupsCanvasMode;
   reviewTool: MockupsReviewTool;
+  /** C47 R: the last selection per design run in this pane, and the run view (pane state only). */
+  runSelections: Record<string, DesignRunSelection>;
+  runMode: "canvas" | "structured";
 };
 
 export const mockupsSurfaceState: SurfaceInstanceStateDefinition = {
@@ -23,8 +27,22 @@ export const mockupsSurfaceState: SurfaceInstanceStateDefinition = {
     notesOpen: false,
     canvasMode: "note",
     reviewTool: "note",
+    runSelections: {},
+    runMode: "canvas",
   }),
 };
+
+function readRunSelections(value: unknown): Record<string, DesignRunSelection> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, DesignRunSelection> = {};
+  for (const [runId, sel] of Object.entries(value as Record<string, unknown>).slice(-64)) {
+    const s = sel as Partial<DesignRunSelection> | null;
+    if (s && [s.revision, s.screen, s.state, s.viewport].every((v) => typeof v === "string" && v.length > 0 && v.length <= 64)) {
+      out[runId] = { revision: s.revision!, screen: s.screen!, state: s.state!, viewport: s.viewport! };
+    }
+  }
+  return out;
+}
 
 function isMockupDocument(value: unknown): value is MockupDocument {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -46,6 +64,8 @@ export function readMockupsSurfaceState(
       notesOpen: false,
       canvasMode: "note",
       reviewTool: "note",
+      runSelections: {},
+      runMode: "canvas",
     };
   }
   const rawDoc = snapshot.doc;
@@ -74,5 +94,7 @@ export function readMockupsSurfaceState(
     notesOpen: snapshot.notesOpen === true,
     canvasMode,
     reviewTool,
+    runSelections: readRunSelections(snapshot.runSelections),
+    runMode: snapshot.runMode === "structured" ? "structured" : "canvas",
   };
 }

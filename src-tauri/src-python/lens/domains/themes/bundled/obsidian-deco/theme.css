@@ -1,0 +1,90 @@
+/* Obsidian Deco. Elevation comes from the cut of an edge and the value
+   of the plane. Keep colour for content, identities, status and focus. */
+:root {
+  --lens-bg-primary: #090a0b;
+  --lens-bg-secondary: #101113;
+  --lens-bg-tertiary: #191b1d;
+  --lens-bg-hover: #24272a;
+  --lens-surface-inset: #060708;
+  --lens-surface-raised: #1b1d20;
+  --lens-surface-selected: #303437;
+  --lens-text-primary: #f4f3ef;
+  --lens-text-secondary: #d5d6d5;
+  --lens-text-muted: #a5aaaf;
+  --lens-text-faint: #959b9f;
+  --lens-text-on-accent: #101517;
+  --lens-accent: #c2d4d1;
+  --lens-accent-hover: #dce9e6;
+  --lens-md-link: #abd0e0;
+  --lens-md-code: #e5c791;
+  --lens-syntax-keyword: #d7b5d5;
+  --lens-syntax-function: #e3c790;
+  --lens-syntax-string: #a5d0ba;
+  --lens-syntax-number: #e3ab91;
+  --lens-syntax-property: #9dbfda;
+  --lens-syntax-escape: #c3b0ef;
+}
+
+:root[data-theme="light"] {
+  --lens-bg-primary: #eeede9;
+  --lens-bg-secondary: #f8f7f4;
+  --lens-bg-tertiary: #e8e7e2;
+  --lens-bg-hover: #e0dfda;
+  --lens-surface-inset: #e6e5e1;
+  --lens-surface-raised: #fffefa;
+  --lens-surface-selected: #d6d6d1;
+  --lens-text-primary: #191b1d;
+  --lens-text-secondary: #333638;
+  --lens-text-muted: #505658;
+  --lens-text-faint: #555b5f;
+  --lens-text-on-accent: #ffffff;
+  --lens-accent: #385b58;
+  --lens-accent-hover: #284945;
+  --lens-md-link: #265b71;
+  --lens-md-code: #784c21;
+  --lens-syntax-keyword: #753f74;
+  --lens-syntax-function: #79501c;
+  --lens-syntax-string: #236044;
+  --lens-syntax-number: #933d26;
+  --lens-syntax-property: #315880;
+  --lens-syntax-escape: #60448c;
+}
+
+:root {
+  --lens-chrome-bg: var(--lens-bg-primary);
+  --lens-plate-rail: var(--lens-bg-secondary);
+  --lens-plate-center: var(--lens-bg-primary);
+  --lens-plate-side: var(--lens-bg-secondary);
+  --lens-glass-tint: var(--lens-bg-primary);
+  --lens-rail-primary-bg: var(--lens-bg-secondary);
+  --lens-rail-sigil-ink: var(--lens-text-primary);
+  --lens-bg-active: color-mix(in srgb, var(--lens-text-primary) 9%, transparent);
+  --lens-surface-panel: var(--lens-bg-secondary);
+  --lens-surface-panel-alt: var(--lens-bg-tertiary);
+  --lens-surface-control: var(--lens-bg-tertiary);
+  --lens-surface-control-hover: var(--lens-bg-hover);
+  --lens-surface-subtle: var(--lens-bg-secondary);
+  --lens-surface-muted: var(--lens-bg-hover);
+  --lens-surface-hover-strong: var(--lens-surface-selected);
+  --lens-row-selected: var(--lens-bg-active);
+  --lens-border-subtle: color-mix(in srgb, var(--lens-text-primary) 7%, transparent);
+  --lens-border-default: color-mix(in srgb, var(--lens-text-primary) 12%, transparent);
+  --lens-border-strong: color-mix(in srgb, var(--lens-text-primary) 21%, transparent);
+  --lens-border-focus: var(--lens-accent);
+  --lens-accent-faint: color-mix(in srgb, var(--lens-accent) 13%, transparent);
+  --lens-plate-rim: inset 0 1px var(--lens-border-default), inset 0 0 0 1px var(--lens-border-subtle);
+  --lens-plate-top-light: linear-gradient(112deg, var(--lens-border-subtle), transparent 36%);
+}
+
+.lens-composer-shell, .lens-peek-shell, .lens-settings-card {
+  border-color: var(--lens-border-default);
+  background-color: var(--lens-surface-panel);
+  background-image: linear-gradient(115deg, var(--lens-border-subtle), transparent 24%);
+}
+.lens-composer-shell:focus-within {
+  border-color: var(--lens-border-focus);
+  background-color: var(--lens-bg-tertiary);
+}
+.lens-settings-card-head, .lens-settings-section-title {
+  letter-spacing: -0.018em;
+}

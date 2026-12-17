@@ -8,7 +8,13 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
-import { harnessKind, isLivePresence, visibleMembers } from "../model";
+import {
+  harnessKind,
+  isLivePresence,
+  isSignInRequiredPresence,
+  SIGN_IN_REQUIRED_LABEL,
+  visibleMembers,
+} from "../model";
 import { HarnessMark, Presence } from "../shared";
 import { Identicon } from "../identicon";
 import { AgentBrief } from "../agentBrief";
@@ -77,6 +83,8 @@ export function makeNexusPane(ui: NexusUi) {
           ) : null}
           {members.map((member) => {
             const isOperator = harnessKind(member.agent) === "human";
+            // T-198: the shared sign-in mapping; the row's brief holds the sign-in action.
+            const signIn = !snapshot.gatewayOffline && !isOperator && isSignInRequiredPresence(member.presence);
             const row = (
               <>
                 <span className="nx-member-ico nx-member-identicon">
@@ -94,10 +102,13 @@ export function makeNexusPane(ui: NexusUi) {
                         <HarnessMark kind={harnessKind(member.agent)} />
                       </span>
                     )}
-                    {!snapshot.gatewayOffline && <Presence on={isLivePresence(member.presence)} />}
+                    {!snapshot.gatewayOffline && <Presence on={isLivePresence(member.presence)} presence={member.presence} />}
                   </span>
-                  <span className="nx-member-meta">
-                    {thread ? "in this thread" : "on the bus"}
+                  <span
+                    className="nx-member-meta"
+                    data-sign-in={signIn ? "true" : undefined}
+                  >
+                    {signIn ? SIGN_IN_REQUIRED_LABEL : thread ? "in this thread" : "on the bus"}
                   </span>
                 </span>
               </>

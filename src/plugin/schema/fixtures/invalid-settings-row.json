@@ -1,0 +1,17 @@
+{
+  "name": "invalid-settings-row",
+  "folder": "lens.invalidrow",
+  "valid": false,
+  "errorContains": ["lens-plugin.json#contributes.settings[0]", "invalid settings sections or rows"],
+  "raw": {
+    "id": "lens.invalidrow", "name": "Invalid row", "version": "1",
+    "contributes": {
+      "settings": [{
+        "id": "preferences", "title": "Preferences", "category": "Plugins",
+        "surfaceId": "preferences", "dataBoundary": "plugin",
+        "sections": [{ "key": "general", "title": "General" }],
+        "rows": [{ "id": "limits", "label": "Limits", "section": "missing" }]
+      }]
+    }
+  }
+}

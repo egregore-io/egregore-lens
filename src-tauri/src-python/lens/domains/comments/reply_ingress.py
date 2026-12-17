@@ -54,9 +54,10 @@ SOCKET_NAME = "reply.sock"
 LOCK_NAME = "ingress.lock"
 PROTOCOL_VERSION = 1
 FRAME_MAX = 512 * 1024
+CLI_RESPONSE_FRAME_MAX = 16 * 1024 * 1024
 READ_DEADLINE_S = 5.0
-WRITE_DEADLINE_S = 5.0
-MAX_CONNECTIONS = 4
+WRITE_DEADLINE_S = 10.0
+MAX_CONNECTIONS = 16
 #: Linux ``sun_path`` holds 108 bytes including the terminating NUL.
 SUN_PATH_MAX = 107
 HELPER_PATH = Path(__file__).resolve().with_name("lens_reply.py")
@@ -105,6 +106,49 @@ _NEEDS_YOU_RESOLVE_OPTIONAL_KEYS = {
 }
 _NEEDS_YOU_LIST_KEYS = {"v", "kind"}
 _NEEDS_YOU_LIST_OPTIONAL_KEYS = {"projectId", "types", "includeResolved", "limit"}
+_CLI_INVOKE_KEYS = {"v", "kind", "method"}
+_CLI_INVOKE_OPTIONAL_KEYS = {"args"}
+_CLI_INVOKE_ALLOWED_METHODS = frozenset({
+    "projects.list_projects",
+    "projects.ref_lookup",
+    "projects.action_items_list",
+    "projects.action_items_archived_list",
+    "projects.action_items_search",
+    "projects.action_items_search_rebuild",
+    "projects.action_item_create",
+    "projects.action_item_update",
+    "projects.action_item_label",
+    "projects.action_item_updates_list",
+    "projects.action_item_update_add",
+    "projects.action_item_archive",
+    "projects.action_item_restore",
+    "projects.action_item_link_add",
+    "projects.action_item_check_duplicates",
+    "projects.action_dedupe_sweep",
+    "projects.action_dedupe_sweep_schedule_get",
+    "projects.action_dedupe_sweep_schedule_set",
+    "projects.project_doc_write",
+    "projects.project_doc_rename",
+    "projects.project_mockups_path",
+    "projects.project_mockups_new",
+    "comments.threads_list",
+    "comments.entries_list",
+    "comments.agent_reply",
+    "board.link_reattribute",
+    "board.backfill_git_work",
+    "board.jira_connections",
+    "board.jira_status",
+    "board.jira_connect",
+    "board.jira_list_projects",
+    "board.jira_project_links",
+    "board.jira_link_project",
+    "board.jira_list_statuses",
+    "board.jira_set_project",
+    "board.jira_set_status_mapping",
+    "board.jira_disconnect_impact",
+    "board.jira_disconnect",
+    "board.jira_sync_now",
+})
 
 
 @dataclass(frozen=True)
@@ -391,6 +435,8 @@ class ReplyIngress:
             return await self._admit_board_inbox(request)
         if request.get("kind") in ("needs_you_request", "needs_you_resolve", "needs_you_list"):
             return await self._admit_needs_you(request)
+        if request.get("kind") == "cli_invoke":
+            return await self._admit_cli_invoke(request)
         keys = set(request)
         if not _REQUEST_KEYS <= keys or keys - _REQUEST_KEYS - _OPTIONAL_KEYS:
             return _refusal("invalid")
@@ -723,6 +769,55 @@ class ReplyIngress:
             logger.warning("[needs_you] %s could not be admitted (%s)", kind, type(exc).__name__)
             return {"v": PROTOCOL_VERSION, "ok": False, "code": "failed", "message": "Needs-you operation failed."}
         return _refusal("invalid")
+
+    async def _admit_cli_invoke(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Fast stdlib Unix-socket CLI dispatch for allowlisted Lens commands (T-1692)."""
+        from pydantic import BaseModel
+
+        from lens.runtime.command import dispatch, to_jsonable
+
+        keys = set(request)
+        if not _CLI_INVOKE_KEYS <= keys or keys - _CLI_INVOKE_KEYS - _CLI_INVOKE_OPTIONAL_KEYS:
+            return _refusal("invalid")
+        method = request.get("method")
+        if not isinstance(method, str) or method not in _CLI_INVOKE_ALLOWED_METHODS:
+            return _refusal("invalid")
+        raw_args = request.get("args")
+        if raw_args is None:
+            args_dict: dict[str, Any] = {}
+        elif isinstance(raw_args, dict):
+            args_dict = dict(raw_args)
+        else:
+            return _refusal("invalid")
+        if method == "comments.agent_reply" and not args_dict.get("expected_profile_binding"):
+            if self._binding:
+                args_dict["expected_profile_binding"] = self._binding
+        try:
+            raw = await dispatch(method, args_dict, self._app_handle)
+            if isinstance(raw, BaseModel):
+                result = raw.model_dump(mode="json", by_alias=True)
+            else:
+                result = to_jsonable(raw)
+            encoded_len = len(
+                json.dumps(
+                    {"v": PROTOCOL_VERSION, "ok": True, "result": result},
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                ).encode("utf-8")
+            )
+            if encoded_len > CLI_RESPONSE_FRAME_MAX:
+                return {
+                    "v": PROTOCOL_VERSION,
+                    "ok": False,
+                    "code": "response_too_large",
+                    "message": "CLI response exceeded local socket frame limit.",
+                }
+            return {"v": PROTOCOL_VERSION, "ok": True, "result": result}
+        except (ValueError, RuntimeError, KeyError) as exc:
+            return {"v": PROTOCOL_VERSION, "ok": False, "code": "refused", "message": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - one connection never takes the door down
+            logger.warning("[cli] %s could not be admitted (%s)", method, type(exc).__name__)
+            return {"v": PROTOCOL_VERSION, "ok": False, "code": "failed", "message": "CLI command failed."}
 
 
 _DOOR: ReplyIngress | None = None

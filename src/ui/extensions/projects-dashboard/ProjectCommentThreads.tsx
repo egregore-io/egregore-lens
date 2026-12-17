@@ -3,6 +3,8 @@
 import "./control-center-tabs.css";
 import "./projectWorkspace.css";
 import "./threadCollections.css";
+import "./threadDeco.css";
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { sources, threadCollections, ThreadCollections, type Source } from "./ThreadCollections";
 import { SurfaceThreadPanel } from "./SurfaceThreadPanel";
 import type { DecisionOrigin } from "./DecisionAnswerCard";
@@ -141,7 +143,14 @@ function useParticipants(project: string | null, agent: string, entries: Entry[]
   return result?.key === key ? result : undefined;
 }
 
-export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, decisions, surfaces, onOpenPage, onOpen, onLaunch, initialSearch = "", onTasks }: {
+function useDecoConversation() {
+  const scope = useThemeScopeProps();
+  return scope["data-pc-design"] === "deco" && (scope["data-pc-layout"] ?? "conversation") === "conversation";
+}
+
+export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, decisions, surfaces, onOpenPage, onOpen, onLaunch, initialSearch = "", onTasks, projectName, onOpenDecision }: {
+  projectName?: string;
+  onOpenDecision?(ref: string): void;
   initialSearch?: string;
   onTasks?(): void;
   onOpenPage?(page: DecisionOrigin): void;
@@ -158,6 +167,7 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
   onOpen(taskId: string, commentThreadId: string): void;
 }) {
   const baseId = useId();
+  const deco = useDecoConversation();
   const operator = useOperatorIdentity({ projectId })?.name;
   const [agent, setAgent] = useState(initialSearch.trim());
   const [query, setQuery] = useState("");
@@ -194,7 +204,7 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
       .some(text => text?.toLocaleLowerCase().includes(needle));
   });
   const visible = matching.filter(entry => filter === "all" || entry.state === filter);
-  // Focus layout opens the first conversation. Collections starts with the full table.
+  // Deco and Focus open the first conversation. Collections starts with the full table.
   // Persist a manual choice (including Close) across resorting and resizes.
   const gridRef = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(false);
@@ -216,21 +226,21 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
     if (panel) requestAnimationFrame(() => {
       if (!key) panel.scrollTop = position.current;
       else {
-        const grid = gridRef.current;
-        if (!grid) return;
-        const offset = grid.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+        const threadGrid = gridRef.current;
+        if (!threadGrid) return;
+        const offset = threadGrid.getBoundingClientRect().top - panel.getBoundingClientRect().top;
         if (offset < 0) panel.scrollTop += offset;
-        const row = grid.querySelector<HTMLElement>("[aria-expanded=true]");
-        if (row?.offsetParent) row.scrollIntoView({ block: "nearest" });
+        const row = threadGrid.querySelector<HTMLElement>(".pc-thread-list button[aria-controls][aria-expanded=true]");
+        if (row?.offsetParent) row.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
     });
   };
   function refilter() {
-    setChosen(true);
+    setChosen(!deco);
     setExpanded(null);
     setLimit(30);
   }
-  const selected = chosen ? visible.find(item => item.key === expanded) : wide ? visible[0] : undefined;
+  const selected = chosen ? visible.find(item => item.key === expanded) : wide || deco ? visible[0] : undefined;
   const tasksKnown = rows !== null && !unavailable;
   const decisionsKnown = decisionRows !== null && !decisions?.failed;
   const emptyText = filter === "all" ? "No comment threads." : `No ${filter} comment threads.`;
@@ -238,19 +248,9 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
   const displayLimit = selected ? Math.max(limit, visible.indexOf(selected) + 1) : limit;
   const ready = tasksKnown && decisionsKnown && surfaceRows !== null && !surfaces?.failed;
   const open = groups.reduce((total, group) => total + group.open, 0);
-  return (
-    <section className="lens-threads-tab pc-discussions" data-reading={!!selected} aria-label="Comment threads">
-      <header className="lens-threads-head">
-        <div><h2>Threads</h2><p>{ready
-          ? open.toLocaleString() + (decisions?.more ? "+" : "") + " open discussions"
-          : "Project discussions"}</p></div>
-        {onTasks && <Button onClick={onTasks} title="Choose a ticket to discuss"><Plus size={16} /> New thread</Button>}
-      </header>
-      <ThreadCollections groups={groups} source={source} moreDecisions={decisions?.more} onSource={value => {
-        refilter(); setSource(value); setFilter(value ? "all" : "open");
-      }} />
+  const controls = <>
       <div className="pc-thread-filters">
-        <div className="pc-thread-status" role="group" aria-label="Filter comment threads">
+        {(!deco || filters || filter !== (source ? "all" : "open")) && <div className="pc-thread-status" role="group" aria-label="Filter comment threads">
           {FILTERS.map(value => {
             const label = value[0].toUpperCase() + value.slice(1);
             return <button key={value} type="button" aria-label={label} aria-pressed={filter === value}
@@ -258,13 +258,13 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
               {label}<small>{matching.filter(row => value === "all" || row.state === value).length.toLocaleString()}</small>
             </button>;
           })}
-        </div>
+        </div>}
         <label className="pc-find-thread"><Search size={16} aria-hidden="true" />
           <Input type="search" aria-label="Find threads" placeholder="Search threads"
             value={query} onChange={event => { refilter(); setQuery(event.target.value); }} />
         </label>
-        <button type="button" className="pc-thread-filter-toggle" aria-expanded={filters}
-          onClick={() => setFilters(!filters)}><SlidersHorizontal size={16}/> Filters</button>
+        <button type="button" aria-label="Filters" className="pc-thread-filter-toggle" aria-expanded={filters}
+          onClick={() => setFilters(!filters)}><SlidersHorizontal size={16}/>{!deco && " Filters"}</button>
       </div>
       {(filters || agent || lastAuthor) && <div className="pc-thread-authors">
         {agent && <Button size="xs" variant="quiet" aria-label="Clear agent filter" onClick={() => { refilter(); setAgent(""); }}>
@@ -278,8 +278,22 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
           {lastAuthor} <X size={14}/>
         </Button>}
       </div>}
+  </>;
+  return (
+    <section className="lens-threads-tab pc-discussions" data-reading={!!selected} aria-label="Comment threads">
+      <header className="lens-threads-head">
+        <div><h2>Threads</h2><p>{ready
+          ? open.toLocaleString() + (decisions?.more ? "+" : "") + (deco && open === 1 && !decisions?.more ? " open discussion" : " open discussions")
+          : "Project discussions"}{deco && projectName && " · " + projectName}</p></div>
+        {onTasks && <Button onClick={onTasks} title="Choose a ticket to discuss"><Plus size={16} /> New thread</Button>}
+      </header>
+      <ThreadCollections compact={deco} groups={groups} source={source} moreDecisions={decisions?.more} onSource={value => {
+        refilter(); setSource(value); setFilter(value ? "all" : "open");
+      }} />
+      {!deco && controls}
       <div className="pc-thread-grid" ref={gridRef}>
       <div className="pc-thread-list">
+      {deco && controls}
       {surfaces?.failed ? <ReadProblem text="File and review threads could not be read."
         retryLabel="Retry file and review threads" onRetry={surfaces.retry} /> : surfaceRows === null ?
         <p role="status">Reading file and review threads…</p> : null}
@@ -326,7 +340,7 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
         <p className="lens-projects-home-empty">Only the most recently discussed decisions are listed.</p>
       ) : null}
       </div>
-      {selected && <SelectedThread operator={operator} key={selected.key} entry={selected} projectId={projectId}
+      {selected && <SelectedThread onOpenDecision={onOpenDecision} operator={operator} key={selected.key} entry={selected} projectId={projectId}
         baseId={`${baseId}-${visible.indexOf(selected)}`} onLaunch={onLaunch}
         onClose={() => select(null)} onOpenPage={onOpenPage} onOpen={onOpen} entries={visible} onSelect={select} />}
       </div>
@@ -334,7 +348,8 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
   );
 }
 
-function SelectedThread({ operator, entry, entries, projectId, baseId, onLaunch, onClose, onOpenPage, onOpen, onSelect }: {
+function SelectedThread({ onOpenDecision, operator, entry, entries, projectId, baseId, onLaunch, onClose, onOpenPage, onOpen, onSelect }: {
+  onOpenDecision?(ref: string): void;
   operator?: string;
   entry: Entry; entries: Entry[]; projectId: string | null; baseId: string;
   onOpenPage?(page: DecisionOrigin): void;
@@ -355,6 +370,11 @@ function SelectedThread({ operator, entry, entries, projectId, baseId, onLaunch,
     && item.row.task.id === entry.row.task.id && item.key !== entry.key);
   const port = useRuntimeCommentsPort();
   const LinkedIcon = sources[entry.kind].Icon;
+  const deco = useDecoConversation();
+  const [details, setDetails] = useState(false);
+  const viewSource = entry.kind === "task" ? () => onOpen(entry.row.task.id, entry.row.threadId)
+    : entry.kind === "decision" && entry.ref && onOpenDecision ? () => onOpenDecision(entry.ref)
+    : path.startsWith("/") ? openLinked : undefined;
   const threadId = entry.kind === "decision" ? null : entry.row.threadId;
   const [authors, setContributors] = useState<Comment["author"][]>([]);
   useEffect(() => {
@@ -371,17 +391,7 @@ function SelectedThread({ operator, entry, entries, projectId, baseId, onLaunch,
   const participants = authors.length ? authors : latest?.author ? [latest.author] : [];
   const contributors = [...new Set(participants.map(author =>
     projectAuthor(author.label, author.kind === "user", operator)).filter(Boolean))];
-  return <>
-    <div id={baseId + "-panel"} onFocusCapture={() => onSelect(entry.key)} role="region" aria-labelledby={baseId + "-toggle"} className="pc-thread-detail">
-      <Button variant="quiet" size="sm" onClick={onClose}>Close</Button>
-      <small>{entry.ref} · {entry.state === "open" ? "Open" : "Closed"}</small><h3>{entry.title}</h3>
-      {"location" in entry.row && <p className="pc-thread-location">{entry.row.location}</p>}
-      {entry.kind === "task"
-        ? <TaskThreadPanel localAuthorLabel={localAuthorLabel} task={entry.row.task} threadId={entry.row.threadId} />
-        : entry.kind === "decision"
-          ? <DecisionThreadPanel localAuthorLabel={localAuthorLabel} row={entry.row} projectId={projectId} />
-          : <SurfaceThreadPanel localAuthorLabel={localAuthorLabel} row={entry.row} />}
-    </div>
+  const sidebar = (
     <aside>
       <section><h3>Linked to</h3>
         {entry.kind === "task" ? (
@@ -411,6 +421,30 @@ function SelectedThread({ operator, entry, entries, projectId, baseId, onLaunch,
         <div className="pc-thread-people">{contributors.map(author => <HorizonPerson key={author} name={author} />)}</div>
       </section>}
     </aside>
+  );
+  return <>
+    <div id={baseId + "-panel"} onFocusCapture={() => onSelect(entry.key)} role="region" aria-labelledby={baseId + "-toggle"} className="pc-thread-detail">
+      {deco ? <div className="pc-deco-readhead" data-source={entry.kind}>
+        <div><MessagesSquare size={16} />{sources[entry.kind].name}{entry.state === "closed" && " · Closed"}</div>
+        <h3>{entry.title}</h3>
+        <div>
+          {viewSource && <button type="button" onClick={viewSource}>View source <ChevronRight size={15} /></button>}
+          <button type="button" aria-expanded={details} onClick={() => setDetails(!details)}>Details</button>
+          <button type="button" onClick={onClose}>Close</button>
+        </div>
+      </div> : <>
+      <Button variant="quiet" size="sm" onClick={onClose}>Close</Button>
+      <small>{entry.ref} · {entry.state === "open" ? "Open" : "Closed"}</small><h3>{entry.title}</h3>
+      </>}
+      {deco && details && sidebar}
+      {"location" in entry.row && <p className="pc-thread-location">{entry.row.location}</p>}
+      {entry.kind === "task"
+        ? <TaskThreadPanel localAuthorLabel={localAuthorLabel} task={entry.row.task} threadId={entry.row.threadId} />
+        : entry.kind === "decision"
+          ? <DecisionThreadPanel localAuthorLabel={localAuthorLabel} row={entry.row} projectId={projectId} />
+          : <SurfaceThreadPanel localAuthorLabel={localAuthorLabel} row={entry.row} />}
+    </div>
+    {!deco && sidebar}
   </>;
 }
 
@@ -442,6 +476,22 @@ function ThreadRow({ operator, entry, baseId, open, onToggle, onOpen }: {
   const markSummary = entry.kind === "task" ? entry.row
     : { taskId: entry.key, count: entry.row.count, state: entry.state, latest: entry.row.latest };
   const context = "location" in entry.row ? entry.row.location : null;
+  const deco = useDecoConversation();
+  if (deco) return (
+    <li className="pc-deco-message">
+      <button type="button" id={toggleId} aria-label={label} aria-expanded={open}
+        aria-controls={open ? panelId : undefined} aria-describedby={metaId} onClick={onToggle}>
+        <span className="pc-thread-people">
+          {by && <HorizonPerson name={by} />}
+          {entry.activityAt > 0 && <time dateTime={isoTime(entry.activityAt)} title={fullTime(entry.activityAt)}>
+            {formatRelativeTime(entry.activityAt)}
+          </time>}
+        </span>
+        <strong>{entry.title}</strong>
+        <small id={metaId}>{name} · {entry.row.count} {entry.row.count === 1 ? "comment" : "comments"}{entry.state === "closed" && " · Closed"}</small>
+      </button>
+    </li>
+  );
   const sourceLabel = <><Icon size={16} aria-hidden="true" />{entry.ref || name}</>;
   return (
     <li className="pc-discussion-row" data-open={open} data-source={entry.kind}>

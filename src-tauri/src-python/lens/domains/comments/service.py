@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from lens.domains.comments.summary_types import DecisionDiscussionSummaries, TaskDiscussionSummaries
 from lens.runtime.command import CommandService, register_command
 from lens.schemas.reviews import (
+    DesignRunBranchArgs, DesignRunRead, DesignRunReadArgs, DesignRunScope, DesignRunScopeArgs,
     ReviewContent, ReviewContentArgs, ReviewEditArgs, ReviewFile, ReviewKeepArgs,
     ReviewNoteArgs, ReviewOpenArgs, ReviewRecordSaveArgs, ReviewRemoveArgs,
     ReviewRestoreVersion, ReviewSendEntryArgs, ReviewSuggestionCreateArgs,
@@ -201,6 +202,37 @@ class CommentsService(CommandService):
         from lens.domains.comments import review
         from lens.stores.blocking import run_blocking
         return await run_blocking(review.open_review, body)
+
+    @register_command
+    async def design_run_read(self, body: DesignRunReadArgs, app_handle: "AppHandle") -> DesignRunRead:
+        """wire: comments.design_run_read"""
+        from lens.domains.design_runs import manifest as runs
+        from lens.stores.blocking import run_blocking
+        try:
+            return DesignRunRead(**await run_blocking(runs.open_run, body.path))
+        except runs.RunError as error:
+            raise ValueError(f"[{error.code}] {error}") from None
+
+    @register_command
+    async def design_run_scope(self, body: DesignRunScopeArgs, app_handle: "AppHandle") -> DesignRunScope:
+        """wire: comments.design_run_scope"""
+        from lens.domains.design_runs import approval, manifest as runs
+        from lens.stores.blocking import run_blocking
+        try:
+            return DesignRunScope(**await run_blocking(approval.scope, body.path, body.revision, write=body.write))
+        except runs.RunError as error:
+            raise ValueError(f"[{error.code}] {error}") from None
+
+    @register_command
+    async def design_run_branch(self, body: DesignRunBranchArgs, app_handle: "AppHandle") -> DesignRunRead:
+        """wire: comments.design_run_branch"""
+        from lens.domains.design_runs import branch, manifest as runs
+        from lens.stores.blocking import run_blocking
+        try:
+            out = await run_blocking(branch.branch, body.path, body.from_revision, body.name, body.expected_generation)
+        except runs.RunError as error:
+            raise ValueError(f"[{error.code}] {error}") from None
+        return DesignRunRead(root=out["root"], manifest=out["manifest"], created=out["revision"])
 
     @register_command
     async def review_content(self, body: ReviewContentArgs, app_handle: "AppHandle") -> ReviewContent:

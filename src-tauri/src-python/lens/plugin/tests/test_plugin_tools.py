@@ -135,6 +135,7 @@ def test_real_action_board_manifest_validates_and_derives_wire_names() -> None:
         "get_item",
         "create_item",
         "update_item",
+        "label_item",
         "close_item",
         "comment_item",
         "add_update",
@@ -499,7 +500,7 @@ async def test_remote_callers_are_unconditionally_refused_even_with_legacy_grant
     # Remote caller sees zero tools when filtered and deny on every tool
     assert action_board_registry.list_tools(caller=remote, filter_denied=True) == []
     unfiltered = action_board_registry.list_tools(caller=remote, filter_denied=False)
-    assert len(unfiltered) == 11
+    assert len(unfiltered) == 12
     assert all(
         t["permission"]["decision"] == "deny" and t["permission"]["source"] == "remote_refused"
         for t in unfiltered
@@ -556,9 +557,9 @@ async def test_per_agent_focus_toggle_hides_discovery_without_blocking_trusted_l
     agent_a = _caller("agent-focus-a", "AgentA", session_id="s-a")
     agent_b = _caller("agent-focus-b", "AgentB", session_id="s-b")
 
-    # Both local agents see all 11 tools by default
-    assert len(action_board_registry.list_tools(caller=agent_a, filter_denied=True)) == 11
-    assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 11
+    # Both local agents see all 12 tools by default
+    assert len(action_board_registry.list_tools(caller=agent_a, filter_denied=True)) == 12
+    assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 12
 
     # Turn off a single tool for Agent A (hide-only focus)
     action_board_registry.permissions.set_tool_focus(
@@ -568,8 +569,8 @@ async def test_per_agent_focus_toggle_hides_discovery_without_blocking_trusted_l
     )
     a_names = {t["name"] for t in action_board_registry.list_tools(caller=agent_a, filter_denied=True)}
     assert "action_board__delete_item" not in a_names
-    assert len(a_names) == 10
-    assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 11
+    assert len(a_names) == 11
+    assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 12
     unfiltered_a = {t["name"]: t for t in action_board_registry.list_tools(caller=agent_a, filter_denied=False)}
     assert unfiltered_a["action_board__delete_item"]["focus"]["visible"] is False
     assert unfiltered_a["action_board__delete_item"]["permission"]["decision"] == "allow"
@@ -600,7 +601,7 @@ async def test_per_agent_focus_toggle_hides_discovery_without_blocking_trusted_l
         enabled=False,
     )
     assert action_board_registry.list_tools(caller=agent_a, filter_denied=True) == []
-    assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 11
+    assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 12
 
     direct_list = await action_board_registry.call_tool("action_board__list_items", {}, agent_a, app_handle=app)
     assert direct_list["ok"] is True
@@ -615,7 +616,7 @@ async def test_per_agent_focus_toggle_hides_discovery_without_blocking_trusted_l
         agent_id=agent_a.agent_id,
         tool_name="action_board__delete_item",
     )
-    assert len(action_board_registry.list_tools(caller=agent_a, filter_denied=True)) == 11
+    assert len(action_board_registry.list_tools(caller=agent_a, filter_denied=True)) == 12
 
 
 # ---------------------------------------------------------------------------
@@ -991,13 +992,13 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
     PluginToolsService(action_board_registry)
     set_default_tool_registry(action_board_registry)
     try:
-        # IPC catalog listing: all 11 Action Board tools allowed directly for local caller
+        # IPC catalog listing: all 12 Action Board tools allowed directly for local caller
         listed = await dispatch(
             "plugins.tools_list",
             {"caller": {"agentId": "agent-triage", "name": "Triage", "origin": "local"}},
             app,
         )
-        assert len(listed["tools"]) == 11
+        assert len(listed["tools"]) == 12
         by_name = {t["name"]: t for t in listed["tools"]}
         assert by_name["action_board__list_items"]["permission"]["decision"] == "allow"
         assert by_name["action_board__create_item"]["permission"]["decision"] == "allow"
@@ -1045,7 +1046,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
             },
             app,
         )
-        assert len(filtered_list["tools"]) == 10
+        assert len(filtered_list["tools"]) == 11
         assert not any(t["name"] == "action_board__delete_item" for t in filtered_list["tools"])
 
         # Direct trusted-local call to the hidden tool still succeeds (focus is hide-only)

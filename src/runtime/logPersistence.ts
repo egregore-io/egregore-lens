@@ -2,14 +2,17 @@ import type { LensLogsRuntime } from "./LensRuntimeContract";
 import {
   appendLogData,
   appendLogInteractions,
+  appendLogPerfMarks,
   appendLogRendererEvents,
 } from "./implementations/tauriDomains";
 import type {
   RuntimeLogAppendDataResult,
   RuntimeLogAppendInteractionsResult,
+  RuntimeLogAppendPerfMarksResult,
   RuntimeLogAppendRendererEventsResult,
   RuntimeLogDataEntry,
   RuntimeLogInteractionEntry,
+  RuntimeLogPerfMarkEntry,
   RuntimeLogRendererEvent,
 } from "./types/logs";
 import { hasBackendBridge } from "./transports/nativeBackend";
@@ -43,4 +46,10 @@ export function appendRuntimeLogRendererEvents(
   entries: RuntimeLogRendererEvent[],
 ): Promise<RuntimeLogAppendRendererEventsResult> {
   return runtimeLogPersistence.appendRendererEvents({ entries });
+}
+
+export function appendRuntimePerfMarks(
+  entries: RuntimeLogPerfMarkEntry[],
+): Promise<RuntimeLogAppendPerfMarksResult> {
+  return appendLogPerfMarks({ entries });
 }

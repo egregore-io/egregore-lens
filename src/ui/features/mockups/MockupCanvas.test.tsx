@@ -230,3 +230,31 @@ it("lays the mock-up out between phone and desktop widths", () => {
   expect(mockupLayoutWidth(800)).toBe(752);
   expect(mockupLayoutWidth(4000)).toBe(1280);
 });
+
+it("lays a design-run board out at its own size on the phone and scales it, as the desktop guest is", () => {
+  render(<MockupCanvas {...props({ partition: "lens-mobile", url: "https://lens-mockups.invalid/" + "a".repeat(32) + "/a.html",
+    board: { width: 1360, height: 850, displayWidth: 340 } })} />);
+  const frame = document.querySelector(".mockups-mobile-board") as HTMLElement;
+  expect(frame.style.width).toBe("1360px");
+  expect(frame.style.height).toBe("850px");
+  expect(frame.style.transform).toBe("scale(0.25)");
+  expect(frame.style.transformOrigin).toBe("0 0");
+  // The artboard keeps the board's display size; a plain phone mock-up keeps a full-width frame.
+  expect((frame.closest(".mockups-artboard") as HTMLElement).style.width).toBe("340px");
+  cleanup();
+  render(<MockupCanvas {...props({ partition: "lens-mobile", url: "https://lens-mockups.invalid/" + "a".repeat(32) + "/a.html" })} />);
+  expect(document.querySelector(".mockups-mobile-board")).toBeNull();
+});
+
+it("replays the tap that made a run board live at the same point once the picker is armed", async () => {
+  const onPickAtDone = vi.fn();
+  render(<MockupCanvas {...props({ board: { width: 1360, height: 850, displayWidth: 340 }, pickAt: { x: 0.25, y: 0.5, serial: 7 }, onPickAtDone })} />);
+  const view = screen.getByTestId("mockups-webview") as HTMLElement & Record<string, unknown>;
+  const sendInputEvent = vi.fn();
+  view.sendInputEvent = sendInputEvent;
+  guestReady();
+  await act(async () => {});
+  expect(sendInputEvent).toHaveBeenCalledWith({ type: "mouseDown", x: 340, y: 425, button: "left", clickCount: 1 });
+  expect(sendInputEvent).toHaveBeenCalledWith({ type: "mouseUp", x: 340, y: 425, button: "left", clickCount: 1 });
+  expect(onPickAtDone).toHaveBeenCalledOnce();
+});

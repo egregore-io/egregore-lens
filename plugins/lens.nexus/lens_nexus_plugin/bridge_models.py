@@ -230,9 +230,16 @@ class NexusHistoryEntry(_Camel):
     client_message_id: str | None = Field(default=None, alias="clientMessageId", exclude_if=lambda value: value is None)
     from_self: bool | None = Field(default=None, alias="fromSelf", exclude_if=lambda value: value is None)
     from_: str = Field(alias="from")
+    # The sender's provenance kind ("notification" for a peer delivery report).
+    from_kind: str | None = Field(default=None, alias="fromKind", exclude_if=lambda value: value is None)
     when: int
     summary: str | None = None
     body: str
+    # A queued peer DM's Gateway delivery state (waiting_for_peer, delivered,
+    # not_delivered) with its waiting reason or error, when the Gateway sends it.
+    delivery_status: str | None = Field(default=None, alias="deliveryStatus", exclude_if=lambda value: value is None)
+    waiting_reason: str | None = Field(default=None, alias="waitingReason", exclude_if=lambda value: value is None)
+    delivery_error: str | None = Field(default=None, alias="deliveryError", exclude_if=lambda value: value is None)
 
 
 class NexusHistoryResult(_Camel):
@@ -301,6 +308,12 @@ class NexusMember(_Camel):
     )
     subagents: list[NexusSubagent] | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    turn_active: bool | None = Field(
+        default=None, alias="turnActive", exclude_if=lambda value: value is None
+    )
+    background_tasks: int | None = Field(
+        default=None, alias="backgroundTasks", exclude_if=lambda value: value is None
     )
 
     @field_validator("subagents", mode="before")
@@ -418,6 +431,12 @@ class NexusRuntime(_Camel):
     subagents: list[NexusSubagent] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    turn_active: bool | None = Field(
+        default=None, alias="turnActive", exclude_if=lambda value: value is None
+    )
+    background_tasks: int | None = Field(
+        default=None, alias="backgroundTasks", exclude_if=lambda value: value is None
+    )
 
     @field_validator("subagents", mode="before")
     @classmethod
@@ -511,6 +530,34 @@ class _VoiceSendArgs(_Camel):
         return {"metadata": self.metadata.model_dump(by_alias=True)} if self.metadata else {}
 
 
+class NexusCommentRelay(_Camel):
+    """T-1732: the DM is the Action Board relaying ``author``'s comment on
+    ``thread`` (``T-<n>/TH-<m>`` or ``D-<n>/TH-<m>``). Metadata only: the DM
+    body, the envelope agents act on, is sent unchanged."""
+
+    model_config = ConfigDict(extra="forbid")
+    source: Literal["action-board"]
+    thread: StrictStr = Field(max_length=64, pattern=r"^[TD]-[1-9][0-9]*/TH-[1-9][0-9]*$")
+    author: StrictStr = Field(min_length=1, max_length=256)
+
+
+class NexusCommentDmMetadata(_Camel):
+    """A comment DM's metadata: the relay mark, with the voice context when dictated."""
+
+    model_config = ConfigDict(extra="forbid")
+    relay: NexusCommentRelay
+    origin: Literal["voice"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    voice_context: NexusVoiceContext | None = Field(
+        default=None, alias="voiceContext", exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _voice_is_whole(self) -> "NexusCommentDmMetadata":
+        if (self.origin is None) != (self.voice_context is None):
+            raise ValueError("voice origin and voiceContext come together")
+        return self
+
+
 class NexusDmAgentArgs(_VoiceSendArgs):
     """One DM to one agent by its stable id, for a Lens comment delivery.
 
@@ -520,6 +567,7 @@ class NexusDmAgentArgs(_VoiceSendArgs):
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True, extra="forbid")
 
+    metadata: NexusVoiceMetadata | NexusCommentDmMetadata | None = None
     agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
     name: StrictStr | None = Field(default=None, max_length=256)
     node: StrictStr | None = Field(default=None, max_length=64)
@@ -593,6 +641,10 @@ class NexusDmAgentResult(_Camel):
     status: Literal["accepted", "refused", "unknown"]
     message_id: str | None = Field(default=None, alias="messageId")
     reason: str = ""
+    # Accepted but held for an away peer (Gateway 201 waiting_for_peer).
+    queued: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    delivery_status: str | None = Field(default=None, alias="deliveryStatus", exclude_if=lambda value: value is None)
+    waiting_reason: str | None = Field(default=None, alias="waitingReason", exclude_if=lambda value: value is None)
 
 
 class NexusFrozenSessionModelSelection(FrozenSessionModelSelection):
@@ -779,6 +831,20 @@ class NexusRailSeenResult(_Camel):
     reason: StrictStr | None = None
 
 
+class NexusBannerSilenceSetArgs(_Camel):
+    """T-1758 `banner_silence_set`: entries to merge into the Lens-wide
+    banner silence record (per kind; the newer `updatedAt` wins). Shapes are
+    checked by `banner_silence.normalize`; malformed entries are dropped."""
+
+    entries: dict[StrictStr, Any] = Field(max_length=16)
+
+
+class NexusBannerSilenceResult(_Camel):
+    """The whole Lens-wide banner silence record after the read or merge."""
+
+    entries: dict[str, Any]
+
+
 class NexusChannelAnchor(_Camel):
     """One message the renderer holds: the newest (sync) or oldest (scroll
     back). The Gateway's forward/backward cursor is made from it."""
@@ -867,6 +933,39 @@ class NexusThreadHistoryCachedArgs(NexusHistoryArgs, _GatewaySelectorArgs):
     Only for a captured Gateway: the copy is keyed by it."""
 
     expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
+
+
+class NexusChatCacheReadArgs(_GatewaySelectorArgs):
+    """Read Lens's derived local chat cache without contacting the Gateway (T-1755)."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
+    kind: Literal["session", "thread", "dm"]
+    conversation_key: StrictStr = Field(alias="conversationKey", min_length=1, max_length=512)
+    limit: int | None = Field(default=None, ge=1, le=200)
+    expected_operator_name: StrictStr | None = Field(default=None, alias="expectedOperatorName", min_length=1)
+    expected_operator_project: StrictStr | None = Field(default=None, alias="expectedOperatorProject", min_length=1)
+
+
+class NexusChatCacheWriteArgs(_GatewaySelectorArgs):
+    """Persist a reconciled last-K window in Lens's derived local chat cache (T-1755)."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
+    kind: Literal["session", "thread", "dm"]
+    conversation_key: StrictStr = Field(alias="conversationKey", min_length=1, max_length=512)
+    target: StrictStr = Field(min_length=1, max_length=256)
+    messages: list[dict[str, Any]] = Field(default_factory=list, max_length=200)
+    mode: Literal["replace", "append"] = "replace"
+    agent_id: StrictStr | None = Field(default=None, alias="agentId")
+    session_id: StrictStr | None = Field(default=None, alias="sessionId")
+    limit: int | None = Field(default=None, ge=1, le=200)
+
+
+class NexusChatCacheClearArgs(_Camel):
+    """Clear Lens's derived local chat cache (one conversation, one viewer, or all)."""
+
+    expected_gateway_url: StrictStr | None = Field(default=None, alias="expectedGatewayUrl")
+    kind: Literal["session", "thread", "dm"] | None = None
+    conversation_key: StrictStr | None = Field(default=None, alias="conversationKey", min_length=1, max_length=512)
 
 
 class NexusPostArgs(_GatewaySelectorArgs, _VoiceSendArgs):
@@ -1173,6 +1272,8 @@ class NexusInterruptResult(_Camel):
     # caller-bound command.receipt arrive (either order — they race).
     interrupted: bool
     command_id: str | None = Field(default=None, alias="commandId")
+    held: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     state: Literal["completed"] = "completed"
 
 
@@ -1670,6 +1771,8 @@ class NexusAgentConfigSetProjectMemberArgs(_Camel):
     agent_id: str = Field(alias="agentId")
     role_id: str | None = Field(default=None, alias="roleId")
     set_default_project: bool = Field(default=False, alias="setDefaultProject")
+    expected_member_present: bool | None = Field(default=None, alias="expectedMemberPresent")
+    expected_role_id: str | None = Field(default=None, alias="expectedRoleId")
     remove: bool = False
     clear_overrides: bool = Field(default=False, alias="clearOverrides")
 

@@ -87,36 +87,51 @@ describe("ComposerInput submit boundary", () => {
     },
   );
 
-  it("deduplicates pending Stop, reports rejection, and permits retry", async () => {
-    const pending = deferred();
-    const stop = vi
-      .fn()
-      .mockImplementationOnce(() => pending.promise)
-      .mockResolvedValue(undefined);
-    const contract = createChatPlaneContract().buildConversation({
-      identity: { chatId: "pending-stop", scope: "primary" },
-      transcript: { messages: [], rows: [] },
-      composer: { inFlight: true, submit: vi.fn(), stop },
-    });
-    render(
-      <ChatContractProvider contract={contract}>
-        <ComposerInput />
-      </ChatContractProvider>,
-    );
-    const button = screen.getByRole("button", { name: "Stop" });
-    fireEvent.click(button);
-    fireEvent.click(button);
-    expect(stop).toHaveBeenCalledOnce();
-    expect(button).toHaveProperty("disabled", true);
-    const error = new Error("stop rejected");
-    await act(async () => pending.reject(error));
-    expect(surfaceUserActionError).toHaveBeenCalledWith(
-      error,
-      expect.objectContaining({ action: "message.stop", area: "composer" }),
-    );
-    expect(button).toHaveProperty("disabled", false);
-    await act(async () => fireEvent.click(button));
-    expect(stop).toHaveBeenCalledTimes(2);
+  it("deduplicates pending Stop, defers rejection until stop window expires, and permits retry only if still running", async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = deferred();
+      const stop = vi
+        .fn()
+        .mockImplementationOnce(() => pending.promise)
+        .mockResolvedValue(undefined);
+      const contract = createChatPlaneContract().buildConversation({
+        identity: { chatId: "pending-stop", scope: "primary" },
+        transcript: { messages: [], rows: [] },
+        composer: { inFlight: true, submit: vi.fn(), stop },
+      });
+      render(
+        <ChatContractProvider contract={contract}>
+          <ComposerInput />
+        </ChatContractProvider>,
+      );
+      const button = screen.getByRole("button", { name: "Stop" });
+      fireEvent.click(button);
+      fireEvent.click(button);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(button).toHaveProperty("disabled", true);
+      const error = new Error("stop rejected");
+      await act(async () => pending.reject(error));
+      // T-1789: Do not eagerly toast while awaiting turn settlement within the stop window,
+      // and keep repeat clicks idempotent while cancel is still pending.
+      expect(surfaceUserActionError).not.toHaveBeenCalled();
+      await act(async () => fireEvent.click(button));
+      expect(stop).toHaveBeenCalledOnce();
+      // If the turn genuinely keeps running past the confirmation window, report the error
+      // and permit a Retry.
+      await act(async () => {
+        vi.advanceTimersByTime(6_050);
+      });
+      expect(surfaceUserActionError).toHaveBeenCalledWith(
+        error,
+        expect.objectContaining({ action: "message.stop", area: "composer" }),
+      );
+      expect(button).toHaveProperty("disabled", false);
+      await act(async () => fireEvent.click(button));
+      expect(stop).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([

@@ -1,0 +1,139 @@
+/* Agent and channel identity share the profile waveform. Only the shell body scrolls. */
+.lens-peek-shell :is(.lens-agent-peek-head, .lens-channel-peek .lens-peek-shell-head > .lens-peek-row) {
+  position: relative;
+  isolation: isolate;
+  align-items: center;
+  padding: var(--lens-space-4);
+  background: linear-gradient(110deg, var(--lens-surface-raised), var(--lens-bg-secondary));
+}
+
+.lens-peek-wave {
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 auto;
+  width: 69%;
+  height: 100%;
+  opacity: .2;
+  mask-image: linear-gradient(to right, transparent, currentColor);
+  color: var(--lens-text-primary);
+  pointer-events: none;
+}
+
+.lens-agent-peek .lens-agent-peek-head .lens-peek-lead {
+  width: 2.375rem;
+  height: 2.375rem;
+  border-radius: var(--lens-radius-lg);
+  background: color-mix(in srgb, var(--lens-project-purple) 14%, var(--lens-bg-tertiary));
+}
+
+.lens-agent-peek .lens-agent-peek-head .lens-peek-who {
+  font-size: 1.125rem;
+  font-weight: 610;
+  letter-spacing: -.025em;
+  line-height: 1.24;
+}
+
+.lens-agent-peek-subline, .lens-agent-peek-subline > span {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  font-size: var(--lens-text-micro);
+}
+
+.lens-agent-peek-subline {
+  flex-wrap: wrap;
+  color: var(--lens-text-muted);
+  overflow-wrap: anywhere;
+}
+
+
+.lens-agent-peek .lens-agent-peek-list {
+  padding: var(--lens-space-3) var(--lens-space-4);
+  gap: var(--lens-space-3);
+}
+
+.lens-agent-peek .lens-agent-peek-msg.is-mine {
+  padding: var(--lens-space-2) var(--lens-space-3);
+  border-radius: var(--lens-radius-lg) var(--lens-radius-lg) var(--lens-radius-xs) var(--lens-radius-lg);
+}
+
+.lens-agent-peek-msg:not(.is-mine) { padding-inline-start: 1.6875rem; }
+
+.lens-agent-peek-by {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  margin: 0 0 var(--lens-space-1) -1.6875rem;
+  font-size: .8125rem;
+}
+
+.lens-agent-peek-by > svg { flex: none; width: 1.125rem; height: 1.125rem; }
+.lens-agent-peek-by time { color: var(--lens-text-muted); font-size: var(--lens-text-micro); }
+
+.lens-channel-peek .lens-peek-shell-head > .lens-peek-row {
+  padding-block: var(--lens-space-2);
+  gap: var(--lens-space-1);
+}
+
+.lens-channel-peek .lens-peek-lead[data-lead="channel"] {
+  border: none;
+  background: transparent;
+  width: var(--lens-space-4);
+}
+
+.lens-channel-peek .lens-peek-scope {
+  font-family: var(--lens-font-ui);
+  color: var(--lens-text-muted);
+}
+
+.lens-channel-peek .lens-peek-msgs { padding: var(--lens-space-2); }
+.lens-channel-peek .lens-peek-msgs .lens-peek-who { font-size: .8125rem; font-weight: 590; }
+.lens-channel-peek .lens-peek-msgs .lens-peek-when { margin-left: 0; }
+
+.lens-peek-shell :is(.lens-agent-peek-head, .lens-channel-peek .lens-peek-shell-head) .lens-agent-peek-icb {
+  width: 1.8125rem;
+  height: 1.875rem;
+  color: var(--lens-text-secondary);
+  background: color-mix(in srgb, var(--lens-bg-secondary) 54%, transparent);
+}
+
+.lens-peek-shell :is(.lens-agent-peek-head, .lens-channel-peek .lens-peek-shell-head) .lens-agent-peek-icb:hover {
+  background: var(--lens-bg-active);
+}
+
+:is(.lens-agent-peek, .lens-channel-peek) .lens-agent-peek-comp {
+  margin: var(--lens-space-2) var(--lens-space-3);
+  background: var(--lens-surface-inset);
+  border-color: var(--lens-border-default);
+}
+
+/* Keep the channel's existing jump and expand commands beside the composer. */
+.lens-channel-peek .lens-peek-shell-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--lens-space-1);
+  border-top: 1px solid var(--lens-border-default);
+  padding: var(--lens-space-2);
+}
+.lens-channel-peek .lens-agent-peek-error { flex-basis: 100%; }
+.lens-channel-peek .lens-channel-peek-comp { flex: 1 1 8rem; margin: 0; min-width: 0; }
+.lens-channel-peek .lens-peek-foot { padding: 0; border: 0; margin: 0; gap: 0; }
+
+/* The copy affordance belongs to the byline. Don't reserve a blank line below each message. */
+:is(.lens-channel-peek .lens-peek-msgs, .lens-agent-peek-msg:not(.is-mine)) .lens-peek-msg-meta {
+  position: absolute;
+  inset: auto 0 100% auto;
+}
+.lens-channel-peek .lens-peek-msgs .lens-peek-text { overflow: visible; }
+.lens-channel-peek .lens-peek-msgs .lens-peek-l1, .lens-agent-peek-by { padding-inline-end: 1.5rem; }
+
+html[data-lens-phone] .lens-phone-sheet .lens-agent-peek-head .lens-agent-peek-icb {
+  min-width: 44px;
+  min-height: 44px;
+  background: transparent;
+}
+html[data-lens-phone] .lens-phone-sheet .lens-agent-peek-head .lens-agent-peek-icb svg {
+  width: 18px;
+  height: 18px;
+}

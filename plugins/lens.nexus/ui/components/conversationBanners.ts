@@ -237,3 +237,41 @@ export function resolveConversationBanners<T extends ConversationBannerCandidate
   }
   return visible;
 }
+
+// --- T-1758: state signatures for silenceable status banners ----------------
+//
+// A signature names the STATE a banner reports, not the chat it is in, so the
+// same incident seen from two chats has one signature and "Silence until it
+// changes" holds across them. Lane-specific noise (URLs, ids, counts) is
+// folded out; the reason code / error class stays.
+
+/** The error class of a banner detail: lower-cased, with URLs, ids and numbers folded. */
+export function bannerErrorClass(text: string | null | undefined): string {
+  const normalized = normalizeBannerText(text);
+  if (!normalized) return "";
+  return normalized
+    .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/g, "<url>")
+    .replace(/\b[a-z]{1,4}_(?=[a-z0-9]*\d)[a-z0-9]{6,}\b/g, "<id>")
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g, "<id>")
+    .replace(/\b[0-9a-f]{12,}\b/g, "<id>")
+    .replace(/\d+(?:\.\d+)?/g, "#")
+    .replace(/(["'`]).*?\1/g, "<value>");
+}
+
+/** Recording paused: its reason code (e.g. "gateway recording retryable: upstream_unavailable"). */
+export function recordingPausedSignature(warning: string): string {
+  return bannerErrorClass(recordingWarningErrorDetail(formatRecordingWarningBanner(warning))) || "paused";
+}
+
+/** History outage: the read error's class, never the chat name in the message. */
+export function historyOutageSignature(detail: string | null | undefined): string {
+  return bannerErrorClass(detail) || "unavailable";
+}
+
+/** Live queue degraded: its phase plus the error class. */
+export function liveQueueSignature(
+  phase: string | null | undefined,
+  error: string | null | undefined,
+): string {
+  return `${normalizeBannerText(phase) || "degraded"}|${bannerErrorClass(error)}`;
+}

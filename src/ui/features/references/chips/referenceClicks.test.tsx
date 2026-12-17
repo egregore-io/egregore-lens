@@ -7,7 +7,7 @@
 // channel goes to the channel, an agent to its lane, a file to Files. Every
 // chip has a right-click menu: Go to source, Open in overlay, Open in right
 // rail (tickets), Copy link, Copy id or path; the pinned peek has Go to source.
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
@@ -181,6 +181,9 @@ describe("a click never opens a split", () => {
   it("opens a ticket reference in a board row in the right rail, even with an overlay host mounted", async () => {
     render(<ProjectReferenceScope inActionBoard projectId="p1" ticketTarget="rail"><View text="See T-242" /></ProjectReferenceScope>);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
+    act(() => chip("ticket").focus());
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 700)); });
+    expect(screen.queryByRole("dialog", { name: "T-242 preview" })).toBeNull();
     fireEvent.click(chip("ticket"));
     await settle();
     expect(calls.layout).toContainEqual(["openSurface", "right"]);
@@ -436,7 +439,7 @@ it("uses board navigation when a chat ticket host has neither layout nor overlay
 });
 
 describe("hover peek card mockup fidelity", () => {
-  it("renders priority, Now/Left cap with overflow + Expand, latest non-status update, closed omission, and missing card without Discuss/Expand", async () => {
+  it("renders priority, Now/Left cap with overflow + Open, latest non-status update, closed omission, and missing card without Discuss/Expand", async () => {
     installLensRuntime(createTestRuntime({
       projects: {
         lookupRef: async (ref: string) => {
@@ -517,10 +520,19 @@ describe("hover peek card mockup fidelity", () => {
     expect(dialog.querySelector(".lens-peek-latest")?.textContent).toContain("vector");
     expect(dialog.querySelector(".lens-peek-latest")?.textContent).toContain("Wired pop-out card");
 
-    // Expand reveals all 6 Left items and removes overflow line.
-    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
-    expect(dialog.querySelectorAll(".lens-peek-part ul li:not(.lens-peek-part-more)")).toHaveLength(6);
-    expect(dialog.querySelector(".lens-peek-part-more")).toBeNull();
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const ref = within(dialog).getByRole("button", { name: "Copy T-510" });
+    expect(ref.closest(".lens-peek-shell-head")).toBeTruthy();
+    fireEvent.click(ref);
+    expect(writeText).toHaveBeenCalledWith("T-510");
+    expect(await within(ref).findByText(/Copied/)).toBeTruthy();
+    writeText.mockRejectedValueOnce(new Error("Clipboard denied"));
+    fireEvent.click(ref);
+    expect(await within(ref).findByText("Copy failed")).toBeTruthy();
+    expect(within(ref).queryByText("Copied")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Expand" })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Open" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
@@ -629,7 +641,6 @@ describe("hover peek card mockup fidelity", () => {
     expect(dialog.querySelector(".lens-peek-parts")?.textContent).toContain("Reusing ticketBrief dated-heading parser");
     expect(dialog.querySelector(".lens-peek-parts")?.textContent).toContain("Confirm dated Now renders in compact and expanded views");
 
-    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
-    expect(dialog.querySelector(".lens-peek-parts")?.textContent).toContain("Reusing ticketBrief dated-heading parser");
+    expect(within(dialog).getByRole("button", { name: "Open" })).toBeTruthy();
   });
 });

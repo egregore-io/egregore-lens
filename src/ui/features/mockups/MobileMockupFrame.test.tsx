@@ -102,3 +102,135 @@ it("remeasures on resize, scrolls the target above the phone sheet and detects r
     iframe.remove();
   }
 });
+
+it("shows a run board's saved text edits on leaf elements only, by the desktop picker's element paths", async () => {
+  // body: <h1>Title</h1>, text, <p>Line one</p>, <div><b>Bold</b></div>
+  vi.stubGlobal("fetch", async () => new Response("<body><h1>Title</h1>\n<p>Line one of content.</p><div><b>Bold</b></div></body>"));
+  render(<MobileMockupFrame name="Edited" url={"https://lens-mockups.invalid/" + "c".repeat(32) + "/index.html"}
+    texts={[
+      { key: "element:2", text: "Line one, tightened." },
+      { key: "element:3", text: "replaces markup?" },
+      { key: "element:9", text: "missing" },
+      { key: "bad", text: "ignored" },
+    ]} />);
+  const html = (await screen.findByTitle("Edited")).getAttribute("srcdoc")!;
+  expect(html).toContain("<p>Line one, tightened.</p>");
+  expect(html).not.toContain("Line one of content.");
+  expect(html).toContain("<div><b>Bold</b></div>");
+  expect(html).toContain("<h1>Title</h1>");
+});
+
+it("asks the phone picker to pick at a point once connected, once per request", async () => {
+  vi.stubGlobal("fetch", async () => new Response("<p>Example</p>"));
+  const onPickAtDone = vi.fn();
+  render(<MobileMockupFrame name="Pick" url={"https://lens-mockups.invalid/" + "d".repeat(32) + "/index.html"}
+    pickAt={{ x: 0.3, y: 0.4, serial: 1 }} onPickAtDone={onPickAtDone} />);
+  const source = (await screen.findByTitle("Pick") as HTMLIFrameElement).contentWindow;
+  const { port1, port2 } = new MessageChannel();
+  const receive = vi.fn();
+  port2.onmessage = e => receive(e.data);
+  window.dispatchEvent(new MessageEvent("message", { data: "lens-mockup-picker", origin: "null", source, ports: [port1] }));
+  await waitFor(() => expect(receive).toHaveBeenCalledWith({ type: "pick-at", x: 0.3, y: 0.4 }));
+  expect(onPickAtDone).toHaveBeenCalledOnce();
+});
+
+// T-1772: run the real picker in a same-realm frame and drive its capture listeners directly,
+// since synthetic DOM events are never trusted.
+function pickerGuest() {
+  const iframe = document.createElement("iframe");
+  document.body.append(iframe);
+  const guest = iframe.contentWindow as Window & typeof globalThis;
+  const { port1, port2 } = new MessageChannel();
+  const picks = vi.fn();
+  port2.onmessage = e => { if (e.data.type === "pick") picks(e.data.key); };
+  const handlers: Record<string, ((e: unknown) => void)[]> = {};
+  Object.assign(guest, {
+    addEventListener: (type: string, fn: (e: unknown) => void) => (handlers[type] ??= []).push(fn),
+    requestAnimationFrame: (fn: () => void) => guest.setTimeout(fn, 0),
+    MessageChannel: class { port1 = port1; port2 = {}; },
+  });
+  const button = guest.document.createElement("button");
+  button.textContent = "Buy";
+  guest.document.body.append(guest.document.createElement("p"), button);
+  guest.Function("parent", picker)({ postMessage: vi.fn() });
+  const fire = (type: string, x: number, y: number) => {
+    const event = { type, isTrusted: true, isPrimary: true, button: 0, pointerId: 1, target: button,
+      clientX: x, clientY: y, preventDefault: vi.fn(), stopImmediatePropagation: vi.fn() };
+    for (const fn of handlers[type] ?? []) fn(event);
+    return event;
+  };
+  const mode = async (picking: boolean) => {
+    port2.postMessage({ type: "mode", picking });
+    await new Promise(r => setTimeout(r, 10));
+  };
+  const done = () => { port1.close(); port2.close(); iframe.remove(); };
+  return { fire, mode, picks, done };
+}
+const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+it("in Note mode a tap picks and its click is suppressed; a scroll or drag never picks", async () => {
+  const g = pickerGuest();
+  try {
+    await g.mode(true);
+    g.fire("pointerdown", 50, 50);
+    await wait(80);
+    g.fire("pointermove", 53, 54);
+    g.fire("pointerup", 53, 54);
+    await waitFor(() => expect(g.picks).toHaveBeenCalledExactlyOnceWith("element:1"));
+    const click = g.fire("click", 53, 54);
+    expect(click.preventDefault).toHaveBeenCalled();
+    expect(click.stopImmediatePropagation).toHaveBeenCalled();
+
+    g.fire("pointerdown", 50, 200);
+    g.fire("pointermove", 50, 150);
+    g.fire("scroll", 0, 0);
+    g.fire("pointerup", 50, 150);
+    g.fire("pointerdown", 50, 50);
+    g.fire("pointerup", 70, 50);
+    await wait(500);
+    expect(g.picks).toHaveBeenCalledTimes(1);
+  } finally {
+    g.done();
+  }
+});
+
+it("in Look mode a tap does nothing and lets the click through; a hold still picks", async () => {
+  const g = pickerGuest();
+  try {
+    await g.mode(false);
+    g.fire("pointerdown", 50, 50);
+    await wait(80);
+    g.fire("pointerup", 50, 50);
+    const click = g.fire("click", 50, 50);
+    expect(click.preventDefault).not.toHaveBeenCalled();
+    await wait(500);
+    expect(g.picks).not.toHaveBeenCalled();
+    g.fire("pointerdown", 50, 50);
+    await wait(520);
+    await waitFor(() => expect(g.picks).toHaveBeenCalledExactlyOnceWith("element:1"));
+    g.fire("pointerup", 50, 50);
+    await wait(20);
+    expect(g.picks).toHaveBeenCalledTimes(1);
+  } finally {
+    g.done();
+  }
+});
+
+it("posts the picking mode to the phone page on connect and on every change", async () => {
+  vi.stubGlobal("fetch", async () => new Response("<p>Example</p>"));
+  const url = "https://lens-mockups.invalid/" + "e".repeat(32) + "/index.html";
+  const { rerender } = render(<MobileMockupFrame name="Mode" url={url} picking />);
+  const source = (await screen.findByTitle("Mode") as HTMLIFrameElement).contentWindow;
+  const { port1, port2 } = new MessageChannel();
+  const receive = vi.fn();
+  port2.onmessage = e => { if (e.data.type === "mode") receive(e.data.picking); };
+  window.dispatchEvent(new MessageEvent("message", { data: "lens-mockup-picker", origin: "null", source, ports: [port1] }));
+  await waitFor(() => expect(receive).toHaveBeenCalledWith(true));
+  rerender(<MobileMockupFrame name="Mode" url={url} picking={false} />);
+  await waitFor(() => expect(receive).toHaveBeenLastCalledWith(false));
+  rerender(<MobileMockupFrame name="Mode" url={url} picking={false} />);
+  rerender(<MobileMockupFrame name="Mode" url={url} picking />);
+  await waitFor(() => expect(receive).toHaveBeenLastCalledWith(true));
+  expect(receive.mock.calls.map(c => c[0])).toEqual([true, false, true]);
+  port2.close();
+});

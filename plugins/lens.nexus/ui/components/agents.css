@@ -96,7 +96,7 @@ button.nx-agent-card:focus-visible {
   display: grid;
 }
 .nx-agent-card .nx-agent-card-ident b {
-  font-size: 1.125rem;
+  font-size: var(--lens-text-sm);
   font-weight: 550;
   letter-spacing: -0.025em;
   color: var(--lens-text-primary);
@@ -139,64 +139,66 @@ button.nx-agent-card:focus-visible {
   gap: var(--lens-space-1);
 }
 .nx-adp .nx-adp-head {
-  gap: 12px;
-  padding-block: 4px;
+  gap: var(--lens-space-2);
+  flex-wrap: wrap;
 }
 .nx-adp .nx-adp-name {
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-.nx-adp .nx-adp-subrow {
-  gap: 7px;
-}
-
-/* v5 agent preview (peek): head with status, session and question rows,
-   footer actions. */
-.nx-agent-details-peek-popover:has(.nx-adp-actions) {
-  width: min(26rem, calc(100vw - 24px));
-  max-width: min(26rem, calc(100vw - 24px));
-  padding: var(--lens-space-5);
-  border-radius: var(--lens-radius-xl);
-  background: linear-gradient(120deg, var(--lens-surface-raised), var(--lens-bg-secondary));
+  font-size: var(--lens-text-sm);
+  font-weight: 610;
+  letter-spacing: -.025em;
 }
 .nx-adp .nx-adp-head .nx-adp-identity {
-  flex: 1;
+  flex: 1 1 6rem;
   min-width: 0;
 }
 .nx-adp .nx-adp-avatar {
-  width: 2.75rem;
-  height: 2.75rem;
-  border-radius: var(--lens-radius-full);
+  width: 2.375rem;
+  height: 2.375rem;
+  border-radius: var(--lens-radius-lg);
   overflow: hidden;
 }
-.nx-adp .nx-adp-name {
-  font-size: 1.125rem;
-}
 .nx-adp .nx-adp-subrow {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: var(--lens-text-micro);
   color: var(--lens-text-secondary);
 }
 .nx-adp .nx-adp-state {
-  flex: none;
-  align-self: flex-start;
+  flex: 0 1 auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .nx-adp-rows {
-  margin-top: var(--lens-space-2);
+  padding: var(--lens-space-1) var(--lens-space-2);
+  border-top: 1px solid var(--lens-border-subtle);
 }
 .nx-adp-rows .nx-list-row {
-  padding-block: var(--lens-space-3);
+  padding-block: var(--lens-space-2);
+}
+.nx-adp-rows .nx-list-text small {
+  font-size: var(--lens-text-micro);
+  color: var(--lens-text-muted);
 }
 .nx-adp-actions {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
   flex-wrap: wrap;
-  gap: var(--lens-space-2);
-  margin-top: var(--lens-space-3);
+  gap: var(--lens-space-1);
+  padding: var(--lens-space-2) var(--lens-space-3);
+  border-top: 1px solid var(--lens-border-default);
 }
 .nx-adp-actions .lens-button {
-  border-radius: var(--lens-radius-full);
-  min-height: 2.3rem;
-  padding-inline: var(--lens-space-3);
-  font-size: var(--lens-text-micro);
+  border-radius: var(--lens-radius-md);
+  min-height: 2rem;
+  padding-inline: var(--lens-space-2);
+  font-size: .8125rem;
+}
+.nx-adp-actions .nx-adp-profile {
+  margin-inline-end: auto;
+  background: color-mix(in srgb, var(--lens-text-primary) 12%, var(--lens-bg-secondary));
+  border: 1px solid color-mix(in srgb, var(--lens-text-primary) 20%, transparent);
   color: var(--lens-text-primary);
 }
+.nx-adp-actions .lens-button:hover { background: var(--lens-bg-active); }

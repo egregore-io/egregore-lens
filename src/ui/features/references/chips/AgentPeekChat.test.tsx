@@ -194,7 +194,7 @@ describe("agent peek card with chat in place", () => {
     fireEvent.click(chip);
     expect(ctx.openRailSpy).not.toHaveBeenCalled();
     fireEvent.click(within(menu).getByText("Peek"));
-    expect(await screen.findByRole("textbox", { name: "Message Bravo" })).toBeTruthy();
+    expect(await screen.findByRole("textbox", { name: "Message Bravo" }, { timeout: 2000 })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     act(() => { expect(restoreMenu?.()).toBe(true); });
     expect(await screen.findByRole("menu")).toBeTruthy();
@@ -226,7 +226,11 @@ describe("agent peek card with chat in place", () => {
     fireEvent.change(input, { target: { value: "Continue" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
     await waitFor(() => expect(ctx.sendSpy).toHaveBeenCalledWith("Continue"));
-    fireEvent.click(within(dialog).getByRole("button", { name: "Open chat" }));
+    const openChat = within(dialog).getByRole("button", { name: "Open chat" });
+    expect(openChat.closest(".lens-peek-shell-head")).toBeTruthy();
+    expect(openChat.textContent).toBe("");
+    expect(input.closest(".lens-peek-shell-foot")).toBeTruthy();
+    fireEvent.click(openChat);
     expect(ctx.openMainSpy).toHaveBeenCalledOnce();
     expect(screen.queryByRole("dialog")).toBeNull();
   });

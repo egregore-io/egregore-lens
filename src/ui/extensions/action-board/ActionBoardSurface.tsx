@@ -1,3 +1,5 @@
+import { ThemeScope, useThemeScopeProps } from "@/ui/design/ThemeScope";
+import { ProjectThemeScope, useProjectTheme } from "../projects-dashboard/ProjectThemeScope";
 import { useActionBoardProjects } from "./actionBoardProjectsSource";
 import { checkMove } from "./manualMove";
 import { FilterChips, useSavedFilters } from "./SavedFilters";
@@ -125,6 +127,7 @@ import {
   TickTickActionList,
 } from "./ActionBoardViews";
 import { ActionBoardList, SummaryAndFilters, useListContext, listGrouping, type ListGrouping } from "./ActionBoardList";
+import { readTicketViewPrefs, useTicketViewPrefs, type DefaultGrouping } from "./settings/ticketViewPrefs";
 import { EMPTY_LIST_FILTER, decisionScope, filterListItems, LIST_SORTS, listFilterActive, statusGroups, summaryCounts, type ListFilter, type ListSort } from "./actionBoardListModel";
 import { isTicketTabKept, keepTicketTabOpen, openLinkedTicketPopup, openTicketPopup, publishTicketOpenCue, useHasTicketPopupHost, useOpenTicket } from "./actionBoardTicketOpen";
 import { TicketFrameControls } from "./actionBoardTicketHeader";
@@ -176,7 +179,22 @@ type LockedProject = Readonly<{ id: string; name: string; icon?: string | null; 
  */
 function boardRoute(params: Record<string, unknown>, lockedProject: LockedProject | null) {
   const route = getActionBoardRouteState(params);
+  // T-1768: a board with no view of its own opens on Settings > Action Board's
+  // default view (a project's board has no Calendar view).
+  if (typeof params.view !== "string") {
+    const preferred = readTicketViewPrefs().defaultView;
+    if (!lockedProject || preferred !== "calendar") route.view = preferred;
+  }
   return lockedProject ? { ...route, routeProjectId: lockedProject.id, routeProject: lockedProject.name } : route;
+}
+
+/** T-1768: the grouping a board with no choice of its own starts on. */
+function defaultGrouping(lockedProject: LockedProject | null, routeProjectId: string, preferred: DefaultGrouping): ListGrouping {
+  const automatic = !lockedProject && routeProjectId ? "status" : "flat";
+  if (preferred === "auto") return automatic;
+  // Boards without a project group by Status only.
+  if (!lockedProject && preferred !== "status" && preferred !== "flat") return automatic;
+  return preferred;
 }
 
 /** The global Action Board surface (main region): its pane params, the global selection and its detail companion. */
@@ -263,7 +281,12 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
   // Only navigable route fields belong in the in-memory stack, never
   // transient search text, drafts, or one-shot task-opening requests.
   const phone = usePhoneBoard();
-  const grouping = listGrouping(params.group ?? (!lockedProject && routeProjectId ? "status" : "flat"));
+  const design = useThemeScopeProps();
+  const stackedLanes = lockedProject && design["data-pc-design"] === "deco"
+    && (design["data-pc-layout"] ?? "comfortable") === "comfortable";
+  const phoneKanbanList = phone && view === "kanban" && !stackedLanes;
+  const viewPrefs = useTicketViewPrefs();
+  const grouping = listGrouping(params.group ?? defaultGrouping(lockedProject, routeProjectId, viewPrefs.groupBy));
   usePhonePage(`board:${historyOwner}`, phone && active ? JSON.stringify({
     filter, view, group: grouping, track: routeTrack,
     ...(lockedProject ? {} : { project: routeProject, projectId: routeProjectId }),
@@ -605,8 +628,12 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
     : filter === "done" ? "done" : showAll ? "all" : "open";
 
   useTicketOpenCue();
-  return (
+  // Embedded boards already inherit the dashboard's live preview.
+  const theme = useProjectTheme(!lockedProject && projects.some(p => p.id === routeProjectId)
+    ? routeProjectId : null, "board");
+  const board = (
     <div
+      {...(theme && { ...theme, "data-lens-theme-scope": "" })}
       className={cn(
         "lens-board-surface ab-library",
         !lockedProject && "ab-standalone",
@@ -670,7 +697,7 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
                 />
               ) : null}
               <div className={cn(view === "kanban" && "ab-library-board",
-                (view === "list" || (phone && view === "kanban")) && "ab-library-list")}>
+                (view === "list" || phoneKanbanList) && "ab-library-list")}>
               <ProjectBoardFilters scope={boardScope} items={filteredItems} filter={listFilter} stage={stage}>
               {(visible, filtering) => <>
                 {routeProjectId && trackTab === "overview" ? null : view === "ideas" ? (
@@ -686,7 +713,7 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
                     scope={ideaScope}
                     projectName={lockedProject?.name ?? routeProject}
                   />
-                ) : results && !phoneList ? results(visible) : quickCreateView && !(phone && view === "kanban") ? (
+                ) : results && !phoneList ? results(visible) : quickCreateView && !phoneKanbanList ? (
                     view === "list" ? (
                       <ActionBoardList
                         library
@@ -735,7 +762,7 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
                     onCreate={() => createAction(captureShown)}
                     onCreateLinear={() => createAction(captureShown, "linear")}
                   />
-                ) : view === "list" || (phone && view === "kanban") ? (
+                ) : view === "list" || phoneKanbanList ? (
                   // Preserve the global list’s inline subtasks and detail companion.
                   <TickTickActionList
                     flat={grouping === "flat" && view === "list"}
@@ -801,6 +828,7 @@ function ActionBoard({ historyOwner, active = true, params, setParams, selection
       </main>
     </div>
   );
+  return lockedProject ? board : <ThemeScope value={theme}>{board}</ThemeScope>;
 }
 
 /** Both projections read the toolbar's filters and the same discussion summary snapshot. */
@@ -1070,7 +1098,8 @@ function BoardToolbar({ phone, project, projects, params, writeParams, items, ma
       </div>
       <div className="ab-actions">
         <IdeasDoor view={overview ? "list" : route.view} count={ideaCount} onChoose={chooseView} />
-        <ArchivedDoor view={overview ? "list" : route.view} onChoose={chooseView} />
+        {(readTicketViewPrefs().showArchived || archived) &&
+          <ArchivedDoor view={overview ? "list" : route.view} onChoose={chooseView} />}
         {!offBoard && <button type="button" className="lens-board-new-btn" title="New ticket" aria-label="New ticket"
           disabled={!!project && !openSurface}
           onClick={() => project ? openSurface?.("lens.action-board", "action-board-new", { projectId: project.id, project: project.name, trackId }) : onNewAction()}>
@@ -1673,7 +1702,7 @@ function ActionBoardItemDetail({
   const story = path.at(-1);
   const pathProgress = useMemo(() => (story ? storyProgress(taskChildren(items, story.id, NO_ANCESTORS)) : null), [items, story]);
 
-  return (
+  const detail = (
     <ActionDetail
       headerActions={headerActions}
       showBack={showBack}
@@ -1756,6 +1785,11 @@ function ActionBoardItemDetail({
       onSave={saveSelected}
     />
   );
+  // Rail, floating and popup tickets share the live board item. Inline
+  // details stay inside their parent scope, including an unsaved preview.
+  return placement === "companion"
+    ? <ProjectThemeScope projectId={selected?.egregoreProjectId ?? null} tab="board">{detail}</ProjectThemeScope>
+    : detail;
 }
 
 /**
@@ -1799,7 +1833,12 @@ function ProjectTabBoard({
   openItemId: string | null;
   openThreadId?: string;
 }) {
-  const params = useSyncExternalStore(scope.subscribeParams, scope.readParams, scope.readParams);
+  const saved = useSyncExternalStore(scope.subscribeParams, scope.readParams, scope.readParams);
+  // Form starts on the illustrated lanes. Explicit routes and the user's
+  // own choice win, even when switching project themes.
+  const design = useThemeScopeProps();
+  const deco = design["data-pc-design"] === "deco" && (design["data-pc-layout"] ?? "comfortable") === "comfortable";
+  const params = useMemo(() => deco && !saved.view ? { ...saved, view: "kanban" } : saved, [deco, saved]);
   const lockedProject = useMemo<LockedProject>(() => ({ id: projectId, name: projectName, icon: projectIcon, color: projectColor }), [projectId, projectName, projectIcon, projectColor]);
   return (
     <div className="lens-board-project-view u-stack u-min-h-0">

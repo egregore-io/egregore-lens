@@ -24,6 +24,7 @@ import { afterChatAccepted, chatMentionControl } from "../chatMentions";
 import { MessageVoice } from "./MessageVoice";
 import {
   SurfaceFrameContext,
+  useSurfaceFrameKey,
   useSurfaceFrameUnderAppHeader,
 } from "@/ui/workbench/frame/surfaceHeader";
 import { ReferenceScope } from "@/ui/features/references/ReferenceLink";
@@ -33,6 +34,7 @@ import { ASK_USER_ELEMENT_TYPE, type AskUserElementPayload } from "@/ui/features
 import { InteractiveElementDock, InteractiveElementsProvider } from "@/ui/features/chat/interactive/InteractiveElementFrame";
 import type { InteractiveElementInstance } from "@/ui/features/chat/interactive/interactiveElementRegistry";
 import { LaneQuestionStatus } from "../LaneQuestionStatus";
+import { isNexusDeliveryConfirmed } from "../deliveryOrder";
 import { agentAttentionEndpoint } from "../laneAttention";
 import { projectNexusInteractive } from "../interactiveElements";
 import { AuxNoticeStrip } from "@/ui/features/chat/composer/AuxNoticeStrip";
@@ -88,7 +90,9 @@ import { normalizeGatewayUrl } from "../runtimeSnapshotState";
 import { buildComposerTelemetry } from "../telemetryBrief";
 import { usePermissionControls, type LateAnswerOffer } from "../permissionControls";
 import {
+  getCachedPeerLink,
   isOwnerPeerLink,
+  peerLinkQueuesDms,
   peerLinksLookupScopeKey,
   usePeerLinkLookup,
 } from "../linksApi";
@@ -98,7 +102,11 @@ import { nexusSessionProjectScope } from "../sessionProjectScope";
 import { rosterFromCapturedSource } from "../conversationHeader";
 import { resolveSessionRuntimeMode } from "../sessionRuntimeMode";
 import { ThreadBrief } from "../threadBrief";
-import { GatewayOfflineMark, GatewayPushUnsupportedBanner } from "./StatusBanner";
+import { CachedHistoryMark, GatewayOfflineMark, GatewayPushUnsupportedBanner } from "./StatusBanner";
+import {
+  reconcileCachedConversationRows,
+  type LocalChatCacheScope,
+} from "../localChatCache";
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
 import {
@@ -107,12 +115,24 @@ import {
   formatModelRetryBanner,
   formatQueueAuthorityBanner,
   formatRecordingWarningBanner,
+  historyOutageSignature,
+  liveQueueSignature,
   pruneDismissedCategory,
+  recordingPausedSignature,
   recordingWarningErrorDetail,
   resolveConversationBanners,
   type ConversationBannerCandidate,
   type ConversationBannerCategory,
 } from "./conversationBanners";
+import {
+  isBannerSilenced,
+  useBannerSilenceStore,
+  useBannerSilences,
+  usePublishSilencedBanners,
+  type SilenceableBannerKind,
+  type SilencedBannerEntry,
+} from "../bannerSilence";
+import { SilenceBannerMenu } from "./BannerSilence";
 import {
   agentLifecycleTargetKey,
   exactRuntimeForAgentLifecycle,
@@ -868,8 +888,13 @@ export function makeConversation(ui: NexusUi) {
   };
 }
 
+const NO_LOCAL_CACHE_SUB = () => () => {};
+const NO_LOCAL_CACHE_VERSION = () => 0;
+
 // Only a previously verified viewer and Gateway can enter this branch. Read
-// the two held transcript windows; the live pane attaches observers and queues.
+// the held transcript windows first, then fall back to Lens's derived local
+// chat cache (desktop SQLite or phone IndexedDB) so sessions, channels and
+// DMs all stay visible throughout a Gateway restart, marked as cached.
 function OfflineConversation({ ui, params, snapshot }: {
   ui: NexusUi; params: SurfaceRenderProps["params"]; snapshot: NexusSnapshot;
 }) {
@@ -881,12 +906,19 @@ function OfflineConversation({ ui, params, snapshot }: {
   const captured = typeof params.gatewayUrl === "string" ? params.gatewayUrl.trim() : "";
   const sameGateway = Boolean(gateway && (!captured || captured === gateway));
   const operator = ui.identityName();
+  useSyncExternalStore(
+    ui.localChatCache?.subscribe ?? NO_LOCAL_CACHE_SUB,
+    ui.localChatCache?.getVersion ?? NO_LOCAL_CACHE_VERSION,
+    ui.localChatCache?.getVersion ?? NO_LOCAL_CACHE_VERSION,
+  );
   let rows: readonly NexusConversationRow[] = [];
   let authority: NexusSessionLaneAuthority | undefined;
+  let cacheScope: LocalChatCacheScope | null = null;
   if (sameGateway && gateway && target) {
     if (mode === "thread") {
+      cacheScope = { mode: "thread", target };
       const lane = ui.channelLanes.peek(gateway, target);
-      if (lane) rows = ui.channelRows(lane.entries);
+      if (lane && lane.entries.length > 0) rows = ui.channelRows(lane.entries);
     } else if (mode === "session") {
       let exact = briefAuthority(params);
       // Only an unbound name-only pane may resolve against the retained roster.
@@ -904,10 +936,46 @@ function OfflineConversation({ ui, params, snapshot }: {
       }
       if (exact) {
         authority = { ...exact, gatewayUrl: gateway };
+        cacheScope = {
+          mode: "session",
+          target,
+          agentId: exact.agentId,
+          sessionId: exact.sessionId,
+          ...(exact.node ? { node: exact.node } : {}),
+        };
         rows = ui.sessionConversationRows(target, operator, authority);
       }
+    } else if (mode === "dm") {
+      const named = snapshot.members.filter(member => member.name === target);
+      const member = named.length === 1 ? named[0] : undefined;
+      cacheScope = {
+        mode: "dm",
+        target,
+        ...(member?.agentId ? { agentId: member.agentId } : {}),
+      };
+    }
+    if (rows.length === 0 && cacheScope && typeof ui.peekLocalChatCache === "function") {
+      const cached =
+        ui.peekLocalChatCache(cacheScope, gateway) ??
+        (mode === "dm" && cacheScope.agentId
+          ? ui.peekLocalChatCache({ mode: "dm", target }, gateway)
+          : null);
+      if (cached?.messages.length) {
+        rows = cached.messages;
+      }
+    }
+    if (rows.length === 0 && mode === "dm" && typeof ui.peekDmRows === "function") {
+      const memDm = ui.peekDmRows(target, undefined, gateway);
+      if (memDm?.length) rows = memDm;
     }
   }
+  const cacheScopeKey = cacheScope ? JSON.stringify([gateway ?? "", cacheScope]) : "";
+  useEffect(() => {
+    if (!sameGateway || !gateway || !cacheScope || rows.length > 0) return;
+    if (typeof ui.readLocalChatCache !== "function") return;
+    void ui.readLocalChatCache(cacheScope, gateway);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cacheScopeKey, gateway, rows.length, sameGateway, ui]);
   const identity = rows.length ? ui.resolveConversationIdentity(mode, target, authority) : null;
   const contract = identity && buildNexusChatContract({
     chatPlane: ui.ctx.chatPlane!, mode, target, identity, operatorName: operator,
@@ -930,6 +998,7 @@ function OfflineConversation({ ui, params, snapshot }: {
           header={
             <div className="nx-conversation-banners" data-testid="nexus-conversation-banners">
               <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
+              <CachedHistoryMark reconnecting />
             </div>
           }
         />
@@ -1338,8 +1407,76 @@ function makeLiveConversation(ui: NexusUi) {
         ui,
       ],
     );
-    const conversationIdentity = useStableValue(
+    const awaitingGenerationProof = Boolean(ui.isAwaitingGenerationProof?.());
+    const keptClearVersion = ui.keptSessionsClearVersion?.() ?? 0;
+    const swrViewerKey = ui.store.cacheAuthority ?? null;
+    const swrIdentityGateway =
+      (mode === "session" ? sessionAuthority?.gatewayUrl : null) ??
+      linkedGatewayUrl ??
+      dmCapturedGatewayUrl ??
+      status?.gatewayUrl ??
+      "";
+    const retainedConversationIdentityRef = useRef<{
+      ui: NexusUi;
+      mode: string;
+      target: string;
+      viewAs: string | undefined;
+      viewerKey: string | null;
+      gateway: string;
+      clearVersion: number;
+      identity: NexusConversationIdentity;
+    } | null>(null);
+    const effectiveRawConversationIdentity = useMemo(() => {
+      const prev = retainedConversationIdentityRef.current;
+      const canRetain =
+        !linkedSourceBlocked &&
+        !sessionUnretained &&
+        !awaitingGenerationProof &&
+        prev !== null &&
+        prev.ui === ui &&
+        prev.mode === mode &&
+        prev.target === target &&
+        prev.viewAs === viewAs &&
+        prev.clearVersion === keptClearVersion &&
+        (!prev.gateway || !swrIdentityGateway || prev.gateway === swrIdentityGateway) &&
+        (prev.viewerKey === null || swrViewerKey === null || prev.viewerKey === swrViewerKey);
+      if (rawConversationIdentity) {
+        if (!linkedSourceBlocked && !sessionUnretained && !awaitingGenerationProof) {
+          retainedConversationIdentityRef.current = {
+            ui,
+            mode,
+            target,
+            viewAs,
+            viewerKey: swrViewerKey,
+            gateway: swrIdentityGateway || (canRetain ? prev.gateway : ""),
+            clearVersion: keptClearVersion,
+            identity: rawConversationIdentity,
+          };
+        } else {
+          retainedConversationIdentityRef.current = null;
+        }
+        return rawConversationIdentity;
+      }
+      if (canRetain) {
+        return prev.identity;
+      }
+      retainedConversationIdentityRef.current = null;
+      return null;
+    }, [
+      awaitingGenerationProof,
+      keptClearVersion,
+      linkedSourceBlocked,
+      mode,
       rawConversationIdentity,
+      sessionUnretained,
+      swrIdentityGateway,
+      swrViewerKey,
+      target,
+      ui,
+      viewAs,
+    ]);
+    const conversationIdentity = useStableValue(
+      effectiveRawConversationIdentity,
       sameConversationIdentity,
     );
     const laneMember =
@@ -1368,6 +1505,19 @@ function makeLiveConversation(ui: NexusUi) {
     );
     const allowRemoteSessionRuntime =
       !isRemoteSession || isOwnerPeerLink(remoteSessionLink);
+    // A remote DM's peer link: an approved link on a Gateway with the DM queue
+    // takes the send while the peer is away and delivers it on reconnect.
+    const peerLinksGateway = status?.connected ? status.gatewayUrl ?? null : null;
+    const dmRemoteNode =
+      mode === "dm" && !viewAs && laneMember && isRemoteMember(laneMember)
+        ? remoteNodeOf(laneMember) ?? null
+        : null;
+    const dmPeerLink = usePeerLinkLookup(
+      ui.ctx.backend,
+      peerLinksGateway,
+      dmRemoteNode,
+      peerLookupScopeKey,
+    );
     const displayTarget = laneMember?.name ?? target;
     const capturedRuntimeGateway = linkedGatewayUrl ?? status?.gatewayUrl ?? "";
     const expectedRuntimeGateway = normalizeGatewayUrl(capturedRuntimeGateway);
@@ -1729,7 +1879,75 @@ function makeLiveConversation(ui: NexusUi) {
     );
     // DM rows, and channel rows read with no Gateway to keep them under. A
     // channel on a known Gateway shows its lane instead (T-200, below).
-    const [fetchedRows, setRows] = useState<readonly NexusConversationRow[] | null>(null);
+    // Scoped to the conversation/Gateway that produced them so switching chats
+    // never bleeds the previous conversation's rows for even one render frame.
+    type ScopedFetchedRows = {
+      ui: NexusUi;
+      mode: string;
+      target: string;
+      viewAs: string | undefined;
+      gateway: string;
+      clearVersion: number;
+      rows: readonly NexusConversationRow[] | null;
+    };
+    const [fetchedState, setFetchedState] = useState<ScopedFetchedRows | null>(null);
+    const currentFetchedScope = useMemo(
+      () => ({
+        ui,
+        mode,
+        target,
+        viewAs,
+        gateway: capturedRuntimeGateway,
+        clearVersion: keptClearVersion,
+      }),
+      [capturedRuntimeGateway, keptClearVersion, mode, target, ui, viewAs],
+    );
+    const fetchedStateMatches =
+      fetchedState !== null &&
+      fetchedState.ui === ui &&
+      fetchedState.mode === mode &&
+      fetchedState.target === target &&
+      fetchedState.viewAs === viewAs &&
+      fetchedState.clearVersion === keptClearVersion &&
+      (!fetchedState.gateway ||
+        !capturedRuntimeGateway ||
+        fetchedState.gateway === capturedRuntimeGateway);
+    const fetchedRows = fetchedStateMatches ? fetchedState.rows : null;
+    const currentFetchedScopeRef = useRef(currentFetchedScope);
+    currentFetchedScopeRef.current = currentFetchedScope;
+    const setRows = useCallback(
+      (
+        next:
+          | readonly NexusConversationRow[]
+          | null
+          | ((
+              previous: readonly NexusConversationRow[] | null,
+            ) => readonly NexusConversationRow[] | null),
+      ) => {
+        const scope = currentFetchedScopeRef.current;
+        setFetchedState((prev) => {
+          const prevMatches =
+            prev !== null &&
+            prev.ui === scope.ui &&
+            prev.mode === scope.mode &&
+            prev.target === scope.target &&
+            prev.viewAs === scope.viewAs &&
+            prev.clearVersion === scope.clearVersion &&
+            (!prev.gateway ||
+              !scope.gateway ||
+              prev.gateway === scope.gateway);
+          const prevRows = prevMatches ? prev.rows : null;
+          const resolved = typeof next === "function" ? next(prevRows) : next;
+          if (resolved === null) return null;
+          return {
+            ...scope,
+            gateway: scope.gateway || (prevMatches ? prev.gateway : ""),
+            rows: resolved,
+          };
+        });
+      },
+      [],
+    );
     // The Gateway the shown channel or DM rows were read from (null: unknown).
     // Their message ids are linkable only under that Gateway.
     const [rowsGateway, setRowsGateway] = useState<string | null>(null);
@@ -2585,7 +2803,13 @@ function makeLiveConversation(ui: NexusUi) {
             ? { gateway: readBoundTo, visit: visit.visit, agents: provedAgents(boundRoster) }
             : null;
         clearInFlightAttempt();
-        if (nextRows !== null) setRows(nextRows);
+        if (nextRows !== null) {
+          setRows((previous) =>
+            previous && previous.length > 0
+              ? reconcileCachedConversationRows(previous, nextRows, { mode: "replace" })
+              : nextRows,
+          );
+        }
         if (!keepStamp) {
           setRowsSource(stamped);
           stampRef.current = stamped ? { gateway: stamped.gateway, visit: stamped.visit } : null;
@@ -2642,7 +2866,11 @@ function makeLiveConversation(ui: NexusUi) {
           detail: errorMessage(error),
         });
         if (mode !== "session") {
-          setRows([]);
+          // T-1767: Stale-while-revalidate — never wipe already-visible rows on
+          // a transient reload failure. Unstamp provenance so stale rows cannot
+          // authorize interactive answers, and keep null on cold failure so the
+          // local chat cache stays visible.
+          setRows((previous) => (previous && previous.length > 0 ? previous : null));
           setRowsSource(null);
           stampRef.current = null;
           setRowsGateway(null);
@@ -2694,12 +2922,41 @@ function makeLiveConversation(ui: NexusUi) {
       ui,
     ]);
 
-    // Identity changes invalidate local history. A mere focus change does not:
-    // opening a right-rail side chat makes the still-visible main thread
-    // inactive, and clearing here blanked that main transcript. (A channel's
+    // Identity changes invalidate local history. A mere focus change or a
+    // Gateway resolution on the same conversation does not: keep the current
+    // rows visible while reloading (stale-while-revalidate, T-1767) and only
+    // clear fetchedRows when switching conversations or Gateways. (A channel's
     // lane is not cleared: switching back shows it at once, T-200.)
+    const previousRowScopeRef = useRef<{
+      ui: NexusUi;
+      mode: string;
+      target: string;
+      viewAs: string | undefined;
+      gateway: string;
+      clearVersion: number;
+    } | null>(null);
     useEffect(() => {
-      setRows(null);
+      const prev = previousRowScopeRef.current;
+      const nextGateway = capturedRuntimeGateway;
+      const switchedConversation =
+        !prev ||
+        prev.ui !== ui ||
+        prev.mode !== mode ||
+        prev.target !== target ||
+        prev.viewAs !== viewAs ||
+        prev.clearVersion !== keptClearVersion ||
+        Boolean(prev.gateway && nextGateway && prev.gateway !== nextGateway);
+      previousRowScopeRef.current = {
+        ui,
+        mode,
+        target,
+        viewAs,
+        gateway: nextGateway || (switchedConversation ? "" : prev.gateway),
+        clearVersion: keptClearVersion,
+      };
+      if (switchedConversation) {
+        setRows(null);
+      }
       stampRef.current = null;
       setRowsSource(null);
       setRowsGateway(null);
@@ -2708,7 +2965,7 @@ function makeLiveConversation(ui: NexusUi) {
       reReadRef.current.completedAttempt = null;
       reReadRef.current.inFlightAttempt = null;
       reReadRef.current.staleRetries.clear();
-    }, [bannerLaneKey, mode, target, ui]);
+    }, [bannerLaneKey, capturedRuntimeGateway, keptClearVersion, mode, target, ui, viewAs]);
 
     // The project rail's unread mark (C35 rail rows): while this conversation
     // is on screen in an attended window it shows no mark, and its newest
@@ -2979,7 +3236,13 @@ function makeLiveConversation(ui: NexusUi) {
       }
       const canProjectOutgoing = !linkedSourceBlocked && !sessionUnretained && !viewAs;
       for (const command of streamSnapshot.queueCommands.values()) {
-        if (command.state === "started" || command.state === "completed") {
+        // T-1786: Once Nexus confirms delivery (proxy or harness transcript JSON) or
+        // the command completed without nativeQueued hold, do not withhold the row.
+        const confirmedByNexus = Boolean(
+          command.clientMessageId &&
+            isNexusDeliveryConfirmed(streamSnapshot.deliveryEvents?.get(command.clientMessageId)),
+        );
+        if (confirmedByNexus || (command.state === "completed" && command.nativeQueued !== true)) {
           continue;
         }
         const dismissed = ui.sessionStream.isQueueCommandDismissed(
@@ -3040,12 +3303,201 @@ function makeLiveConversation(ui: NexusUi) {
       sameStringSet,
     );
 
-    const prevTranscriptRowsRef = useRef<readonly NexusConversationRow[]>([]);
-    const transcriptRows = useMemo(() => {
-      const canonicalRows =
+    const peerQueuedDmsVersion = useSyncExternalStore(
+      ui.subscribePeerQueuedDms,
+      ui.peerQueuedDmsVersion,
+      ui.peerQueuedDmsVersion,
+    );
+    const localChatCacheVersion = useSyncExternalStore(
+      ui.localChatCache?.subscribe ?? NO_LOCAL_CACHE_SUB,
+      ui.localChatCache?.getVersion ?? NO_LOCAL_CACHE_VERSION,
+      ui.localChatCache?.getVersion ?? NO_LOCAL_CACHE_VERSION,
+    );
+    const recoveryReconcileVersion = useSyncExternalStore(
+      ui.subscribeRecoveryReconcile ?? NO_LOCAL_CACHE_SUB,
+      ui.getRecoveryReconcileVersion ?? NO_LOCAL_CACHE_VERSION,
+      ui.getRecoveryReconcileVersion ?? NO_LOCAL_CACHE_VERSION,
+    );
+    const prevRecoveryReconcileRef = useRef(recoveryReconcileVersion);
+    useEffect(() => {
+      if (recoveryReconcileVersion === prevRecoveryReconcileRef.current) return;
+      prevRecoveryReconcileRef.current = recoveryReconcileVersion;
+      if (mode === "dm" && target && !snapshot.gatewayOffline) {
+        void load(false);
+      }
+    }, [load, mode, recoveryReconcileVersion, snapshot.gatewayOffline, target]);
+
+    const localCacheGateway =
+      (mode === "session" ? sessionAuthority?.gatewayUrl : null) ??
+      linkedGatewayUrl ??
+      dmCapturedGatewayUrl ??
+      status?.gatewayUrl ??
+      null;
+    const localCacheScope = useMemo<LocalChatCacheScope | null>(() => {
+      if (!target || viewAs) return null;
+      if (mode === "session") {
+        if (!sessionAuthority?.agentId || !sessionAuthority.sessionId) return null;
+        return {
+          mode: "session",
+          target,
+          agentId: sessionAuthority.agentId,
+          sessionId: sessionAuthority.sessionId,
+          ...(sessionAuthority.node ? { node: sessionAuthority.node } : {}),
+        };
+      }
+      if (mode === "dm") {
+        const dmAgentId =
+          laneMember?.agentId ??
+          (typeof ui.memberForAgent === "function" ? ui.memberForAgent(target)?.agentId : undefined);
+        return {
+          mode: "dm",
+          target,
+          ...(dmAgentId ? { agentId: dmAgentId } : {}),
+        };
+      }
+      return { mode: "thread", target };
+    }, [laneMember?.agentId, mode, sessionAuthority?.agentId, sessionAuthority?.node, sessionAuthority?.sessionId, snapshot.members, target, ui, viewAs]);
+
+    const liveBaseRows = useMemo(
+      () =>
         mode === "session"
           ? ui.sessionConversationRows(target, operator, sessionAuthority)
-          : channelOutgoing.rows(outgoingScope, rows ?? []);
+          : channelOutgoing.rows(outgoingScope, rows ?? []),
+      [
+        laneMember,
+        channelOutgoing,
+        channelOutgoingVersion,
+        outgoingScope,
+        mode,
+        operator,
+        rows,
+        sessionAuthority,
+        streamSnapshot.followingHistory,
+        streamSnapshot.openRowIds,
+        streamSnapshot.queueCommands,
+        streamSnapshot.rowRevisions,
+        streamSnapshot.rows,
+        streamSnapshot.settledRowRevisions,
+        target,
+        ui,
+      ],
+    );
+
+    const sessionLiveAuthoritative =
+      mode === "session" &&
+      (typeof ui.isSessionLaneLiveAuthoritative === "function"
+        ? ui.isSessionLaneLiveAuthoritative(target, sessionAuthority)
+        : streamSnapshot.rows.size > 0);
+    const needsLocalCachePreview = Boolean(
+      localCacheScope &&
+        localCacheGateway &&
+        !linkedSourceBlocked &&
+        !awaitingGenerationProof &&
+        ((mode === "session" && liveBaseRows.length === 0) ||
+          (mode === "thread" && (laneSnapshot?.state ?? "empty") === "empty" && rows === null) ||
+          (mode === "dm" && rows === null)),
+    );
+    const localCacheEntry = useMemo(() => {
+      if (!needsLocalCachePreview || !localCacheScope || !localCacheGateway) return null;
+      if (typeof ui.peekLocalChatCache !== "function") return null;
+      return (
+        ui.peekLocalChatCache(localCacheScope, localCacheGateway) ??
+        (mode === "dm" && localCacheScope.agentId
+          ? ui.peekLocalChatCache({ mode: "dm", target }, localCacheGateway)
+          : null)
+      );
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [localCacheGateway, localCacheScope, localChatCacheVersion, mode, needsLocalCachePreview, target, ui]);
+
+    useEffect(() => {
+      if (!needsLocalCachePreview || !localCacheScope || !localCacheGateway || localCacheEntry) return;
+      if (typeof ui.readLocalChatCache !== "function") return;
+      void ui.readLocalChatCache(localCacheScope, localCacheGateway);
+    }, [localCacheEntry, localCacheGateway, localCacheScope, needsLocalCachePreview, ui]);
+
+    const dmMemoryFallbackRows = useMemo(() => {
+      if (mode !== "dm" || rows !== null || linkedSourceBlocked || awaitingGenerationProof) {
+        return [];
+      }
+      if (typeof ui.peekDmRows !== "function") return [];
+      return ui.peekDmRows(target, viewAs, localCacheGateway ?? capturedRuntimeGateway) ?? [];
+    }, [awaitingGenerationProof, capturedRuntimeGateway, linkedSourceBlocked, localCacheGateway, mode, rows, target, ui, viewAs]);
+
+    const cachedFallbackRows =
+      localCacheEntry?.messages && localCacheEntry.messages.length > 0
+        ? localCacheEntry.messages
+        : dmMemoryFallbackRows;
+    const showingCachedHistory =
+      (mode === "session" &&
+        ((!sessionLiveAuthoritative && (streamSnapshot.rows.size > 0 || cachedFallbackRows.length > 0)) ||
+          (liveBaseRows.length === 0 && cachedFallbackRows.length > 0))) ||
+      (mode === "thread" &&
+        ((laneSnapshot?.state === "kept" && laneSnapshot.entries.length > 0) ||
+          ((laneSnapshot?.state ?? "empty") === "empty" && rows === null && cachedFallbackRows.length > 0))) ||
+      (mode === "dm" && rows === null && cachedFallbackRows.length > 0);
+
+    // T-1767: Stale-while-revalidate retention — keep the current conversation's
+    // last non-empty visible rows on screen across reloads, lane re-hydrations,
+    // or session re-resolves under the same viewer & Gateway, clearing immediately
+    // on conversation switch, viewer/Gateway switch, unproved generation hold, or
+    // an authoritative empty live response.
+    const retainedVisibleRowsRef = useRef<{
+      ui: NexusUi;
+      mode: string;
+      target: string;
+      viewAs: string | undefined;
+      viewerKey: string | null;
+      gateway: string;
+      clearVersion: number;
+      rows: readonly NexusConversationRow[];
+    } | null>(null);
+    const prevTranscriptRowsRef = useRef<readonly NexusConversationRow[]>([]);
+    const transcriptRows = useMemo(() => {
+      const authoritativeEmpty =
+        (mode === "thread" && laneSnapshot?.state === "live" && laneSnapshot.entries.length === 0) ||
+        (mode === "dm" && fetchedRows !== null && fetchedRows.length === 0);
+      const prevRetained = retainedVisibleRowsRef.current;
+      const canRetain =
+        !linkedSourceBlocked &&
+        !sessionUnretained &&
+        !awaitingGenerationProof &&
+        !authoritativeEmpty &&
+        prevRetained !== null &&
+        prevRetained.ui === ui &&
+        prevRetained.mode === mode &&
+        prevRetained.target === target &&
+        prevRetained.viewAs === viewAs &&
+        prevRetained.clearVersion === keptClearVersion &&
+        (!prevRetained.gateway || !swrIdentityGateway || prevRetained.gateway === swrIdentityGateway) &&
+        (prevRetained.viewerKey === null || swrViewerKey === null || prevRetained.viewerKey === swrViewerKey);
+      const primaryRows =
+        liveBaseRows.length > 0
+          ? liveBaseRows
+          : cachedFallbackRows.length > 0
+            ? cachedFallbackRows
+            : [];
+      const baseRows =
+        primaryRows.length > 0
+          ? primaryRows
+          : canRetain
+            ? prevRetained.rows
+            : [];
+      if (baseRows.length > 0 && !linkedSourceBlocked && !sessionUnretained && !awaitingGenerationProof) {
+        retainedVisibleRowsRef.current = {
+          ui,
+          mode,
+          target,
+          viewAs,
+          viewerKey: swrViewerKey,
+          gateway: swrIdentityGateway || (canRetain ? prevRetained.gateway : ""),
+          clearVersion: keptClearVersion,
+          rows: baseRows,
+        };
+      } else if (!canRetain || authoritativeEmpty) {
+        retainedVisibleRowsRef.current = null;
+      }
+      const canonicalRows =
+        mode === "dm" ? withPeerQueuedDms(baseRows, ui, dmPeerLink) : baseRows;
       const filtered = canonicalRows.filter((row) => {
         if (!row.mine || row.deliveryStatus === "not_delivered") return true;
         const rowMessageId = row.messageId?.trim() || null;
@@ -3066,22 +3518,23 @@ function makeLiveConversation(ui: NexusUi) {
       prevTranscriptRowsRef.current = stabilized;
       return stabilized;
     }, [
-      laneMember,
-      channelOutgoing,
-      channelOutgoingVersion,
-      outgoingScope,
+      awaitingGenerationProof,
+      cachedFallbackRows,
+      dmPeerLink,
+      fetchedRows,
+      keptClearVersion,
+      laneSnapshot?.entries.length,
+      laneSnapshot?.state,
+      linkedSourceBlocked,
+      liveBaseRows,
       mode,
-      operator,
-      rows,
-      sessionAuthority,
-      streamSnapshot.followingHistory,
-      streamSnapshot.openRowIds,
-      streamSnapshot.queueCommands,
-      streamSnapshot.rowRevisions,
-      streamSnapshot.rows,
-      streamSnapshot.settledRowRevisions,
+      peerQueuedDmsVersion,
+      sessionUnretained,
+      swrIdentityGateway,
+      swrViewerKey,
       target,
       ui,
+      viewAs,
       withheldQueueMessageIds,
     ]);
 
@@ -3395,6 +3848,16 @@ function makeLiveConversation(ui: NexusUi) {
           isUnreachablePresence(laneMember.presence),
       );
     const remoteUnreachableNode = remoteUnreachable ? remoteNodeOf(laneMember) : null;
+    // Approved-but-disconnected DM peers queue; only sessions and refused,
+    // pending, errored or queue-less links still block the composer.
+    const remoteDmQueues =
+      remoteUnreachable && mode === "dm" && peerLinkQueuesDms(dmPeerLink);
+    const remoteSendBlocked = remoteUnreachable && !remoteDmQueues;
+    const remoteDmWaitingFor = remoteDmQueues
+      ? dmPeerLink?.ownerName?.trim()
+        ? `${dmPeerLink.ownerName.trim()}'s machine`
+        : (remoteUnreachableNode ?? dmPeerLink?.node ?? "the remote machine")
+      : null;
     const sessionHistoryAddOn = useMemo(() => {
       if (mode !== "session" || !sessionAuthority || viewAs || remoteUnreachable) {
         return undefined;
@@ -3521,8 +3984,8 @@ function makeLiveConversation(ui: NexusUi) {
               ui.dismissSessionOutgoing(target, rowId, sessionAuthority);
             },
           } : {}),
-          ...(threadDeleted || remoteUnreachable ? { readOnly: true } : {}),
-          ...(remoteUnreachable
+          ...(threadDeleted || remoteSendBlocked ? { readOnly: true } : {}),
+          ...(remoteSendBlocked
             ? {
                 placeholderOverride: `Can't send: ${remoteUnreachableNode ?? "remote machine"} is unreachable. Nothing is queued.`,
               }
@@ -3533,6 +3996,11 @@ function makeLiveConversation(ui: NexusUi) {
           // not ordinary Send delivery. Local prompt acceptance must not
           // fabricate a running native turn.
           inFlight: streamSnapshot.turnActive,
+          backgroundWorkActive:
+            mode === "session" &&
+            (liveSubagents.length > 0 ||
+              (typeof laneMember?.backgroundTasks === "number" &&
+                laneMember.backgroundTasks > 0)),
           claudeSession,
           resolveMessage: (id) => ui.resolvedMessage(id),
           ...(mode === "session"
@@ -3771,14 +4239,20 @@ function makeLiveConversation(ui: NexusUi) {
                   requireSendReady();
                   const clientMessageId = ui.createSessionMessageId(target);
                   try {
-                    await ui.interruptSession(
+                    const res = await ui.interruptSession(
                       target,
                       clientMessageId,
                       sessionAuthority,
                       { clientClickedAtMs },
                     );
+                    return res?.reason === "idle"
+                      ? { alreadyIdle: true }
+                      : undefined;
                   } catch (error) {
-                    ui.ctx.fail(`nexus.interrupt(${target})`, error);
+                    // T-1789: Do not pop a red toast eagerly on interrupt errors — the turn may
+                    // already have ended or finish within the stop window. Log raw error and let
+                    // ComposerStopCoordinator settle to "Stopped" or "Didn't stop · Retry".
+                    console.warn(`[lens.nexus] interrupt(${target}) error:`, error);
                     throw error;
                   }
                 },
@@ -3794,11 +4268,21 @@ function makeLiveConversation(ui: NexusUi) {
                 target,
                 dmCapturedRecipient,
               );
+              const liveRemoteNode =
+                (liveRemoteMember ? remoteNodeOf(liveRemoteMember) : null) ?? remoteUnreachableNode;
+              const liveLinkQueues = peerLinkQueuesDms(
+                getCachedPeerLink(
+                  peerLinksGateway,
+                  liveRemoteNode,
+                  peerLookupScopeKey,
+                ) ?? dmPeerLink,
+              );
               if (
-                remoteUnreachable ||
-                (liveRemoteMember &&
-                  isRemoteMember(liveRemoteMember) &&
-                  isUnreachablePresence(liveRemoteMember.presence))
+                !liveLinkQueues &&
+                (remoteUnreachable ||
+                  (liveRemoteMember &&
+                    isRemoteMember(liveRemoteMember) &&
+                    isUnreachablePresence(liveRemoteMember.presence)))
               ) {
                 throw new Error(
                   remoteDmUnreachableError(
@@ -4169,6 +4653,10 @@ function makeLiveConversation(ui: NexusUi) {
         linkedGatewayUrl,
         remoteUnreachable,
         remoteUnreachableNode,
+        remoteSendBlocked,
+        dmPeerLink,
+        peerLinksGateway,
+        peerLookupScopeKey,
         laneGateway,
         capturedThreadId,
         channelOutgoing,
@@ -4389,6 +4877,82 @@ function makeLiveConversation(ui: NexusUi) {
       );
     }, [activeModelRetryDismissKey, bannerLaneKey, clearDismissedCategory]);
 
+    // T-1758: Silence. A silenced KIND of status banner is hidden in every
+    // chat (Lens-wide record in bannerSilence.ts) and leaves a dot in this
+    // frame's header; Dismiss above stays per chat. Each kind's state
+    // signature decides when "Silence until it changes" ends.
+    const bannerSilences = useBannerSilences();
+    const bannerSilenceStore = useBannerSilenceStore();
+    const silenceFrameKey = useSurfaceFrameKey();
+    const recordingSilenceSignature =
+      mode === "session" && recordingWarning !== null
+        ? recordingPausedSignature(recordingWarning)
+        : null;
+    const historySilenceSignature =
+      loadError && loadError.laneKey === bannerLaneKey
+        ? historyOutageSignature(loadError.detail || loadError.message)
+        : null;
+    const queueSilenceSignature =
+      mode === "session" && !streamSnapshot.queueAuthority.available
+        ? liveQueueSignature(
+            streamSnapshot.queueAuthority.phase,
+            streamSnapshot.queueAuthority.error,
+          )
+        : null;
+    const previousSilenceSignatures = useRef<{
+      laneKey: string;
+      signatures: Record<SilenceableBannerKind, string | null>;
+    } | null>(null);
+    useEffect(() => {
+      const signatures: Record<SilenceableBannerKind, string | null> = {
+        "recording-paused": recordingSilenceSignature,
+        "history-outage": historySilenceSignature,
+        "live-queue": queueSilenceSignature,
+      };
+      const previous = previousSilenceSignatures.current;
+      previousSilenceSignatures.current = { laneKey: bannerLaneKey, signatures };
+      // Only a change seen in the same chat ends "until it changes"; opening
+      // another chat in a different state does not.
+      if (!previous || previous.laneKey !== bannerLaneKey) return;
+      for (const kind of Object.keys(signatures) as SilenceableBannerKind[]) {
+        const before = previous.signatures[kind];
+        if (before !== null && before !== signatures[kind]) {
+          bannerSilenceStore.noteStateChange(kind, before, signatures[kind]);
+        }
+      }
+    }, [bannerLaneKey, bannerSilenceStore, historySilenceSignature, queueSilenceSignature, recordingSilenceSignature]);
+    const silenceNow = Date.now();
+    const silencedNow = (kind: SilenceableBannerKind, signature: string | null) =>
+      signature !== null && isBannerSilenced(bannerSilences, kind, signature, silenceNow);
+    const recordingSilenced = silencedNow("recording-paused", recordingSilenceSignature);
+    const historySilenced = silencedNow("history-outage", historySilenceSignature);
+    const queueSilenced = silencedNow("live-queue", queueSilenceSignature);
+    const silencedEntries: SilencedBannerEntry[] = [];
+    if (recordingSilenced && recordingWarning !== null) {
+      const formatted = formatRecordingWarningBanner(recordingWarning);
+      silencedEntries.push({
+        kind: "recording-paused",
+        message: formatted.detail ? `${formatted.primary} ${formatted.detail}` : formatted.primary,
+      });
+    }
+    if (historySilenced && loadError) {
+      const formatted = formatLoadErrorBanner(loadError.message, loadError.detail);
+      silencedEntries.push({
+        kind: "history-outage",
+        message: formatted.detail ? `${formatted.message}: ${formatted.detail}` : formatted.message,
+      });
+    }
+    if (queueSilenced) {
+      silencedEntries.push({
+        kind: "live-queue",
+        message: formatQueueAuthorityBanner(
+          streamSnapshot.queueAuthority.phase,
+          streamSnapshot.queueAuthority.error,
+        ),
+      });
+    }
+    usePublishSilencedBanners(silenceFrameKey, silencedEntries);
+
     if (waitingForRoster && explicitSessionAuthority) {
       return <KeptSessionPreview ui={ui} target={target} authority={explicitSessionAuthority}
         operator={operator} />;
@@ -4598,7 +5162,7 @@ function makeLiveConversation(ui: NexusUi) {
         priority: 5,
       });
     }
-    if (mode === "session" && recordingWarning !== null) {
+    if (mode === "session" && recordingWarning !== null && !recordingSilenced) {
       const formatted = formatRecordingWarningBanner(recordingWarning);
       bannerCandidates.push({
         id: "recording-warning",
@@ -4612,7 +5176,7 @@ function makeLiveConversation(ui: NexusUi) {
         priority: 10,
       });
     }
-    if (loadError?.laneKey === bannerLaneKey) {
+    if (loadError?.laneKey === bannerLaneKey && !historySilenced) {
       const formatted = formatLoadErrorBanner(loadError.message, loadError.detail);
       bannerCandidates.push({
         id: "load-error",
@@ -4630,7 +5194,7 @@ function makeLiveConversation(ui: NexusUi) {
         priority: 30,
       });
     }
-    if (mode === "session" && !streamSnapshot.queueAuthority.available) {
+    if (mode === "session" && !streamSnapshot.queueAuthority.available && !queueSilenced) {
       // Fail-loud queue-authority affordance (Gateway wire contract):
       // while the daemon's queue stream is degraded, queued sends and
       // queue chips may be stale — the human must see that, and the
@@ -4785,7 +5349,34 @@ function makeLiveConversation(ui: NexusUi) {
                     snapshot.gatewayPushUnsupported ? (
                       <GatewayPushUnsupportedBanner />
                     ) : null}
-                    {remoteUnreachable ? (
+                    {showingCachedHistory ? (
+                      <CachedHistoryMark
+                        reconnecting={Boolean(snapshot.gatewayOffline || status?.connected === false)}
+                      />
+                    ) : null}
+                    {remoteDmQueues ? (
+                      <div
+                        className="nx-banner nx-remote-unreachable-banner"
+                        role="status"
+                        data-tone="quiet"
+                        data-testid="nexus-remote-dm-queue-banner"
+                      >
+                        <span className="nx-banner-body">
+                          {`${displayTarget} is offline. Messages you send now wait for ${remoteDmWaitingFor} and deliver when it reconnects.`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            ui.ctx.nav.openSurface("nexus", {
+                              view: "links",
+                              ...(remoteUnreachableNode ? { node: remoteUnreachableNode } : {}),
+                            })
+                          }
+                        >
+                          Machines
+                        </button>
+                      </div>
+                    ) : remoteUnreachable ? (
                       <div
                         className="nx-banner nx-remote-unreachable-banner"
                         role="status"
@@ -4978,6 +5569,9 @@ function makeLiveConversation(ui: NexusUi) {
                                 {banner.detail ? <span>{banner.detail}</span> : null}
                               </span>
                               <span className="nx-banner-actions">
+                                {recordingSilenceSignature !== null ? (
+                                  <SilenceBannerMenu kind="recording-paused" signature={recordingSilenceSignature} />
+                                ) : null}
                                 <button
                                   type="button"
                                   aria-label="Dismiss recording warning"
@@ -5015,6 +5609,9 @@ function makeLiveConversation(ui: NexusUi) {
                                     Retry history
                                   </button>
                                 ) : null}
+                                {historySilenceSignature !== null ? (
+                                  <SilenceBannerMenu kind="history-outage" signature={historySilenceSignature} />
+                                ) : null}
                                 <button
                                   type="button"
                                   aria-label="Dismiss error"
@@ -5037,6 +5634,9 @@ function makeLiveConversation(ui: NexusUi) {
                                 <span>{banner.text}</span>
                               </span>
                               <span className="nx-banner-actions">
+                                {queueSilenceSignature !== null ? (
+                                  <SilenceBannerMenu kind="live-queue" signature={queueSilenceSignature} />
+                                ) : null}
                                 <button
                                   type="button"
                                   aria-label="Dismiss queue warning"
@@ -5268,16 +5868,62 @@ function KeptSessionPreview({ ui, target, authority, operator }: {
     ui.sessionOutgoing?.subscribe ?? NO_DELETED_SUB,
     ui.sessionOutgoing?.getRevision ?? NO_DELETED_VERSION,
   );
+  const localCacheVersion = useSyncExternalStore(
+    ui.localChatCache?.subscribe ?? NO_LOCAL_CACHE_SUB,
+    ui.localChatCache?.getVersion ?? NO_LOCAL_CACHE_VERSION,
+    ui.localChatCache?.getVersion ?? NO_LOCAL_CACHE_VERSION,
+  );
   void outgoingRev;
   const identity = ui.resolveConversationIdentity("session", target, authority);
   const canonicalRows = ui.sessionConversationRows(target, operator, authority);
+  const keptSuppressedIds = new Set<string>();
+  for (const cmd of state.queueCommands.values()) {
+    if (
+      cmd.clientMessageId &&
+      !isNexusDeliveryConfirmed(state.deliveryEvents?.get(cmd.clientMessageId)) &&
+      (cmd.state === "saving" ||
+        cmd.state === "queued" ||
+        cmd.state === "claimed" ||
+        cmd.state === "started" ||
+        (cmd.state === "completed" && cmd.nativeQueued === true))
+    ) {
+      keptSuppressedIds.add(cmd.clientMessageId);
+    }
+  }
   const projectedRows = ui.sessionOutgoing?.project(
     key,
     canonicalRows,
     operator,
     state.resolvedInterruptedReplacements,
+    keptSuppressedIds.size > 0 ? keptSuppressedIds : undefined,
   ) ?? canonicalRows;
-  if (!identity || (!state.rows.size && !projectedRows.length)) {
+  const cacheGateway = authority.gatewayUrl ?? ui.store.getSnapshot().status?.gatewayUrl ?? null;
+  const cacheScope = useMemo<LocalChatCacheScope | null>(
+    () =>
+      authority.agentId && authority.sessionId
+        ? {
+            mode: "session",
+            target,
+            agentId: authority.agentId,
+            sessionId: authority.sessionId,
+            ...(authority.node ? { node: authority.node } : {}),
+          }
+        : null,
+    [authority.agentId, authority.node, authority.sessionId, target],
+  );
+  const cachedEntry = useMemo(() => {
+    if (projectedRows.length > 0 || !cacheScope || !cacheGateway) return null;
+    if (typeof ui.peekLocalChatCache !== "function") return null;
+    return ui.peekLocalChatCache(cacheScope, cacheGateway);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cacheGateway, cacheScope, localCacheVersion, projectedRows.length, ui]);
+  useEffect(() => {
+    if (projectedRows.length > 0 || cachedEntry || !cacheScope || !cacheGateway) return;
+    if (typeof ui.readLocalChatCache !== "function") return;
+    void ui.readLocalChatCache(cacheScope, cacheGateway);
+  }, [cacheGateway, cacheScope, cachedEntry, projectedRows.length, ui]);
+  const displayRows = projectedRows.length > 0 ? projectedRows : (cachedEntry?.messages ?? []);
+  if (!identity || displayRows.length === 0) {
     return (
       <div
         className="nx-main"
@@ -5290,7 +5936,7 @@ function KeptSessionPreview({ ui, target, authority, operator }: {
   }
   const contract = buildNexusChatContract({
     chatPlane: ui.ctx.chatPlane!, mode: "session", target, identity, operatorName: operator,
-    rows: filterActiveCompactionTranscriptRows(projectedRows), inFlight: false,
+    rows: filterActiveCompactionTranscriptRows(displayRows), inFlight: false,
     onSubmit: async () => { throw new Error("The live session is still connecting"); },
   });
   return <div className="nx-main" data-testid="nexus-conversation">
@@ -5299,6 +5945,13 @@ function KeptSessionPreview({ ui, target, authority, operator }: {
       surfaceId={identity.surfaceId}
       className="nx-chat-plane"
       topChromeInsetPx={needsAppHeaderInset ? undefined : 0}
+      header={
+        cachedEntry?.messages.length && projectedRows.length === 0 ? (
+          <div className="nx-conversation-banners" data-testid="nexus-conversation-banners">
+            <CachedHistoryMark />
+          </div>
+        ) : undefined
+      }
     />
   </div>;
 }
@@ -5478,6 +6131,27 @@ function resolveRemoteDmMember(
   return member && isRemoteMember(member) ? member : null;
 }
 
+/** Mark my DMs the Gateway answered as queued (201 waiting_for_peer) until
+ * history carries their own delivery state. Once the peer's link is connected
+ * with nothing left queued, the queue has drained and the row shows normally. */
+function withPeerQueuedDms(
+  rows: readonly NexusConversationRow[],
+  ui: Pick<NexusUi, "peerQueuedDm">,
+  link: { status?: string; queuedDmCount?: number | null } | null,
+): readonly NexusConversationRow[] {
+  const drained = link?.status === "connected" && link.queuedDmCount === 0;
+  if (drained) return rows;
+  let changed = false;
+  const next = rows.map((row) => {
+    if (!row.mine || row.outgoingStatus) return row;
+    const queued = ui.peerQueuedDm(row.messageId);
+    if (!queued) return row;
+    changed = true;
+    return { ...row, outgoingStatus: "waiting" as const, outgoingReason: queued.waitingReason };
+  });
+  return changed ? next : rows;
+}
+
 function remoteDmUnreachableBannerText(targetName: string, node: string | null): string {
   const linkCopy = node ? `the link to ${node} is offline` : "the peer link is offline";
   return `${targetName} is unreachable: ${linkCopy}. Nothing is queued; try again when it reconnects.`;
@@ -5593,6 +6267,8 @@ function sameConversationRow(
     a.deliveryReason !== b.deliveryReason ||
     a.outgoingStatus !== b.outgoingStatus ||
     a.outgoingReason !== b.outgoingReason ||
+    a.outgoingRecipient !== b.outgoingRecipient ||
+    a.systemLine !== b.systemLine ||
     a.outgoingRetryable !== b.outgoingRetryable ||
     a.outgoingTier !== b.outgoingTier ||
     a.outgoingRetryAfterMs !== b.outgoingRetryAfterMs ||

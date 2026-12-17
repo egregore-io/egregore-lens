@@ -11,6 +11,7 @@ import json
 import math
 from pathlib import Path
 import re
+from typing import Any
 
 import httpx
 
@@ -143,46 +144,84 @@ def _format_gateway_history_error(
     return "Gateway saved history unavailable: " + type(error).__name__
 
 
-def _require(condition: bool) -> None:
+def _safe_label(value: Any) -> str:
+    """Format an untrusted scalar token safely for diagnostic error messages (T-1679)."""
+    if value is None:
+        return "null"
+    text = str(value)
+    cleaned = "".join(ch if 32 <= ord(ch) < 127 else "?" for ch in text).strip()
+    if not cleaned:
+        return "<empty>"
+    return cleaned[:64] + ("..." if len(cleaned) > 64 else "")
+
+
+def _require(condition: bool, reason: str = "invalid structure") -> None:
     if not condition:
-        raise ValueError("Gateway recording evidence is invalid or has a different binding")
+        raise ValueError(f"Gateway recording evidence rejected: {reason}")
 
 
-def _object(value, required: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict:
-    _require(type(value) is dict and set(required) <= value.keys()
-             and value.keys() <= set(required + optional))
+def _object(
+    value,
+    required: tuple[str, ...],
+    optional: tuple[str, ...] = (),
+    *,
+    label: str = "object",
+) -> dict:
+    _require(type(value) is dict, f"{label} must be a JSON object")
+    keys = value.keys()
+    missing = set(required) - keys
+    _require(not missing, f"{label} missing required field(s): {', '.join(sorted(missing))}")
+    extra = keys - set(required + optional)
+    _require(not extra, f"{label} has unexpected field(s): {', '.join(sorted(extra))}")
     return value
 
 
-def _token(value) -> None:
-    _require(type(value) is str and bool(value.strip()) and len(value.encode("utf-8")) <= 4096
-             and not any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value))
+def _token(value, *, label: str = "token") -> None:
+    _require(
+        type(value) is str
+        and bool(value.strip())
+        and len(value.encode("utf-8")) <= 4096
+        and not any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value),
+        f"invalid {label}",
+    )
 
 
-def _digest(value) -> None:
-    _require(type(value) is str and len(value) == 64 and all(char in "0123456789abcdef" for char in value))
+def _digest(value, *, label: str = "digest") -> None:
+    _require(
+        type(value) is str
+        and len(value) == 64
+        and all(char in "0123456789abcdef" for char in value),
+        f"invalid {label} sha256 digest",
+    )
 
 
 def _json_value(value, depth: int = 0) -> None:
     # A handoff adds one level to the prepared document's 65-level JSON bound.
-    _require(depth <= 66)
+    _require(depth <= 66, "JSON nesting depth exceeded")
     if value is None or type(value) is bool:
         return
     if type(value) is str:
         value.encode("utf-8")  # Reject unpaired surrogates, never normalize source text.
     elif type(value) in (int, float):
-        _require(abs(value) <= 2**53 - 1 and (type(value) is int or math.isfinite(value)
-                 and not (value == 0 and math.copysign(1, value) < 0)))
+        _require(
+            abs(value) <= 2**53 - 1
+            and (
+                type(value) is int
+                or math.isfinite(value)
+                and not (value == 0 and math.copysign(1, value) < 0)
+            ),
+            "invalid numeric JSON value",
+        )
     elif type(value) is list:
         for child in value:
             _json_value(child, depth + 1)
     elif type(value) is dict:
         for key, child in value.items():
-            _require(type(key) is str)
+            _require(type(key) is str, "non-string JSON object key")
             _json_value(key, depth)
             _json_value(child, depth + 1)
     else:
-        _require(False)
+        _require(False, f"unsupported JSON value type '{type(value).__name__}'")
 
 
 def _same_json(left, right) -> bool:
@@ -198,141 +237,244 @@ def _same_json(left, right) -> bool:
 
 def _document(value, event: str, *, hook_observation: bool = False) -> dict:
     del hook_observation
-    document = _object(value, ("kind", "data"), ("purpose",))
+    document = _object(value, ("kind", "data"), ("purpose",), label="document")
     kind, data = document["kind"], document["data"]
-    _require(type(data) is dict and type(kind) is str)
+    _require(type(kind) is str and type(data) is dict, "document must have string kind and object data")
     spec = _KIND_SPECS.get(kind)
-    _require(spec is not None)
+    _require(spec is not None, f"unknown record kind '{_safe_label(kind)}'")
     if event == "agent.input":
-        _require(bool(spec["allowedInInput"]) and document.get("purpose") in ("prompt", "bus_delivery", "initial_prompt"))
+        _require(
+            bool(spec["allowedInInput"]),
+            f"record kind '{_safe_label(kind)}' is not allowed on agent.input",
+        )
+        _require(
+            document.get("purpose") in ("prompt", "bus_delivery", "initial_prompt"),
+            f"invalid agent.input purpose '{_safe_label(document.get('purpose'))}'",
+        )
     else:
-        _require(event == "agent.output" and "purpose" not in document)
+        _require(event == "agent.output", f"unsupported event type '{_safe_label(event)}'")
+        _require("purpose" not in document, f"unexpected 'purpose' field on agent.output '{_safe_label(kind)}'")
     shape = spec["shape"]
     if shape == "text":
-        _require(type(data.get("text")) is str)
+        _require(type(data.get("text")) is str, f"'{_safe_label(kind)}' document missing string 'text'")
     elif shape == "tool_call":
         # Provider strings are source content, not Nexus authority tokens.
-        _require(type(data.get("id")) is str)
-        _require("tool" not in data or type(data["tool"]) is str)
+        _require(type(data.get("id")) is str, "tool_call document missing string 'id'")
+        _require("tool" not in data or type(data["tool"]) is str, "tool_call 'tool' must be a string")
     elif shape == "plan":
-        _require("text" in data or "entries" in data)
-        _require("text" not in data or type(data["text"]) is str)
-        _require("entries" not in data or type(data["entries"]) is list)
+        _require("text" in data or "entries" in data, "plan document requires 'text' or 'entries'")
+        _require("text" not in data or type(data["text"]) is str, "plan 'text' must be a string")
+        _require("entries" not in data or type(data["entries"]) is list, "plan 'entries' must be a list")
     elif shape == "commands":
-        _require(type(data.get("commands")) is list)
+        _require(type(data.get("commands")) is list, "commands document requires list 'commands'")
     elif shape == "compaction":
-        _require(type(data.get("operationId")) is str and bool(data["operationId"])
-                 and data.get("phase") in ("started", "ended", "cleared"))
+        _require(
+            type(data.get("operationId")) is str and bool(data["operationId"]),
+            "compaction document missing non-empty 'operationId'",
+        )
+        _require(
+            data.get("phase") in ("started", "ended", "cleared"),
+            f"invalid compaction phase '{_safe_label(data.get('phase'))}'",
+        )
     else:
-        _require(shape == "readonly_freeform")
+        _require(shape == "readonly_freeform", f"unsupported contract shape '{_safe_label(shape)}'")
     return document
 
 
 def _handoff(value, page_binding: dict) -> dict:
-    handoff = _object(value, ("protocol", "handoffId", "invocationId", "generation", "event", "binding",
-                              "preparedDigest", "prepared", "core", "destination"))
+    handoff = _object(
+        value,
+        (
+            "protocol",
+            "handoffId",
+            "invocationId",
+            "generation",
+            "event",
+            "binding",
+            "preparedDigest",
+            "prepared",
+            "core",
+            "destination",
+        ),
+        label="handoff",
+    )
     _json_value(handoff)
-    _require(handoff["protocol"] == "nexus.processing.handoff/v1")
+    _require(
+        handoff["protocol"] == "nexus.processing.handoff/v1",
+        f"unsupported handoff protocol '{_safe_label(handoff.get('protocol'))}'",
+    )
     for field in ("handoffId", "invocationId", "generation"):
-        _token(handoff[field])
-    lane = _object(handoff["binding"], ("agentId", "runtimeId", "sessionId"))
-    for identity in lane.values():
-        _token(identity)
-    _require(lane["agentId"] == page_binding["agentId"] and lane["sessionId"] == page_binding["sessionId"])
-    _digest(handoff["preparedDigest"])
-    prepared = _object(handoff["prepared"], ("protocol", "invocationId", "generation", "event", "binding",
-                       "originalDocument", "resolution", "handlerApplied", "preparedDigest"))
-    _require(prepared["protocol"] == "nexus.processing/v1" and type(prepared["handlerApplied"]) is bool)
+        _token(handoff[field], label=f"handoff.{field}")
+    lane = _object(handoff["binding"], ("agentId", "runtimeId", "sessionId"), label="handoff.binding")
+    for field_name, identity in lane.items():
+        _token(identity, label=f"handoff.binding.{field_name}")
+    _require(
+        lane["agentId"] == page_binding["agentId"] and lane["sessionId"] == page_binding["sessionId"],
+        "binding mismatch (handoff agentId/sessionId does not match requested session)",
+    )
+    _digest(handoff["preparedDigest"], label="handoff.preparedDigest")
+    prepared = _object(
+        handoff["prepared"],
+        (
+            "protocol",
+            "invocationId",
+            "generation",
+            "event",
+            "binding",
+            "originalDocument",
+            "resolution",
+            "handlerApplied",
+            "preparedDigest",
+        ),
+        label="handoff.prepared",
+    )
+    _require(
+        prepared["protocol"] == "nexus.processing/v1",
+        f"unsupported prepared protocol '{_safe_label(prepared.get('protocol'))}'",
+    )
+    _require(type(prepared["handlerApplied"]) is bool, "prepared.handlerApplied must be boolean")
     for field in ("invocationId", "generation", "event", "binding", "preparedDigest"):
-        _require(_same_json(prepared[field], handoff[field]))
+        _require(_same_json(prepared[field], handoff[field]), f"prepared.{field} does not match handoff.{field}")
     original = _document(prepared["originalDocument"], handoff["event"])
-    resolution = _object(prepared["resolution"], ("action", "document"), ("rejectionReason",))
+    resolution = _object(prepared["resolution"], ("action", "document"), ("rejectionReason",), label="resolution")
     resolved = _document(resolution["document"], handoff["event"])
-    _require(original["kind"] == resolved["kind"] and original.get("purpose") == resolved.get("purpose"))
+    _require(
+        original["kind"] == resolved["kind"] and original.get("purpose") == resolved.get("purpose"),
+        "resolved document changed kind or purpose",
+    )
     if resolution["action"] == "reject_input":
-        _require(handoff["event"] == "agent.input" and prepared["handlerApplied"])
-        _token(resolution.get("rejectionReason"))
-        _require(len(resolution["rejectionReason"].encode("utf-8")) <= 256 and _same_json(original, resolved))
+        _require(
+            handoff["event"] == "agent.input" and prepared["handlerApplied"],
+            "reject_input resolution requires agent.input with handlerApplied=true",
+        )
+        _token(resolution.get("rejectionReason"), label="resolution.rejectionReason")
+        _require(
+            len(resolution["rejectionReason"].encode("utf-8")) <= 256,
+            "resolution.rejectionReason exceeds 256 bytes",
+        )
+        _require(_same_json(original, resolved), "reject_input resolution must not alter original document")
         disposition = "rejected"
     else:
-        _require(resolution["action"] == "continue" and "rejectionReason" not in resolution)
+        _require(
+            resolution["action"] == "continue" and "rejectionReason" not in resolution,
+            f"invalid resolution action '{_safe_label(resolution.get('action'))}' or unexpected rejectionReason",
+        )
         disposition = "stored" if handoff["event"] == "agent.output" else "native_accepted"
         if not prepared["handlerApplied"]:
-            _require(_same_json(original, resolved))
+            _require(_same_json(original, resolved), "unhandled resolution mutated document")
         else:
             editable = _EDITABLE_FIELDS.get(original["kind"], ())
             before, after = original["data"], resolved["data"]
-            _require(all((key in before) == (key in after) for key in editable))
-            _require(_same_json({k: v for k, v in before.items() if k not in editable},
-                                {k: v for k, v in after.items() if k not in editable}))
-    core = _object(handoff["core"], ("kind", "receipt"))
-    _require(core["kind"] == disposition and type(core["receipt"]) is dict and bool(core["receipt"]))
-    destination = _object(handoff["destination"], ("identity", "generation"))
-    for identity in destination.values():
-        _token(identity)
+            _require(
+                all((key in before) == (key in after) for key in editable),
+                f"handler added or removed editable field on '{_safe_label(original['kind'])}'",
+            )
+            _require(
+                _same_json(
+                    {k: v for k, v in before.items() if k not in editable},
+                    {k: v for k, v in after.items() if k not in editable},
+                ),
+                f"handler mutated non-editable field on '{_safe_label(original['kind'])}'",
+            )
+    core = _object(handoff["core"], ("kind", "receipt"), label="handoff.core")
+    _require(
+        core["kind"] == disposition and type(core["receipt"]) is dict and bool(core["receipt"]),
+        f"handoff.core disposition '{_safe_label(core.get('kind'))}' does not match '{disposition}' or receipt is empty",
+    )
+    destination = _object(handoff["destination"], ("identity", "generation"), label="handoff.destination")
+    for field_name, identity in destination.items():
+        _token(identity, label=f"handoff.destination.{field_name}")
     # Gateway verifies native chunks and the JS-canonical prepared digest. Lens
     # checks the read contract, never re-encodes that digest or opens native data.
     return handoff
 
 
 def _processing_entry(entry: dict, payload: dict, binding: dict) -> dict:
-    _object(payload, ("version", "binding", "handoff") if "handoff" in payload else
-            ("version", "binding", "encoding", "byteLength", "sha256", "chunkIds"))
-    _object(payload["binding"], ("gateway", "agentId", "sessionId"))
-    for identity in payload["binding"].values():
-        _token(identity)
+    _object(
+        payload,
+        ("version", "binding", "handoff")
+        if "handoff" in payload
+        else ("version", "binding", "encoding", "byteLength", "sha256", "chunkIds"),
+        label="processing payload",
+    )
+    _object(payload["binding"], ("gateway", "agentId", "sessionId"), label="processing payload.binding")
+    for field_name, identity in payload["binding"].items():
+        _token(identity, label=f"processing.binding.{field_name}")
     if "handoff" in payload:
         handoff = _handoff(payload["handoff"], binding)
         if "processing" in entry:
-            _require(_same_json(_handoff(entry["processing"], binding), handoff))
+            _require(
+                _same_json(_handoff(entry["processing"], binding), handoff),
+                "expanded processing entry does not match inline handoff",
+            )
     else:
-        _require(payload["encoding"] == "json-text" and type(payload["byteLength"]) is int
-                 and 0 < payload["byteLength"] < 2**53)
-        _digest(payload["sha256"])
+        _require(
+            payload["encoding"] == "json-text"
+            and type(payload["byteLength"]) is int
+            and 0 < payload["byteLength"] < 2**53,
+            "invalid chunked processing payload encoding or byteLength",
+        )
+        _digest(payload["sha256"], label="processing.sha256")
         chunks = payload["chunkIds"]
-        _require(type(chunks) is list and bool(chunks))
+        _require(type(chunks) is list and bool(chunks), "chunked processing payload missing chunkIds")
         for identity in chunks:
-            _token(identity)
-        _require(len(set(chunks)) == len(chunks))
+            _token(identity, label="processing.chunkId")
+        _require(len(set(chunks)) == len(chunks), "duplicate chunkIds in processing payload")
         handoff = _handoff(entry.get("processing"), binding)
     return handoff
 
 
 def _hook_event(value, page_binding: dict) -> dict:
-    event = _object(value, ("protocol", "invocationId", "binding", "document"))
+    event = _object(value, ("protocol", "invocationId", "binding", "document"), label="hook event")
     # The live hook event has a 64-level bound, not the larger handoff envelope.
     _json_value(event, depth=2)
-    _require(event["protocol"] == "nexus.agent-hook/v1")
-    _token(event["invocationId"])
-    lane = _object(event["binding"], ("agentId", "runtimeId", "sessionId"))
-    for identity in lane.values():
-        _token(identity)
-    _require(lane["agentId"] == page_binding["agentId"] and lane["sessionId"] == page_binding["sessionId"])
+    _require(
+        event["protocol"] == "nexus.agent-hook/v1",
+        f"unsupported hook protocol '{_safe_label(event.get('protocol'))}'",
+    )
+    _token(event["invocationId"], label="hook.invocationId")
+    lane = _object(event["binding"], ("agentId", "runtimeId", "sessionId"), label="hook.binding")
+    for field_name, identity in lane.items():
+        _token(identity, label=f"hook.binding.{field_name}")
+    _require(
+        lane["agentId"] == page_binding["agentId"] and lane["sessionId"] == page_binding["sessionId"],
+        "binding mismatch (hook event agentId/sessionId does not match requested session)",
+    )
     _document(event["document"], "agent.output", hook_observation=True)
     return event
 
 
 def _hook_entry(entry: dict, payload: dict, binding: dict) -> dict:
     common = ("version", "binding", "generation")
-    _object(payload, common + (("event",) if "event" in payload else
-                              ("encoding", "byteLength", "sha256", "chunkIds")))
-    _object(payload["binding"], ("gateway", "agentId", "sessionId"))
-    for identity in payload["binding"].values():
-        _token(identity)
-    _token(payload["generation"])
+    _object(
+        payload,
+        common + (("event",) if "event" in payload else ("encoding", "byteLength", "sha256", "chunkIds")),
+        label="hook payload",
+    )
+    _object(payload["binding"], ("gateway", "agentId", "sessionId"), label="hook payload.binding")
+    for field_name, identity in payload["binding"].items():
+        _token(identity, label=f"hook.binding.{field_name}")
+    _token(payload["generation"], label="hook.generation")
     if "event" in payload:
         event = _hook_event(payload["event"], binding)
         if "hook" in entry:
-            _require(_same_json(_hook_event(entry["hook"], binding), event))
+            _require(
+                _same_json(_hook_event(entry["hook"], binding), event),
+                "expanded hook entry does not match inline event",
+            )
     else:
-        _require(payload["encoding"] == "json-text" and type(payload["byteLength"]) is int
-                 and 0 < payload["byteLength"] <= 8 * 1024 * 1024)
-        _digest(payload["sha256"])
+        _require(
+            payload["encoding"] == "json-text"
+            and type(payload["byteLength"]) is int
+            and 0 < payload["byteLength"] <= 8 * 1024 * 1024,
+            "invalid chunked hook payload encoding or byteLength",
+        )
+        _digest(payload["sha256"], label="hook.sha256")
         chunks = payload["chunkIds"]
-        _require(type(chunks) is list and 0 < len(chunks) <= 64)
+        _require(type(chunks) is list and 0 < len(chunks) <= 64, "invalid chunked hook chunkIds count")
         for identity in chunks:
-            _token(identity)
-        _require(len(set(chunks)) == len(chunks))
+            _token(identity, label="hook.chunkId")
+        _require(len(set(chunks)) == len(chunks), "duplicate chunkIds in hook payload")
         event = _hook_event(entry.get("hook"), binding)
     # Gateway owns native fragment/digest verification. This is an observation
     # made before the volatile append, never a manufactured Core stored receipt.
@@ -340,59 +482,122 @@ def _hook_entry(entry: dict, payload: dict, binding: dict) -> dict:
 
 
 def project_history(page: dict, binding: dict) -> dict:
-    _require(type(page) is dict and type(page.get("version")) is int
-             and page["version"] == 1 and page.get("binding") == binding)
+    _require(type(page) is dict, "history page must be a JSON object")
+    _require(
+        type(page.get("version")) is int and page["version"] == 1,
+        f"unsupported history page version '{_safe_label(page.get('version'))}'",
+    )
+    _require(
+        page.get("binding") == binding,
+        "binding mismatch (page binding does not match requested session)",
+    )
     records, native = page.get("records"), page.get("nativeVersion")
-    _require(type(records) is list and len(records) <= 200)
-    _require(type(page.get("recordingId")) is str)
-    _require(native is None and not records or type(native) is dict
-             and type(native.get("fileIdentity")) is str and native.get("branchId") == "main"
-             and type(native.get("revision")) is int and 0 <= native["revision"] < 2**53)
+    _require(type(records) is list and len(records) <= 200, "invalid records list or page limit (>200) exceeded")
+    _require(type(page.get("recordingId")) is str, "history page missing string recordingId")
+    _require(
+        native is None
+        and not records
+        or type(native) is dict
+        and type(native.get("fileIdentity")) is str
+        and native.get("branchId") == "main"
+        and type(native.get("revision")) is int
+        and 0 <= native["revision"] < 2**53,
+        "invalid nativeVersion metadata",
+    )
     for key in ("before", "after"):
-        _require(page.get(key) is None or type(page[key]) is str and 0 < len(page[key]) <= 4096)
+        _require(
+            page.get(key) is None or type(page[key]) is str and 0 < len(page[key]) <= 4096,
+            f"invalid '{key}' pagination cursor",
+        )
     for key in ("has_before", "has_after"):
-        _require(type(page.get(key)) is bool)
+        _require(type(page.get(key)) is bool, f"invalid '{key}' pagination flag")
     events, identities, previous = [], set(), None
     for entry in records:
-        _require(type(entry) is dict and entry.get("branch_id") == "main")
+        _require(type(entry) is dict and entry.get("branch_id") == "main", "entry missing branch_id='main'")
         revision, ordinal = entry.get("revision"), entry.get("ordinal")
-        _require(type(revision) is int and 0 < revision <= native["revision"]
-                 and type(ordinal) is int and 0 <= ordinal < 16384)
+        _require(
+            type(revision) is int
+            and 0 < revision <= native["revision"]
+            and type(ordinal) is int
+            and 0 <= ordinal < 16384,
+            "entry revision or ordinal out of bounds",
+        )
         order = (revision, ordinal)
-        _require(previous is None or previous < order)
+        _require(previous is None or previous < order, "history records out of (revision, ordinal) order")
         previous = order
         record = entry.get("record")
-        _require(type(record) is dict and record.get("schema") in (
-                     "nexus.recording.evidence.v1", "nexus.recording.processing.v1", "nexus.recording.hook.v1")
-                 and record.get("kind") == record["schema"])
+        _require(type(record) is dict, "entry missing record object")
+        schema = record.get("schema")
+        _require(
+            schema in ("nexus.recording.evidence.v1", "nexus.recording.processing.v1", "nexus.recording.hook.v1"),
+            f"unsupported record schema '{_safe_label(schema)}'",
+        )
+        _require(
+            record.get("kind") == schema,
+            f"record kind '{_safe_label(record.get('kind'))}' does not match schema '{_safe_label(schema)}'",
+        )
         identity, payload = record.get("record_id"), record.get("payload")
-        _require(type(identity) is str and bool(identity) and identity not in identities)
+        _require(
+            type(identity) is str and bool(identity) and identity not in identities,
+            "missing or duplicate record_id",
+        )
         identities.add(identity)
-        _require(type(payload) is dict and payload.get("binding") == binding
-                 and type(payload.get("version")) is int and payload["version"] == 1)
-        if record["schema"] == "nexus.recording.hook.v1":
+        _require(type(payload) is dict, "record payload must be a JSON object")
+        _require(
+            payload.get("binding") == binding,
+            "binding mismatch (record payload binding does not match requested session)",
+        )
+        _require(
+            type(payload.get("version")) is int and payload["version"] == 1,
+            f"unsupported record payload version '{_safe_label(payload.get('version'))}'",
+        )
+        if schema == "nexus.recording.hook.v1":
             event = _hook_entry(entry, payload, binding)
             kind = event["document"]["kind"]
             label, namespace = "agent hook observation; Core storage and outcome not inferred", "nexus-hook:v1:"
-        elif record["schema"] == "nexus.recording.processing.v1":
+        elif schema == "nexus.recording.processing.v1":
             event = _processing_entry(entry, payload, binding)
             kind = event["prepared"]["originalDocument"]["kind"]
             label, namespace = "processing observation; outcome not inferred", "nexus-processing:v1:"
         else:
-            _require(type(payload.get("ordinal")) is int and payload["ordinal"] == revision)
+            _require(
+                type(payload.get("ordinal")) is int and payload["ordinal"] == revision,
+                "evidence payload ordinal does not match revision",
+            )
             envelope = payload.get("envelope")
-            _require(type(envelope) is dict and type(envelope.get("event")) is dict)
+            _require(
+                type(envelope) is dict and type(envelope.get("event")) is dict,
+                "evidence payload missing envelope.event object",
+            )
             event = envelope["event"]
             if payload.get("type") == "gap":
-                _require(event.get("type") == "resync")
+                _require(event.get("type") == "resync", "evidence gap event must have type='resync'")
                 kind, label = "gap", "source gap; history incomplete"
             else:
-                _require(payload.get("type") == "occurrence" and type(payload.get("source")) is dict
-                         and event.get("type") == "agent.update" and event.get("sessionId") == binding["sessionId"]
-                         and type(event.get("kind")) is str and event.get("kind") in RECORDING_EVENT_KINDS
-                         and type(event.get("data")) is dict
-                         and type(envelope.get("epoch")) is str and type(envelope.get("cursor")) is str)
-                kind = event["kind"]
+                _require(
+                    payload.get("type") == "occurrence" and type(payload.get("source")) is dict,
+                    f"unsupported evidence payload type '{_safe_label(payload.get('type'))}' or missing source",
+                )
+                _require(
+                    event.get("type") == "agent.update",
+                    f"unsupported evidence event type '{_safe_label(event.get('type'))}'",
+                )
+                _require(
+                    event.get("sessionId") == binding["sessionId"],
+                    "binding mismatch (evidence event sessionId does not match requested session)",
+                )
+                ev_kind = event.get("kind")
+                _require(type(ev_kind) is str, "evidence event missing string kind")
+                _require(
+                    ev_kind in RECORDING_EVENT_KINDS,
+                    f"unknown record kind '{_safe_label(ev_kind)}'",
+                )
+                _require(type(event.get("data")) is dict, "evidence event missing object data")
+                _require(
+                    type(envelope.get("epoch")) is str and type(envelope.get("cursor")) is str,
+                    "evidence envelope missing string epoch or cursor",
+                )
+                kind = ev_kind
                 label = "source chunk; assembly unknown" if kind in ("text", "thinking") else "source observation; outcome not inferred"
             namespace = "nexus-evidence:v1:"
         # Distinct namespace from live aggregate occurrences; the file identity
@@ -413,25 +618,37 @@ def project_history(page: dict, binding: dict) -> dict:
 
 def _recording_warning(status: dict, binding: dict) -> str | None:
     if status.get("mode") in ("direct", "hook"):
-        _object(status, ("version", "mode", "binding", "state", "error")
-                + (("destination",) if status["mode"] == "direct" else ()))
-        _require(type(status["version"]) is int and status["version"] == 1 and status["binding"] == binding)
+        _object(
+            status,
+            ("version", "mode", "binding", "state", "error")
+            + (("destination",) if status["mode"] == "direct" else ()),
+            label="recording status",
+        )
+        _require(type(status["version"]) is int and status["version"] == 1, "unsupported recording status version")
+        _require(status["binding"] == binding, "recording status binding mismatch")
         if status["mode"] == "direct":
-            destination = _object(status["destination"], ("identity", "generation"))
-            for value in destination.values():
-                _token(value)
+            destination = _object(status["destination"], ("identity", "generation"), label="recording status.destination")
+            for field_name, value in destination.items():
+                _token(value, label=f"status.destination.{field_name}")
         else:
-            for value in _object(status["binding"], ("gateway", "agentId", "sessionId")).values():
-                _token(value)
+            for field_name, value in _object(
+                status["binding"], ("gateway", "agentId", "sessionId"), label="recording status.binding"
+            ).items():
+                _token(value, label=f"status.binding.{field_name}")
         state, error = status["state"], status["error"]
-        _require(type(state) is str)
+        _require(type(state) is str, "recording status state must be a string")
         if state in ("configured", "waiting", "active", "stopped"):
-            _require(error is None)
+            _require(error is None, f"recording status state '{_safe_label(state)}' must not carry error")
             # Service-owned readiness is not native commit proof. An idle hook
             # is not a paused subscriber; committed evidence is in history.
             return None if state != "stopped" else "Gateway recording stopped"
-        _require(state in ("retryable", "terminal", "unavailable") and type(error) is str
-                 and 1 <= len(error) <= 80 and all("a" <= char <= "z" or char == "_" for char in error))
+        _require(
+            state in ("retryable", "terminal", "unavailable")
+            and type(error) is str
+            and 1 <= len(error) <= 80
+            and all("a" <= char <= "z" or char == "_" for char in error),
+            f"invalid recording status state '{_safe_label(state)}' or error code",
+        )
         return f"Gateway recording {state}: {error}"
     state, error = status.get("state"), status.get("error")
     return None if state == "recording" and error is None else f"Gateway recording {state or 'unavailable'}" + (f": {error}" if error else "")

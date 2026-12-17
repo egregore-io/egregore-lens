@@ -7,6 +7,9 @@ export type ExperimentalSettings = {
   // ignore both). Vim needs both on.
   editorPreview: boolean;
   editorVim: boolean;
+  // T-1561 rollback switch: off, Mock-ups reads no design-run.json and every board file opens in
+  // ordinary file review. Manifests, revisions, threads and approval evidence stay on disk.
+  designRuns: boolean;
 };
 
 const STORAGE_KEY = "lens.experimental.v1";
@@ -18,6 +21,7 @@ export const DEFAULT_EXPERIMENTAL_SETTINGS: ExperimentalSettings = {
   contextExplorerShowMetadata: true,
   editorPreview: false,
   editorVim: false,
+  designRuns: true,
 };
 
 // The last write that could not be saved: until a save succeeds, it is what
@@ -86,5 +90,6 @@ export function normalizeExperimentalSettings(
         : DEFAULT_EXPERIMENTAL_SETTINGS.contextExplorerShowMetadata,
     editorPreview: candidate.editorPreview === true,
     editorVim: candidate.editorVim === true,
+    designRuns: candidate.designRuns !== false,
   };
 }

@@ -386,6 +386,8 @@ describe("activate", () => {
         "nexus-context",
         "nexus-conversation",
         "nexus-pane",
+        // T-1788: Settings › Nexus (Memory, Devices, Gateway, Voice).
+        "nexus-settings",
         "nexus-thread-brief",
       ].sort(),
     );
@@ -1771,9 +1773,34 @@ describe("conversation", () => {
     ]);
     expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toHaveLength(0);
 
-    // A second Stop is a fresh request with its own clientMessageId.
+    // T-1789: Repeat Stop while cancel is pending is strictly idempotent (no duplicate interrupt).
     await waitFor(() =>
       expect((stop as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(await composerStop());
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "interrupt"),
+    ).toHaveLength(1);
+
+    // Once the stopped turn ends and a brand-new turn starts, Stop sends a fresh clientMessageId.
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "turn_active",
+        turnActive: false,
+        sourceEventId: "ws-turn-ended-1",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull(),
+    );
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "turn_active",
+        turnActive: true,
+        sourceEventId: "ws-turn-active-2",
+      }),
     );
     fireEvent.click(await composerStop());
     await waitFor(() =>
@@ -3768,8 +3795,10 @@ describe("conversation", () => {
             { session: key, op: "upsert", row: canonical },
           ]),
         );
+        // T-1287: While still `started` (Dispatching), the canonical echo stays
+        // withheld until Nexus actually completes delivery (`completed` below).
         expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(
-          state === "claimed" ? 1 : 0,
+          0,
         );
         expect(screen.queryByTestId("durable-command-queue")).toBeNull();
         if (state === "claimed") {
@@ -3928,22 +3957,10 @@ describe("conversation", () => {
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
 
     transition("started", 3);
-    // Once dispatched ("started"), the message leaves the aux bar and enters the
-    // transcript as one confirmed bubble.
-    await waitFor(() =>
-      expect(screen.queryByLabelText("Queue state: Dispatching")).toBeNull(),
-    );
-    const bubble = await waitFor(() => {
-      const displayed = document.querySelectorAll(".lens-chat-user-text");
-      expect(displayed).toHaveLength(1);
-      return displayed[0]!;
-    });
-    expect(bubble.textContent).toBe("carry on");
-    const expectSameBubble = () => {
-      const displayed = document.querySelectorAll(".lens-chat-user-text");
-      expect(displayed).toHaveLength(1);
-      expect(displayed[0]).toBe(bubble);
-    };
+    // T-1287: Dispatching ("started") does NOT mean delivery; the message stays
+    // in the pending area as Dispatching and must NOT enter the transcript yet.
+    await screen.findByLabelText("Queue state: Dispatching");
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
 
     emitEvent(
       "session-stream",
@@ -3975,7 +3992,8 @@ describe("conversation", () => {
       },
     });
 
-    await waitFor(expectSameBubble);
+    await screen.findByLabelText("Queue state: Dispatching");
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
 
     emitEvent(
       "session-stream",
@@ -3998,7 +4016,17 @@ describe("conversation", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("durable-command-queue")).toBeNull(),
     );
-    expectSameBubble();
+    const bubble = await waitFor(() => {
+      const displayed = document.querySelectorAll(".lens-chat-user-text");
+      expect(displayed).toHaveLength(1);
+      return displayed[0]!;
+    });
+    expect(bubble.textContent).toBe("carry on");
+    const expectSameBubble = () => {
+      const displayed = document.querySelectorAll(".lens-chat-user-text");
+      expect(displayed).toHaveLength(1);
+      expect(displayed[0]).toBe(bubble);
+    };
     const sentMark = screen.getByLabelText("Sent");
     expect(sentMark.textContent?.trim()).toBe("✓");
     expect(screen.queryByText("Delivered")).toBeNull();
@@ -4710,10 +4738,9 @@ describe("conversation", () => {
     fireEvent.change(input, { target: { value: "send this from Lens" } });
     await act(async () => {
       const steering = builds.mock.results.at(-1)!.value.core.composer.steer!({
-          text: "send this from Lens",
-        });
-      if (proved) await expect(steering).rejects.toThrow("no active turn to steer");
-      else await expect(steering).resolves.toBeUndefined();
+        text: "send this from Lens",
+      });
+      await expect(steering).resolves.toBeUndefined();
     });
 
     if (!proved) {
@@ -4725,19 +4752,10 @@ describe("conversation", () => {
       return;
     }
 
-    await waitFor(() => expect(input.value).toBe("send this from Lens"));
+    // T-1789: Proved ACTIVE_TURN_REQUIRED clears stale busy state and immediately sends the
+    // message as a normal new prompt with a fresh clientMessageId and zero error toast.
     const steerCall = invoke.mock.calls.find(([verb]) => verb === "steer");
     expect(steerCall).toBeTruthy();
-    expect(
-      invoke.mock.calls.filter(([verb]) => verb === "prompt"),
-    ).toHaveLength(0);
-
-    const sendButton = await screen.findByRole("button", { name: "Send" });
-    await waitFor(() =>
-      expect((sendButton as HTMLButtonElement).disabled).toBe(false),
-    );
-    fireEvent.click(sendButton);
-
     await waitFor(() =>
       expect(
         invoke.mock.calls.filter(([verb]) => verb === "prompt"),

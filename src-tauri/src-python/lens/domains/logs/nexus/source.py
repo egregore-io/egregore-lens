@@ -184,6 +184,38 @@ def _open_readonly(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _load_agent_identity_maps(logs_db_path: Path) -> tuple[dict[str, str], dict[str, set[str]]]:
+    """Read-only lookup mapping agent_id <-> display name from sibling gateway.db / nexus.db.
+
+    Never fails queries if the sibling databases are absent, symlinked, or have a different schema.
+    """
+    id_to_name: dict[str, str] = {}
+    lower_name_to_ids: dict[str, set[str]] = {}
+    nexus_home = logs_db_path.parent.parent if logs_db_path.parent.name == "logs" else logs_db_path.parent
+    candidates = [
+        (nexus_home / "gateway.db", "SELECT agent_id, name FROM identities"),
+        (nexus_home / "nexus.db", "SELECT agent_id, name FROM agents"),
+    ]
+    for candidate, query in candidates:
+        try:
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            conn = _open_readonly(candidate)
+            try:
+                for row in conn.execute(query).fetchall():
+                    aid = str(row[0] or "").strip()
+                    name = str(row[1] or "").strip()
+                    if not aid or not name:
+                        continue
+                    id_to_name.setdefault(aid, name)
+                    lower_name_to_ids.setdefault(name.lower(), set()).add(aid)
+            finally:
+                conn.close()
+        except (OSError, sqlite3.Error):
+            continue
+    return id_to_name, lower_name_to_ids
+
+
 def query_nexus_logs_db(
     *,
     pattern: str = "",
@@ -226,9 +258,24 @@ def query_nexus_logs_db(
         if filters.agents:
             agents = [a.strip() for a in filters.agents if a.strip()]
             if agents:
-                placeholders = ",".join("?" for _ in agents)
-                clauses.append(f"agent IN ({placeholders})")
-                params.extend(agents)
+                id_to_name, lower_name_to_ids = _load_agent_identity_maps(path)
+                expanded: list[str] = []
+                seen_lower: set[str] = set()
+                for token in agents:
+                    candidates = [token]
+                    for mapped_id in sorted(lower_name_to_ids.get(token.lower(), ())):
+                        candidates.append(mapped_id)
+                    mapped_name = id_to_name.get(token)
+                    if mapped_name:
+                        candidates.append(mapped_name)
+                    for item in candidates:
+                        low = item.lower()
+                        if low not in seen_lower:
+                            seen_lower.add(low)
+                            expanded.append(low)
+                placeholders = ",".join("?" for _ in expanded)
+                clauses.append(f"LOWER(agent) IN ({placeholders})")
+                params.extend(expanded)
         if filters.events:
             ev_clauses: list[str] = []
             for ev in filters.events:
@@ -409,7 +456,7 @@ def facets_nexus_logs_db(
             ).fetchall()
             if r[0]
         ]
-        agents = [
+        raw_agents = [
             str(r[0])
             for r in conn.execute(
                 f"SELECT DISTINCT agent FROM log_events {where} ORDER BY agent LIMIT 200",
@@ -417,6 +464,18 @@ def facets_nexus_logs_db(
             ).fetchall()
             if r[0]
         ]
+        id_to_name, _ = _load_agent_identity_maps(path)
+        agents_set: list[str] = []
+        seen_agents: set[str] = set()
+        for raw_agent in raw_agents:
+            display = id_to_name.get(raw_agent)
+            if display and display not in seen_agents:
+                seen_agents.add(display)
+                agents_set.append(display)
+            if raw_agent not in seen_agents:
+                seen_agents.add(raw_agent)
+                agents_set.append(raw_agent)
+        agents = agents_set
         events = [
             str(r[0])
             for r in conn.execute(

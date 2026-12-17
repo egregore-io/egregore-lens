@@ -437,11 +437,11 @@ describe("the peek: lazy, cached, cancelled", () => {
 });
 
 describe("keyboard", () => {
-  it("lets a keyboard user reach the footer and collapse before dismissing", async () => {
+  it("lets a keyboard user reach the footer and header Open action before dismissing", async () => {
     render(<ReferenceText text="T-242" />);
     const trigger = chip("ticket");
     act(() => trigger.focus());
-    await screen.findByRole("button", { name: "Expand" }, { timeout: 2000 });
+    await screen.findByRole("button", { name: "Open" }, { timeout: 2000 });
     fireEvent.keyDown(trigger, { key: "Tab" });
     const board = screen.getByRole("button", { name: "Go to Action Board" });
     expect(document.activeElement).toBe(board);
@@ -449,18 +449,22 @@ describe("keyboard", () => {
     fireEvent.keyDown(board, { key: "Tab" });
     const discuss = screen.getByRole("button", { name: /Discussion/i });
     expect(document.activeElement).toBe(discuss);
-    fireEvent.keyDown(discuss, { key: "Tab" });
-    const expand = screen.getByRole("button", { name: "Expand" });
-    expect(document.activeElement).toBe(expand);
-    fireEvent.click(expand);
-    fireEvent.keyDown(expand, { key: "Escape" });
-    expect(expand.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.keyDown(expand, { key: "Escape" });
+    fireEvent.keyDown(discuss, { key: "Tab", shiftKey: true });
+    fireEvent.keyDown(board, { key: "Tab", shiftKey: true });
+    const dismiss = screen.getByRole("button", { name: "Close" });
+    expect(document.activeElement).toBe(dismiss);
+    fireEvent.keyDown(dismiss, { key: "Tab", shiftKey: true });
+    const open = screen.getByRole("button", { name: "Open" });
+    expect(document.activeElement).toBe(open);
+    fireEvent.keyDown(open, { key: "Tab", shiftKey: true });
+    const copy = screen.getByRole("button", { name: "Copy T-242" });
+    expect(document.activeElement).toBe(copy);
+    fireEvent.keyDown(copy, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
 
-  it("keeps expanded content through mouse-out and closes after two Escapes", async () => {
+  it("keeps ticket navigation separate from the header Open action", async () => {
     render(<ReferenceText text="see T-242" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     const trigger = chip("ticket");
@@ -474,20 +478,15 @@ describe("keyboard", () => {
     act(() => trigger.blur());
     act(() => trigger.focus());
     await screen.findByRole("dialog", {}, { timeout: 2000 });
-    const expand = await screen.findByRole("button", { name: "Expand" });
-    const footer = expand.closest(".lens-peek-foot")!;
+    const open = await screen.findByRole("button", { name: "Open" });
+    const footer = open.closest(".lens-peek-shell")!.querySelector(".lens-peek-foot")!;
     const footerButtons = footer.querySelectorAll("button");
     expect(footerButtons[0].title).toBe("Go to Action Board");
     expect(footerButtons[1].hasAttribute("data-peek-discuss")).toBe(true);
-    expect(footerButtons[2]).toBe(expand);
-    fireEvent.click(expand);
-    expect(expand.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByRole("dialog").querySelector(".lens-peek-desc")?.getAttribute("data-full")).toBe("true");
-    leave(trigger);
-    await wait(220);
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    fireEvent.keyDown(expand, { key: "Escape" });
-    fireEvent.keyDown(expand, { key: "Escape" });
+    expect(footerButtons[2].title).toBe("Open in rail");
+    expect(open.closest(".lens-peek-shell-head")).toBeTruthy();
+    expect(footer.contains(open)).toBe(false);
+    fireEvent.click(open);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     hover(trigger);
     const fresh = await screen.findByRole("dialog", {}, { timeout: 2000 });

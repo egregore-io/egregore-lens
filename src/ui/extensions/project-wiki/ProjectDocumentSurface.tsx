@@ -1,3 +1,5 @@
+import { ProjectThemeScope } from "../projects-dashboard/ProjectThemeScope";
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 // A Control Center document in its own tab (plan, doc or report). Opening
 // another document from here, or from the Documents index, adds another tab.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -20,6 +22,7 @@ import {
 import { errorMessage, writePlanCommentCount } from "./planCommentStore";
 import {
   ProjectDocumentView,
+  type DocumentReaderLocation,
   type PendingCommentSelection,
   type WikiCommentState,
 } from "./ProjectDocumentView";
@@ -46,8 +49,89 @@ export const guardedWritePage: ProjectPageWriter = (input) =>
 
 const NO_COMMENTS: WikiCommentState = { result: null, loading: false, error: "", submitting: "" };
 
+export type PersistedDocumentReader = Readonly<{
+  projectId: string;
+  kind: ProjectDocumentRef["kind"];
+  slug: string;
+  sectioned?: boolean;
+  chapterId?: string | null;
+}>;
+
+const READER_KINDS: readonly ProjectDocumentRef["kind"][] = ["plans", "docs", "reports"];
+
+export function readPersistedDocumentReader(
+  raw: unknown,
+  match: ProjectDocumentRef | null,
+): DocumentReaderLocation | null {
+  if (!match || !raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (
+    record.projectId !== match.projectId ||
+    record.kind !== match.kind ||
+    record.slug !== match.slug ||
+    !READER_KINDS.includes(record.kind as ProjectDocumentRef["kind"])
+  ) {
+    return null;
+  }
+  const sectioned = typeof record.sectioned === "boolean" ? record.sectioned : undefined;
+  const chapterId =
+    typeof record.chapterId === "string" && record.chapterId.trim()
+      ? record.chapterId.trim()
+      : null;
+  if (sectioned === undefined && chapterId === null) return null;
+  return { ...(sectioned !== undefined ? { sectioned } : {}), chapterId };
+}
+
+export function isMissingProjectDocError(error: unknown): boolean {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : String(error ?? "");
+  return /\b(?:project document not found|document not found|page_missing|no such file)\b/i.test(message);
+}
+
 export function ProjectDocumentSurface({ contract, pane }: ExtensionSurfaceRenderProps) {
   const ref = projectDocumentRef(contract.params ?? pane.params);
+  const instanceState = contract.instanceState;
+  const [savedReader, setSavedReader] = useState<PersistedDocumentReader | null>(() => {
+    const raw = instanceState?.snapshot.documentReader;
+    if (!ref || !raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const matched = readPersistedDocumentReader(raw, ref);
+    if (!matched) return null;
+    return {
+      projectId: ref.projectId,
+      kind: ref.kind,
+      slug: ref.slug,
+      ...(matched.sectioned !== undefined ? { sectioned: matched.sectioned } : {}),
+      chapterId: matched.chapterId ?? null,
+    };
+  });
+  const initialReaderLocation = useMemo(
+    () => readPersistedDocumentReader(savedReader, ref),
+    [ref, savedReader],
+  );
+  const handleReaderLocationChange = useCallback(
+    (location: { sectioned: boolean; chapterId: string | null }) => {
+      if (!ref) return;
+      const next: PersistedDocumentReader = {
+        projectId: ref.projectId,
+        kind: ref.kind,
+        slug: ref.slug,
+        sectioned: location.sectioned,
+        chapterId: location.chapterId,
+      };
+      setSavedReader(next);
+      if (instanceState) {
+        const previous = instanceState.snapshot.documentReader ?? null;
+        if (JSON.stringify(previous) !== JSON.stringify(next)) {
+          instanceState.patch({ documentReader: next });
+        }
+      }
+    },
+    [instanceState, ref],
+  );
   // The tab is named by its document.
   const { updateParams } = contract.actions;
   const onTitle = useCallback(
@@ -66,20 +150,48 @@ export function ProjectDocumentSurface({ contract, pane }: ExtensionSurfaceRende
   );
   const onRedirected = useCallback(
     (next: ProjectDocumentRef & { title?: string }) => {
+      setSavedReader((previous) => {
+        if (!previous || previous.projectId !== next.projectId) return previous;
+        const updated: PersistedDocumentReader = {
+          ...previous,
+          kind: next.kind,
+          slug: next.slug,
+        };
+        if (instanceState) {
+          instanceState.patch({ documentReader: updated });
+        }
+        return updated;
+      });
       updateParams(
         { projectId: next.projectId, kind: next.kind, slug: next.slug },
         next.title ? { title: next.title } : undefined,
       );
     },
-    [updateParams],
+    [instanceState, updateParams],
   );
+  const onMissingDocument = useCallback(() => {
+    setSavedReader(null);
+    if (instanceState && instanceState.snapshot.documentReader != null) {
+      instanceState.patch({ documentReader: null });
+    }
+  }, [instanceState]);
   if (!ref) {
     return <div className="lens-project-wiki lens-project-wiki-empty">This document is no longer available.</div>;
   }
   return (
-    <PageDraftsProvider>
-      <ProjectDocumentPane documentRef={ref} onTitle={onTitle} onOpenDocument={openDocumentTab} onRedirected={onRedirected} />
-    </PageDraftsProvider>
+    <ProjectThemeScope projectId={ref.projectId} tab="nerve">
+      <PageDraftsProvider>
+        <ProjectDocumentPane
+          documentRef={ref}
+          onTitle={onTitle}
+          onOpenDocument={openDocumentTab}
+          onRedirected={onRedirected}
+          initialReaderLocation={initialReaderLocation}
+          onReaderLocationChange={handleReaderLocationChange}
+          onMissingDocument={onMissingDocument}
+        />
+      </PageDraftsProvider>
+    </ProjectThemeScope>
   );
 }
 
@@ -98,6 +210,10 @@ export function ProjectDocumentPane({
   onOpenSection,
   onOpenInOwnTab,
   pageWriter = guardedWritePage,
+  initialReaderLocation,
+  onReaderLocationChange,
+  onMissingDocument,
+  onDocLoaded,
 }: {
   documentRef: ProjectDocumentRef;
   onTitle?: (title: string) => void;
@@ -114,6 +230,14 @@ export function ProjectDocumentPane({
   onOpenInOwnTab?: () => void;
   /** Saves a page in Edit; the backend's guarded write unless a caller passes its own. */
   pageWriter?: ProjectPageWriter;
+  /** Restored reader mode + section id for this document. */
+  initialReaderLocation?: DocumentReaderLocation | null;
+  /** Called whenever the user changes reading mode or active section. */
+  onReaderLocationChange?: (location: { sectioned: boolean; chapterId: string | null }) => void;
+  /** Called when initial read fails because the document no longer exists. */
+  onMissingDocument?: (ref: ProjectDocumentRef) => void;
+  /** Called when a document finishes loading cleanly. */
+  onDocLoaded?: (ref: ProjectDocumentRef) => void;
 }) {
   const { projectId, kind, slug } = documentRef;
   const [doc, setDoc] = useState<ProjectDoc | null>(null);
@@ -130,6 +254,10 @@ export function ProjectDocumentPane({
   const loadedSha256 = useRef("");
   const handleRedirectRef = useRef(onRedirected ?? onOpenDocument);
   handleRedirectRef.current = onRedirected ?? onOpenDocument;
+  const handleMissingRef = useRef(onMissingDocument);
+  handleMissingRef.current = onMissingDocument;
+  const handleLoadedRef = useRef(onDocLoaded);
+  handleLoadedRef.current = onDocLoaded;
   useEffect(() => {
     if (!projectId || !slug) return;
     let cancelled = false;
@@ -156,6 +284,11 @@ export function ProjectDocumentPane({
         loadedSha256.current = next.sha256 ?? "";
         setDoc(next);
         setDocError("");
+        handleLoadedRef.current?.({
+          projectId: next.project_id,
+          kind: next.kind as ProjectDocumentRef["kind"],
+          slug: next.slug,
+        });
         if (redirected) {
           handleRedirectRef.current({
             projectId: next.project_id,
@@ -178,6 +311,9 @@ export function ProjectDocumentPane({
           return;
         }
         setDocError(errorMessage(err, "Could not load document."));
+        if (isMissingProjectDocError(err)) {
+          handleMissingRef.current?.({ projectId, kind, slug });
+        }
       });
     return () => {
       cancelled = true;
@@ -235,7 +371,7 @@ export function ProjectDocumentPane({
       return;
     }
     let cancelled = false;
-    setCommentState((current) => ({ ...current, loading: true, error: "" }));
+    setCommentState({ ...NO_COMMENTS, loading: true });
     getProjectPlanComments(projectId, "plans", planSlug)
       .then((result) => {
         if (cancelled) return;
@@ -279,26 +415,31 @@ export function ProjectDocumentPane({
     });
   }, [capture, projectId, planSlug]);
   const createPlanComment = useCallback(
-    (selection: PendingCommentSelection, body: string) => {
-      if (!projectId || !planSlug || !body.trim()) return;
+    async (selection: PendingCommentSelection, body: string): Promise<boolean> => {
+      if (!projectId || !planSlug || !body.trim()) return false;
       setCommentState((current) => ({ ...current, submitting: "new", error: "" }));
       const notify = notifyAfterSave(body);
-      void addProjectPlanComment(projectId, "plans", planSlug, {
-        quote: selection.quote,
-        quote_offset: selection.quoteOffset,
-        anchor: selection.anchor,
-        body: body.trim(),
-        round,
-      })
-        .then(result => { applyCommentResult(result); notify(); })
-        .catch((err) => {
-          if (shownDocument.current.planSlug !== planSlug) return;
+      try {
+        const result = await addProjectPlanComment(projectId, "plans", planSlug, {
+          quote: selection.quote,
+          quote_offset: selection.quoteOffset,
+          anchor: selection.anchor,
+          body: body.trim(),
+          round,
+        });
+        applyCommentResult(result);
+        notify();
+        return true;
+      } catch (err) {
+        if (shownDocument.current.planSlug === planSlug && shownDocument.current.projectId === projectId) {
           setCommentState((current) => ({
             ...current,
             submitting: "",
             error: errorMessage(err, "Could not create comment."),
           }));
-        });
+        }
+        return false;
+      }
     },
     [applyCommentResult, planSlug, projectId, round, notifyAfterSave],
   );
@@ -380,7 +521,7 @@ export function ProjectDocumentPane({
   );
 
   return (
-    <div className="lens-project-wiki lens-project-document">
+    <div {...useThemeScopeProps()} className="lens-project-wiki lens-project-document">
       <main className="lens-project-wiki-body">
         <InstalledPageComponents>
         <ProjectDocumentView
@@ -401,6 +542,8 @@ export function ProjectDocumentPane({
           onOpenInOwnTab={onOpenInOwnTab}
           pageWriter={pageWriter}
           externalChangeAuthor={externalChangeAuthor}
+          initialReaderLocation={initialReaderLocation}
+          onReaderLocationChange={onReaderLocationChange}
           onDocSaved={(saved) => {
             loadedSha256.current = saved.sha256 ?? "";
             setExternalChangeAuthor(null);

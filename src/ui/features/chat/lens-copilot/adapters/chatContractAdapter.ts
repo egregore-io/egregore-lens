@@ -138,6 +138,8 @@ export function chatContractToViewModel(
         });
       }
     },
-    stop: () => contract.core.composer.stop?.(),
+    stop: async () => {
+      await contract.core.composer.stop?.();
+    },
   };
 }

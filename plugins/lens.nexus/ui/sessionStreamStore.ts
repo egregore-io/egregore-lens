@@ -660,9 +660,15 @@ function acceptNativeQueueUpdate(
 }
 
 export type NexusDeliveryStatusEvent = {
-  kind: "input_seen" | "proxy_error" | "hook_seen" | "turn_error" | "pact_recorded";
-  tier: "proxy" | "hook" | "pact" | "acp";
+  kind: "input_seen" | "transcript_seen" | "proxy_error" | "hook_seen" | "turn_error" | "pact_recorded";
+  tier: "proxy" | "transcript" | "hook" | "pact" | "acp";
   state: "sent" | "in_context" | "failed";
+  confirmed?: boolean;
+  confirmedBy?: "proxy" | "transcript";
+  nativePosition?: {
+    index?: number;
+    tsMs?: number;
+  };
   sessionId?: string;
   agentId?: string;
   clientMessageId?: string;
@@ -731,6 +737,9 @@ export type NexusSessionStreamMutation = {
   turnActive?: boolean;
   /** False for activity corrections that did not observe a live turn ending. */
   turnEndObserved?: boolean;
+  /** True when Nexus explicitly proved the lane is idle (e.g. interrupt reason="idle" or
+   *  ACTIVE_TURN_REQUIRED refusal), overriding any stale pre-restart observation owner (T-1789). */
+  forceClearIdle?: boolean;
   /** True when a live turn ended on RUN_ERROR rather than RUN_FINISHED (T-895). */
   turnFailed?: boolean;
   /** Optional error text carried by RUN_ERROR (T-895). */
@@ -2802,18 +2811,27 @@ export class NexusSessionStreamStore {
         const oldestKey = nextDelivery.keys().next().value;
         if (oldestKey !== undefined) nextDelivery.delete(oldestKey);
       }
-      // T-1629: once PACT confirms delivery (`in_context` / `pact_recorded`), retire
-      // any stale local (sequence=0) `queued`/`saving` entry for the same clientMessageId.
+      // T-1629 / T-1786: once Nexus confirms delivery (`confirmed: true`, `proxy` `input_seen`,
+      // or `transcript_seen`) or PACT records it (`in_context` / `pact_recorded`), retire
+      // stale queued/saving/nativeQueued entries for the same clientMessageId so direct
+      // no-proxy sessions (e.g. legacy Codex) never stay stuck Queued.
       let nextQueueCommands = current.queueCommands;
-      if (
-        key !== "__turn_latest__" &&
-        (delivery.state === "in_context" || delivery.kind === "pact_recorded")
-      ) {
+      const isConfirmedDelivery =
+        delivery.state !== "failed" &&
+        (delivery.confirmed === true ||
+          delivery.confirmedBy === "proxy" ||
+          delivery.confirmedBy === "transcript" ||
+          delivery.kind === "input_seen" ||
+          delivery.kind === "transcript_seen" ||
+          delivery.kind === "pact_recorded" ||
+          delivery.state === "in_context");
+      if (key !== "__turn_latest__" && isConfirmedDelivery) {
         for (const [id, cmd] of current.queueCommands) {
           if (
             cmd.clientMessageId === key &&
-            (cmd.sequence ?? 0) === 0 &&
-            (cmd.state === "queued" || cmd.state === "saving")
+            (cmd.state === "queued" ||
+              cmd.state === "saving" ||
+              (cmd.state === "completed" && cmd.nativeQueued === true))
           ) {
             if (nextQueueCommands === current.queueCommands) {
               nextQueueCommands = new Map(current.queueCommands);
@@ -2830,31 +2848,48 @@ export class NexusSessionStreamStore {
       return;
     }
     if (mutation.op === "turn_active") {
-      // Stamped native observations own both activity directions. A delayed
-      // bare RUN_STARTED cannot reopen an idle lane whose bare end is ignored.
-      const turnActive =
-        current.observation?.owner
-          ? current.turnActive
-          : Boolean(mutation.turnActive);
+      // Stamped native observations own both activity directions so a delayed bare RUN_STARTED
+      // cannot reopen a verified-idle lane and legacy completion cannot clear an active native
+      // turn. Explicit Nexus idle proofs (`forceClearIdle: true`, from `interrupt` reason="idle"
+      // or `ACTIVE_TURN_REQUIRED`) override any stale observation owner immediately (T-1789).
+      const forceIdle =
+        mutation.forceClearIdle === true && mutation.turnActive === false;
+      const allowActivityMutation = !current.observation?.owner || forceIdle;
+      const turnActive = allowActivityMutation
+        ? Boolean(mutation.turnActive)
+        : current.turnActive;
+      const nextObservation =
+        forceIdle && current.observation && current.observation.state !== "verifiedIdle"
+          ? { ...current.observation, state: "verifiedIdle" as const }
+          : current.observation;
       const liveActivityProof =
-        !current.observation?.owner && mutation.liveTurnObserved !== false;
+        allowActivityMutation && mutation.liveTurnObserved !== false;
       if (liveActivityProof) {
         this.queueOrder(mutation.session).activityRevision += 1;
       }
       if (current.turnActive !== turnActive) {
         this.bumpArtifactRevision(mutation.session);
       }
-      const liveTurnEnded = mutation.turnActive === false &&
-        mutation.turnEndObserved !== false && !current.observation?.owner;
-      const liveTurnBegan = turnActive && mutation.turnEndObserved !== false && !current.observation?.owner;
+      const liveTurnEnded =
+        mutation.turnActive === false &&
+        mutation.turnEndObserved !== false &&
+        allowActivityMutation;
+      const liveTurnBegan =
+        turnActive && mutation.turnEndObserved !== false && !current.observation?.owner;
       const evidence = current.nativeTurnEvidence;
-      const nextTurnEndRevision = turnActive ? 0 :
-        liveTurnEnded && current.turnEndRevision === 0 ? current.revision + 1 : current.turnEndRevision;
-      const nextNativeTurnEvidence = liveTurnBegan && evidence?.liveIdleRevision
-        ? { ...evidence, liveIdleRevision: 0 } : evidence;
+      const nextTurnEndRevision = turnActive
+        ? 0
+        : liveTurnEnded && current.turnEndRevision === 0
+          ? current.revision + 1
+          : current.turnEndRevision;
+      const nextNativeTurnEvidence =
+        liveTurnBegan && evidence?.liveIdleRevision
+          ? { ...evidence, liveIdleRevision: 0 }
+          : evidence;
       const seenSourceEvents = commitSeen();
       if (
         turnActive === current.turnActive &&
+        nextObservation === current.observation &&
         nextTurnEndRevision === current.turnEndRevision &&
         nextNativeTurnEvidence === current.nativeTurnEvidence
       ) {
@@ -2876,6 +2911,7 @@ export class NexusSessionStreamStore {
         ...current,
         seenSourceEvents,
         turnActive,
+        observation: nextObservation,
         turnEndRevision: nextTurnEndRevision,
         // A new live turn retires idle proof but keeps its native replay fence.
         nativeTurnEvidence: nextNativeTurnEvidence,

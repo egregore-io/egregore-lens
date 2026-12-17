@@ -1,7 +1,9 @@
 import { useState, type ReactNode } from "react";
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
+import { DecoOverview } from "./DecoOverview";
 import { ControlLayouts } from "./ControlLayouts";
 import type { Appearance, GlanceWidget } from "./projectAppearance";
-import { countedActionItems, knownActionItemKind, useActionColumns } from "@/ui/extensions/host";
+import { countedActionItems, knownActionItemKind, useActionColumns, type ProjectActivityEntry } from "@/ui/extensions/host";
 import { CurrentWork, LinkedAgents, RecentActivity, RecentlyClosed } from "./HorizonCards";
 import type { ProjectDashboardTab } from "./projectDashboardTabs";
 import "./project-sections.css";
@@ -82,15 +84,31 @@ export function ProjectOverviewAtAGlance(props: Props) {
     manager: <OverviewManagerAvatar fleet={fleet} projectName={detail?.project.name ?? "project"} />,
   });
   const agents = <LinkedAgents fleet={fleet} all={props.showAgents} />;
-  const activity = <RecentActivity projectId={projectId} actions={projectActions} open={entry => {
-        if (entry.target_kind === "decision") props.onOpenDecision?.(entry.target_ref ?? entry.target_id);
-        else if (entry.target_kind === "thread") props.onOpenThread?.(entry.target_id);
-        else {
-          const ticket = tickets.find(t => t.id === entry.target_id || (entry.ticket_ref && entry.ticket_ref === t.ref));
-          if (ticket) props.onOpenTicket(ticket.id);
-          else queue?.();
-        }
-      }} />;
+  const openActivity = (entry: ProjectActivityEntry) => {
+    if (entry.target_kind === "decision") props.onOpenDecision?.(entry.target_ref ?? entry.target_id);
+    else if (entry.target_kind === "thread") props.onOpenThread?.(entry.target_id);
+    else {
+      const ticket = tickets.find(t => t.id === entry.target_id || (entry.ticket_ref && entry.ticket_ref === t.ref));
+      if (ticket) props.onOpenTicket(ticket.id);
+      else queue?.();
+    }
+  };
+  const activity = <RecentActivity projectId={projectId} actions={projectActions} open={openActivity} />;
+  const deco = useThemeScopeProps()["data-pc-design"] === "deco";
+  if (deco && props.layout === "horizon" && !props.widgets) {
+    return <div className="lens-glance pc-workspace">
+      <DecoOverview projectId={projectId} name={detail?.project.name ?? "Project"}
+        tickets={projectActions} unavailable={actionsUnavailable} current={current} closed={closed}
+        total={partial || actionsUnavailable ? null : included.length} fleet={fleet}
+        onOpen={props.onOpenTicket} onActivity={openActivity} onQueue={queue} onTeam={props.showAgents}
+        onStatistics={props.onStatistics} now={needs.now}
+        needs={(needs.count > 0 || needs.receipts.length > 0) && content.needs}
+        folders={content.folders}
+        tracks={<OverviewTrackRows projectId={projectId} actions={actions} actionsUnavailable={actionsUnavailable}
+          integrations={props.integrations} />} />
+      {header}
+    </div>;
+  }
   return <div className="lens-glance pc-workspace">
     {props.layout !== "horizon" ? <ControlLayouts layout={props.layout} projectId={projectId}
       name={detail?.project.name ?? "Project"} actions={actions} unavailable={actionsUnavailable}

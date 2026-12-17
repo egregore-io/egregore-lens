@@ -10,11 +10,21 @@ import { SettingsProvider, useSettings } from "@/stores/workbench/appChrome";
 import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useWorkbenchViewActivationEvents } from "@/ui/workbench/routing/viewActivation";
 import { registerDefaultWorkbenchViews } from "@/ui/workbench/views/register";
-import { SettingsPage, SettingsContentPane, SettingsRailPane } from "@/ui/features/app-pages/SettingsPage";
+import { SettingsContentPane, SettingsRailPane } from "@/ui/features/app-pages/SettingsPage";
+import { ExtensionsPage } from "@/ui/features/app-pages/ExtensionsPage";
 import { registerNativeSettingsContributions } from "@/ui/features/app-pages/settings/nativeSettingsContributions";
+import { openSettingsLink } from "@/ui/features/app-pages/settings/settingsLinks";
+import { SettingsLinkBridge } from "@/ui/features/app-pages/settings/settingsNavigation";
+import { resetPluginAccessStateForTests } from "@/ui/features/app-pages/plugin-access/pluginAccessStore";
+import { registerPaneContribution } from "@/ui/workbench/protocol/paneContributions";
 import { PluginNavBridge } from "../registerManifestPlugins";
 import { createPluginInteropHandle, type PluginInteropHandle } from "../interop";
 import type { PluginManifest } from "@lens/plugin";
+
+// The real app registers these in src/ui/scaffolds; the page itself renders below.
+for (const id of ["extensions", "agents"] as const) {
+  registerPaneContribution({ id, kind: "native", title: id, defaultPane: { kind: id, slot: "main" }, headerInset: "offset", Render: () => null });
+}
 
 const invokeInterop = vi.fn();
 let testRuntime: LensRuntimeContract;
@@ -31,6 +41,7 @@ let caller: PluginInteropHandle;
 let latestNavigation: ReturnType<typeof useNavigation>;
 beforeEach(() => {
   localStorage.clear();
+  resetPluginAccessStateForTests();
   registerDefaultWorkbenchViews();
   registerNativeSettingsContributions();
   invokeInterop.mockReset().mockImplementation(async (wire: string) => {
@@ -46,60 +57,91 @@ beforeEach(() => {
 });
 afterEach(async () => { cleanup(); await caller.retire(); vi.clearAllMocks(); localStorage.clear(); });
 
-function Content({ standalone = false }: { standalone?: boolean }) {
+// T-1771: plugin access lives on the Plugins marketplace page (app page
+// "extensions"), not in Settings. The bridge opens that page on the exact pair.
+function mainOf(layout: ReturnType<typeof useLayoutPort>): string {
+  const active = layout.state.surfaces[layout.state.regions.main.activeSurfaceId ?? ""];
+  if (!active) return "";
+  return active.kind === "page" ? `page:${String(active.params?.contributionId)}` : active.kind;
+}
+
+function Content({ settings: withSettings = false }: { settings?: boolean }) {
   useWorkbenchViewActivationEvents();
   const layout = useLayoutPort();
   const settings = useSettings();
   const navigation = useNavigation();
   latestNavigation = navigation;
-  const active = layout.state.surfaces[layout.state.regions.main.activeSurfaceId ?? ""];
+  const main = mainOf(layout);
   return <>
-    <output data-testid="main-kind">{active?.kind}</output>
-    <button onClick={() => settings.setSection("plugins")}>Manual plugins</button>
+    <output data-testid="main-kind">{main}</output>
+    <button onClick={() => settings.setSection("plugins")}>Stale plugins section</button>
     <button onClick={() => navigation.to({ kind: "takeover", viewDefId: "settings", params: {} })}>Open settings</button>
-    {standalone ? <SettingsPage /> : <><SettingsRailPane /><SettingsContentPane /></>}
+    <button onClick={() => navigation.to({ kind: "app-page", page: "agents" })}>Open agents</button>
+    {main === "page:extensions" ? <ExtensionsPage /> : null}
+    {withSettings ? <><SettingsRailPane /><SettingsContentPane /></> : null}
   </>;
 }
-function Shell({ standalone = false, bridge = true }: { standalone?: boolean; bridge?: boolean }) {
+function Shell({ bridge = true, settings = false }: { bridge?: boolean; settings?: boolean }) {
   return <LensRuntimeProvider runtime={testRuntime}><WorkbenchEngineProvider><WindowStoreProvider><SessionStoreProvider><LayoutStoreProvider ephemeral><SettingsProvider><NavigationProvider>
-    {bridge ? <PluginNavBridge /> : null}<Content standalone={standalone} />
+    {bridge ? <PluginNavBridge /> : null}<SettingsLinkBridge /><Content settings={settings} />
   </NavigationProvider></SettingsProvider></LayoutStoreProvider></SessionStoreProvider></WindowStoreProvider></WorkbenchEngineProvider></LensRuntimeProvider>;
 }
 
-it.each([false, true])("review reaches real Settings content, including mounted standalone=%s, and repeated/back/manual navigation", async standalone => {
-  render(<Shell standalone={standalone} />);
+it("review opens the Plugins page on the exact pair, Back returns where the user came from, and repeats reopen", async () => {
+  render(<Shell />);
+  fireEvent.click(screen.getByRole("button", { name: "Open agents" }));
+  expect(screen.getByTestId("main-kind").textContent).toBe("page:agents");
   await act(async () => { await caller.api.reviewAccess({ pluginId: "test.provider" }); });
   await screen.findByRole("region", { name: "Reviewer uses Documents" });
-  expect(screen.getByTestId("main-kind").textContent).toBe("settings");
-  expect(screen.getByTestId("settings-nav-plugins").getAttribute("data-active")).toBe("true");
-  fireEvent.click(screen.getByRole("button", { name: "Back to plugins" }));
-  expect(screen.queryByRole("region", { name: "Reviewer uses Documents" })).toBeNull();
+  expect(screen.getByTestId("main-kind").textContent).toBe("page:extensions");
+  expect(screen.getByRole("tab", { name: "Access" }).getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Back to previous view" }));
+  await waitFor(() => expect(screen.getByTestId("main-kind").textContent).toBe("page:agents"));
+  // The same pair reopens after Back.
   await act(async () => { await caller.api.reviewAccess({ pluginId: "test.provider" }); });
   await screen.findByRole("region", { name: "Reviewer uses Documents" });
+  // A second request while the page is open switches to exactly that pair; Back stays on the page.
   await act(async () => { await caller.api.reviewAccess({ pluginId: "test.other" }); });
   await screen.findByRole("region", { name: "Reviewer uses test.other" });
   expect(screen.getByText("Provider missing")).toBeTruthy();
-  fireEvent.click(screen.getByTestId("settings-nav-plugins"));
-  expect(screen.queryByRole("region", { name: "Reviewer uses test.other" })).toBeNull();
-  await act(async () => { await caller.api.reviewAccess({ pluginId: "test.other" }); });
-  await screen.findByRole("region", { name: "Reviewer uses test.other" });
-  fireEvent.click(screen.getByTestId("settings-nav-appearance"));
-  fireEvent.click(screen.getByRole("button", { name: "Manual plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: "Back to plugins" }));
   await screen.findByRole("region", { name: "Reviewer" });
-  expect(screen.queryByRole("region", { name: "Reviewer uses test.other" })).toBeNull();
+  expect(screen.getByTestId("main-kind").textContent).toBe("page:extensions");
   const wires = invokeInterop.mock.calls.map(([wire]) => wire as string);
   expect(wires.some(wire => /set_decision|set_discovery|begin|dispatch/.test(wire))).toBe(false);
 });
 
-it("invoke failure never opens Settings, and the mounted bridge unregisters/rebinds", async () => {
+it("a review requested from inside Settings leaves Settings for the Plugins page", async () => {
+  render(<Shell settings />);
+  fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
+  expect(screen.getByTestId("main-kind").textContent).toBe("settings");
+  expect(screen.queryByTestId("settings-nav-plugins")).toBeNull();
+  await act(async () => { await caller.api.reviewAccess({ pluginId: "test.provider" }); });
+  await waitFor(() => expect(screen.getByTestId("main-kind").textContent).toBe("page:extensions"));
+  await screen.findByRole("region", { name: "Reviewer uses Documents" });
+});
+
+it("old Settings > Plugins links and stale section requests redirect to the Plugins page", async () => {
+  render(<Shell settings />);
+  act(() => { expect(openSettingsLink("lens://settings/plugins")).toBe(true); });
+  await waitFor(() => expect(screen.getByTestId("main-kind").textContent).toBe("page:extensions"));
+  await screen.findByRole("region", { name: "Reviewer" });
+  fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
+  expect(screen.getByTestId("main-kind").textContent).toBe("settings");
+  fireEvent.click(screen.getByRole("button", { name: "Stale plugins section" }));
+  await waitFor(() => expect(screen.getByTestId("main-kind").textContent).toBe("page:extensions"));
+  expect(screen.getByRole("tab", { name: "Access" }).getAttribute("aria-selected")).toBe("true");
+});
+
+it("invoke failure never opens plugin access, and the mounted bridge unregisters/rebinds", async () => {
   const view = render(<Shell />);
   await expect(caller.api.invoke({ pluginId: "test.provider", contract: "docs", version: 1, operation: "read", args: {} })).rejects.toMatchObject({ code: "denied" });
-  expect(screen.getByTestId("main-kind").textContent).not.toBe("settings");
+  expect(screen.getByTestId("main-kind").textContent).not.toBe("page:extensions");
   view.rerender(<Shell bridge={false} />);
   await expect(caller.api.reviewAccess({ pluginId: "test.provider" })).rejects.toMatchObject({ code: "unavailable" });
   view.rerender(<Shell />);
   await act(async () => { await caller.api.reviewAccess({ pluginId: "test.provider" }); });
-  await waitFor(() => expect(screen.getByTestId("main-kind").textContent).toBe("settings"));
+  await waitFor(() => expect(screen.getByTestId("main-kind").textContent).toBe("page:extensions"));
   await screen.findByRole("region", { name: "Reviewer uses Documents" });
 });
 
@@ -121,16 +163,14 @@ it("keeps a pending access review attached to its mounted bridge across ordinary
   await waitFor(() => expect(release).toBeDefined());
   const previousNavigation = latestNavigation;
   // This changes the real NavigationProvider value without unmounting the bridge.
-  fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
-  expect(screen.getByTestId("main-kind").textContent).toBe("settings");
+  fireEvent.click(screen.getByRole("button", { name: "Open agents" }));
   expect(latestNavigation).not.toBe(previousNavigation);
-  expect(latestNavigation.to).not.toBe(previousNavigation.to);
   const navigate = vi.spyOn(latestNavigation, "to");
   await act(async () => {
     release();
     expect(await pending).toEqual({ status: "fulfilled" });
   });
   await screen.findByRole("region", { name: "Reviewer uses Documents" });
-  expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: "takeover", viewDefId: "settings", params: {} });
-  expect(screen.getByTestId("main-kind").textContent).toBe("settings");
+  expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: "app-page", page: "extensions" });
+  expect(screen.getByTestId("main-kind").textContent).toBe("page:extensions");
 });

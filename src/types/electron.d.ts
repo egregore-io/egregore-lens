@@ -76,14 +76,22 @@ declare global {
         webContentsId: number; picking: boolean;
         targets?: readonly {key: string; quote?: string}[];
         focusKey?: string;
+        /** C47 R: saved text edits a design run board shows (key → text). */
+        texts?: readonly {key: string; text: string}[];
+        /** T-1773: Edit (an element) is on: the change set the page previews, and what to select. */
+        edit?: {
+          on: true; ops: unknown[]; select: {serial: number; selector?: string; key?: string} | null;
+          marks: {n: number; selector: string}[]; hot: string | null;
+        };
       }): Promise<boolean>;
       onMockupReport?(callback: (report:
-        | {webContentsId: number; type: "size"; width: number; height: number}
+        | {webContentsId: number; type: "size"; width: number; height: number; top?: number}
         | {webContentsId: number; type: "anchors"; anchors: {key: string; rect: [number,number,number,number] | null}[]}
         | {
             webContentsId: number; type: "pick"; key: string; label: string; quote: string;
             rect: {x: number; y: number; width: number; height: number};
-          }) => void): () => void;
+          }
+        | {webContentsId: number; type: "inspect"; info: unknown; failed?: string[]}) => void): () => void;
       exportSlidesPdf?(input: {
         html: string;
         defaultFileName?: string;

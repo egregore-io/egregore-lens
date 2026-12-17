@@ -1,17 +1,37 @@
 import "./app-pages.css";
 import { KanbanSquare, Puzzle } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
+import { TabStrip } from "@/ui/design/patterns";
 import { listBundledExtensions } from "@/stores/extensions";
-import { useSettings } from "@/stores/workbench/appChrome";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+import { PluginAccess } from "./plugin-access/PluginAccess";
+import {
+  clearPluginAccessReview,
+  getPluginAccessState,
+  setPluginsPageTab,
+  usePluginAccessState,
+  type PluginsPageTab,
+} from "./plugin-access/pluginAccessStore";
+
+const PLUGINS_PAGE_TABS = [
+  { id: "bundled", label: "Bundled" },
+  { id: "access", label: "Access" },
+];
 
 export function ExtensionsPage() {
   const navigation = useNavigation();
-  const { setSection } = useSettings();
   const extensions = listBundledExtensions();
+  const { tab, review } = usePluginAccessState();
+
+  // T-1771: Back on a review a link opened returns to the view that asked for it.
+  const onReviewBack = (fromRequest: boolean) => {
+    const request = getPluginAccessState().review;
+    clearPluginAccessReview();
+    if (fromRequest && request?.returnOnBack && navigation.canGoBack) navigation.back();
+  };
 
   return (
-    <div className="lens-extpage-root">
+    <div className="lens-extpage-root" data-plugin-access-scroll="">
       <div className="lens-extpage-well">
         <section className="lens-extpage-hero">
           <div className="lens-extpage-hero-icon">
@@ -22,26 +42,32 @@ export function ExtensionsPage() {
               Extensions
             </div>
             <h1 className="lens-extpage-hero-h1">
-              Bundled extensions
+              {tab === "access" ? "Plugin access" : "Bundled extensions"}
             </h1>
             <p className="lens-extpage-hero-desc">
-              Bundled extensions expose real Lens workspace substrate: project
-              dashboards, ticketing, runtime context, and eventually connected
-              source sync behind the same surface contract.
+              {tab === "access"
+                ? "Installed plugins, the interfaces they use from one another, and the access you allow."
+                : "Bundled extensions expose real Lens workspace substrate: project dashboards, ticketing, runtime context, and eventually connected source sync behind the same surface contract."}
             </p>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setSection("plugins");
-                navigation.to({ kind: "takeover", viewDefId: "settings", params: {} });
-              }}
-            >
-              Manage plugin access
-            </Button>
           </div>
         </section>
 
+        <TabStrip
+          ariaLabel="Plugins"
+          activeId={tab}
+          items={PLUGINS_PAGE_TABS}
+          onSelect={(id) => setPluginsPageTab(id as PluginsPageTab)}
+        />
+
+        {tab === "access" ? (
+          <section aria-label="Plugin access">
+            <PluginAccess
+              reviewPair={review?.pair ?? null}
+              reviewBackLabel={review?.returnOnBack ? "Back to previous view" : undefined}
+              onReviewBack={onReviewBack}
+            />
+          </section>
+        ) : (
         <section className="lens-extpage-layout">
           <div className="u-stack u-gap-4">
             {extensions.map((extension) => {
@@ -116,6 +142,7 @@ export function ExtensionsPage() {
             </ul>
           </aside>
         </section>
+        )}
       </div>
     </div>
   );

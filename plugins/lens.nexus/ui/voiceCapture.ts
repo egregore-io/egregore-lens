@@ -67,7 +67,7 @@ export async function captureVoice(
         resolve();
       };
       try {
-        recorder.start(1000);
+        recorder.start(750);
         onRecording(finish);
       } catch {
         fail();

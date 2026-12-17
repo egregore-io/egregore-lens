@@ -11,6 +11,7 @@ import { Check, MessageSquare, Minus, Plus, Type } from "lucide-react";
 import { ReviewAvatar, ReviewButton } from "./ReviewControls";
 import {
   ReviewFileDraftContext,
+  ReviewNoteDraftContext,
   type ReviewTextDraft,
 } from "./reviewDraftContext";
 import { ReviewNoteCard } from "./ReviewNoteCard";
@@ -76,12 +77,25 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     useState(false);
   const minimizedRef = useRef(minimized);
   minimizedRef.current = minimized;
+  const noteDraftStore = useContext(ReviewNoteDraftContext);
   const [draft, setDraft] = useState<{
     anchor: ReviewAnchor;
     version: number;
     serial: number;
-  } | null>(null);
-  const [composerTexts, setComposerTexts] = useState<Record<string, string>>({});
+  } | null>(() => {
+    const saved = noteDraftStore?.get()?.draft;
+    return saved ? { ...saved, serial: 1 } : null;
+  });
+  const [composerTexts, setComposerTexts] = useState<Record<string, string>>(
+    () => noteDraftStore?.get()?.composerTexts ?? {},
+  );
+  useEffect(() => {
+    if (!noteDraftStore) return;
+    const hasText = Object.keys(composerTexts).length > 0;
+    noteDraftStore.set(draft || hasText
+      ? { draft: draft ? { anchor: draft.anchor, version: draft.version } : null, composerTexts }
+      : null);
+  }, [noteDraftStore, draft, composerTexts]);
   const setComposerText = useCallback((cardKey: string, next: string) => {
     setComposerTexts((prev) => {
       if (!next) {
@@ -96,7 +110,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   }, []);
   const activeDraftSerialRef = useRef<number | null>(null);
   activeDraftSerialRef.current = draft?.serial ?? null;
-  const serial = useRef(0);
+  const serial = useRef(draft?.serial ?? 0);
   const [jumpTo, setJumpTo] = useState<ReviewCanvasRenderProps["jumpTo"]>(null);
   const [textDraft, setTextDraft] = useState<ReviewTextDraft>(() => {
     const saved = draftStore?.get();
@@ -201,6 +215,15 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
       setAuthorFilter(null);
     }
   };
+  const openRequestSerial = props.openNoteRequest?.serial;
+  useEffect(() => {
+    const request = props.openNoteRequest;
+    if (!request || !notes.some((n) => n.id === request.id)) return;
+    resetRailFiltersIfHidden(request.id);
+    open(request.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequestSerial, notes.length]);
+
   const active = visible.find((note) => note.id === id);
   const activeNoteId = active?.id ?? null;
   const { onActiveNoteChange } = props;

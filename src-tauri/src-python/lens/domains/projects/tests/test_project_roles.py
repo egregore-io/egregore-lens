@@ -10,8 +10,10 @@ import pytest
 import lens.domains.projects._helpers as helpers
 from lens.domains.projects.project_roles import (
     DEFAULT_BASE_SKILLS,
+    DEFAULT_ROLE_DEFINITIONS,
     ProjectRolesConflict,
     import_legacy_project_roles,
+    migrate_global_role_definitions_to_projects,
     read_global_role_defaults,
     read_project_roles,
     save_global_role_defaults,
@@ -210,3 +212,147 @@ def test_fail_closed_validation_refuses_reserved_nexus_bus_and_symlinks(home):
     (home / "role-defaults.json").symlink_to(real_target)
     with pytest.raises(RuntimeError, match="could not be verified"):
         read_global_role_defaults()
+
+
+def test_per_project_role_definitions_isolation_retired_history_and_lossless_migration(home):
+    # Pre-T-1769 project p1 has durable role setup (no definitions key yet).
+    p1_pre = save_project_roles(
+        "p1",
+        base_skills=["nexus-bus", "lens-commands"],
+        roles={"pm": {"skills": ["board-pm"], "jobs": []}, "quiet-live": {"skills": ["watch"], "jobs": []}},
+        jobs=[],
+        changes=[],
+        expected_revision=0,
+        now_ms=1000,
+    )
+    assert p1_pre.definitions_migrated is False
+    # Reading p1 keeps all 9 defaults + referenced custom role id "quiet-live" readable.
+    p1_read = read_project_roles("p1")
+    assert {d.id for d in p1_read.definitions} >= {d["id"] for d in DEFAULT_ROLE_DEFINITIONS} | {"quiet-live"}
+
+    # Lossless migration from legacy global roles (including renamed PM, custom role, and retired role).
+    legacy_global = [
+        {"id": "pm", "label": "Product Lead", "icon": "compass", "color": "amber"},
+        {"id": "builder-backend", "label": "Builder backend", "icon": "server", "color": "blue"},
+        {"id": "scribe", "label": "Scribe", "icon": "book-open", "color": "green"},
+    ]
+    migrated = migrate_global_role_definitions_to_projects(
+        legacy_global,
+        retired_role_ids=["assistant"],
+        project_ids=["p1", "p2"],
+        now_ms=2000,
+    )
+    # p1 preserved its pre-existing bundle ("board-pm" + "quiet-live") AND gained migrated definitions.
+    assert migrated["p1"].definitions_migrated is True
+    assert migrated["p1"].roles["pm"].skills == ["board-pm"]
+    p1_ids = {d.id: d for d in migrated["p1"].definitions}
+    assert p1_ids["pm"].label == "Product Lead"
+    assert "scribe" in p1_ids
+    assert "quiet-live" in p1_ids
+    assert migrated["p1"].retired_role_ids == ["assistant"]
+    assert any(d.id == "assistant" and d.label == "Assistant" for d in migrated["p1"].retired_definitions)
+
+    # p2 got migrated definitions independently.
+    p2_ids = {d.id: d for d in migrated["p2"].definitions}
+    assert p2_ids["pm"].label == "Product Lead"
+    assert "scribe" in p2_ids
+    assert "quiet-live" not in p2_ids
+
+    # Mutating p1 (rename scribe, delete pm, add qa) MUST NOT affect p2 or orphan p1's pm setup.
+    p1_next_defs = [
+        {"id": "builder-backend", "label": "Builder backend", "icon": "server", "color": "blue"},
+        {"id": "scribe", "label": "Chronicler", "icon": "wrench", "color": "purple"},
+        {"id": "quiet-live", "label": "Quiet Live", "icon": "tag", "color": "neutral"},
+        {"id": "qa", "label": "QA Lead", "icon": "shield-check", "color": "orange"},
+    ]
+    p1_saved = save_project_roles(
+        "p1",
+        base_skills=list(migrated["p1"].base_skills),
+        roles={rid: b.model_dump(by_alias=True) for rid, b in migrated["p1"].roles.items()},
+        jobs=[],
+        changes=[],
+        definitions=p1_next_defs,
+        retired_role_ids=["assistant", "pm"],
+        retired_definitions=[
+            {"id": "assistant", "label": "Assistant", "icon": "sparkles", "color": "neutral"},
+            {"id": "pm", "label": "Product Lead", "icon": "compass", "color": "amber"},
+        ],
+        expected_revision=migrated["p1"].revision,
+        now_ms=3000,
+    )
+    assert [d.id for d in p1_saved.definitions] == ["builder-backend", "scribe", "quiet-live", "qa"]
+    assert "pm" in p1_saved.retired_role_ids
+    assert any(d.id == "pm" and d.label == "Product Lead" for d in p1_saved.retired_definitions)
+    assert p1_saved.roles["pm"].skills == ["board-pm"]  # setup never orphaned
+
+    # Re-reading p2 proves complete project isolation.
+    p2_after = read_project_roles("p2")
+    p2_after_map = {d.id: d for d in p2_after.definitions}
+    assert p2_after_map["pm"].label == "Product Lead"
+    assert p2_after_map["scribe"].label == "Scribe"
+    assert "qa" not in p2_after_map
+
+    # Replaying migration is strictly idempotent and never clobbers p1's edits.
+    replayed = migrate_global_role_definitions_to_projects(
+        legacy_global,
+        retired_role_ids=["assistant"],
+        project_ids=["p1", "p2"],
+        now_ms=4000,
+    )
+    assert replayed["p1"].revision == p1_saved.revision
+    assert [d.id for d in replayed["p1"].definitions] == ["builder-backend", "scribe", "quiet-live", "qa"]
+
+    # Legacy save omitting definitions preserves p1's explicit project definitions intact.
+    p1_legacy_save = save_project_roles(
+        "p1",
+        base_skills=["nexus-bus", "lens-commands", "crit"],
+        roles={rid: b.model_dump(by_alias=True) for rid, b in p1_saved.roles.items()},
+        jobs=[],
+        changes=[],
+        expected_revision=p1_saved.revision,
+        now_ms=5000,
+    )
+    assert [d.id for d in p1_legacy_save.definitions] == ["builder-backend", "scribe", "quiet-live", "qa"]
+    assert p1_legacy_save.retired_role_ids == ["assistant", "pm"]
+
+
+def test_member_roles_import_and_explicit_empty_clear(home):
+    # import_legacy_project_roles forwards member_roles on initial import.
+    imported = import_legacy_project_roles(
+        "p1",
+        base_skills=["lens-projects", "nexus-bus", "lens-commands"],
+        roles={},
+        jobs=[],
+        changes=[],
+        member_roles={"a_kernel": "reviewer", "a_timber": None},
+        now_ms=1000,
+    )
+    assert imported.member_roles == {"a_kernel": "reviewer", "a_timber": None}
+    assert read_project_roles("p1").member_roles == {"a_kernel": "reviewer", "a_timber": None}
+
+    # Omitting member_roles (None) preserves existing memberRoles on disk.
+    preserved = save_project_roles(
+        "p1",
+        base_skills=["lens-projects", "nexus-bus", "lens-commands"],
+        roles={},
+        jobs=[],
+        changes=[],
+        member_roles=None,
+        expected_revision=imported.revision,
+        now_ms=2000,
+    )
+    assert preserved.member_roles == {"a_kernel": "reviewer", "a_timber": None}
+
+    # Passing explicit empty dict ({}) clears memberRoles on disk (prevents resurrection on reload).
+    cleared = save_project_roles(
+        "p1",
+        base_skills=["lens-projects", "nexus-bus", "lens-commands"],
+        roles={},
+        jobs=[],
+        changes=[],
+        member_roles={},
+        expected_revision=preserved.revision,
+        now_ms=3000,
+    )
+    assert cleared.member_roles == {}
+    assert read_project_roles("p1").member_roles == {}

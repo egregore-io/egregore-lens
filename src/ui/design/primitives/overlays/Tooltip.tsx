@@ -1,3 +1,4 @@
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import type { ComponentProps, ReactNode } from "react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
@@ -28,6 +29,7 @@ export function TooltipContent({
   return (
     <TooltipPrimitive.Portal>
       <TooltipPrimitive.Content
+        {...useThemeScopeProps()}
         className={cn("lens-tooltip-content", className)}
         sideOffset={sideOffset}
         {...props}

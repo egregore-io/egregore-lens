@@ -117,6 +117,45 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
   integration snapshot, groups `-vN`/`_vN` siblings, filters by `All` / `In review` /
   `Approved` / `Superseded`, and switches projects cleanly.
 
+## Design runs (R) — T-1561
+
+One design effort is one **run**: a mock-up folder with `design-run.json` and immutable revision
+folders. Operator approved the Design Runs V2 interface (T-1558). The pane reproduces it one to one with
+Lens tokens. Only fixture values and simulated actions change.
+
+- **R1. Manifest** (`lens.design-run`, version 1, `src-tauri/src-python/lens/domains/design_runs/manifest.py`).
+  The run has a permanent `id`, a `title`, an optional `ticket`, and a `generation` that every publish
+  advances by one. It lists `screens` (id, label, optional icon from Lens's fixed set, one or more
+  `states`), `viewports` (id, `desktop`/`phone`, width, height), `directions` (id, letter, name, optional `from: {revision, reviewVersions}` for a branch) and `revisions`
+  (id, label, direction, title, one `parent` or none, optional `references`, `files` with sha256
+  hashes, `boards` keyed by screen/state/viewport with an HTML `entry`). `order` is the deterministic
+  display order. `default` names a revision and one of its boards. Labels and filenames can change
+  independently of identity. Ancestry comes only from `parent`, never from file names.
+- **R2. Validation.** Lens refuses unsupported formats or versions, duplicate IDs (including across
+  kinds and revision labels), unknown parents or references, lineage cycles, a missing default,
+  non-HTML entries, paths that are absolute, hidden, `..` or outside `revisions/<id>/`, symlinks that
+  resolve outside the run, files missing or larger than the H3 caps, and changed hashes. A malformed
+  update never replaces a run: readers fall back to the newest valid `.design-run/generation-<n>.json`
+  and show why (`last_valid`).
+- **R3. Publish** (`publish`). It takes `expectedGeneration` (0 for a new run) and adds directions and
+  revisions, each from a source folder copied into `revisions/<id>/` read-only. Under an exclusive
+  lock it validates against the prior generation, stages bytes, checks every reference, writes the
+  generation file and then renames the manifest into place. Retrying an identical publish is harmless.
+  A changed payload for an existing revision, a stale generation or a concurrent writer is a conflict
+  with reload guidance. A failed publish leaves the previous generation usable and its staging swept.
+- **R4. Review binding.** Each board's entry is an ordinary file in the review store (C39). Its review
+  versions (v1, v2 from text edits) are separate from revision labels (C1, C2) and from legacy
+  `-vN` siblings. A branch copies a revision's current text into its own files, so feedback never
+  leaks between branches through shared bytes.
+- **R5. Legacy.** A folder without `design-run.json` keeps index/menu pages, `.mockup-owner`,
+  sibling versions and single-file review. Lens never writes a manifest into it.
+- **R6. Rollback.** The `designRuns` experimental setting (on by default) is the run reader. Off,
+  every path is legacy and each board file opens in ordinary file review; nothing on disk or in the
+  review store is removed. The author guide is `docs/design-runs.md`.
+
+Enforcement (R1–R3): `lens/domains/design_runs/tests/test_manifest.py`, with the six-screen,
+97-screen and legacy fixtures in `lens/domains/design_runs/fixtures.py`.
+
 ## Notes, versions, approval (N)
 
 - **N1. Element notes** use the file review's store and layer: `comments.review` (open, content,

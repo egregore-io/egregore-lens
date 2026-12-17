@@ -49,3 +49,13 @@ describe("experimental settings: what readers see after a write", () => {
     expect(readExperimentalSettings().editorPreview).toBe(true);
   });
 });
+
+describe("design run reader switch (rollback)", () => {
+  it("is on unless explicitly turned off", () => {
+    expect(readExperimentalSettings().designRuns).toBe(true);
+    window.localStorage.setItem("lens.experimental.v1", JSON.stringify({ designRuns: false }));
+    expect(readExperimentalSettings().designRuns).toBe(false);
+    window.localStorage.setItem("lens.experimental.v1", JSON.stringify({ designRuns: "no" }));
+    expect(readExperimentalSettings().designRuns).toBe(true);
+  });
+});

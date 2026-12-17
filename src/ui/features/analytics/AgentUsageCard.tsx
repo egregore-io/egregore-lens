@@ -36,7 +36,7 @@ export function AgentUsageCard({
   const [range, setRange] = useState<AnalyticsWindow>(initialWindow);
   const timezone = useMemo(localTimezone, []);
   const args = { agentId, window: range, timezone };
-  const usage = useAnalyticsQuery(api, JSON.stringify(args), (a) => a.agentUsage(args));
+  const usage = useAnalyticsQuery(api, "agentUsage:" + JSON.stringify(args), (a) => a.agentUsage(args));
   if (!api) return null;
   const data = usage.data;
   return (
@@ -56,7 +56,7 @@ export function AgentUsageCard({
             <div className="lens-an-sk" style={{ height: 12, width: "80%" }} />
           </div>
         )
-      ) : !data.sources.nexusLogsDbAvailable ? (
+      ) : !data.sources.nexusLogsDbAvailable && !data.sources.harnessUsageAvailable ? (
         <p className="lens-an-muted" role="status">
           Proxy log unavailable. Lens can't read Nexus Proxy usage for this agent.
         </p>
@@ -67,7 +67,7 @@ export function AgentUsageCard({
       ) : (
         <AgentUsageBody data={data} range={range} />
       )}
-      {data && data.sources.nexusLogsDbAvailable ? (
+      {data && (data.sources.nexusLogsDbAvailable || data.sources.harnessUsageAvailable) ? (
         <div className="lens-an-card-foot">
           <CardBudget data={data} range={range} />
           <LinkButton
@@ -99,9 +99,9 @@ function AgentUsageBody({ data, range }: { data: AnalyticsAgentUsageResult; rang
             width={114}
             height={34}
             color="var(--lens-chart-1)"
-            label={`Tokens per ${range === "24h" ? "hour" : "day"}`}
+            label={`Tokens per ${range === "24h" ? "hour" : range === "90d" ? "week" : "day"}`}
           />
-          <small>{range === "24h" ? "Hourly" : "Daily"}</small>
+          <small>{range === "24h" ? "Hourly" : range === "90d" ? "Weekly" : "Daily"}</small>
         </div>
       </div>
       <div className="lens-an-cells">

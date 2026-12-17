@@ -155,7 +155,7 @@
 }
 .nx-restart-body h1 {
   margin: var(--lens-space-2) 0 0;
-  font-size: 1.875rem;
+  font-size: 1.25rem;
   font-weight: 570;
   letter-spacing: -0.04em;
   line-height: 1.15;
@@ -202,7 +202,7 @@
   border-bottom: 1px solid var(--lens-border-strong);
 }
 .nx-reading strong {
-  font-size: 2.25rem;
+  font-size: var(--lens-text-xl);
   font-weight: 600;
   letter-spacing: -0.045em;
   line-height: 1.15;
@@ -266,7 +266,7 @@
 }
 .nx-mem-hero h2 {
   margin: 0;
-  font-size: 1.625rem;
+  font-size: 1.25rem;
   font-weight: 560;
   letter-spacing: -0.035em;
   color: var(--lens-text-primary);
@@ -314,7 +314,7 @@
   height: 100%;
 }
 .nx-launch-ident strong {
-  font-size: 1.125rem;
+  font-size: var(--lens-text-base);
   font-weight: 560;
   letter-spacing: -0.02em;
   color: var(--lens-text-primary);

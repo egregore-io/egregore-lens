@@ -276,6 +276,29 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
       else openPopup(from ?? null);
     }
   };
+  const chip = (
+    <ReferenceMenu source={source} overlay={{ kind: "ticket", alias }} rail={alias} link={written} id={alias}>
+      <TicketChipTrigger
+        ref={activation.ref}
+        alias={alias}
+        written={written}
+        referenceKind={referenceKind}
+        status={task?.status ?? null}
+        scope={task?.egregoreProjectId ?? ""}
+        chipState={chipState}
+        description={task ? ticketStatusLabel(task) : chipState === "missing" ? "not found" : undefined}
+        onBoard={onBoard}
+        onPointerEnter={activation.engage}
+        onFocus={activation.engage}
+        openRail={(from) => openRailTicket(from)}
+        openPopup={(from) => {
+          activation.engage();
+          openPopup(from);
+        }}
+      />
+    </ReferenceMenu>
+  );
+  if (inActionBoard) return chip;
   return (
     <ReferencePeek
       target={{ kind: "ticket", alias }}
@@ -288,26 +311,7 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
       label={`${alias} preview`}
       anchor="text"
     >
-      <ReferenceMenu source={source} overlay={{ kind: "ticket", alias }} rail={alias} link={written} id={alias}>
-        <TicketChipTrigger
-          ref={activation.ref}
-          alias={alias}
-          written={written}
-          referenceKind={referenceKind}
-          status={task?.status ?? null}
-          scope={task?.egregoreProjectId ?? ""}
-          chipState={chipState}
-          description={task ? ticketStatusLabel(task) : chipState === "missing" ? "not found" : undefined}
-          onBoard={onBoard}
-          onPointerEnter={activation.engage}
-          onFocus={activation.engage}
-          openRail={(from) => openRailTicket(from)}
-          openPopup={(from) => {
-            activation.engage();
-            openPopup(from);
-          }}
-        />
-      </ReferenceMenu>
+      {chip}
     </ReferencePeek>
   );
 }
@@ -849,7 +853,9 @@ export function PeekFor({
   const ambientScope = useReferenceScope();
   const fromChat = useContext(ChatFileOpenContext);
   const sourceAgent = useContext(ChatFileSourceAgentContext);
+  const inActionBoard = useContext(InActionBoardHost);
   if (ticket) {
+    if (inActionBoard) return children;
     return (
       <ReferencePeek anchor={anchor} target={{ kind: "ticket", alias: ticket }}
         actions={{ label: "Go to Action Board", open: () => void goToSource({ kind: "ticket", alias: ticket }, context) }}

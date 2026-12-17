@@ -245,6 +245,16 @@ describe("BrowserSurface", () => {
     expect(screen.queryByText("Web URL")).toBeNull();
   });
 
+  it("shares one address field between the start card and the phone drawer header", () => {
+    const { container, contract, rerender } = renderBrowser();
+    expect(container.querySelector(".browser-start-card input")).toBe(screen.getByRole("textbox"));
+    rerender(<PhoneDrawerContext.Provider value={vi.fn()}>
+      <BrowserSurface contract={contract} />
+    </PhoneDrawerContext.Provider>);
+    expect(container.querySelector("[data-phone-drawer-header] input")).toBe(screen.getByRole("textbox"));
+    expect(container.querySelector(".browser-start-card input")).toBeNull();
+  });
+
   it("survives a guest that is not ready during refresh and detached on close", async () => {
     const tab = browserTabFromSource("https://one.example/");
     const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });

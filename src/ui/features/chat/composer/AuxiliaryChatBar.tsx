@@ -88,6 +88,7 @@ import {
 import { ProjectScopeBar, ProjectScopeChip } from "./ProjectScopeBar";
 import { ComposerHostProvider, useComposerHostValue } from "./composerHost";
 import { ChannelScopeFooter, WorkingDirectoryScopeBar } from "./WorkingDirectoryScopeBar";
+import { selectOperatorQueue, withoutBusQueueMessages } from "./operatorQueue";
 import "./composer.css";
 
 /** T-479: the write-in box on every question card, in place of the harness description. */
@@ -522,10 +523,36 @@ function ContractAuxiliaryChatBar({
   const settledNotice = controls.available ? (controls.settledNotice ?? null) : null;
   const controlPager = useControlRequestPager(controlItems, settledNotice);
   const inFlight = contract.core.lifecycle.inFlight;
+  const backgroundWorkActive = Boolean(contract.core.lifecycle.backgroundWorkActive);
   const elapsed = useElapsed(Boolean(showWorkingState && inFlight));
   const stopCoordinator = useComposerStopCoordinator(contract);
-  const showWorkingRow = showWorkingState && inFlight;
+  const stopPhase = stopCoordinator.stopPhase;
+  const showWorkingRow =
+    showWorkingState &&
+    (inFlight || stopPhase !== "idle" || backgroundWorkActive);
   const elapsedLabel = formatDuration(elapsed, { underMinute: "seconds" });
+  const workingRowLabel =
+    stopPhase === "stopping"
+      ? "Stopping…"
+      : stopPhase === "stopped"
+        ? backgroundWorkActive
+          ? "Stopped · Working in background"
+          : "Stopped"
+        : stopPhase === "failed"
+          ? "Didn't stop"
+          : inFlight
+            ? `Working for ${elapsedLabel}`
+            : "Working in background";
+  const workingDotClass =
+    stopPhase === "stopping"
+      ? "lens-aux-working-dot lens-aux-working-dot--stopping"
+      : stopPhase === "stopped"
+        ? backgroundWorkActive
+          ? "lens-aux-working-dot"
+          : "lens-aux-working-dot lens-aux-working-dot--stopped"
+        : stopPhase === "failed"
+          ? "lens-aux-working-dot lens-aux-working-dot--failed"
+          : "lens-aux-working-dot";
 
   return (
     <ComposerStopProvider coordinator={stopCoordinator}>
@@ -560,15 +587,28 @@ function ContractAuxiliaryChatBar({
             <div
               className="lens-composer-auxbar-primary lens-composer-auxbar-working u-row u-gap-2"
               data-testid="auxbar-working-strip"
+              data-stop-phase={stopPhase}
             >
-              <span className="lens-aux-working-dot" aria-hidden="true" />
+              <span className={workingDotClass} aria-hidden="true" />
               <div className="lens-composer-auxbar-toggle">
                 <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
-                  {`Working for ${elapsedLabel}`}
+                  {workingRowLabel}
                 </span>
               </div>
+              {stopPhase === "failed" && stopCoordinator.canStop ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  data-testid="auxbar-stop-retry"
+                  disabled={stopCoordinator.stopping}
+                  onClick={() => void stopCoordinator.requestStop()}
+                >
+                  Retry
+                </Button>
+              ) : null}
               {/* T-969: Stop lives beside Send only (T-963); this strip
-                  shows the turn is working. */}
+                  shows the turn status and Retry if Stop didn't take (T-1744). */}
             </div>
           ) : null}
           {children}
@@ -608,7 +648,12 @@ function SessionAuxiliaryChatBar({
   const composerHost = useComposerHostValue(hostElement);
   const chat = useChatPort();
   const { sessionId } = chat;
-  const { inFlight, pendingMessages: pending, toolCalls } = chat;
+  const { inFlight, toolCalls } = chat;
+  // T-974: the queue bar shows only what the operator queued.
+  const pending = useMemo(
+    () => withoutBusQueueMessages(chat.pendingMessages),
+    [chat.pendingMessages],
+  );
   const runtime = useLensRuntime();
   const scaffolds = useScaffoldPort();
   const fm = scaffolds.getScaffold("file_manager");
@@ -678,11 +723,19 @@ function SessionAuxiliaryChatBar({
     [chat, pending],
   );
 
+  const fallbackSessionStop = useCallback(() => chat.stop(), [chat]);
+  const stopCoordinator = useComposerStopCoordinator(
+    contract,
+    fallbackSessionStop,
+  );
+  const stopPhase = stopCoordinator.stopPhase;
+  const backgroundWorkActive = Boolean(contract.core.lifecycle.backgroundWorkActive);
+
   const hasContent =
     controlPager.hasVisibleSurface ||
     pending.length > 0 ||
     runningTerminals.length > 0 ||
-    (showWorkingState && inFlight);
+    (showWorkingState && (inFlight || stopPhase !== "idle" || backgroundWorkActive));
 
   useEffect(() => {
     if (!hasContent) setDetailsOpen(false);
@@ -691,23 +744,31 @@ function SessionAuxiliaryChatBar({
   const showTop = hasContent || forceVisible;
 
   const primary = showTop
-    ? getPrimaryState({
-        elapsed,
-        files,
-        inFlight,
-        modifiedFiles,
-        pending,
-        runningTerminals,
-        showWorkingState,
-      })
+    ? stopPhase === "stopping"
+      ? { kind: "working" as const, label: "Stopping…", meta: "cancelling turn" }
+      : stopPhase === "stopped"
+        ? {
+            kind: "transcript" as const,
+            label: backgroundWorkActive
+              ? "Stopped · Working in background"
+              : "Stopped",
+          }
+        : stopPhase === "failed"
+          ? { kind: "working" as const, label: "Didn't stop" }
+          : !inFlight && showWorkingState && backgroundWorkActive
+            ? { kind: "working" as const, label: "Working in background" }
+            : getPrimaryState({
+                elapsed,
+                files,
+                inFlight,
+                modifiedFiles,
+                pending,
+                runningTerminals,
+                showWorkingState,
+              })
     : null;
   const canShowDetails =
     runningTerminals.length > 0 || modifiedFiles.length > 0 || files.length > 0;
-  const fallbackSessionStop = useCallback(() => chat.stop(), [chat]);
-  const stopCoordinator = useComposerStopCoordinator(
-    contract,
-    fallbackSessionStop,
-  );
 
   return (
     <ComposerStopProvider coordinator={stopCoordinator}>
@@ -742,7 +803,10 @@ function SessionAuxiliaryChatBar({
                   queue={sessionQueue}
                 />
               ) : !controlPager.hasVisibleSurface ? (
-                <div className="lens-composer-auxbar-primary u-row u-gap-2">
+                <div
+                  className="lens-composer-auxbar-primary u-row u-gap-2"
+                  data-stop-phase={stopPhase}
+                >
                   <AuxIcon state={primary!.kind} />
                   <Button
                     type="button"
@@ -762,6 +826,18 @@ function SessionAuxiliaryChatBar({
                       </span>
                     )}
                   </Button>
+                  {stopPhase === "failed" && stopCoordinator.canStop ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-testid="auxbar-stop-retry"
+                      disabled={stopCoordinator.stopping}
+                      onClick={() => void stopCoordinator.requestStop()}
+                    >
+                      Retry
+                    </Button>
+                  ) : null}
 
                   <div className="lens-composer-auxbar-actions u-row u-shrink-0">
                     {/* T-969: Stop lives beside Send only (T-963). */}
@@ -834,9 +910,15 @@ type RuntimeQueueCapability = Extract<
   { available: true }
 >;
 
-function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
+function DurableQueueRows({
+  queue: sourceQueue,
+}: {
+  queue: RuntimeQueueCapability;
+}) {
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
+  // T-974: bus deliveries never show in the queue bar or its counts.
+  const queue = selectOperatorQueue(sourceQueue);
   const { sendQueuedNow, sendNowDisabledReason, nativeQueueSummary } = queue;
   if (
     queue.pendingMessages.length === 0 &&
@@ -1142,16 +1224,8 @@ function DurableQueueRow({
   );
   const parsedReply = parseReplyMessage(message.content);
   const displayContent = parsedReply.reply ? parsedReply.body : message.content;
-  const originBadge =
-    message.queueOrigin === "bus"
-      ? message.queueFrom
-        ? `${message.queueFrom}${(message.queueMessageCount ?? 1) > 1 ? ` · ${message.queueMessageCount} msgs` : ""}`
-        : (message.queueMessageCount ?? 1) > 1
-          ? `Bus · ${message.queueMessageCount} msgs`
-          : "Bus"
-      : message.queueOrigin === "terminal"
-        ? "TUI"
-        : null;
+  // T-974: bus rows never reach here (selectOperatorQueue drops them).
+  const originBadge = message.queueOrigin === "terminal" ? "TUI" : null;
   const uncertain =
     message.deliveryEvidence === "reconciling" ||
     message.deliveryEvidence === "ack_pending_uncertain" ||

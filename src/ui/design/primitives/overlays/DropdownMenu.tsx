@@ -1,3 +1,4 @@
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import type { ComponentProps } from "react";
 import { Check, ChevronRight } from "lucide-react";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
@@ -29,6 +30,7 @@ export function DropdownMenuContent({
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
+        {...useThemeScopeProps()}
         className={cn("lens-menu-content", className)}
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
@@ -178,6 +180,7 @@ export function DropdownMenuSubContent({
 }: ComponentProps<typeof DropdownMenuPrimitive.SubContent>) {
   return (
     <DropdownMenuPrimitive.SubContent
+      {...useThemeScopeProps()}
       className={cn("lens-menu-content", className)}
       data-slot="dropdown-menu-sub-content"
       {...props}

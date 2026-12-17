@@ -46,10 +46,12 @@ import {
 import {
   activeProfileFromInit,
   ensureActiveProfileMeta,
+  forgetRememberedActiveSessionId,
   normalizeReasoningEffort,
   readRememberedActiveSessionId,
   registerSessionCacheEvictor,
   rememberActiveSessionId,
+  removeLocalSessionCaches,
   sessionTerminalIsAssistant,
 } from "./session";
 import { pinAguiSession } from "./aguiComponentStore";
@@ -1398,12 +1400,15 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       currentSessionId: () => sessionIdRef.current,
       loadSession: loadSessionAction,
       readRememberedActiveSessionId,
+      listSessions: () => runtime.sessions.list({ fallback: false }),
+      forgetRememberedSession: forgetRememberedActiveSessionId,
+      clearLocalSessionCaches: removeLocalSessionCaches,
     }).catch((error) => {
       traceWorkspace("remembered-session:restore-failed", {
         error: String(error),
       });
     });
-  }, [loadSessionAction, sessionIdRef]);
+  }, [loadSessionAction, runtime, sessionIdRef]);
 
   const { stream } = useSessionChatStream({
     auxiliaryBubbles,

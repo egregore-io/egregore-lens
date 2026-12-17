@@ -15,6 +15,8 @@ import {
   type DiscussionMessage,
 } from "./messageThread";
 import { SignalTileShell } from "./signalTileShell";
+import { ActionBoardCommentCard } from "./ActionBoardCommentCard";
+import { actionBoardCommentOf } from "./actionBoardRelay";
 
 export const NEXUS_SIGNAL_KIND = "nexus_signal";
 
@@ -348,6 +350,11 @@ function discussionOf(
   return null;
 }
 
+function isDmRow(metadata: SpecialChatRowRendererProps["metadata"]): boolean {
+  const nexus = metadata?.nexus;
+  return Boolean(nexus && typeof nexus === "object" && (nexus as Record<string, unknown>).mode === "dm");
+}
+
 export function makeNexusSignalTurn(
   openSideChat?: (
     mode: "thread" | "session" | "dm",
@@ -365,6 +372,25 @@ export function makeNexusSignalTurn(
     metadata,
   }: SpecialChatRowRendererProps) {
     const discussion = discussionOf(metadata, content);
+    const comment = discussion && isDmRow(metadata) ? actionBoardCommentOf(discussion.message) : null;
+    if (discussion && comment) {
+      // T-1732: an Action Board comment in a DM lane is the board relaying a
+      // person's comment, drawn as the comment card the Brief's DM preview uses.
+      return (
+        <div className="nx-signal-turn u-stack u-min-w-0" data-testid="nexus-signal">
+          <ActionBoardCommentCard
+            author={discussion.sender}
+            comment={comment}
+            layoutWidth={layoutWidth}
+            onOpenThread={
+              comment.subjectKind === "decision"
+                ? openDecision && (() => openDecision(comment.subjectRef, comment.threadRef))
+                : openTask && (() => openTask(comment.subjectRef, comment.threadRef))
+            }
+          />
+        </div>
+      );
+    }
     if (discussion) {
       return (
         <div className="nx-signal-turn u-stack u-min-w-0" data-testid="nexus-signal">

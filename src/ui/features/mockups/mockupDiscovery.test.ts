@@ -51,6 +51,32 @@ describe("isProjectWorkspaceResource", () => {
 });
 
 describe("collectMockupFilesFromTree", () => {
+  it("lists a design run once, by its manifest, and never its board files (6.2)", () => {
+    const file = (dir: string, name: string) => ({ name, path: `${dir}/${name}`, is_dir: false });
+    const run = "/w/nexus-redesign-mockups";
+    const root = { name: "w", path: "/w", is_dir: true, children: [
+      { name: "nexus-redesign-mockups", path: run, is_dir: true, children: [
+        file(run, "design-run.json"),
+        { name: "revisions", path: `${run}/revisions`, is_dir: true, children: [
+          { name: "c3", path: `${run}/revisions/c3`, is_dir: true, children: [file(`${run}/revisions/c3`, "agents.html")] },
+        ] },
+      ] },
+      { name: "old-mockups", path: "/w/old-mockups", is_dir: true, children: [file("/w/old-mockups", "home-v1.html")] },
+    ] };
+    // T-1743: a plain folder is listed once too, by its folder's (unwritten) manifest path.
+    expect(collectMockupFilesFromTree(root)).toEqual([`${run}/design-run.json`, "/w/old-mockups/design-run.json"]);
+    // C47 R6 rollback: with the run reader off, its boards are ordinary mock-ups again.
+    expect(collectMockupFilesFromTree(root, { runs: false })).toEqual([`${run}/revisions/c3/agents.html`, "/w/old-mockups/home-v1.html"]);
+    expect(buildProjectMockupCatalog({ files: [`${run}/design-run.json`], tickets: [] })[0]!.name).toBe("nexus-redesign-mockups");
+    const hash = "a".repeat(64);
+    const ticket = { id: "t", ref: "T-1", egregoreProjectId: "p", updatedAt: 1, boardLinks: [{
+      id: "l", fromId: "t", kind: "documented_by", toType: "document", state: "active", createdAt: 1, updatedAt: 1,
+      toRef: `${run}/.design-run/approvals/c3-${hash.slice(0, 16)}.json`, toVersion: "C3",
+      metadata: { docType: "mockup", approved: true, sourceHash: hash },
+    }] } as unknown as PersistedActionItem;
+    const [entry] = buildProjectMockupCatalog({ files: [`${run}/design-run.json`], tickets: [ticket] });
+    expect(entry).toMatchObject({ state: "approved", ticket, runApprovals: [{ root: run, revision: "c3", hash }] });
+  });
   it("discovers mockups/, <topic>-mockups/, and .mockup-owner folders while skipping build/vendor dirs", () => {
     const root: FileTreeNode = {
       name: "repo",
@@ -103,11 +129,39 @@ describe("collectMockupFilesFromTree", () => {
       ],
     };
 
-    expect(collectMockupFilesFromTree(root)).toEqual([
+    expect(collectMockupFilesFromTree(root, { runs: false })).toEqual([
       "/work/repo/mockups/home.html",
       "/work/repo/auth-mockups/login.htm",
       "/work/repo/custom/owned.html",
     ]);
+    // T-1743: with the Mock-ups design on, each folder is one entry (its pages open as its boards).
+    expect(collectMockupFilesFromTree(root)).toEqual([
+      "/work/repo/mockups/design-run.json",
+      "/work/repo/auth-mockups/design-run.json",
+      "/work/repo/custom/design-run.json",
+    ]);
+  });
+
+  it("lists a folder of versions once, not each page, and keeps its ticket and approval", () => {
+    const dir = "/w/peek-mockups";
+    const file = (name: string) => ({ name, path: `${dir}/${name}`, is_dir: false });
+    const root: FileTreeNode = { name: "w", path: "/w", is_dir: true, children: [
+      { name: "peek-mockups", path: dir, is_dir: true, children: [
+        file("index.html"), file("peek-v1.html"), file("peek-v2.html"), file("peek-v2-edit-1.html"), file("notes.md"),
+        { name: "phone-mockups", path: `${dir}/phone-mockups`, is_dir: true, children: [
+          { name: "a.html", path: `${dir}/phone-mockups/a.html`, is_dir: false }] },
+      ] },
+    ] };
+    const files = collectMockupFilesFromTree(root);
+    expect(files).toEqual([`${dir}/design-run.json`, `${dir}/phone-mockups/design-run.json`]);
+    const ticket = { id: "t", ref: "T-9", egregoreProjectId: "p", updatedAt: 1, boardLinks: [{
+      id: "l", fromId: "t", kind: "documented_by", toType: "document", state: "active", createdAt: 1, updatedAt: 1,
+      toRef: `${dir}/peek-v2.html`, toVersion: "v2", metadata: { docType: "mockup", approved: true, sourceHash: "h" },
+    }] } as unknown as PersistedActionItem;
+    const catalog = buildProjectMockupCatalog({ files, tickets: [ticket] });
+    // The ticket's page is not listed again on its own.
+    expect(catalog.map((e) => e.name).sort()).toEqual(["peek-mockups", "phone-mockups"]);
+    expect(catalog.find((e) => e.name === "peek-mockups")).toMatchObject({ ticket, state: "approved", approval: { path: `${dir}/peek-v2.html`, version: "v2" } });
   });
 });
 

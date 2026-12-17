@@ -235,7 +235,7 @@ export function makeNexusContextPane(ui: NexusUi) {
                     <span className="nx-chat-choice-main">
                       <span className="nx-chat-choice-title">
                         {member.name}
-                        {!snapshot.gatewayOffline && <Presence on={isLivePresence(member.presence)} />}
+                        {!snapshot.gatewayOffline && <Presence on={isLivePresence(member.presence)} presence={member.presence} />}
                       </span>
                       {!snapshot.gatewayOffline && <span className="nx-chat-choice-sub">
                         {agentActivityLine(member)}

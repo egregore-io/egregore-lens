@@ -49,11 +49,20 @@ describe("AppearancePage silent-failure surfacing", () => {
     updateAppearanceMock.mockReset();
     replaceAppearanceMock.mockReset();
     themeLoader.reload.mockClear();
+    themeLoader.selectTheme.mockClear();
     vi.stubGlobal("navigator", {
       clipboard: {
         writeText: vi.fn(),
       },
     });
+  });
+
+  it("selects Deco through the shared theme loader and returns to Void", () => {
+    render(<AppearancePage />);
+    fireEvent.click(screen.getByTestId("identity-deco"));
+    expect(themeLoader.selectTheme).toHaveBeenLastCalledWith("obsidian-deco");
+    fireEvent.click(screen.getByTestId("identity-void"));
+    expect(themeLoader.selectTheme).toHaveBeenLastCalledWith(null);
   });
 
   it("surfaces clipboard-copy failures instead of dropping them", async () => {
@@ -87,6 +96,7 @@ describe("AppearancePage silent-failure surfacing", () => {
     fireEvent.click(screen.getByTestId("appearance-density-compact"));
     expect(updateAppearanceMock).toHaveBeenCalledWith({ density: "compact" });
 
+    fireEvent.click(screen.getByRole("button", { name: "Typography" }));
     fireEvent.click(screen.getByTestId("appearance-font-size-small"));
     expect(updateAppearanceMock).toHaveBeenCalledWith({ uiFontSize: 14 });
 
@@ -97,5 +107,18 @@ describe("AppearancePage silent-failure surfacing", () => {
     expect(replaceAppearanceMock).toHaveBeenCalledWith(
       expect.objectContaining({ surface: "glass", density: "comfortable" }),
     );
+  });
+
+  it("compares without writing until Apply, including wraparound", () => {
+    render(<AppearancePage />);
+    const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    click("Preview Obsidian Void");
+    click("Previous theme");
+    click("Next theme");
+    click("Next theme");
+    expect(themeLoader.selectTheme).not.toHaveBeenCalled();
+    click("Apply theme");
+    expect(themeLoader.selectTheme).toHaveBeenCalledWith("obsidian-starlight");
+    expect(themeLoader.selectTheme).toHaveBeenCalledTimes(1);
   });
 });

@@ -20,7 +20,6 @@ import {
 import { uiDebug } from "@/lib/uiLog";
 import { useApplyPersistedTheme } from "./themeLoader";
 import { requestWorkbenchViewDeactivation } from "@/ui/workbench/routing";
-import type { PluginAccessReviewPair } from "@/plugin/interop";
 
 type SettingsSection = string;
 
@@ -28,9 +27,6 @@ interface SettingsStoreValue {
   appearance: AppearanceSettings;
   experimental: ExperimentalSettings;
   section: SettingsSection;
-  pluginAccessReview: PluginAccessReviewPair | null;
-  openPluginAccessReview: (pair: PluginAccessReviewPair) => void;
-  clearPluginAccessReview: () => void;
   updateAppearance: (patch: Partial<AppearanceSettings>) => void;
   updateExperimental: (patch: Partial<ExperimentalSettings>) => void;
   replaceAppearance: (settings: AppearanceSettings) => void;
@@ -49,16 +45,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     readExperimentalSettings(),
   );
   const [section, updateSection] = useState<SettingsSection>("appearance");
-  const [pluginAccessReview, setPluginAccessReview] = useState<PluginAccessReviewPair | null>(null);
-  const clearPluginAccessReview = useCallback(() => setPluginAccessReview(null), []);
   const setSection = useCallback((next: SettingsSection) => {
-    setPluginAccessReview(null);
     updateSection(next);
-  }, []);
-  const openPluginAccessReview = useCallback((pair: PluginAccessReviewPair) => {
-    // Fresh request identity reopens the same pair after Back in a mounted page.
-    setPluginAccessReview({ ...pair });
-    updateSection("plugins");
   }, []);
 
   useEffect(() => {
@@ -103,7 +91,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const closeSettings = useCallback(() => {
-    setPluginAccessReview(null);
     requestWorkbenchViewDeactivation("settings");
     applyAppearanceSettings(appearance);
     window.requestAnimationFrame(() => {
@@ -115,9 +102,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     () => ({
       appearance,
       section,
-      pluginAccessReview,
-      openPluginAccessReview,
-      clearPluginAccessReview,
       experimental,
       setSection,
       updateAppearance,
@@ -131,9 +115,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       experimental,
       replaceAppearance,
       section,
-      pluginAccessReview,
-      openPluginAccessReview,
-      clearPluginAccessReview,
       setSection,
       updateAppearance,
       updateExperimental,

@@ -80,11 +80,32 @@ export type SurfaceHeaderItem = Readonly<{
    * "End shell"). Only a plain action (`onSelect`) is listed there.
    */
   tabMenu?: boolean;
+  /**
+   * Also drawn in the phone head, after the title (its `content`, or nothing).
+   * For a small status mark the phone must not lose (T-1758: a silenced
+   * banner's dot); keep targets 44px there.
+   */
+  phone?: boolean;
+}>;
+
+/** T-1750: the phone chat header's agent switcher. The lane's plugin draws the
+ * list; the frame owns the sheet, the header tap and the swipe up. */
+export type PhoneAgentSwitcher = Readonly<{
+  /** The line under "Switch agent" (how many agents). */
+  subtitle?: ReactNode;
+  /** The sheet body. `close` dismisses it; `settings` swaps it for the agent settings sheet. */
+  render(controls: { close(): void; settings(): void }): ReactNode;
+  /** This agent's chat is showing on the phone (feeds the recent list). */
+  seen?(): void;
 }>;
 
 export type SurfaceHeaderIdentity = Readonly<{
   /** Bound lane contributions; a different key revokes the open sheet. */
-  phoneAgent?: { key: string; subtitle: string; settings: ReactNode; inbox?: () => void };
+  phoneAgent?: {
+    key: string; subtitle: string; settings: ReactNode; inbox?: () => void;
+    /** When present, tapping the phone header opens this instead of settings. */
+    switcher?: PhoneAgentSwitcher;
+  };
   /** Optional leading control before the mark (v23 A-060: ← Chat while terminal face is open). */
   leading?: ReactNode;
   /** The leading mark (an avatar, a file glyph); the frame's default otherwise. */

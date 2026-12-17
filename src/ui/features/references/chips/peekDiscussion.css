@@ -4,42 +4,43 @@
   justify-content: center;
   gap: 5px;
   min-width: 28px;
-  height: 28px;
+  height: 30px;
   padding: 0 7px;
   border-radius: var(--lens-radius-md);
   color: var(--lens-text-muted);
-  font: 500 var(--lens-text-xs) var(--lens-font-mono);
+  font-size: var(--lens-text-micro);
+  font-weight: 500;
 }
 .lens-peek-discuss:is(:hover, :focus-visible, [aria-expanded="true"]) {
   color: var(--lens-text-primary);
   background: var(--lens-bg-hover);
 }
-.lens-peek-discuss svg, .lens-peek-discussion button svg { width: 15px; height: 15px; }
+.lens-peek-discuss svg, .lens-peek-discussion button svg { width: 16px; height: 16px; }
 .lens-peek-discussion {
   display: grid;
   gap: 8px;
   min-width: 0;
-  padding: 10px 12px 6px;
+  padding: 13px 15px;
   border-top: 1px solid var(--lens-border-default);
   color: var(--lens-text-secondary);
-  font-size: var(--lens-text-sm);
+  font-size: var(--lens-text-xs);
 }
 /* T-842: in a peek the reply composer is drawn in the foot, under the scrolling middle. */
 .lens-peek-discussion.lens-peek-discussion-composer {
-  padding-top: 6px;
+  padding: 10px 11px;
   border-top: 0;
 }
-.lens-peek-discussion ol { list-style: none; display: grid; gap: 8px; padding: 0; margin: 0; }
+.lens-peek-discussion ol { list-style: none; display: grid; gap: 13px; padding: 0; margin: 0; }
 .lens-peek-discussion p { margin: 0; }
 .lens-peek-comment {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
+  grid-template-columns: 18px minmax(0, 1fr);
   align-items: start;
   gap: 8px;
 }
-.lens-peek-comment .lens-comments-avatar { width: 16px; height: 16px; margin-top: 2px; }
-.lens-peek-comment small { display: flex; align-items: center; gap: 4px; color: var(--lens-text-muted); }
-.lens-peek-comment small b { font-weight: 580; color: var(--lens-text-secondary); }
+.lens-peek-comment .lens-comments-avatar { width: 18px; height: 18px; margin-top: 1px; }
+.lens-peek-comment small { display: flex; flex-wrap: wrap; overflow-wrap: anywhere; align-items: center; gap: 6px; color: var(--lens-text-muted); }
+.lens-peek-comment small b { font-weight: 590; font-size: 0.8125rem; color: var(--lens-text-secondary); }
 .lens-peek-comment p { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4.5em; overflow: auto; }
 .lens-peek-comment [role="status"] { display: inline-flex; align-items: center; gap: 2px; color: var(--lens-good); }
 .lens-peek-comment [role="status"] svg { width: 12px; height: 12px; }
@@ -48,14 +49,15 @@
   align-items: center;
   min-width: 0;
   border: 1px solid var(--lens-border-default);
-  background: var(--lens-bg-primary);
-  border-radius: var(--lens-radius-control);
+  background: var(--lens-surface-inset);
+  padding: 3px 4px 3px 12px;
+  border-radius: var(--lens-radius-pill);
 }
 .lens-peek-discussion form:focus-within { border-color: var(--lens-border-strong); }
-.lens-peek-discussion .lens-comments-mention-field { flex: 1; }
+.lens-peek-discussion .lens-comments-mention-field { flex: 1; min-width: 0; }
 .lens-peek-discussion .lens-comments-mention-field input { width: 100%; }
-.lens-peek-discussion input { flex: 1; min-width: 0; height: 30px; padding: 0 8px; border: 0; background: transparent; color: var(--lens-text-primary); }
-.lens-peek-discussion form button { width: 28px; height: 28px; display: grid; place-items: center; }
+.lens-peek-discussion input { flex: 1; min-width: 0; height: 30px; padding: 0; border: 0; background: transparent; color: var(--lens-text-primary); }
+.lens-peek-discussion form button { flex: none; width: 30px; height: 30px; background: var(--lens-bg-hover); border-radius: var(--lens-radius-pill); display: grid; place-items: center; }
 .lens-peek-discussion form button:disabled { color: var(--lens-text-faint); }
 .lens-peek-discussion [role="alert"] { color: var(--lens-danger); }
-.lens-peek-discussion select { width: 100%; min-width: 0; height: 28px; background: var(--lens-bg-primary); color: var(--lens-text-secondary); }
+.lens-peek-discussion select { width: 100%; min-width: 0; height: 30px; background: var(--lens-bg-primary); color: var(--lens-text-secondary); }

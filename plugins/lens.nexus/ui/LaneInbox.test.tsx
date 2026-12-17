@@ -174,6 +174,19 @@ describe("before the read state is known", () => {
 });
 
 describe("the peek", () => {
+  it("can dismiss the preview or use its inbox action without selecting a message", () => {
+    const onRead = vi.fn();
+    render(<Harness handlers={{ onRead }} />);
+    fireEvent.mouseEnter(tab());
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss inbox preview" }));
+    expect(screen.queryByTestId("nexus-inbox-peek")).toBeNull();
+    expect(onRead).not.toHaveBeenCalled();
+    fireEvent.mouseEnter(tab());
+    fireEvent.click(screen.getByRole("button", { name: "Open inbox" }));
+    expect(screen.getByTestId("nexus-inbox-panel")).toBeTruthy();
+    expect(screen.queryByTestId("nexus-inbox-peek")).toBeNull();
+  });
+
   it("hovering shows the newest three across the kinds and a line for notifications, and marks nothing", () => {
     const onRead = vi.fn();
     render(<Harness handlers={{ onRead }} />);

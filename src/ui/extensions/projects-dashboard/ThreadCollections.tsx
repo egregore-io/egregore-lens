@@ -25,7 +25,8 @@ export function threadCollections(entries: readonly { kind: Source; activityAt: 
   return [...groups.values()].sort((a,b) => b.activityAt - a.activityAt || a.kind.localeCompare(b.kind));
 }
 
-export function ThreadCollections({ groups, source, onSource, moreDecisions }: {
+export function ThreadCollections({ groups, source, onSource, moreDecisions, compact }: {
+  compact?: boolean;
   groups: Collection[];
   source: Source | null;
   onSource(value: Source | null): void;
@@ -40,9 +41,11 @@ export function ThreadCollections({ groups, source, onSource, moreDecisions }: {
     onSource(kind);
   }
   if (!groups.length && !source) return null;
+  const recent = groups.slice(0,3);
+  const extra = source && !recent.some(item => item.kind === source);
   return <>
-    <div className="pc-collections" aria-label="Recently active sources" role="group">
-      {groups.slice(0,3).map(item => (
+    {!compact && <div className="pc-collections" aria-label="Recently active sources" role="group">
+      {recent.map(item => (
         <button type="button" key={item.kind} aria-pressed={source === item.kind}
           aria-label={[sources[item.kind].name, item.open ? item.open + " open · " + total(item) + " total" : total(item) + " closed"].join(" ")}
           onClick={() => onSource(item.kind === source ? null : item.kind)}>
@@ -51,17 +54,25 @@ export function ThreadCollections({ groups, source, onSource, moreDecisions }: {
           <span>{item.open ? <><span>{item.open.toLocaleString()} open · </span>{total(item)} total</> : total(item) + " closed"}</span>
         </button>
       ))}
-    </div>
+    </div>}
     <div className="pc-sources">
-      <button type="button" aria-label={source ? sources[source].name : "All sources"} aria-haspopup="dialog" onClick={() => {
+      {compact && <>
+        <button type="button" aria-pressed={!source} onClick={() => onSource(null)}>All sources</button>
+        {recent.map(({kind}) => <button type="button" key={kind} aria-pressed={source === kind}
+          onClick={() => onSource(kind === source ? null : kind)}>{sources[kind].name}</button>)}
+      </>}
+      {(!compact || groups.length > 3 || extra) && <>
+      <button type="button" aria-label={compact ? "More sources" : source ? sources[source].name : "All sources"} aria-haspopup="dialog" onClick={() => {
         setQuery("");
         picker.current?.showModal();
         picker.current?.querySelector("input")?.focus();
       }}>
-        <Layers />{source ? sources[source].name : "All sources"}
-        {!source && <small>{groups.length}</small>}<ChevronDown />
+        {compact ? (source && extra ? sources[source].name : "More")
+          : <><Layers />{source ? sources[source].name : "All sources"}{!source && <small>{groups.length}</small>}</>}
+        <ChevronDown />
       </button>
-      {source && <button type="button" aria-label="Clear source" onClick={() => onSource(null)}><X /></button>}
+      {!compact && source && <button type="button" aria-label="Clear source" onClick={() => onSource(null)}><X /></button>}
+      </>}
       <dialog ref={picker} aria-label="Thread sources" onClick={event => {
         if (event.target === event.currentTarget) picker.current?.close();
       }}>

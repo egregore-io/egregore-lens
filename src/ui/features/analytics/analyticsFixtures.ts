@@ -23,7 +23,7 @@ import type {
 } from "@/runtime";
 
 const MIN = 60_000;
-const FACTOR: Record<AnalyticsWindow, number> = { "24h": 0.15, "7d": 1, "14d": 2, "30d": 4.1 };
+const FACTOR: Record<AnalyticsWindow, number> = { "24h": 0.15, "7d": 1, "14d": 2, "30d": 4.1, "90d": 12.2 };
 
 type Seed = { inT: number; outT: number; cr: number; cw: number; req: number; err?: number; act: number; cost: number | null; unpriced?: number };
 
@@ -105,8 +105,10 @@ const WEEK_SHAPE = [0.2, 0.19, 0.07, 0.065, 0.17, 0.18, 0.105];
 export function seriesFor(seed: Seed, window: AnalyticsWindow, shape: number[] = WEEK_SHAPE): TrendBucket[] {
   const t = totalsOf(seed, FACTOR[window]);
   const hourly = window === "24h";
-  const n = hourly ? 24 : window === "7d" ? 7 : window === "14d" ? 14 : 30;
+  const weekly = window === "90d";
+  const n = hourly ? 24 : weekly ? 13 : window === "7d" ? 7 : window === "14d" ? 14 : 30;
   const weights = Array.from({ length: n }, (_, i) => {
+    if (weekly) return (0.8 + 0.2 * Math.sin(i * 1.3) ** 2) * (i === n - 1 ? 0.6 : 1);
     if (hourly) return (i < 7 ? 0.25 : 1) * (0.7 + 0.3 * Math.sin(i * 1.7) ** 2) * (i === n - 1 ? 0.5 : 1);
     const s = shape[(i + 7 - (n % 7)) % 7] ?? 1 / 7;
     return s * (0.85 + 0.15 * Math.cos(i));
@@ -117,7 +119,9 @@ export function seriesFor(seed: Seed, window: AnalyticsWindow, shape: number[] =
     const f = w / wsum;
     const start = hourly
       ? new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() - (n - 1 - i)).getTime()
-      : dayStart(n - 1 - i);
+      : weekly
+        ? dayStart(7 * (n - 1 - i))
+        : dayStart(n - 1 - i);
     return {
       bucketStartMs: start,
       bucketLabel: hourly ? `${String(new Date(start).getHours()).padStart(2, "0")}:00` : new Date(start).toDateString(),

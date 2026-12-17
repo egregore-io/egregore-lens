@@ -107,6 +107,7 @@ export function normalizeNexusSettingsSection(raw: unknown): NexusSettingsRoute 
 }
 
 export function NexusSettingsView({
+  hosted = false,
   ui,
   section,
   voiceModel,
@@ -115,6 +116,7 @@ export function NexusSettingsView({
   onSetGateway,
 }: {
   ui: NexusUi;
+  hosted?: boolean;
   section: NexusSettingsRoute;
   voiceModel?: string;
   onSection: (next: NexusSettingsSection) => void;
@@ -127,7 +129,7 @@ export function NexusSettingsView({
     ui.getAgentLifecycleSnapshot ?? (() => EMPTY_LIFECYCLE_OPS),
     () => EMPTY_LIFECYCLE_OPS,
   );
-  const mem = useAgentMemorySettings(ui, snapshot);
+  const mem = useAgentMemorySettings(ui, snapshot, section === "memory");
   const [restartTarget, setRestartTarget] = useState<PendingRestart | null>(null);
   const [lifecycleError, setLifecycleError] = useState<string | null>(null);
   const [globalHigh, setGlobalHigh] = useState(DEFAULT_AGENT_MEMORY_HIGH);
@@ -321,12 +323,12 @@ export function NexusSettingsView({
     : null;
 
   return (
-    <DetailPage className="nx-settings" data-testid="nexus-settings">
+    <DetailPage data-hosted={hosted || undefined} className="nx-settings" data-testid="nexus-settings">
       {offline ? (
         <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
       ) : null}
 
-      {section === "voice" && voiceSubPage ? null : (
+      {hosted || (section === "voice" && voiceSubPage) ? null : (
         <>
       <PageHeader
         eyebrow="Settings"
@@ -378,7 +380,7 @@ export function NexusSettingsView({
                 </p>
               ) : null}
               <div className="nx-split">
-                <Panel title="Agents">
+                <Panel data-settings-row="agents" title="Agents">
                   {lifecycleError ? (
                     <p className="nx-form-error" role="alert">
                       {lifecycleError}
@@ -490,10 +492,11 @@ export function NexusSettingsView({
                   ) : null}
                 </Panel>
 
-                <div className="nx-stack">
+                <div className="nx-stack" data-settings-row="limits">
                   {mem.settings ? (
                     <>
                       <Panel title="Default limits" className="nx-form-panel" aria-label="Default memory limits">
+                        {hosted && <p className="nx-panel-note">These limits apply to each agent on this machine unless it has its own limits.</p>}
                         <div className="nx-form-pair">
                           <FormField label="Slow down at (GB)">
                             <Input
@@ -636,7 +639,7 @@ export function NexusSettingsView({
               </p>
             </section>
           ) : section === "devices" ? (
-            <div data-testid="nexus-settings-devices">
+            <div data-settings-row="remote-access" data-testid="nexus-settings-devices">
               <DevicesRemoteAccessView
                 ui={ui}
                 embedded

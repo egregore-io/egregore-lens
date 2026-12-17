@@ -14,8 +14,49 @@ import type {
 const DEFAULT_DISPOSE_TTL_MS = 5_000;
 const OPERATOR_FOCUS_INTENT_TTL_MS = 5_000;
 const RENDER_RECOVERY_COOLDOWN_MS = 5_000;
+const DEFAULT_ATTACH_TIMEOUT_MS = 15_000;
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
+let attachTimeoutMs = DEFAULT_ATTACH_TIMEOUT_MS;
+
+export type TerminalSessionStatus = "attaching" | "connected" | "error";
+
+export function setTerminalAttachTimeoutForTest(ms: number | null): void {
+  attachTimeoutMs = ms === null ? DEFAULT_ATTACH_TIMEOUT_MS : Math.max(1, ms);
+}
+
+function withAttachTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  message: string,
+  onLateResolve?: (value: T) => void,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(message));
+    }, ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        if (settled) {
+          onLateResolve?.(value);
+          return;
+        }
+        settled = true;
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        reject(err);
+      },
+    );
+  });
+}
 // Replay cap for late-attaching views (a second pane opening on a live pty gets the
 // recent screen, not a blank grid). Bounded so a long session can't grow unbounded.
 const OUTPUT_REPLAY_MAX_CHARS = 256_000;
@@ -215,6 +256,7 @@ export type TerminalSessionHandle = {
   release(): void;
   onError(listener: ErrorListener): () => void;
   onExit(listener: (exit: TerminalExit) => void): () => void;
+  onStatus(listener: (status: TerminalSessionStatus) => void): () => void;
   error(): string | null;
 };
 
@@ -252,8 +294,11 @@ class TerminalConnectionSession {
   private connection: TerminalConnection | null = null;
   private unsubscribeOutput: (() => void) | null = null;
   private unsubscribeExit: (() => void) | null = null;
+  private unsubscribeConnectionError: (() => void) | null = null;
   private exit: TerminalExit | null = null;
   private readonly exitListeners = new Set<(exit: TerminalExit) => void>();
+  private status: TerminalSessionStatus = "attaching";
+  private readonly statusListeners = new Set<(status: TerminalSessionStatus) => void>();
   private initPromise: Promise<void> | null = null;
   private errorMessage: string | null = null;
   private refCount = 0;
@@ -341,6 +386,23 @@ class TerminalConnectionSession {
     this.exitListeners.add(listener);
     if (this.exit) listener(this.exit);
     return () => this.exitListeners.delete(listener);
+  }
+
+  onStatus(listener: (status: TerminalSessionStatus) => void): () => void {
+    this.statusListeners.add(listener);
+    listener(this.status);
+    return () => this.statusListeners.delete(listener);
+  }
+
+  currentStatus(): TerminalSessionStatus {
+    return this.status;
+  }
+
+  private setStatus(status: TerminalSessionStatus): void {
+    if (this.status === status) return;
+    this.status = status;
+    for (const view of new Set([...this.views, ...this.mountingViews])) view.notifyStatus(status);
+    for (const listener of [...this.statusListeners]) listener(status);
   }
 
   gridSize(): GridSize {
@@ -626,9 +688,16 @@ class TerminalConnectionSession {
       // evictable replay ring while WASM loads. No attachment is reserved before a view exists.
       await this.waitForMountedViews();
       if (this.disposed || !this.views.size) return;
-      const connection = await connectTerminalEndpoint(this.binding.endpoint);
+      this.setStatus("attaching");
+      const deadline = Date.now() + attachTimeoutMs;
+      const connection = await withAttachTimeout(
+        connectTerminalEndpoint(this.binding.endpoint),
+        attachTimeoutMs,
+        "Timed out attaching to terminal. Click Retry to try again.",
+        (lateConnection) => closeConnection(lateConnection),
+      );
       if (this.disposed) {
-        await connection.close();
+        closeConnection(connection);
         return;
       }
       this.connection = connection;
@@ -640,11 +709,29 @@ class TerminalConnectionSession {
       this.unsubscribeOutput = connection.onOutput((data, meta) =>
         this.broadcast(data, meta?.history === true),
       );
+      this.unsubscribeConnectionError =
+        connection.onError?.((message) => {
+          if (this.disposed || this.errorMessage) return;
+          this.setError(message);
+        }) ?? null;
       this.unsubscribeExit = connection.onExit?.((exit) => {
         if (this.exit) return;
         this.exit = exit;
         for (const listener of this.exitListeners) listener(exit);
       }) ?? null;
+      if (this.disposed || this.errorMessage) {
+        this.unsubscribeOutput?.();
+        this.unsubscribeOutput = null;
+        this.unsubscribeExit?.();
+        this.unsubscribeExit = null;
+        this.unsubscribeConnectionError?.();
+        this.unsubscribeConnectionError = null;
+        this.unsubscribeSize?.();
+        this.unsubscribeSize = null;
+        this.connection = null;
+        closeConnection(connection);
+        return;
+      }
       if (connection.start) {
         // Only deferred sources can wait for joining engines. Eager providers must already
         // have their listeners installed while those engines finish loading.
@@ -657,9 +744,15 @@ class TerminalConnectionSession {
           this.dispose();
           return;
         }
-        await connection.start();
+        const remainingMs = Math.max(1, deadline - Date.now());
+        await withAttachTimeout(
+          connection.start(),
+          remainingMs,
+          "Timed out waiting for terminal stream to become ready. Click Retry to try again.",
+        );
       }
       if (this.disposed) return;
+      if (!this.errorMessage) this.setStatus("connected");
       this.flushPendingPtyResize();
       for (const view of this.views) view.focusOperatorIfReady();
     } catch (error) {
@@ -668,6 +761,8 @@ class TerminalConnectionSession {
       this.unsubscribeOutput = null;
       this.unsubscribeExit?.();
       this.unsubscribeExit = null;
+      this.unsubscribeConnectionError?.();
+      this.unsubscribeConnectionError = null;
       this.unsubscribeSize?.();
       this.unsubscribeSize = null;
       const failed = this.connection;
@@ -680,6 +775,9 @@ class TerminalConnectionSession {
   }
 
   private broadcast(data: OutputChunk, history = false): void {
+    if (this.status === "attaching" && !this.errorMessage) {
+      this.setStatus("connected");
+    }
     if (!this.liveOnly) this.bufferReplay({ data });
     for (const view of this.views) {
       if (history) view.writeHistory(data);
@@ -726,6 +824,7 @@ class TerminalConnectionSession {
 
   private setError(message: string): void {
     this.errorMessage = message;
+    this.setStatus("error");
     for (const view of new Set([...this.views, ...this.mountingViews])) view.fail(message);
   }
 
@@ -739,7 +838,10 @@ class TerminalConnectionSession {
     this.unsubscribeOutput = null;
     this.unsubscribeExit?.();
     this.unsubscribeExit = null;
+    this.unsubscribeConnectionError?.();
+    this.unsubscribeConnectionError = null;
     this.exitListeners.clear();
+    this.statusListeners.clear();
     this.unsubscribeSize?.();
     this.unsubscribeSize = null;
     for (const view of new Set([...this.views, ...this.mountingViews])) view.dispose();
@@ -782,6 +884,8 @@ class TerminalView {
   private replaying = false;
   private errorMessage: string | null = null;
   private readonly errorListeners = new Set<ErrorListener>();
+  private statusState: TerminalSessionStatus = "attaching";
+  private readonly statusListeners = new Set<(status: TerminalSessionStatus) => void>();
   private resizeObserver: ResizeObserver | null = null;
   private resizeDebounce: ReturnType<typeof setTimeout> | null = null;
   private mountStartGeneration = 0;
@@ -801,6 +905,7 @@ class TerminalView {
   ) {
     this.host = document.createElement("div");
     this.host.className = "terminal-pane-host wterm";
+    this.statusState = this.session.currentStatus();
     if (this.session.drivesPty) {
       this.mountStartGeneration = claimGeneration;
       this.setViewerState("passive");
@@ -823,6 +928,11 @@ class TerminalView {
         return () => this.errorListeners.delete(listener);
       },
       onExit: (listener) => this.session.onExit(listener),
+      onStatus: (listener) => {
+        this.statusListeners.add(listener);
+        listener(this.statusState);
+        return () => this.statusListeners.delete(listener);
+      },
       release: () => this.dispose(),
     };
   }
@@ -1096,6 +1206,12 @@ class TerminalView {
     if (!this.faultQueued) this.engine?.resize(cols, rows);
   }
 
+  notifyStatus(status: TerminalSessionStatus): void {
+    if (this.disposed || this.statusState === status) return;
+    this.statusState = status;
+    for (const listener of [...this.statusListeners]) listener(status);
+  }
+
   fail(message: string): void {
     this.errorMessage = message;
     this.dispose();
@@ -1128,6 +1244,7 @@ class TerminalView {
     this.container.removeEventListener("pointerdown", this.handlePointerDown);
     this.container.removeEventListener("focusin", this.handleFocusIn);
     this.host.ownerDocument.removeEventListener("focusin", this.handleDocumentFocusIn, true);
+    this.statusListeners.clear();
     this.host.ownerDocument.defaultView?.removeEventListener("focus", this.handleWindowFocus);
     this.host.ownerDocument.defaultView?.removeEventListener("blur", this.handleWindowBlur);
     this.session.releaseView(this);
@@ -1243,6 +1360,21 @@ export function resetTerminalConnectionAfterPrepare(endpoint: TerminalEndpointRe
   const key = terminalEndpointSessionKey(endpoint);
   const cached = sessions.get(key);
   if (!started && !cached?.hasEnded()) return;
+  if (cached) {
+    sessions.delete(key);
+    cached.forceDispose();
+  }
+  const entry = connectionVersions.get(key);
+  if (!entry) return;
+  entry.version++;
+  for (const listener of entry.listeners) listener();
+}
+
+/** Explicitly retry an errored/disconnected terminal attachment (T-1067).
+ * Disposes any cached session for the endpoint and remounts views with a fresh attach. */
+export function retryTerminalConnection(endpoint: TerminalEndpointRef): void {
+  const key = terminalEndpointSessionKey(endpoint);
+  const cached = sessions.get(key);
   if (cached) {
     sessions.delete(key);
     cached.forceDispose();

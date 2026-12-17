@@ -29,7 +29,7 @@ export function RequestLog({
   api: LensAnalyticsRuntime;
   window: AnalyticsWindow;
   timezone: string;
-  filter: { agentId?: string; projectId?: string; ticketRef?: string };
+  filter: { agentId?: string; projectId?: string };
   summary: AnalyticsSummaryResult | null;
   epoch: number;
 }) {
@@ -38,7 +38,7 @@ export function RequestLog({
   const [statusClass, setStatusClass] = useState<RequestStatusClass>("all");
   // Paging belongs to one window and one project/ticket scope: a new scope
   // starts again from the newest page (never an out-of-range page).
-  const scopeKey = JSON.stringify([window, filter.projectId ?? null, filter.ticketRef ?? null]);
+  const scopeKey = JSON.stringify([window, filter.projectId ?? null]);
   const [paging, setPaging] = useState({ key: scopeKey, offset: 0 });
   const offset = paging.key === scopeKey ? paging.offset : 0;
   const setOffset = (next: number) => setPaging({ key: scopeKey, offset: next });
@@ -54,14 +54,17 @@ export function RequestLog({
       agentId: agentId || null,
       model: model || null,
       projectId: filter.projectId ?? null,
-      ticketRef: filter.ticketRef ?? null,
+      ticketRef: null,
       statusClass,
       limit: REQUEST_LOG_PAGE,
       offset,
     }),
-    [window, timezone, agentId, model, filter.projectId, filter.ticketRef, statusClass, offset],
+    [window, timezone, agentId, model, filter.projectId, statusClass, offset],
   );
-  const log = useAnalyticsQuery(api, JSON.stringify(args) + "#" + epoch, (a) => a.requestLog(args));
+  const logCacheKey = "requestLog:" + JSON.stringify(args);
+  const log = useAnalyticsQuery(api, logCacheKey + "#" + epoch, (a) => a.requestLog(args), {
+    cacheKey: logCacheKey,
+  });
   const agents = summary?.byAgent ?? [];
   const models = summary?.byModel ?? [];
   const data = log.data;
@@ -143,7 +146,7 @@ export function RequestLog({
           <p className="lens-an-log-note" role="status">
             Reading requests…
           </p>
-        ) : !data.sources.nexusLogsDbAvailable ? (
+        ) : !data.sources.nexusLogsDbAvailable && !data.sources.harnessUsageAvailable ? (
           <p className="lens-an-log-note" role="status">
             Proxy log unavailable. Lens can't read the Nexus Proxy request log.
           </p>
@@ -158,6 +161,11 @@ export function RequestLog({
           <span className="lens-an-num" data-testid="an-log-range">
             {rows.length ? `${offset + 1}–${offset + rows.length} of ${total.toLocaleString("en-US")}` : ""}
           </span>
+          {log.status === "loading" && data ? (
+            <span className="lens-an-updating" role="status" aria-live="polite" data-testid="an-log-updating">
+              Updating…
+            </span>
+          ) : null}
           {offset > 0 ? (
             <button
               type="button"
@@ -197,6 +205,7 @@ function LogRow({ row }: { row: RequestLogRow }) {
     row.sessionId ? `session ${row.sessionId}` : null,
     row.latencyMs != null ? `latency ${(row.latencyMs / 1000).toFixed(1)}s` : null,
     row.harness,
+    row.source === "harness" ? "source harness" : null,
     row.inReviewRound ? "review round" : null,
   ]
     .filter(Boolean)

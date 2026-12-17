@@ -1,0 +1,123 @@
+@layer lens-features {
+  .lens-settings-main:has(.projects-prefs) > .lens-settings-shell-head {
+    overflow: hidden;
+    position: relative;
+    isolation: isolate;
+    margin: var(--lens-space-4);
+    padding: var(--lens-space-5) 36% var(--lens-space-5) var(--lens-space-4);
+    background: var(--lens-bg-secondary);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 0 64%;
+      z-index: -1;
+      background: url("../../design/projectDeco.svg#horizon") center / cover no-repeat;
+    }
+  }
+  .projects-prefs {
+    container: projects-prefs / inline-size;
+    font-size: var(--lens-text-base);
+    color: var(--lens-text-primary);
+    & nav, & .pp-group > button, & .pp-width, & h2, & section label {
+      display: flex;
+      align-items: center;
+      gap: var(--lens-space-2);
+    }
+    & nav button, & .pp-group > button {
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      min-inline-size: 0;
+      min-block-size: 2.75rem;
+      padding: var(--lens-space-3);
+      border: 0;
+      cursor: pointer;
+      &:hover { background: var(--lens-bg-tertiary); }
+    }
+    & nav button {
+      flex: 1;
+      padding-inline: var(--lens-space-1);
+      font-size: var(--lens-text-sm);
+      border: 1px solid transparent;
+      border-radius: var(--lens-radius-md);
+      &[aria-pressed=true] {
+        background: var(--lens-bg-secondary);
+        border-color: var(--lens-border-subtle);
+      }
+    }
+    & h2, & section {
+      margin: var(--lens-space-5) 0 var(--lens-space-3);
+      justify-content: space-between;
+      font-size: var(--lens-text-base);
+    }
+    & small, & section p, & details {
+      display: block;
+      color: var(--lens-text-muted);
+      font-size: var(--lens-text-sm);
+      font-weight: 400;
+    }
+    & .pp-group, & section {
+      border-radius: var(--lens-radius-lg);
+      background: var(--lens-surface-inset);
+      border: 1px solid var(--lens-border-subtle);
+    }
+    & .pp-width, & section { padding: var(--lens-space-4); }
+    & section label { justify-content: space-between; flex-wrap: wrap; }
+    & select { max-inline-size: 100%; }
+    & .pp-group > button {
+      inline-size: 100%;
+      text-align: start;
+      border-radius: var(--lens-radius-md);
+      &:focus-visible { outline-offset: -3px; }
+      & + button { border-top: 1px solid var(--lens-border-subtle); }
+      & span { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
+    }
+    & svg { width: 1rem; height: 1rem; flex-shrink: 0; }
+    & [role=switch] i {
+      background: var(--lens-bg-tertiary);
+      border-radius: var(--lens-radius-pill);
+      padding: 0.1875rem;
+      width: 2.25rem;
+      box-sizing: border-box;
+      &::after {
+        content: "";
+        display: block;
+        width: 0.9375rem;
+        height: 0.9375rem;
+        border-radius: 50%;
+        background: var(--lens-text-muted);
+      }
+    }
+    & [aria-checked=true] i {
+      background: var(--lens-text-primary);
+      &::after { margin-inline-start: auto; background: var(--lens-bg-secondary); }
+    }
+    & .pp-width label { flex: 1; min-inline-size: 0; }
+    & .pp-width input { accent-color: var(--lens-text-primary); width: 100%; margin: var(--lens-space-3) 0 0; }
+    & .pp-width span { font-variant-numeric: tabular-nums; }
+    & .pp-section { display: none; }
+    & dl { margin: 0; }
+    & dl div {
+      display: flex;
+      justify-content: space-between;
+      gap: var(--lens-space-3);
+      border-top: 1px solid var(--lens-border-subtle);
+      padding-top: var(--lens-space-4);
+      margin-top: var(--lens-space-4);
+    }
+    & dd { margin: 0; text-align: end; overflow-wrap: anywhere; color: var(--lens-text-muted); }
+    @container projects-prefs (max-width: 36rem) {
+      & nav { display: none; }
+      & .pp-section { display: flex; align-items: center; justify-content: space-between; }
+      & select { padding: var(--lens-space-2); min-height: 2.75rem; background-color: var(--lens-bg-secondary); appearance: auto; }
+    }
+    @container projects-prefs (max-width: 24rem) {
+
+      & .pp-width { flex-wrap: wrap; justify-content: flex-end; }
+      & .pp-width label { flex-basis: 100%; }
+      & .pp-group > button small { max-width: 40%; }
+    }
+  }
+}

@@ -3,7 +3,7 @@ import { Check, ChevronRight, CircleMinus, CircleX, TriangleAlert } from "lucide
 import type { AnalyticsSourcesInfo } from "@/runtime";
 import { formatTokens, formatUsd, sourceFlags, type StatusTone } from "./analyticsFormat";
 import { SegmentBar } from "./charts";
-import { UNSUPPORTED_WINDOW_NOTE, WINDOW_CHOICES, type WindowChoice } from "./useAnalytics";
+import { isSupportedWindow, UNSUPPORTED_WINDOW_NOTE, WINDOW_CHOICES, type WindowChoice } from "./useAnalytics";
 
 const STATUS_ICON = { good: Check, warn: TriangleAlert, bad: CircleX, none: CircleMinus } as const;
 
@@ -58,14 +58,14 @@ export function Segmented<T extends string>({
   );
 }
 
-/** 24h / 7d / 30d / 90d. 90d stays visible and disabled until the engine supports it. */
+/** 24h / 7d / 30d / 90d. An unsupported choice stays visible and disabled. */
 export function WindowSegmented({
   value,
   onChange,
   className,
 }: {
   value: WindowChoice["id"];
-  onChange: (value: Exclude<WindowChoice["id"], "90d">) => void;
+  onChange: (value: WindowChoice["id"]) => void;
   className?: string;
 }) {
   return (
@@ -74,7 +74,7 @@ export function WindowSegmented({
       className={className}
       value={value}
       onChange={(id) => {
-        if (id !== "90d") onChange(id);
+        if (isSupportedWindow(id)) onChange(id);
       }}
       options={WINDOW_CHOICES.map((choice) => ({
         id: choice.id,

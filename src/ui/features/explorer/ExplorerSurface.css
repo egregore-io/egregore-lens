@@ -1193,12 +1193,6 @@
   white-space: nowrap;
 }
 
-.file-preview-tab-meta {
-  color: var(--lens-text-faint);
-  font-size: var(--lens-text-micro);
-  letter-spacing: 0;
-}
-
 .file-preview-tab-close {
   display: inline-flex;
   flex: 0 0 auto;
@@ -1736,6 +1730,66 @@
   }
 }
 
+/* One compact row for open documents and the current editor's controls. */
+.files-rail-head:not(.phone-file-head) .file-preview-tabs {
+  align-items: center;
+  min-height: 35px;
+  background: transparent;
+  border-color: var(--lens-border-subtle);
+  padding-inline: var(--lens-space-1);
+}
+.files-rail-head:not(.phone-file-head) .file-preview-tab-list {
+  align-items: center;
+  scrollbar-width: none;
+}
+.files-rail-head:not(.phone-file-head) .file-preview-tab-shell {
+  max-width: min(100%, 13rem);
+  border-radius: var(--lens-radius-md);
+}
+.files-rail-head:not(.phone-file-head) .file-preview-tab-shell[data-active="true"] {
+  color: var(--lens-text-primary);
+  background: color-mix(in srgb, var(--lens-text-primary) 8%, var(--lens-bg-secondary));
+  box-shadow: inset 0 0 0 var(--lens-border-width) var(--lens-border-default);
+}
+.files-rail-head:not(.phone-file-head) .file-preview-tab {
+  font-size: var(--lens-text-xs);
+  color: inherit;
+}
+.file-preview-tab > svg { flex: none; }
+.file-actions-seat,
+.file-editor-trigger,
+.files-rail-head .file-preview-tab-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+}
+.file-editor-trigger:empty { display: none; }
+.file-preview-tab-actions .file-mode-switch {
+  border: none;
+  padding: 0;
+  background: transparent;
+}
+.file-actions-popover .file-toolbar-inline-tools {
+  flex-wrap: wrap;
+  padding: var(--lens-space-1);
+}
+@container file-viewer (max-width: 52rem) {
+  .file-preview-tab-actions .file-mode-option span:not(.file-comments-count) {
+    display: none;
+  }
+}
+@container file-viewer (max-width: 34rem) {
+  .files-rail-head .files-rail-all-files span { display: none; }
+  .files-rail-head .files-rail-all-files { padding-inline: var(--lens-space-1); }
+  .files-rail-head .file-preview-tab-actions { gap: 0; }
+  .files-rail-head .file-preview-tab-leading { padding-inline-end: 0; }
+  .files-rail-head .file-preview-tab-actions .file-mode-option {
+    min-width: 26px;
+    padding-inline: var(--lens-space-1);
+    justify-content: center;
+  }
+}
+
 /* T-1019 files-v5a: Files is one rail element. One sub-tab row (Up, All
    files, then a tab per open file); the body shows what is highlighted;
    the path and owner strip shows on hover and docks when pinned. */
@@ -1944,25 +1998,38 @@
   align-items: center;
 }
 
-.files-rail-tree-toggle {
+/* Files owns a temporary drawer. Keep the document and comment grid intact. */
+.files-tree-drawer {
   position: absolute;
-  z-index: 4;
-  inset-block-start: var(--lens-space-2);
-  inset-inline-start: 2px;
+  inset: 0;
+  z-index: 12;
+  isolation: isolate;
 }
 
-.file-preview-main[data-tree-gutter="true"] {
-  margin-inline-start: 30px;
-  border-inline-start: var(--lens-border-width) solid var(--lens-border-subtle);
+.files-tree-backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: color-mix(in srgb, var(--lens-bg-primary) 32%, transparent);
 }
 
-.files-side-tree {
+.file-tree-pane.files-side-tree {
   display: grid;
-  min-width: 0;
-  min-height: 0;
   grid-template-rows: auto minmax(0, 1fr);
-  background: var(--lens-bg-primary);
-  border-inline-end: var(--lens-border-width) solid var(--lens-border-subtle);
+  width: min(88%, clamp(17rem, 36%, 23rem));
+  height: 100%;
+  padding: 0;
+  border-inline-end: var(--lens-border-width) solid var(--lens-border-default);
+  background: var(--lens-bg-secondary);
+  box-shadow: var(--lens-plate-lift);
+}
+
+.files-side-tree:focus-visible {
+  outline: var(--lens-border-width) solid var(--lens-border-strong);
+  outline-offset: -1px;
 }
 
 .files-side-tree .file-tree-row {
@@ -1981,26 +2048,6 @@
   color: var(--lens-text-muted);
   font-size: var(--lens-text-xs);
   font-weight: 600;
-}
-
-/* The desktop explorer shares the viewer grid, even in a narrow rail.
-   History retains its overlay and comments retain the narrow-screen layout. */
-.file-preview-body[data-left-pane-open="true"]:has(> .files-side-tree) {
-  grid-template-columns: min(var(--explorer-tree-width), 38%) 10px minmax(0, 1fr);
-}
-.file-preview-body[data-left-pane-open="true"] > .file-tree-pane.files-side-tree {
-  position: static;
-  width: auto;
-  box-shadow: none;
-  padding: 0;
-}
-.file-preview-body[data-left-pane-open="true"]:has(> .files-side-tree) > .explorer-tree-resize-handle {
-  display: block;
-}
-@container file-viewer (width > 48rem) {
-  .file-preview-body[data-left-pane-open="true"][data-comments-pane-open="true"]:has(> .files-side-tree):not(:has(> [data-file-notes="float"])) {
-    grid-template-columns: min(var(--explorer-tree-width), 32%) 10px minmax(0, 1fr) 10px min(var(--explorer-comments-width), 40%);
-  }
 }
 
 .files-upload {

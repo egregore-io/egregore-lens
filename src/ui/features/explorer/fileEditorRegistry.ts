@@ -1,4 +1,4 @@
-import { useSyncExternalStore, type ComponentType } from "react";
+import { useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 
 export type BinaryEditSession = Readonly<{
@@ -30,6 +30,8 @@ export type SeatedFileEditorValidationResult = Readonly<{
 }>;
 
 export type SeatedFileEditorProps = {
+  /** Optional host seat for a compact tools trigger. Keep a local fallback. */
+  EditorTools?: ComponentType<{ children: ReactNode }>;
   file: WorkspaceFileReadResult;
   cwd?: string;
   visitId: string;

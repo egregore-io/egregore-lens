@@ -326,7 +326,7 @@ type LoadedMemorySettings = {
   settings: AgentMemorySettingsResponse;
 };
 
-export function useAgentMemorySettings(ui: NexusUi, snapshot: NexusSnapshot) {
+export function useAgentMemorySettings(ui: NexusUi, snapshot: NexusSnapshot, enabled = true) {
   const authority = captureMemoryAuthority(snapshot);
   const authorityKey = JSON.stringify([
     authority.gatewayUrl,
@@ -425,8 +425,8 @@ export function useAgentMemorySettings(ui: NexusUi, snapshot: NexusSnapshot) {
   }, [ui.ctx.backend]);
 
   useEffect(() => {
-    void refresh();
-  }, [authorityKey, refresh]);
+    if (enabled) void refresh();
+  }, [authorityKey, refresh, enabled]);
 
   const save = useCallback(
     async (

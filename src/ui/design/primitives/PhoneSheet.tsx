@@ -1,3 +1,4 @@
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { Dialog } from "radix-ui";
@@ -22,7 +23,7 @@ export function PhoneSheet({ label, subtitle, mark, onClose, children, sheetGest
           listener unmount the original row before the second tap arrives. */}
       <Dialog.Overlay className="lens-phone-sheet-overlay" data-narrow-rail-control=""
         {...sheetGesture} onClick={event => { event.stopPropagation(); onClose(); }} />
-      <Dialog.Content className="lens-phone-sheet" data-phone-history-overlay="" data-tall={tall || undefined}
+      <Dialog.Content {...useThemeScopeProps()} className="lens-phone-sheet" data-phone-history-overlay="" data-tall={tall || undefined}
         aria-describedby={undefined} {...sheetGesture} {...drag}
         onClick={event => event.stopPropagation()} onPointerDown={event => { event.stopPropagation(); drag.onPointerDown(event); }}
         onKeyDown={event => event.stopPropagation()}>

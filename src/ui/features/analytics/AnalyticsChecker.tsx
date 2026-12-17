@@ -15,16 +15,16 @@ import {
   bucketDateLabel,
   bucketDayLabel,
   bucketLongLabel,
+  bucketWeekLabel,
+  bucketWeekRange,
   budgetStatusLabel,
   budgetTone,
   formatCount,
-  formatDuration,
   formatTokens,
   formatUsd,
   periodLabel,
   requestSummary,
   scopeLabel,
-  shortId,
   tokenSplit,
 } from "./analyticsFormat";
 import { Legend, StackedColumns, TOKEN_SERIES, type ColumnRow } from "./charts";
@@ -37,8 +37,9 @@ import {
   WindowSegmented,
   type RankRow,
 } from "./parts";
-import { localTimezone, useAnalyticsApi, useAnalyticsQuery } from "./useAnalytics";
+import { invalidateAnalyticsCache, localTimezone, useAnalyticsApi, useAnalyticsQuery } from "./useAnalytics";
 import {
+  normalizeAnalyticsFocus,
   onAnalyticsFocus,
   takePendingAnalyticsFocus,
   type AnalyticsFocus,
@@ -52,15 +53,14 @@ const TABS: Array<{ id: AnalyticsTab; label: string }> = [
   { id: "spend", label: "Spend" },
   { id: "budgets", label: "Budgets" },
   { id: "requests", label: "Request log" },
-  { id: "work", label: "Work" },
 ];
 
-type SpendDim = "Model" | "Agent" | "Project";
-type WorkDim = "Ticket" | "Project" | "Role" | "Episode" | "Review rounds";
-const SPEND_DIMS: SpendDim[] = ["Model", "Agent", "Project"];
-const WORK_DIMS: WorkDim[] = ["Ticket", "Project", "Role", "Episode", "Review rounds"];
+// Nexus is the broker: its analytics groups by model and agent only. Usage by
+// ticket, role, episode and review round is Projects analytics (T-1776).
+type SpendDim = "Model" | "Agent";
+const SPEND_DIMS: SpendDim[] = ["Model", "Agent"];
 
-type Filter = Pick<AnalyticsFocus, "agentId" | "agentName" | "projectId" | "projectName" | "ticketRef" | "ticketTitle">;
+type Filter = Pick<AnalyticsFocus, "agentId" | "agentName" | "projectId" | "projectName">;
 
 export type ContextSource = "analytics" | "egregore";
 
@@ -99,15 +99,12 @@ export function AnalyticsChecker({
   initialFocus?: AnalyticsFocus;
 }) {
   const api = useAnalyticsApi(apiOverride);
-  const [first] = useState(() => initialFocus ?? takePendingAnalyticsFocus());
+  const [first] = useState(() => (initialFocus ? normalizeAnalyticsFocus(initialFocus) : takePendingAnalyticsFocus()));
   const [tab, setTab] = useState<AnalyticsTab>(first?.tab ?? "overview");
   const [range, setRange] = useState<AnalyticsWindow>("7d");
   const [filter, setFilter] = useState<Filter>(() => focusFilter(first));
   const [spendDim, setSpendDim] = useState<SpendDim>(
     first?.group && SPEND_DIMS.includes(first.group as SpendDim) ? (first.group as SpendDim) : "Model",
-  );
-  const [workDim, setWorkDim] = useState<WorkDim>(
-    first?.group && WORK_DIMS.includes(first.group as WorkDim) ? (first.group as WorkDim) : "Ticket",
   );
   const [configOpen, setConfigOpen] = useState(false);
   const [logEpoch, setLogEpoch] = useState(0);
@@ -130,7 +127,6 @@ export function AnalyticsChecker({
           setFilter(focusFilter(focus));
           if (focus.tab) setTab(focus.tab);
           if (focus.group && SPEND_DIMS.includes(focus.group as SpendDim)) setSpendDim(focus.group as SpendDim);
-          if (focus.group && WORK_DIMS.includes(focus.group as WorkDim)) setWorkDim(focus.group as WorkDim);
           setConfigOpen(false);
         },
         { consume: true },
@@ -145,11 +141,11 @@ export function AnalyticsChecker({
       timezone,
       agentId: filter.agentId ?? null,
       projectId: filter.projectId ?? null,
-      ticketRef: filter.ticketRef ?? null,
     }),
-    [range, timezone, filter.agentId, filter.projectId, filter.ticketRef],
+    [range, timezone, filter.agentId, filter.projectId],
   );
-  const summary = useAnalyticsQuery(api, JSON.stringify(args), (a) => a.summary(args));
+  const summaryKey = "summary:" + JSON.stringify(args);
+  const summary = useAnalyticsQuery(api, summaryKey, (a) => a.summary(args));
   const refreshing = summary.status === "loading";
   const refresh = () => {
     summary.reload();
@@ -166,6 +162,11 @@ export function AnalyticsChecker({
           <div className="u-truncate lens-explorer-header-title">Context Explorer{windowMode ? " Window" : ""}</div>
         </div>
         <ContextSourceSwitch source="analytics" onChange={onSource} />
+        {refreshing && summary.data ? (
+          <span className="lens-an-updating" role="status" aria-live="polite" data-testid="an-updating-badge">
+            Updating…
+          </span>
+        ) : null}
         {summary.status === "error" ? (
           <span className="lens-explorer-error-badge" title={summary.error}>
             refresh failed
@@ -243,7 +244,11 @@ export function AnalyticsChecker({
               api={api}
               models={summary.data?.byModel.map((m) => m.model) ?? []}
               onClose={() => setConfigOpen(false)}
-              onSaved={() => summary.reload()}
+              onSaved={() => {
+                invalidateAnalyticsCache(api);
+                summary.reload();
+                setLogEpoch((n) => n + 1);
+              }}
             />
           ) : !summary.data ? (
             summary.status === "error" ? (
@@ -257,9 +262,7 @@ export function AnalyticsChecker({
               summary={summary.data}
               filter={filter}
               spendDim={spendDim}
-              workDim={workDim}
               onSpendDim={setSpendDim}
-              onWorkDim={setWorkDim}
               onTab={setTab}
               onConfigure={() => {
                 setTab("budgets");
@@ -276,8 +279,8 @@ export function AnalyticsChecker({
 
 function focusFilter(focus: AnalyticsFocus | null | undefined): Filter {
   if (!focus) return {};
-  const { agentId, agentName, projectId, projectName, ticketRef, ticketTitle } = focus;
-  return { agentId, agentName, projectId, projectName, ticketRef, ticketTitle };
+  const { agentId, agentName, projectId, projectName } = focus;
+  return { agentId, agentName, projectId, projectName };
 }
 
 function filterChips(filter: Filter, set: (next: Filter) => void): ReactNode[] {
@@ -298,8 +301,6 @@ function filterChips(filter: Filter, set: (next: Filter) => void): ReactNode[] {
   if (filter.agentId) chip("agent", filter.agentName ?? filter.agentId, { agentId: undefined, agentName: undefined });
   if (filter.projectId)
     chip("project", filter.projectName ?? filter.projectId, { projectId: undefined, projectName: undefined });
-  // A ticket filter shows its title, never its number.
-  if (filter.ticketRef) chip("ticket", filter.ticketTitle || "This ticket", { ticketRef: undefined, ticketTitle: undefined });
   return chips;
 }
 
@@ -308,9 +309,7 @@ function SummaryView({
   summary,
   filter,
   spendDim,
-  workDim,
   onSpendDim,
-  onWorkDim,
   onTab,
   onConfigure,
   onSource,
@@ -319,9 +318,7 @@ function SummaryView({
   summary: AnalyticsSummaryResult;
   filter: Filter;
   spendDim: SpendDim;
-  workDim: WorkDim;
   onSpendDim: (dim: SpendDim) => void;
-  onWorkDim: (dim: WorkDim) => void;
   onTab: (tab: AnalyticsTab) => void;
   onConfigure: () => void;
   onSource: (source: ContextSource) => void;
@@ -329,10 +326,10 @@ function SummaryView({
   const empty = summary.totals.requests === 0;
   if (tab === "budgets") return <BudgetsView summary={summary} onConfigure={onConfigure} />;
   if (empty) {
-    const filtered = Boolean(filter.agentId || filter.projectId || filter.ticketRef);
+    const filtered = Boolean(filter.agentId || filter.projectId);
     return (
       <>
-        {summary.sources.nexusLogsDbAvailable ? (
+        {summary.sources.nexusLogsDbAvailable || summary.sources.harnessUsageAvailable ? (
           <EmptyPanel
             title={filtered ? "No usage for this filter" : "No proxy usage yet"}
             detail={
@@ -364,10 +361,8 @@ function SummaryView({
           <OverviewCharts summary={summary} onSpend={() => onTab("spend")} />
           <SourcesLine sources={summary.sources} />
         </>
-      ) : tab === "spend" ? (
-        <SpendPanel summary={summary} dim={spendDim} onDim={onSpendDim} />
       ) : (
-        <WorkPanel summary={summary} dim={workDim} onDim={onWorkDim} />
+        <SpendPanel summary={summary} dim={spendDim} onDim={onSpendDim} />
       )}
     </>
   );
@@ -452,18 +447,26 @@ function AlertsStrip({ summary, onBudgets }: { summary: AnalyticsSummaryResult; 
   );
 }
 
+/** Hover heading for one trend bucket: an hour, a day or (90d) a week. */
+function bucketHead(bucketStartMs: number, window: AnalyticsWindow): string {
+  return window === "90d" ? bucketWeekRange(bucketStartMs) : bucketLongLabel(bucketStartMs, window === "24h");
+}
+
 export function trendRows(series: TrendBucket[], window: AnalyticsWindow, noCache: boolean): ColumnRow[] {
   const hourly = window === "24h";
+  const weekly = window === "90d";
   return series.map((b, i) => {
     const values = [b.inputTokens, b.outputTokens, noCache ? 0 : b.cacheReadTokens, noCache ? 0 : b.cacheCreationTokens];
     const partial = i === series.length - 1;
-    const head = bucketLongLabel(b.bucketStartMs, hourly) + (partial ? (hourly ? " · now" : " · today, partial") : "");
+    const head = bucketHead(b.bucketStartMs, window) + (partial && !weekly ? (hourly ? " · now" : " · today, partial") : "");
     return {
       label: hourly
         ? String(new Date(b.bucketStartMs).getHours()).padStart(2, "0")
         : window === "7d"
           ? bucketDayLabel(b.bucketStartMs)
-          : bucketDateLabel(b.bucketStartMs),
+          : weekly
+            ? bucketWeekLabel(b.bucketStartMs)
+            : bucketDateLabel(b.bucketStartMs),
       values,
       partial,
       title: [
@@ -477,20 +480,19 @@ export function trendRows(series: TrendBucket[], window: AnalyticsWindow, noCach
 
 function OverviewCharts({ summary, onSpend }: { summary: AnalyticsSummaryResult; onSpend: () => void }) {
   const [noCache, setNoCache] = useState(false);
-  const hourly = summary.window === "24h";
   const tokenRows = trendRows(summary.series, summary.window, noCache);
   const costRows: ColumnRow[] = summary.series.map((b, i) => ({
     label: tokenRows[i]?.label ?? b.bucketLabel,
     values: [b.costUsd ?? 0],
     partial: i === summary.series.length - 1,
-    title: `${bucketLongLabel(b.bucketStartMs, hourly)}\nEst. spend ${formatUsd(b.costUsd)}`,
+    title: `${bucketHead(b.bucketStartMs, summary.window)}\nEst. spend ${formatUsd(b.costUsd)}`,
   }));
   const models = [...summary.byModel].sort((a, b) => b.totals.totalTokens - a.totals.totalTokens).slice(0, 5);
   return (
     <div className="lens-an-grid2">
       <section className="lens-an-panel lens-an-span2" aria-label="Tokens">
         <div className="lens-an-panel-head">
-          <h3 className="lens-an-panel-title">Tokens</h3>
+          <h3 className="lens-an-panel-title">Tokens{summary.window === "90d" ? " · Weekly" : ""}</h3>
           <Legend items={TOKEN_SERIES} />
           <Segmented
             label="Cache"
@@ -593,28 +595,18 @@ function SpendPanel({
           second: formatCount(m.totals.requests),
           cost: m.totals.costUsd,
         }))
-      : dim === "Agent"
-        ? summary.byAgent.map((a) => ({
-            id: a.agentId,
-            name: a.agentName,
-            sub:
-              [a.models.join(" · "), a.totals.costUsd != null && a.totals.unpricedRequests > 0 ? "partly unpriced" : ""]
-                .filter(Boolean)
-                .join(" · ") || undefined,
-            tokens: a.totals.totalTokens,
-            second: formatCount(a.totals.requests),
-            cost: a.totals.costUsd,
-            parts: tokenParts(a.totals),
-          }))
-        : summary.byProject.map((p) => ({
-            id: p.projectId,
-            name: p.projectId === "unattributed" ? "Unattributed" : p.projectName,
-            sub: p.projectId === "unattributed" ? "no project link" : `${p.agentCount} ${p.agentCount === 1 ? "agent" : "agents"}`,
-            tokens: p.totals.totalTokens,
-            second: formatCount(p.totals.requests),
-            cost: p.totals.costUsd,
-            unattributed: p.projectId === "unattributed",
-          }));
+      : summary.byAgent.map((a) => ({
+          id: a.agentId,
+          name: a.agentName,
+          sub:
+            [a.models.join(" · "), a.totals.costUsd != null && a.totals.unpricedRequests > 0 ? "partly unpriced" : ""]
+              .filter(Boolean)
+              .join(" · ") || undefined,
+          tokens: a.totals.totalTokens,
+          second: formatCount(a.totals.requests),
+          cost: a.totals.costUsd,
+          parts: tokenParts(a.totals),
+        }));
   return (
     <section className="lens-an-panel" aria-label="Spend by">
       <div className="lens-an-panel-head">
@@ -624,139 +616,6 @@ function SpendPanel({
       <div className="lens-an-panel-body">
         {dim === "Agent" ? <Legend items={TOKEN_SERIES} /> : null}
         {rows.length ? <RankTable rows={rows} secondLabel="Requests" /> : <p className="lens-an-muted">No usage in this window.</p>}
-      </div>
-    </section>
-  );
-}
-
-export function workRows(summary: AnalyticsSummaryResult, dim: WorkDim): RankRow[] {
-  if (dim === "Ticket") {
-    const rows: RankRow[] = summary.byTicket.map((t) => ({
-      id: t.ticketRef,
-      // Ticket numbers stay out of the UI: the title names the work.
-      name: t.title || "Untitled ticket",
-      sub: (
-        <>
-          {[t.agents.map((a) => a.agentName).join(", "), t.status ? t.status.replace(/_/g, " ") : ""]
-            .filter(Boolean)
-            .join(" · ")}
-          {t.heldRounds + t.passedRounds > 0 ? (
-            <span className="lens-an-rounds" aria-label={`${t.heldRounds} held, ${t.passedRounds} passed`}>
-              {Array.from({ length: t.heldRounds }, (_, i) => (
-                <i key={"h" + i} data-verdict="held" />
-              ))}
-              {Array.from({ length: t.passedRounds }, (_, i) => (
-                <i key={"p" + i} data-verdict="passed" />
-              ))}
-            </span>
-          ) : null}
-        </>
-      ),
-      tokens: t.totals.totalTokens,
-      second: activeTimeValue(t.totals),
-      cost: t.totals.costUsd,
-    }));
-    // Usage with no ticket at the time of the request (tokens and cost add up; active time does not).
-    const ticketTokens = summary.byTicket.reduce((s, t) => s + t.totals.totalTokens, 0);
-    const restTokens = summary.totals.totalTokens - ticketTokens;
-    if (restTokens > 0) {
-      const ticketCost = summary.byTicket.reduce((s, t) => s + (t.totals.costUsd ?? 0), 0);
-      rows.push({
-        id: "unattributed",
-        name: "Unattributed",
-        sub: "no ticket at the time of the request",
-        tokens: restTokens,
-        second: "—",
-        cost: summary.totals.costUsd == null ? null : Math.max(0, summary.totals.costUsd - ticketCost),
-        unattributed: true,
-        title: "Active time isn't split for unattributed usage",
-      });
-    }
-    return rows;
-  }
-  if (dim === "Project") {
-    return summary.byProject.map((p) => ({
-      id: p.projectId,
-      name: p.projectId === "unattributed" ? "Unattributed" : p.projectName,
-      sub: p.projectId === "unattributed" ? "no project link" : `${p.agentCount} ${p.agentCount === 1 ? "agent" : "agents"}`,
-      tokens: p.totals.totalTokens,
-      second: activeTimeValue(p.totals),
-      cost: p.totals.costUsd,
-      unattributed: p.projectId === "unattributed",
-    }));
-  }
-  if (dim === "Role") {
-    return summary.byRole.map((r) => ({
-      id: r.role,
-      name: r.role,
-      sub: `${r.agentCount} ${r.agentCount === 1 ? "agent" : "agents"}`,
-      tokens: r.totals.totalTokens,
-      second: activeTimeValue(r.totals),
-      cost: r.totals.costUsd,
-      unattributed: r.role === "Unassigned",
-    }));
-  }
-  if (dim === "Episode") {
-    return summary.byEpisode.map((e) => ({
-      id: e.episodeId,
-      name: `Episode · ${shortId(e.episodeId)}`,
-      sub: `${e.agentName} · ${e.turnCount} ${e.turnCount === 1 ? "turn" : "turns"}`,
-      tokens: e.totals.totalTokens,
-      second: activeTimeValue(e.totals),
-      cost: e.totals.costUsd,
-    }));
-  }
-  const r = summary.reviewRounds;
-  if (!r.totalReviewRounds && !r.reviewRequests) return [];
-  return [
-    {
-      id: "reviews",
-      name: "All reviews",
-      sub: `${r.totalReviewRounds} ${r.totalReviewRounds === 1 ? "round" : "rounds"} · ${r.passedRounds} passed · ${r.heldRounds} held`,
-      tokens: r.reviewTokens,
-      second: formatDuration(r.reviewActiveTimeMs),
-      cost: r.reviewCostUsd,
-    },
-  ];
-}
-
-function WorkPanel({
-  summary,
-  dim,
-  onDim,
-}: {
-  summary: AnalyticsSummaryResult;
-  dim: WorkDim;
-  onDim: (dim: WorkDim) => void;
-}) {
-  const rows = workRows(summary, dim);
-  const boardMissing = !summary.sources.boardDbAvailable && (dim === "Ticket" || dim === "Review rounds");
-  return (
-    <section className="lens-an-panel" aria-label="Usage by">
-      <div className="lens-an-panel-head">
-        <h3 className="lens-an-panel-title">Usage by</h3>
-        <Segmented label="Group by" value={dim} onChange={onDim} options={WORK_DIMS.map((d) => ({ id: d, label: d }))} />
-      </div>
-      <div className="lens-an-panel-body">
-        {boardMissing ? (
-          <p className="lens-an-muted">Action Board unavailable: tickets and review rounds can't be matched.</p>
-        ) : null}
-        {rows.length ? (
-          <RankTable rows={rows} secondLabel="Active" />
-        ) : (
-          <p className="lens-an-muted">No {dim === "Review rounds" ? "review" : dim.toLowerCase()} usage in this window.</p>
-        )}
-        {dim === "Ticket" ? (
-          <div className="lens-an-legend lens-an-work-legend">
-            <span className="lens-an-key" data-verdict="passed">
-              Passed review
-            </span>
-            <span className="lens-an-key" data-verdict="held">
-              Held
-            </span>
-            <span className="lens-an-muted">Attribution: PACT episode, then Board ticket interval, else Unattributed</span>
-          </div>
-        ) : null}
       </div>
     </section>
   );

@@ -281,12 +281,15 @@ export function installPhoneHistory() {
 
   function pop(event: PopStateEvent) {
     if (event.state?.phone !== run) return;
+    // Our own step (a closed sheet going back over itself) never dismisses a preview under it:
+    // only the reader's Back does. Closing a sheet in the Mock-ups drawer kept closing the drawer.
+    const own = stepping;
     stepping = false;
     const at = event.state.at;
     // Browser Back has already moved the cursor. Consume it by dismissing
     // the preview and returning to the existing marker, preserving Forward.
     if (at === index) return;
-    if (closePreview() && at < index) {
+    if (!own && closePreview() && at < index) {
       stepping = true;
       history.go(index - at);
       return;

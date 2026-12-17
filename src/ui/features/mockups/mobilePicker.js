@@ -5,8 +5,23 @@
   const report = port1.postMessage.bind(port1);
   parent.postMessage("lens-mockup-picker", "*", [port2]);
   const pageHeight = () => Math.max(1, document.documentElement.scrollHeight, document.body?.scrollHeight || 0);
-  let pending, frame, suppressUntil = 0;
+  // Note or Edit text (T-1772): a plain tap picks. In Look the page stays usable and only a
+  // press-and-hold picks.
+  let picking = false, pending, frame, suppressUntil = 0;
+  const HOLD = 450, SLOP = 9;
   let keys = [], revision, focused = -1, spacer, lastGeometry, lastTop, lastHeight;
+  // T-1773: Edit (an element). A tap selects; Lens sends the change set, the page previews it. The
+  // engine (electron/mockupEditEngine.cjs) is prepended to this script by the frame.
+  let edit = null, engine = null, selected = null, selectSerial;
+  const drawEdit = () => { if (engine && edit) engine.drawOverlay({ selected, hot: edit.hot, marks: edit.marks }); };
+  const tellEdit = failed => report({ type: "inspect", info: selected && engine ? engine.inspect(selected) : null, failed });
+  const selectEl = el => {
+    if (!(el instanceof Element) || el === document.body || !document.body.contains(el)) return;
+    selected = el;
+    suppressUntil = performance.now() + 1500;
+    drawEdit();
+    tellEdit([]);
+  };
   const quoteOf = el => (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 280);
   const resolve = key => {
     let node = document.body;
@@ -66,7 +81,54 @@
       }
     });
   };
+  const pickElement = el => {
+    if (!(el instanceof Element) || el === document.body || el === document.documentElement || !document.body.contains(el)) return;
+    const parts = [];
+    for (let n = el; n !== document.body; n = n.parentNode) {
+      if (!n.parentNode || parts.length > 200) return;
+      parts.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+    }
+    const [x, y, width, height] = rectOf(el);
+    suppressUntil = performance.now() + 1500;
+    measure();
+    report({ type: "pick", key: "element:" + parts.join("."), quote: quoteOf(el), x, y, width, height });
+  };
   port1.onmessage = ({ data }) => {
+    if (data.type === "edit" && typeof mockupEditEngine === "function") {
+      if (data.on !== true) {
+        if (engine) { engine.reconcile([]); engine.clearOverlay(); }
+        edit = null;
+        selected = null;
+        return;
+      }
+      engine ||= mockupEditEngine(document);
+      edit = data;
+      const failed = engine.reconcile(Array.isArray(data.ops) ? data.ops.filter(op => engine.validOp(op)) : []);
+      if (selected && !selected.isConnected) selected = null;
+      if (data.select && data.select.serial !== selectSerial) {
+        selectSerial = data.select.serial;
+        selected = data.select.key ? engine.byKey(data.select.key) : data.select.selector ? engine.find(data.select.selector) : null;
+        if (selected) {
+          const r = selected.getBoundingClientRect();
+          if (r.top < 0 || r.bottom > innerHeight * 0.4) scrollBy({ top: r.top - innerHeight * 0.15, behavior: "instant" });
+        }
+      }
+      drawEdit();
+      tellEdit(failed);
+      return;
+    }
+    // A tap on another board's picture picks at the same point once this board is live (T-1574).
+    if (data.type === "pick-at" && Number.isFinite(data.x) && Number.isFinite(data.y)) {
+      const at = document.elementFromPoint(unit(data.x) * innerWidth, unit(data.y) * innerHeight);
+      if (edit) selectEl(at);
+      else pickElement(at);
+      return;
+    }
+    if (data.type === "mode") {
+      picking = data.picking === true;
+      cancel();
+      return;
+    }
     if (data.type === "targets") {
       keys = data.keys;
       revision = data.revision;
@@ -89,10 +151,17 @@
     measure();
   });
   addEventListener("resize", () => { orient(); measure(); });
-  addEventListener("scroll", () => { cancel(); measure(); }, true);
-  for (const event of ["pointerup", "pointercancel", "blur", "pagehide"]) addEventListener(event, cancel, true);
+  addEventListener("scroll", () => { cancel(); measure(); drawEdit(); }, true);
+  for (const event of ["pointercancel", "blur", "pagehide"]) addEventListener(event, cancel, true);
+  addEventListener("pointerup", e => {
+    const tap = (picking || edit) && pending && e.pointerId === pending.id && performance.now() - pending.at < HOLD &&
+      Math.hypot(e.clientX - pending.x, e.clientY - pending.y) <= SLOP && pending.el;
+    cancel();
+    if (tap && edit) selectEl(tap);
+    else if (tap) pickElement(tap);
+  }, true);
   addEventListener("pointermove", e => {
-    if (pending && Math.hypot(e.clientX - pending.x, e.clientY - pending.y) > 9) cancel();
+    if (pending && Math.hypot(e.clientX - pending.x, e.clientY - pending.y) > SLOP) cancel();
   }, true);
   addEventListener("pointerdown", e => {
     cancel();
@@ -100,20 +169,11 @@
     const el = e.target;
     if (!e.isTrusted || !e.isPrimary || e.button !== 0 || !(el instanceof Element) ||
         el === document.body || el.closest("input,textarea,select,[contenteditable=true]")) return;
-    pending = { x: e.clientX, y: e.clientY, timer: setTimeout(() => {
+    pending = { x: e.clientX, y: e.clientY, id: e.pointerId, at: performance.now(), el, timer: setTimeout(() => {
       cancel();
-      if (!document.body.contains(el)) return;
-      const parts = [];
-      for (let n = el; n !== document.body; n = n.parentNode) {
-        if (!n.parentNode || parts.length > 200) return;
-        parts.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
-      }
-      const [x, y, width, height] = rectOf(el);
-      suppressUntil = performance.now() + 1500;
-      measure();
-      report({ type: "pick", key: "element:" + parts.join("."),
-        quote: quoteOf(el), x, y, width, height });
-    }, 450) };
+      if (edit) selectEl(el);
+      else pickElement(el);
+    }, HOLD) };
   }, true);
   for (const type of ["contextmenu", "click", "selectstart"]) addEventListener(type, e => {
     if ((pending && type !== "click") || performance.now() < suppressUntil) {

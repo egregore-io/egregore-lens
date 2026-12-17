@@ -98,11 +98,29 @@ def test_list_filters_and_numeric_order(flags, expected, capsys):
     assert "matching; showing" in output.err
 
 
-@pytest.mark.parametrize("flags,expected", [([], [14, 12, 15]), (["--all"], [16, 14, 12, 15])])
-def test_search_ranks_words_in_title_and_description_and_filters_ideas(flags, expected, capsys):
-    items = [ticket(), ticket(14, status="done"), ticket(15, title="Bridge", description=""),
-             ticket(16, title="Idea bridge repair")]
-    execute(["search", "bridge scope", *flags], [("projects.action_items_list", {"items": items})])
+@pytest.mark.parametrize("flags,include_ideas,expected", [
+    ([], False, [14, 12, 15]),
+    (["--all"], True, [16, 14, 12, 15]),
+])
+def test_search_ranks_words_in_title_and_description_and_filters_ideas(flags, include_ideas, expected, capsys):
+    matches = [
+        {"itemId": f"item-{n}", "ref": f"T-{n}", "title": f"Match {n}", "status": "todo", "priority": "medium", "score": 0.9 - i * 0.1, "matchKind": "hybrid", "passage": ""}
+        for i, n in enumerate(expected)
+    ]
+    calls = execute(
+        ["search", "bridge scope", *flags],
+        [("projects.action_items_search", {"matches": matches, "mode": "hybrid", "modelId": "bge", "total": len(matches), "elapsedMs": 12.3})],
+    )
+    assert calls == [(
+        "projects.action_items_search",
+        {
+            "query": "bridge scope",
+            "include_closed": True,
+            "include_ideas": include_ideas,
+            "include_archived": False,
+            "limit": 20,
+        },
+    )]
     assert re.findall(r"T-(\d+)", capsys.readouterr().out) == [str(n) for n in expected]
 
 

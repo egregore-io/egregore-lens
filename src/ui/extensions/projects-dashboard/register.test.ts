@@ -16,6 +16,10 @@ describe("Projects extension registration", () => {
     const dashboard = extension?.surfaces.find(
       (item) => item.id === "projects-dashboard",
     );
+    expect(extension?.surfaces[0]).toBe(dashboard);
+    expect(extension?.surfaces.find(item => item.id === "projects-preferences")).toMatchObject({
+      preferredSlot: "main", listed: false,
+    });
     expect(dashboard?.label).toBe("Projects Center");
     expect(dashboard?.preferredSlot).toBe("main");
     expect(dashboard?.preferredChrome).toBe("main");

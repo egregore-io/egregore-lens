@@ -68,7 +68,12 @@ export type PeerLink = {
   rosterSynced: boolean;
   rosterRevision: number;
   remoteNodeId?: string | null;
+  /** The peer's Nexus version, last reported when it connected. Older peers omit it. */
+  remoteNexusVersion?: string | null;
   remoteAgentCount: number;
+  /** DMs waiting in this Gateway's outbox for the peer. Absent on Gateways
+   * that cannot queue DMs for a disconnected peer. */
+  queuedDmCount?: number | null;
   lastConnectedAt?: number | null;
   lastDisconnectedAt?: number | null;
   lastError?: string | null;
@@ -81,6 +86,8 @@ export type PeerLinksListResult = {
   node?: string | null;
   ownerName?: string | null;
   fingerprint?: string | null;
+  /** This Gateway's own Nexus version, when it reports one. */
+  localNexusVersion?: string | null;
   links: PeerLink[];
 };
 
@@ -176,6 +183,7 @@ export type PeerSharedThreadsListResult = {
 
 export type PeerLinkDetailResult = {
   link: PeerLink;
+  localNexusVersion?: string | null;
   grants: PeerGrant[];
   sharedThreads: PeerSharedThread[];
   remoteAgents: Array<Record<string, unknown>>;
@@ -579,6 +587,37 @@ export function publishPeerLinksCache(
   notifyPeerLinksCache();
 }
 
+/** A Gateway that queues DMs for a disconnected peer reports queuedDmCount on
+ * every link; an approved link that is not in error then accepts a DM while the
+ * peer is away and delivers it on reconnect. Refused, pending or errored links,
+ * and Gateways without the queue, still refuse the send. */
+export function peerLinkQueuesDms(
+  link: Pick<PeerLink, "approvalState" | "status" | "queuedDmCount"> | null | undefined,
+): boolean {
+  return Boolean(
+    link &&
+      link.approvalState === "approved" &&
+      link.status !== "error" &&
+      typeof link.queuedDmCount === "number",
+  );
+}
+
+/** Trimmed version text, or null when the Gateway gave none. */
+export function cleanNexusVersion(value: string | null | undefined): string | null {
+  const clean = typeof value === "string" ? value.trim() : "";
+  return clean ? clean : null;
+}
+
+/** True only when both sides reported a version and they differ. */
+export function nexusVersionsDiffer(
+  remote: string | null | undefined,
+  local: string | null | undefined,
+): boolean {
+  const a = cleanNexusVersion(remote)?.replace(/^v/i, "");
+  const b = cleanNexusVersion(local)?.replace(/^v/i, "");
+  return Boolean(a && b && a !== b);
+}
+
 export function isOwnerPeerLink(
   link: Pick<PeerLink, "mode"> | null | undefined,
 ): boolean {
@@ -747,6 +786,7 @@ export type PeerLinksState = {
   localNode: string | null;
   localOwnerName: string | null;
   localFingerprint: string | null;
+  localNexusVersion: string | null;
   links: PeerLink[];
   invites: PeerInvite[];
   sharedThreadsByNode: Record<string, PeerSharedThread[]>;
@@ -765,6 +805,7 @@ function emptyPeerLinksState(
     localNode: null,
     localOwnerName: null,
     localFingerprint: null,
+    localNexusVersion: null,
     links: [],
     invites: [],
     sharedThreadsByNode: {},
@@ -940,6 +981,7 @@ export function usePeerLinks(
         localNode: linksRes.node ?? invitesRes.node ?? null,
         localOwnerName: linksRes.ownerName ?? null,
         localFingerprint: linksRes.fingerprint ?? null,
+        localNexusVersion: cleanNexusVersion(linksRes.localNexusVersion),
         links,
         invites: Array.isArray(invitesRes.invites) ? invitesRes.invites : [],
         sharedThreadsByNode,

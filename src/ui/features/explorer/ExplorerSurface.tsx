@@ -73,6 +73,7 @@ export function ExplorerSurface({
   const canChangeFace = Boolean(pane && updatePaneParams);
   const [editorBusy, setEditorBusy] = useState(false);
   const desktop = canChangeFace && !phone;
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const treeRef = useRef<HTMLElement>(null);
   let browsing = phone && mode === "browse" && !editorBusy;
   const nextFaceFocus = useRef<WorkspaceFilesMode | null>(null);
@@ -148,6 +149,7 @@ export function ExplorerSurface({
     contextScopeSnapshot,
     instanceState: contract?.instanceState,
     onExternalFileOpen: (path, run, options) => {
+      setDrawerOpen(false);
       changeFace("edit");
       const finish = () => {
         if (options?.commentThreadRef) {
@@ -215,16 +217,27 @@ export function ExplorerSurface({
   const [commentsWidthPx, setCommentsWidthPx] = useState<number | null>(null);
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
   const legacyTreeOpen = !canChangeFace && explorer.treeOpen;
-  const sideTreeOpen = desktop && !versions.panelPath && explorer.treeOpen;
-  const leftPaneOpen = legacyTreeOpen || sideTreeOpen || Boolean(versions.panelPath);
+  const sideTreeOpen = desktop && !versions.panelPath && drawerOpen;
+  const dismissTree = () => {
+    setDrawerOpen(false);
+    bodyRef.current?.querySelector<HTMLElement>(".files-rail-all-files")?.focus();
+  };
+  useLayoutEffect(() => {
+    if (!desktop || versions.panelPath || pane?.active === false) setDrawerOpen(false);
+  }, [desktop, versions.panelPath, pane?.active]);
+  useLayoutEffect(() => {
+    if (sideTreeOpen) treeRef.current?.focus();
+  }, [sideTreeOpen]);
+  const leftPaneOpen = legacyTreeOpen || Boolean(versions.panelPath);
   const showTree = () => {
     if (versions.panelPath) versions.closeVersions();
-    explorer.setTreeOpen(true);
-    window.requestAnimationFrame(() => treeRef.current?.focus());
+    setDrawerOpen(true);
+    treeRef.current?.focus();
   };
   const commentsPaneOpen = Boolean(comments.panel);
   const sidePaneOpen = leftPaneOpen || commentsPaneOpen;
   const openFromBrowser = (path: string, label: string, run: () => void) => {
+    setDrawerOpen(false);
     changeFace("edit", true);
     setTreeFolder(parentFolder(path));
     if (leaveGuardRef.current) {
@@ -251,7 +264,7 @@ export function ExplorerSurface({
     }
   });
   const openTreeFile = (node: FileTreeNode) => {
-    if (browsing && isShowingFile(node.path)) {
+    if ((browsing || sideTreeOpen) && isShowingFile(node.path)) {
       changeFace("edit", true);
       return;
     }
@@ -283,7 +296,11 @@ export function ExplorerSurface({
       registerArtifactRoot: runtime.artifacts.registerArtifactRoot,
     });
   };
-  const openProjectFile = (path: string) => routeFileOpen(path, () => {
+  const routeTreeSelection = (path: string, open: () => boolean | void) => {
+    if (sideTreeOpen) dismissTree();
+    return routeFileOpen(path, open);
+  };
+  const openProjectFile = (path: string) => routeTreeSelection(path, () => {
     if (isShowingFile(path)) {
       changeFace("edit", true);
       return true;
@@ -445,7 +462,7 @@ export function ExplorerSurface({
       directOpenOnTap={phone}
       initialCollapsed={persistedCollapsedFolders}
       onCollapsedChange={handleCollapsedFoldersChange}
-      onOpenFile={node => routeFileOpen(node.path, () => openTreeFile(node))}
+      onOpenFile={node => routeTreeSelection(node.path, () => openTreeFile(node))}
       onOpenInRightRail={canChangeFace ? undefined : path => routeFileOpen(path, () => openInRightRail(path))}
       onOpenDefault={openDefaultPath}
       syncedPaths={syncedPaths}
@@ -491,22 +508,26 @@ export function ExplorerSurface({
     </div>
   ) : null;
   const sideTree = desktop ? (
-    <section ref={treeRef} tabIndex={-1} className="file-tree-pane files-side-tree" aria-label="File tree">
-      <header className="files-side-tree-head">
-        <span>Explorer</span>
-        <IconButton aria-label="Hide file tree" onClick={() => explorer.setTreeOpen(false)}
-          title="Hide the tree" type="button" variant="ghost">
-          <PanelLeftClose size={14} />
-        </IconButton>
-      </header>
-      {allFilesPane}
-    </section>
+    <div className="files-tree-drawer">
+      <button type="button" className="files-tree-backdrop" tabIndex={-1}
+        aria-label="Dismiss file tree" onClick={dismissTree} />
+      <section ref={treeRef} tabIndex={-1} className="file-tree-pane files-side-tree" aria-label="File tree">
+        <header className="files-side-tree-head">
+          <span>Explorer</span>
+          <IconButton aria-label="Hide file tree" onClick={dismissTree}
+            title="Hide the tree" type="button" variant="ghost">
+            <PanelLeftClose size={14} />
+          </IconButton>
+        </header>
+        {allFilesPane}
+      </section>
+    </div>
   ) : null;
   const filesRail: FilesRailControls | undefined = canChangeFace ? {
     browsing,
     allFilesPane: desktop ? null : allFilesPane,
     onShowAllFiles: () => {
-      if (desktop) return showTree();
+      if (desktop) return sideTreeOpen ? dismissTree() : showTree();
       if (!browsing) changeFace("browse", true);
     },
     onUp: goUp,
@@ -514,7 +535,7 @@ export function ExplorerSurface({
     upLabel: browsing ? "Up one folder" : "Show this file in All files",
     folderPath: treeFolder,
     onSubmitFolderPath: submitFolderPath,
-    showTreeToggle: !phone && !browsing && !versions.panelPath,
+    treeDrawerOpen: desktop ? sideTreeOpen : undefined,
   } : undefined;
 
   return (
@@ -528,6 +549,11 @@ export function ExplorerSurface({
       </CompanionContent>
       <div
         ref={bodyRef}
+        onKeyDown={event => {
+          if (!sideTreeOpen || event.key !== "Escape" || event.defaultPrevented) return;
+          event.stopPropagation();
+          dismissTree();
+        }}
         className="explorer-body"
         aria-label="Files"
         role="region"
@@ -682,12 +708,14 @@ export function ExplorerSurface({
             }
           }}
           onSelectFile={(path) => {
+            setDrawerOpen(false);
             // A file sub-tab is highlighted: the body shows that file.
             changeFace("edit", true);
             explorer.selectOpenFileTab(path);
           }}
           onCloseFile={explorer.closeOpenFile}
           onNewTab={() => {
+            setDrawerOpen(false);
             changeFace("edit", true);
             explorer.startNewFileTab();
           }}

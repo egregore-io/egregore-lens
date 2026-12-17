@@ -1,3 +1,4 @@
+import { useLensDesign } from "./projectDesign";
 import {
   useCallback,
   useEffect,
@@ -11,7 +12,7 @@ import {
 } from "react";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import {
-  BookOpen, Clapperboard, Clock3, ClipboardList, ChevronDown, LayoutDashboard, MessagesSquare, Plus, Puzzle, Settings,
+  BookOpen, Clock3, ClipboardList, ChevronDown, LayoutDashboard, MessagesSquare, Plus, Puzzle, Settings,
   Check,
   Code2,
   ArrowUpRight,
@@ -89,7 +90,14 @@ import type {
   ProjectIntegrationOpenTarget,
 } from "@/ports";
 import { codingResourceIsReadOnly } from "./projectCodingModel";
-import { readAppearance, type Appearance, type ThemeTab } from "./projectAppearance";
+import { ThemeScope } from "@/ui/design/ThemeScope";
+import { DEFAULT_APPEARANCE, projectThemeScope, readAppearance, type Appearance, type ThemeTab } from "./projectAppearance";
+import {
+  seedProjectAppearance,
+  seedProjectAppearances,
+  syncRuntimeAppearancePersistence,
+  useProjectAppearanceState,
+} from "./ProjectThemeScope";
 import "./projectDock.css";
 import { ProjectThemes } from "./ProjectThemes";
 import { ProjectsHome } from "./ProjectsHome";
@@ -117,9 +125,14 @@ import {
 } from "@/ui/extensions/host";
 import { PROJECTS_DASHBOARD_SURFACE_ID, dashboardPlaceFromSubView, dashboardSubView } from "./projectsDashboardSubView";
 import { ProjectNerveCenterTab, type NerveCenterPage, type NerveCenterTarget } from "./ProjectNerveCenterTab";
+import {
+  readPersistedDocumentReader,
+  type PersistedDocumentReader,
+} from "../project-wiki/ProjectDocumentSurface";
 import { isWorkspaceResource, ProjectReposPanel, type FolderLinkOutcome } from "./projectWorkspaces";
 import { PageDraftsProvider } from "../project-wiki/pageDrafts";
 import "./projects-dashboard.css";
+import "./projectDeco.css";
 
 type DashboardScope = { kind: "home" } | { kind: "project"; projectId: string };
 
@@ -152,6 +165,28 @@ function initialDashboardPlace(contract: ExtensionSurfaceRenderProps["contract"]
     if (typeof value === "string") fields[key] = value;
   }
   return dashboardPlaceFromSubView(fields);
+}
+
+function initialDocumentReader(
+  contract: ExtensionSurfaceRenderProps["contract"],
+  projectId: string,
+  page: NerveCenterPage | null,
+): PersistedDocumentReader | null {
+  if (!projectId || !page) return null;
+  const raw = contract.instanceState?.snapshot.documentReader;
+  const matched = readPersistedDocumentReader(raw, {
+    projectId,
+    kind: page.kind,
+    slug: page.slug,
+  });
+  if (!matched) return null;
+  return {
+    projectId,
+    kind: page.kind,
+    slug: page.slug,
+    ...(matched.sectioned !== undefined ? { sectioned: matched.sectioned } : {}),
+    chapterId: matched.chapterId ?? null,
+  };
 }
 
 function DashboardSurface({
@@ -298,6 +333,24 @@ function DashboardSurface({
   const projectGeneration = visit.projectId === projectId ? visit : Object.freeze({ projectId });
   if (projectGeneration !== visit) setVisit(projectGeneration);
   const [initialPlace] = useState(() => initialDashboardPlace(contract, projectId));
+  const restoredNervePageRef = useRef<{ projectId: string; kind: string; slug: string } | null>(
+    initialPlace?.tab === "nerve-center" && initialPlace.page && projectId
+      ? { projectId, kind: initialPlace.page.kind, slug: initialPlace.page.slug }
+      : null,
+  );
+  const [documentReaderState, setDocumentReaderState] = useState<{
+    visit: ProjectVisit;
+    reader: PersistedDocumentReader | null;
+  } | null>(() => {
+    const restored = initialDocumentReader(
+      contract,
+      projectId,
+      initialPlace?.tab === "nerve-center" ? initialPlace.page : null,
+    );
+    return restored ? { visit: projectGeneration, reader: restored } : null;
+  });
+  const activeDocumentReader =
+    documentReaderState?.visit === projectGeneration ? documentReaderState.reader : null;
   const currentProjectGeneration = useRef<ProjectVisit | null>(null);
   const [dashboardTabState, setDashboardTabState] = useState<{
     visit: ProjectVisit;
@@ -423,8 +476,22 @@ function DashboardSurface({
     if (!instanceState) return;
     const next = projectId && dashboardPlace ? { projectId, ...dashboardPlace } : null;
     const previous = instanceState.snapshot.dashboardPlace ?? null;
-    if (JSON.stringify(previous) !== JSON.stringify(next)) instanceState.patch({ dashboardPlace: next });
-  }, [dashboardPlace, instanceState, projectId]);
+    const nextReader =
+      projectId &&
+      effectiveDashboardTab === "nerve-center" &&
+      nerveState.page &&
+      activeDocumentReader &&
+      activeDocumentReader.projectId === projectId &&
+      activeDocumentReader.kind === nerveState.page.kind &&
+      activeDocumentReader.slug === nerveState.page.slug
+        ? activeDocumentReader
+        : null;
+    const previousReader = instanceState.snapshot.documentReader ?? null;
+    const patch: Record<string, unknown> = {};
+    if (JSON.stringify(previous) !== JSON.stringify(next)) patch.dashboardPlace = next;
+    if (JSON.stringify(previousReader) !== JSON.stringify(nextReader)) patch.documentReader = nextReader;
+    if (Object.keys(patch).length > 0) instanceState.patch(patch as never);
+  }, [activeDocumentReader, dashboardPlace, effectiveDashboardTab, instanceState, nerveState.page, projectId]);
   // The project bar's "you are here" (C-015): the main Control Center
   // publishes its tab and Nerve Center page whenever they change.
   const publishedProjectId = scope.kind === "project" ? scope.projectId : null;
@@ -505,6 +572,7 @@ function DashboardSurface({
     currentProjectGeneration,
     detailReads,
     setDetailState,
+    runtime,
   );
   const refreshVisitDetail = useCallback(
     (targetProjectId: string) => loadProjectDetail(targetProjectId, projectGeneration),
@@ -659,6 +727,8 @@ function DashboardSurface({
       void projectsSource.list().then(result => {
         if (!active || request !== projectsInventoryReads.current.started) return;
         timeoutAttempts = 0;
+        syncRuntimeAppearancePersistence(runtime);
+        seedProjectAppearances(projectsSource, result.projects);
         setProjectsListError("");
         setProjectsInventoryState({
           source: projectsSource,
@@ -1040,25 +1110,71 @@ function DashboardSurface({
       onOpenConcierge={openConcierge}
       onOpenProjectWiki={() => openProjectWiki()}
       codingModeAvailable={codingModeAvailable}
-      onProjectUpdated={(project) =>
+      onProjectUpdated={(project) => {
+        syncRuntimeAppearancePersistence(runtime);
+        seedProjectAppearance(projectsSource, project.id, project.metadata?.appearance ?? null);
         setDetailState((current) =>
           current.detail?.project.id === project.id
             ? { ...current, detail: { ...current.detail, project } }
             : current,
-        )
-      }
+        );
+      }}
     />
   );
 
   const currentDetail = projectDetail?.project.id === projectId ? projectDetail : null;
+  syncRuntimeAppearancePersistence(runtime);
+  const cachedAppearanceState = useProjectAppearanceState(
+    scope.kind === "project" ? projectId : null,
+    { fetch: false, projects: projectsSource },
+  );
+  const selectedProjectAppearanceKnown =
+    selectedProject !== undefined &&
+    selectedProject !== null &&
+    "appearance" in selectedProject &&
+    selectedProject.appearance !== undefined;
+  const detailSettled = detailState.visit === projectGeneration && detailState.current;
 
   const editing = preview?.visit === projectGeneration ? preview : null;
-  const theme = editing?.value ?? readAppearance(currentDetail?.project.metadata?.appearance);
-  const center: ThemeTab = effectiveDashboardTab === "nerve-center" ? "nerve"
+  const themeKnown =
+    Boolean(editing) ||
+    Boolean(currentDetail) ||
+    selectedProjectAppearanceKnown ||
+    cachedAppearanceState.ready ||
+    detailSettled;
+  const [coldThemeTimedOutVisit, setColdThemeTimedOutVisit] = useState<ProjectVisit | null>(null);
+  useEffect(() => {
+    if (scope.kind !== "project" || themeKnown || Boolean(error)) return;
+    const visit = projectGeneration;
+    const timer = window.setTimeout(() => {
+      setColdThemeTimedOutVisit(visit);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [scope.kind, themeKnown, error, projectGeneration]);
+  const themePending =
+    scope.kind === "project" &&
+    !themeKnown &&
+    !error &&
+    coldThemeTimedOutVisit !== projectGeneration;
+  const theme =
+    editing?.value ??
+    (currentDetail
+      ? readAppearance(currentDetail.project.metadata?.appearance)
+      : cachedAppearanceState.ready
+        ? (cachedAppearanceState.appearance ?? DEFAULT_APPEARANCE)
+        : selectedProjectAppearanceKnown
+          ? readAppearance(selectedProject.appearance)
+          : DEFAULT_APPEARANCE);
+  const themedTab: ThemeTab | undefined = effectiveDashboardTab === "nerve-center" ? "nerve"
     : effectiveDashboardTab === "action-board" ? "board"
     : effectiveDashboardTab === "jobs" ? "jobs"
     : effectiveDashboardTab === "threads" ? "threads"
-    : effectiveDashboardTab === "overview" ? "control" : editing?.center ?? "control";
+    : effectiveDashboardTab === "overview" ? "control" : undefined;
+  const center = themedTab ?? editing?.center ?? "control";
+  const themeScope = {
+    ...projectThemeScope(theme, themedTab, useLensDesign()),
+    ...(themedTab ? { "data-pc-layout": theme[themedTab].layout } : {}),
+  };
   const showThemes = () => {
     if (editing) { setPreview(null); return; }
     setPreview({ visit: projectGeneration, value: theme, center });
@@ -1148,7 +1264,8 @@ function DashboardSurface({
       <ProjectVisitFence visit={projectGeneration} current={currentProjectGeneration} />
       {/* Workspace navigation stays mounted across project tabs. */}
       <div className="lens-projects-dashboard-inner" data-project={scope.kind === "project" || undefined}
-        data-glance={scope.kind === "project" && atAGlance || undefined}>
+        data-glance={scope.kind === "project" && atAGlance || undefined}
+        data-theme-pending={themePending ? "true" : undefined}>
         {(error || projectsListError) ? (
           <div className="lens-projects-error">{error || projectsListError}</div>
         ) : null}
@@ -1217,6 +1334,7 @@ function DashboardSurface({
               openCommentCount={openCommentCount}
               onChange={selectWorkspaceTab}
               themesOpen={Boolean(editing)}
+              deco={themeScope["data-pc-design"] === "deco"}
             />
             <div className="pc-quick">
               <details key={effectiveDashboardTab} onBlur={event => {
@@ -1284,6 +1402,8 @@ function DashboardSurface({
           preview={theme} change={value => setPreview({ visit: projectGeneration, value, center })}
           navigate={showCenter} close={() => setPreview(null)} onSaved={project => {
             if (currentProjectGeneration.current !== projectGeneration) return;
+            syncRuntimeAppearancePersistence(runtime);
+            seedProjectAppearance(projectsSource, project.id, project.metadata?.appearance ?? null);
             setDetailState(old => old.detail?.project.id === project.id ? { ...old, detail: { ...old.detail, project } } : old);
             setPreview(null);
           }} />}
@@ -1303,20 +1423,23 @@ function DashboardSurface({
               />
         )}
         {scope.kind === "project" ? (
+          <ThemeScope value={themeScope}>
           <div ref={contentPane}
+            data-project-page={effectiveDashboardTab}
             data-board-layout={effectiveDashboardTab === "action-board" ? theme.board.layout : undefined}
             data-jobs-layout={effectiveDashboardTab === "jobs" ? theme.jobs.layout : undefined}
             data-threads-layout={effectiveDashboardTab === "threads" ? theme.threads.layout : undefined}
             data-control-layout={effectiveDashboardTab === "overview" ? theme.control.layout : undefined}
             data-nerve-layout={effectiveDashboardTab === "nerve-center" ? theme.nerve.layout : undefined}
-            data-pc-accent={["overview", "nerve-center", "action-board", "jobs", "threads"].includes(effectiveDashboardTab) ? theme[center].accent : undefined}
-            data-pc-finish={["overview", "nerve-center", "action-board", "jobs", "threads"].includes(effectiveDashboardTab) ? theme[center].finish : undefined}
+            {...themeScope}
             aria-labelledby={phone || activeIntegrationTab === agentEntry || effectiveDashboardTab === "statistics" ? undefined : `project-dashboard-tab-${effectiveDashboardTab}`}
             aria-label={phone || activeIntegrationTab === agentEntry || effectiveDashboardTab === "statistics" ? sectionLabel : undefined}
             className="lens-projects-tab-panel"
             id="project-dashboard-panel"
             role={phone ? "region" : "tabpanel"}
           >
+            {themeScope["data-pc-design"] === "deco" && effectiveDashboardTab === "reports" &&
+              <h1 className="pc-reports-title">Recent reports</h1>}
             {effectiveDashboardTab === "statistics" ? (
               <ProjectStatistics key={scope.projectId} projectId={scope.projectId} name={selectedProject?.name ?? "Project"}
                 owner={actionItemsSource} revision={JSON.stringify(scopedActions.map(item => [item.id, item.updatedAt, item.status, item.assignee?.id]))}
@@ -1389,6 +1512,8 @@ function DashboardSurface({
               />
             ) : effectiveDashboardTab === "threads" ? (
               <ProjectCommentThreads
+                projectName={selectedProject?.name}
+                onOpenDecision={openProjectDecision}
                 initialSearch={filterAuthor?.visit === projectGeneration ? filterAuthor.name : ""}
                 onLaunch={agentEntry && currentDetail ? text => launch("launch", text) : undefined}
                 onTasks={actionItemsSource ? () => chooseDashboardTab("action-board") : undefined}
@@ -1431,8 +1556,12 @@ function DashboardSurface({
                 board={Boolean(actionItemsSource)} go={chooseDashboardTab}
                 tickets={boardUnavailable || loadedActionSource !== actionItemsSource ? null : scopedActions}
                 openTicket={id => openProjectTicket(id)}
-                onSaved={project => setDetailState(current => current.detail?.project.id === project.id
-                  ? { ...current, detail: { ...current.detail, project } } : current)}>
+                onSaved={project => {
+                  syncRuntimeAppearancePersistence(runtime);
+                  seedProjectAppearance(projectsSource, project.id, project.metadata?.appearance ?? null);
+                  setDetailState(current => current.detail?.project.id === project.id
+                    ? { ...current, detail: { ...current.detail, project } } : current);
+                }}>
                 <ProjectRolesTab projectId={scope.projectId} projectName={selectedProject?.name} />
               </ProjectSettings> : <p>Loading project settings…</p>
             ) : effectiveDashboardTab === "decisions" ? (
@@ -1478,7 +1607,91 @@ function DashboardSurface({
                 target={nerveState.target}
                 page={nerveState.page}
                 onTarget={(target) => updateNerveState({ target })}
-                onPage={(page) => updateNerveState({ page })}
+                onPage={(page) => {
+                  restoredNervePageRef.current = null;
+                  if (!page) {
+                    setDocumentReaderState({ visit: projectGeneration, reader: null });
+                  }
+                  updateNerveState({ page });
+                }}
+                onRedirectedDocument={(next) => {
+                  if (
+                    restoredNervePageRef.current &&
+                    restoredNervePageRef.current.projectId === next.projectId
+                  ) {
+                    restoredNervePageRef.current = {
+                      projectId: next.projectId,
+                      kind: next.kind,
+                      slug: next.slug,
+                    };
+                  }
+                  setDocumentReaderState((previous) => {
+                    if (
+                      previous?.visit !== projectGeneration ||
+                      !previous.reader ||
+                      previous.reader.projectId !== next.projectId
+                    ) {
+                      return previous;
+                    }
+                    return {
+                      visit: projectGeneration,
+                      reader: {
+                        ...previous.reader,
+                        kind: next.kind,
+                        slug: next.slug,
+                      },
+                    };
+                  });
+                  updateNerveState({
+                    page: { kind: next.kind, slug: next.slug, ...(next.title ? { title: next.title } : {}) },
+                  });
+                }}
+                initialReaderLocation={
+                  nerveState.page
+                    ? readPersistedDocumentReader(activeDocumentReader, {
+                        projectId: scope.projectId,
+                        kind: nerveState.page.kind,
+                        slug: nerveState.page.slug,
+                      })
+                    : null
+                }
+                onReaderLocationChange={(location) => {
+                  if (!nerveState.page) return;
+                  setDocumentReaderState({
+                    visit: projectGeneration,
+                    reader: {
+                      projectId: scope.projectId,
+                      kind: nerveState.page.kind,
+                      slug: nerveState.page.slug,
+                      sectioned: location.sectioned,
+                      chapterId: location.chapterId,
+                    },
+                  });
+                }}
+                onDocLoaded={(loaded) => {
+                  const restored = restoredNervePageRef.current;
+                  if (
+                    restored &&
+                    restored.projectId === loaded.projectId &&
+                    restored.kind === loaded.kind &&
+                    restored.slug === loaded.slug
+                  ) {
+                    restoredNervePageRef.current = null;
+                  }
+                }}
+                onMissingDocument={(missing) => {
+                  const restored = restoredNervePageRef.current;
+                  if (
+                    restored &&
+                    restored.projectId === missing.projectId &&
+                    restored.kind === missing.kind &&
+                    restored.slug === missing.slug
+                  ) {
+                    restoredNervePageRef.current = null;
+                    setDocumentReaderState({ visit: projectGeneration, reader: null });
+                    updateNerveState({ page: null });
+                  }
+                }}
                 onOpenDocumentTab={(page) => {
                   if (!contract.capabilities.layout.available) return;
                   contract.capabilities.layout.openSurface(
@@ -1493,6 +1706,7 @@ function DashboardSurface({
               />
             )}
           </div>
+          </ThemeScope>
         ) : null}
 
       </div>
@@ -1506,6 +1720,7 @@ function ProjectDashboardTabs({
   integrationTabs,
   openCommentCount,
   themesOpen,
+  deco,
   onChange,
 }: {
   active: ActiveProjectDashboardTab;
@@ -1513,6 +1728,7 @@ function ProjectDashboardTabs({
   integrationTabs: readonly ProjectIntegrationTabEntry[];
   openCommentCount: number | null;
   themesOpen: boolean;
+  deco: boolean;
   onChange(tab: ActiveProjectDashboardTab): void;
 }) {
   const strip = useRef<HTMLDivElement>(null);
@@ -1563,7 +1779,7 @@ function ProjectDashboardTabs({
       {ordered.map((item, index) => {
         const Icon = item.id === "overview" ? LayoutDashboard : item.id === "nerve-center" ? BookOpen
           : item.id === "threads" ? MessagesSquare : item.id === "action-board" ? ClipboardList : item.id === "jobs" ? Clock3
-          : item.id.startsWith("integration:") ? (item.id.endsWith(":video") ? Clapperboard : Puzzle) : null;
+          : item.id.startsWith("integration:") ? Puzzle : null;
         return (
         <button
           key={item.id}
@@ -1595,7 +1811,7 @@ function ProjectDashboardTabs({
           title={item.title ?? item.label}
         >
           {Icon && <Icon size={16} aria-hidden="true" />}
-          <span>{item.id === "overview" ? "Control Center" : item.label}</span>
+          <span>{item.id === "overview" ? (deco ? "Overview" : "Control Center") : item.label}</span>
           {item.count?.text != null ? (
             <StatusBadge aria-hidden="true" className="lens-projects-tab-count">
               {item.count.text}
@@ -1836,6 +2052,7 @@ function useSequencedProjectDetail(
     sequence: number;
     current: boolean;
   })) => void,
+  runtime: LensRuntimeContract,
 ): (projectId: string, expectedVisit?: ProjectVisit | null) => Promise<ProjectDetail | null> {
   return useCallback(
     async (projectId: string, expectedVisit?: ProjectVisit | null) => {
@@ -1844,6 +2061,10 @@ function useSequencedProjectDetail(
       const sequence = ++reads.current.started;
       setDetailState((prev) => (prev.current ? { ...prev, current: false } : prev));
       const detail = await getProject(projectId);
+      if (detail?.project?.id === projectId) {
+        syncRuntimeAppearancePersistence(runtime);
+        seedProjectAppearance(runtime.projects, projectId, detail.project.metadata?.appearance ?? null);
+      }
       const current =
         visit !== null &&
         currentVisit.current === visit &&
@@ -1859,7 +2080,7 @@ function useSequencedProjectDetail(
       });
       return detail;
     },
-    [currentVisit, reads, setDetailState],
+    [currentVisit, reads, runtime, setDetailState],
   );
 }
 

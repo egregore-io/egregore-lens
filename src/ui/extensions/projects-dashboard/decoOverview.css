@@ -1,0 +1,114 @@
+.deco-overview {
+  --g: var(--pc-form-gap);
+  --p: var(--pc-form-pad);
+  --base: var(--pc-form-card);
+  display: grid;
+  grid-template-columns: minmax(0,2.6fr) minmax(19rem,1fr);
+  gap: var(--g);
+  align-items: start;
+  font-size: var(--lens-text-sm);
+  & * { min-width: 0; }
+  & :is(.deco-main,.deco-side,.deco-two) { display: grid; gap: var(--g); }
+  & .deco-two {
+    grid-template-columns: repeat(auto-fit,minmax(min(100%,19rem),1fr));
+    align-items: start;
+  }
+  & :is(.deco-main,.deco-side,.deco-two) > section, & .deco-side > .lens-projects-widget-frame {
+    padding: var(--p);
+    border: 1px solid var(--pc-form-line);
+    background: var(--base);
+    border-radius: var(--lens-radius-xl);
+  }
+  & :is(.deco-main,.deco-side,.deco-two) > section {
+    & h2, & button, & .deco-split { display: flex; align-items: center; gap: .6em; }
+    & button {
+      cursor: pointer; border: none; padding: 0; font: inherit;
+      background: none; color: inherit; text-align: left;
+    }
+    & button:hover { color: var(--lens-accent); }
+    & small { color: var(--m); font-size: .86em; }
+    & svg { width: 1.2em; height: 1.2em; flex: none; }
+    & h2 { flex-wrap: wrap; font-size: 1.1rem; letter-spacing: -.02em; margin: 0 0 1.2rem; font-weight: 550; }
+    & h2 button { gap: .22em; font-size: .82em; color: var(--m); margin-left: auto; }
+    & .deco-split { justify-content: space-between; }
+    & .deco-row {
+      width: 100%; padding: .85em 0; font-size: .95em; overflow-wrap: anywhere;
+      & b { font-weight: 500; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      & > small { flex: none; margin-left: auto; }
+      & .person { color: inherit; background: none; padding: 0; font-size: inherit; }
+      & .deco-state { flex: none; margin-left: auto; font-size: .84em; border-radius: 1em; max-width: 32%; background: var(--lens-bg-hover); padding: .22em .58em; }
+      & .deco-task { flex: 1; }
+      & .deco-task small { display: flex; align-items: center; gap: .42em; flex-wrap: wrap; margin-top: .28em; }
+      & time { white-space: nowrap; }
+      & > b { display: block; white-space: nowrap; text-overflow: ellipsis; }
+      & > svg:last-child { color: var(--m); width: 1em; }
+      & .deco-state[data-state=done] { color: var(--t2); }
+      & .deco-state[data-state=review] { color: var(--lens-warning); }
+      & .deco-state[data-state=blocked] { color: var(--lens-danger); }
+      & .deco-state:is([data-state=done],[data-state=review],[data-state=blocked]) {
+        background: color-mix(in srgb,currentColor 10%,var(--base));
+      }
+    }
+    & .deco-row + .deco-row { border-top: 1px solid var(--pc-form-line); }
+  }
+  & .deco-main > section.deco-lead {
+    position: relative; isolation: isolate; overflow: hidden;
+    background: var(--pc-form-cover);
+    display: flex; flex-direction: column; justify-content: center;
+    padding: clamp(1.25rem,2.35cqi,3rem) clamp(1.55rem,3cqi,3.6rem); min-height: clamp(21rem,27cqi,29rem);
+    &::before {
+      content: ""; position: absolute; z-index: -1; width: 66%; inset: -6% -8% -12% auto;
+      background: url("../../design/projectDeco.svg#horizon") center / cover no-repeat;
+      mask-image: linear-gradient(to right,transparent,black 28%);
+    }
+    & div { display: flex; gap: .66rem; align-items: center; flex-wrap: wrap; }
+    & h2 { display: block; font-size: clamp(2.4rem,4.8cqi,5.4rem); font-weight: 550;
+      max-width: 62%; line-height: .99; letter-spacing: -.06em; margin: 1.1rem 0; overflow-wrap: anywhere; }
+    & p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--m); margin: 0 0 1.2em; max-width: min(28ch,60%); overflow-wrap: anywhere; }
+    & button { padding: .75em .95em; border-radius: var(--lens-radius-lg); background: var(--lens-bg-primary); }
+    & button:first-child { background: color-mix(in srgb,var(--fg) 10%,var(--base)); }
+  }
+  & .deco-progress {
+    & .deco-split { flex-wrap: wrap; }
+    & strong { font-size: 2.85rem; font-weight: 520; letter-spacing: -.056em; }
+    & ul { list-style: none; margin: 0; padding: 0; }
+    & .overview-track-row { display: flex; justify-content: space-between; padding: .45rem 0; }
+    & .overview-track-bar, & .overview-track-legend { display: none; }
+  }
+  & .deco-ticks {
+    height: 1.7rem; margin: .55rem 0 1rem; background: var(--pc-form-line);
+    mask-image: repeating-linear-gradient(to right,black 0 4px,transparent 4px 7px);
+    & div { background: var(--fg); height: 100%; }
+  }
+  & .deco-agents { display: flex; flex-wrap: wrap; gap: .42rem; justify-content: space-between; }
+  & .deco-agents button svg { width: clamp(1.9rem,2.55cqi,3.1rem); height: auto; }
+  & .deco-bars {
+    display: flex; align-items: end; gap: 3px; height: 3.6em;
+    & i { background: var(--m); min-height: 2px; flex: 1; }
+  }
+  /* The pane includes the gutters. Size the two work cards by their
+     available width, independently of the project summary column. */
+  @container projects-dashboard (max-width: 62.5rem) {
+    grid-template-columns: minmax(0,1fr);
+    & .deco-main, & .deco-side { display: contents; }
+    & .deco-lead { order: -4; }
+    & .deco-needs { order: -3; }
+    & .deco-progress { order: -2; }
+  }
+  @container project-glance (max-width:720px) {
+    & .deco-main > section.deco-lead h2 { max-width: 90%; }
+    & .deco-main > section.deco-lead::before { width: 71%; right: -12%; mask-image: linear-gradient(to right,transparent,black 62%); }
+  }
+}
+
+@container project-glance (max-width:540px) {
+  .deco-overview .deco-main > section.deco-lead {
+    padding: 1.25rem;
+    min-height: 17rem;
+    & h2 { font-size: 2.45rem; }
+    & div { gap: .4rem; }
+    & button { font-size: .8rem; padding: .62rem; }
+    &::before { width: 75%; right: -20%; mask-image: linear-gradient(to right,transparent,black 54%); }
+    & p { font-size: .88rem; }
+  }
+}

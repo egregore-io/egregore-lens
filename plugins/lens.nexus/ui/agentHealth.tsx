@@ -3,6 +3,7 @@ import {
   harnessLabel,
   isHumanMember,
   isRemoteMember,
+  isSignInRequiredPresence,
   remoteNodeOf,
   visibleMembers,
   type NexusMember,
@@ -20,14 +21,36 @@ const NO_ALERTS: readonly AgentHealthAlert[] = [];
  * running but takes no input (T-547). Plain offline is not an alert: paused
  * and retired agents are offline on purpose.
  */
-const SETUP_PRESENCE = new Set(["needs_setup", "setup_required", "needs_login", "login_required", "needs_sign_in"]);
 const UNREACHABLE_PRESENCE = new Set(["unreachable", "not_responding", "unresponsive"]);
 
 export function healthKind(presence: string | null | undefined): AgentHealthAlert["kind"] | null {
   const value = presence?.trim().toLowerCase() ?? "";
-  if (SETUP_PRESENCE.has(value)) return "setup";
+  if (isSignInRequiredPresence(value)) return "setup";
   if (UNREACHABLE_PRESENCE.has(value)) return "unreachable";
   return null;
+}
+
+/**
+ * The sign-in action (T-198): open the agent's lane, where the composer shows
+ * its health alert and the terminal to finish in. The Needs-you alert and every
+ * roster row or card that shows "Sign-in required" go through here. Returns
+ * false when the member is not an agent in a health state or has no session.
+ */
+export function openAgentHealthLane(
+  ui: Pick<NexusUi, "openConversation" | "isOwnerRemoteNode">,
+  member: NexusMember,
+): boolean {
+  if (isHumanMember(member) || healthKind(member.presence) === null) return false;
+  const sessionId = member.sessionId?.trim();
+  if (!member.agentId || !sessionId) return false;
+  const node = remoteNodeOf(member);
+  const openMode = !isRemoteMember(member) || ui.isOwnerRemoteNode?.(node) ? "session" : "dm";
+  ui.openConversation(openMode, member.name, {
+    agentId: member.agentId,
+    sessionId,
+    ...(node ? { node } : {}),
+  });
+  return true;
 }
 
 function currentHealthSource(store: NexusUi["store"]) {
@@ -129,20 +152,7 @@ export function createAgentHealthSource(ui: NexusUi) {
                 remoteNodeOf(entry) === memberNode,
             );
             if (matches.length !== 1) return;
-            const current = matches[0]!;
-            if (isHumanMember(current) || healthKind(current.presence) === null) return;
-            const currentSessionId = current.sessionId?.trim();
-            if (!current.agentId || !currentSessionId) return;
-            const currentNode = remoteNodeOf(current);
-            const openMode =
-              !isRemoteMember(current) || ui.isOwnerRemoteNode?.(currentNode)
-                ? "session"
-                : "dm";
-            ui.openConversation(openMode, current.name, {
-              agentId: current.agentId,
-              sessionId: currentSessionId,
-              ...(currentNode ? { node: currentNode } : {}),
-            });
+            openAgentHealthLane(ui, matches[0]!);
           },
         } : {}),
       }];

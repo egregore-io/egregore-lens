@@ -1,3 +1,4 @@
+import { WaveLines } from "@/ui/design/primitives/WaveLines";
 import {
   useCallback,
   useEffect,
@@ -179,20 +180,19 @@ export function ChannelPeekCard({
       ? [message]
       : [{ ...message, text: decoded, decoded: true }];
   });
-  const last = visibleMessages[visibleMessages.length - 1];
-  const senders = [...new Set(visibleMessages.map((message) => message.from))];
-  const avatarSeeds = (data.memberNames?.length ? data.memberNames : senders).slice(0, 3);
   const onOpenMain = data.openMain ?? actions.openMain ?? actions.open;
   const onOpenRail = phone ? undefined : data.openRail ?? actions.openRail;
   const card = (
-    <PeekShell head={
+    <PeekShell className="lens-channel-peek" head={
       <div className="lens-peek-row">
+        <WaveLines className="lens-peek-wave" />
         <span className="lens-peek-lead" data-lead="channel"><ChannelMark /></span>
         <div className="lens-peek-main">
           <div className="lens-peek-l1">
             <span className="lens-peek-who">{data.name}</span>
-            <span className="lens-peek-scope">channel</span>
-            {last ? <span className="lens-peek-when">{clock(last.when)}</span> : null}
+            <span className="lens-peek-scope">
+              {data.members != null ? `${data.members} ${data.members === 1 ? "member" : "members"}` : "channel"}
+            </span>
             {onOpenMain || onOpenRail ? (
               <span className="lens-peek-head-actions">
                 {onOpenMain ? (
@@ -220,12 +220,6 @@ export function ChannelPeekCard({
               </span>
             ) : null}
           </div>
-          {avatarSeeds.length || data.members != null ? (
-            <div className="lens-peek-meta">
-              {avatarSeeds.length ? <span className="lens-peek-stack" aria-hidden="true">{avatarSeeds.map((who) => <Identicon key={who} seed={who} />)}</span> : null}
-              <span>{data.members} {data.members === 1 ? "member" : "members"}</span>
-            </div>
-          ) : null}
         </div>
       </div>
     } foot={<>

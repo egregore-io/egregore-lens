@@ -4,9 +4,10 @@ import { Button, Input } from "@/ui/design/primitives";
 import { currentActionItemsVisit, getProject, updateProject, writeProjectDoc } from "@/ui/extensions/host";
 import type { Project } from "@/runtime/types/projects";
 import {
-  defaultWidgets, widgetLabels, accents, DEFAULT_APPEARANCE, finishes, tabLayouts, themeTabs, parseThemeBundle, readAppearance,
+  defaultWidgets, widgetLabels, accents, DEFAULT_APPEARANCE, finishes, tabLayouts, themeTabs, parseThemeBundle, readAppearance, resolveProjectTheme,
   type Appearance, type ThemeTab, type ThemeBundle,
 } from "./projectAppearance";
+import { designNames, resolveDesign, useLensDesign, type ProjectDesign } from "./projectDesign";
 import "./projectThemes.css";
 
 type Props = {
@@ -20,7 +21,7 @@ type Props = {
 };
 
 export const layoutNames = {
-  horizon: "Horizon", focus: "Focus", workbench: "Workbench", team: "Team",
+  horizon: "Obsidian Starlight", focus: "Focus", workbench: "Workbench", team: "Team",
   spotlight: "Spotlight", library: "Library", sections: "Sections", gallery: "Gallery",
   mosaic: "Mosaic", desk: "Decision Desk", reader: "Reader",
   comfortable: "Comfortable", compact: "Compact", cards: "Cards", conversation: "Conversation",
@@ -35,6 +36,8 @@ const layoutsByCode = {
 
 // Illustrative thumbnails only. Preview opens the actual project with the proposed layout.
 const thumbnails = import.meta.glob<string>("./theme-previews/*.jpg", { eager: true, import: "default" });
+
+const decoShots = import.meta.glob<string>("./theme-previews/deco-*.webp", { eager: true, import: "default" });
 
 export function ProjectThemes({ project, active, preview, change, navigate, onSaved, close }: Props) {
   const [mode, setMode] = useState<"gallery" | "preview" | "custom" | "import">("gallery");
@@ -56,6 +59,7 @@ export function ProjectThemes({ project, active, preview, change, navigate, onSa
       importId.current++;
     };
   }, [project.id]);
+  const lens = useLensDesign();
   const original = readAppearance(basis.metadata?.appearance);
   const layouts = tabLayouts[active];
   const current = preview[active];
@@ -127,10 +131,23 @@ export function ProjectThemes({ project, active, preview, change, navigate, onSa
       setBusy(false);
     }
   }
+  const layoutLabel = (key: keyof typeof layoutNames) => key === "horizon" && resolveDesign(preview, active, lens) === "deco" ? designNames.deco : layoutNames[key];
+  const projectStyle = resolveProjectTheme(preview);
+  const originalStyle = resolveProjectTheme(original);
+  const defaultLabel = originalStyle.accent === "Default" && originalStyle.finish === "Solid" && !original.defaults?.design ? "Lens default" : "project default";
   const saved = original[active];
   const defaults = DEFAULT_APPEARANCE[active];
-  const inherited = saved.layout === defaults.layout && saved.accent === defaults.accent &&
+  const inherited = !saved.design && saved.layout === defaults.layout && saved.accent === defaults.accent &&
     saved.finish === defaults.finish && !("widgets" in saved && saved.widgets);
+  const design = resolveDesign(original, active, lens);
+  const tabDesign = (design: ProjectDesign | undefined): Appearance => ({
+    ...original, [active]: { ...saved, design },
+  });
+  const previewDesign = (design: ProjectDesign) => {
+    change(tabDesign(design));
+    navigate(active);
+    setMode("preview");
+  };
   const selected = saved.layout;
   const ordered = [selected, ...layouts.filter(layout => layout !== selected)];
   function returnToGallery() {
@@ -143,24 +160,57 @@ export function ProjectThemes({ project, active, preview, change, navigate, onSa
     setMode("gallery");
   }
 
-  if (mode === "gallery") return <section className="pc-themes" data-mode="gallery" aria-label="Theme library">
+  if (mode === "gallery") return <section className="pc-themes" data-pc-design={design} data-mode="gallery" aria-label="Theme library">
     <header>
-      <div><h1>Theme library</h1><p>{basis.name} · Each tab can have its own layout.</p></div>
+      <div><h1>Theme library</h1><p>{basis.name} · Choose a project design or override one tab.</p></div>
       <button type="button" onClick={() => setMode("import")}><Upload size={16} /> Import</button>
       <button type="button" className="pc-create-theme" onClick={() => setMode("custom")}><Plus size={16} /> Create theme</button>
     </header>
-    <div className="pc-center-picker">
+    <div className="pc-design-picker" role="group" aria-label="Project design">
+      <strong>Project default</strong>
+      {([undefined, "deco", "starlight"] as const).map(choice =>
+        <button type="button" key={choice ?? "lens"} disabled={busy}
+          aria-pressed={choice === original.defaults?.design}
+          onClick={() => void save(undefined, { ...original, defaults: { ...original.defaults, design: choice } })}>
+          {choice ? designNames[choice] : "Follow Lens"}
+        </button>)}
+      <small>Applies to tabs without an override.</small>
+    </div>
+    <div className="pc-center-picker" role="group" aria-label="Theme tabs">
       {themeTabs.map(center =>
         <button type="button" key={center} aria-pressed={center === active}
           onClick={() => navigate(center)}>{tabNames[center]}</button>)}
-      {inherited ? <small>Lens default</small> :
+      {inherited ? <small>{defaultLabel}</small> :
         <button type="button" className="pc-default" disabled={busy}
           title={`Reset ${tabNames[active]} only`}
-          onClick={() => void save(undefined, { ...original, [active]: defaults })}>Use Lens default</button>}
+          onClick={() => void save(undefined, { ...original, [active]: defaults })}>Use {defaultLabel}</button>}
     </div>
     {notice && <p role="status">{notice}</p>}
+    <div className="pc-layouts pc-designs">
+      {(["deco", "starlight"] as const).map(choice => <div key={choice} data-current={design === choice || undefined}>
+        <button type="button" className="pc-preview-hit" aria-label={`Preview ${designNames[choice]} on ${tabNames[active]}`}
+          disabled={busy} onClick={() => previewDesign(choice)}>
+          {choice === "deco" ? <img alt="" src={decoShots[`./theme-previews/deco-${active}.webp`]} /> :
+            active === "control" || active === "nerve" ?
+              <img alt="" src={thumbnails[`./theme-previews/${active}-h.jpg`]} /> :
+              <TabThumbnail tab={active} layout={defaults.layout} />}
+          <span><Eye size={16} /> Preview</span>
+        </button>
+        <div className="pc-layout-meta">
+          <div><strong>{designNames[choice]}</strong><small>{design === choice ?
+            (saved.design ? "Tab override" : "Inherited") : "Preview on this tab"}</small></div>
+          {design === choice ? <span><Check size={14} /> Active</span> :
+            <button type="button" disabled={busy} onClick={() => void save(undefined, tabDesign(choice))}
+              aria-label={`Use ${designNames[choice]} on ${tabNames[active]}`}>Apply</button>}
+        </div>
+      </div>)}
+      {saved.design && <button disabled={busy} onClick={() => void save(undefined, tabDesign(undefined))}>
+        Inherit project design
+      </button>}
+    </div>
+    <h2>Layout</h2>
     <div className="pc-layouts">{ordered.map(key => {
-      const label = layoutNames[key];
+      const label = layoutLabel(key);
       const next = { ...original, [active]: { ...saved, layout: key } };
       const choose = (view: "preview" | "custom") => {
         change(next);
@@ -170,7 +220,8 @@ export function ProjectThemes({ project, active, preview, change, navigate, onSa
       return <article key={key}>
         <button type="button" className="pc-preview-hit" aria-label={`Preview ${label}`}
           disabled={busy} onClick={() => choose("preview")}>
-          {active !== "control" && active !== "nerve" ? <TabThumbnail tab={active} layout={key} /> :
+          {key === "horizon" && design === "deco" ? <img alt="" src={decoShots[`./theme-previews/deco-${active}.webp`]} /> :
+            active !== "control" && active !== "nerve" ? <TabThumbnail tab={active} layout={key} /> :
             <img alt="" loading="lazy" src={thumbnails[`./theme-previews/${active}-${layoutsByCode[key as keyof typeof layoutsByCode]}.jpg`]} />}
           <span><Eye size={16} /> Preview</span>
         </button>
@@ -188,29 +239,48 @@ export function ProjectThemes({ project, active, preview, change, navigate, onSa
     <button type="button" aria-label="Back to themes" disabled={busy} onClick={returnToGallery}>
       <ArrowLeft size={16} /> Themes
     </button>
-    <div><strong>{layoutNames[current.layout]}</strong><small>Preview</small></div>
+    <div><strong>{designNames[resolveDesign(preview, active, lens)]}</strong><small>{tabNames[active]} · {current.layout === "horizon" ? "Preview" : layoutNames[current.layout]}</small></div>
     {notice && <p role="status">{notice}</p>}
     <button type="button" disabled={busy} onClick={() => void save()}>Apply</button>
   </section>;
 
   return <section className="pc-themes" data-mode={mode} aria-label="Theme library">
-    <header><Palette size={16} /><strong>{layoutNames[current.layout]}</strong>
+    <header><Palette size={16} /><strong>{layoutLabel(current.layout)}</strong>
       <span>{basis.name} · Preview</span>
       <Button variant="quiet" size="sm" disabled={busy} onClick={returnToGallery}>Back to themes</Button>
       <Button variant="quiet" size="icon-sm" aria-label="Cancel preview" disabled={busy} onClick={close}><X size={15} /></Button>
     </header>
     <div className="pc-choices">
       {layouts.map(key => <Button key={key} variant="ghost" size="xs" aria-pressed={current.layout === key}
-        onClick={() => update({ layout: key })}>{layoutNames[key]}</Button>)}
+        onClick={() => update({ layout: key })}>{layoutLabel(key)}</Button>)}
     </div>
+    <details>
+      <summary>Project defaults · {projectStyle.accent} · {projectStyle.finish}</summary>
+      <small>Applies to tabs that inherit their accent or card style.</small>
+      <div className="pc-choices" role="group" aria-label="Project accent">
+        {accents.map(accent => <Button size="xs" variant="ghost" key={accent} data-pc-accent={accent}
+          aria-pressed={projectStyle.accent === accent}
+          onClick={() => change({ ...preview, defaults: { ...preview.defaults, accent } })}><i className="pc-dot" />{accent}</Button>)}
+      </div>
+      <div className="pc-choices" role="group" aria-label="Project card style">
+        {finishes.map(finish => <Button variant="ghost" size="xs" key={finish} aria-pressed={projectStyle.finish === finish}
+          onClick={() => change({ ...preview, defaults: { ...preview.defaults, finish } })}>{finish}</Button>)}
+        <Button variant="quiet" size="xs" onClick={() => change({ ...preview, defaults: {} })}>Use Lens defaults</Button>
+      </div>
+    </details>
+    <strong>{tabNames[active]}</strong>
     <div className="pc-choices" role="group" aria-label="Accent">
+      <Button size="xs" variant="ghost" aria-pressed={current.accent === "Inherit"}
+        onClick={() => update({ accent: "Inherit" })}>Inherit {projectStyle.accent}</Button>
       {accents.map(accent => <Button size="xs" variant="ghost" key={accent} data-pc-accent={accent}
         aria-pressed={current.accent === accent} onClick={() => update({ accent })}><i className="pc-dot" />{accent}</Button>)}
     </div>
     <div className="pc-choices" role="group" aria-label="Card style">
+      <Button size="xs" variant="ghost" aria-pressed={current.finish === "Inherit"}
+        onClick={() => update({ finish: "Inherit" })}>Inherit {projectStyle.finish}</Button>
       {finishes.map(finish => <Button variant="ghost" size="xs" key={finish} aria-pressed={current.finish === finish}
         onClick={() => update({ finish })}>{finish}</Button>)}
-      <Button variant="quiet" size="xs" onClick={() => change({ ...preview, [active]: DEFAULT_APPEARANCE[active] })}>Lens default</Button>
+      <Button variant="quiet" size="xs" onClick={() => change({ ...preview, [active]: DEFAULT_APPEARANCE[active] })}>Reset tab</Button>
     </div>
     {active === "control" && <details>
       <summary>Widget order and width</summary>
@@ -255,6 +325,8 @@ export function ProjectThemes({ project, active, preview, change, navigate, onSa
         }} maxLength={131072} />
       <Button size="xs" variant="quiet" onClick={() => review(source)}>Preview edits</Button>
     </details>
+    {(originalStyle.accent !== projectStyle.accent || originalStyle.finish !== projectStyle.finish) &&
+      <p><b>Project defaults</b> <del>{originalStyle.accent} · {originalStyle.finish}</del> → {projectStyle.accent} · {projectStyle.finish}</p>}
     {themeTabs.map(center => {
       const label = (item: Appearance[ThemeTab]) => [layoutNames[item.layout], item.accent, item.finish,
         ...("widgets" in item && item.widgets ? item.widgets.map(w => widgetLabels[w.id] + (w.size === "half" ? " ½" : "")) : []),

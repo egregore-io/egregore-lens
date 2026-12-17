@@ -1,5 +1,5 @@
 {
-  "$comment": "Bundled theming data for the settings Themes card. `themes` renders inline (the one-line lineup); `presets` seeds the More-presets modal alongside <config>/themes/presets.json (community) entries — all share one shape and selection is EXCLUSIVE (picking one resets the other layer): kind 'theme' selects a spine theme by theme_id (null = the foundations Void base); kind 'appearance' applies the knob deltas in `settings`. Paper's knob values must stay in lockstep with LIGHT_APPEARANCE (appearance.ts) and the light foundations block (tokens.css).",
+  "$comment": "Bundled theming data for the settings Themes card. `themes` renders inline (the screen gallery); `presets` seeds the More-presets modal alongside <config>/themes/presets.json (community) entries — all share one shape and selection is EXCLUSIVE (picking one resets the other layer): kind 'theme' selects a spine theme by theme_id (null = the foundations Void base); kind 'appearance' applies the knob deltas in `settings`. Paper's knob values must stay in lockstep with LIGHT_APPEARANCE (appearance.ts) and the light foundations block (tokens.css).",
   "themes": [
     {
       "kind": "theme",
@@ -12,6 +12,30 @@
         "#2c2c2c"
       ],
       "theme_id": null
+    },
+    {
+      "kind": "theme",
+      "id": "obsidian-starlight",
+      "name": "Obsidian Starlight",
+      "desc": "Obsidian surfaces with starlit accents and warm highlights.",
+      "swatches": [
+        "#000000",
+        "#abc5ff",
+        "#ffc78b"
+      ],
+      "theme_id": "obsidian-starlight"
+    },
+    {
+      "kind": "theme",
+      "id": "obsidian-deco",
+      "name": "Obsidian Deco",
+      "desc": "Graphite surfaces, silver edges and sculpted linework.",
+      "swatches": [
+        "#090a0b",
+        "#34383b",
+        "#c2d4d1"
+      ],
+      "theme_id": "obsidian-deco"
     },
     {
       "kind": "theme",
@@ -54,7 +78,9 @@
         "foreground": "#faf9f6",
         "contrast": 56
       }
-    },
+    }
+  ],
+  "presets": [
     {
       "kind": "appearance",
       "id": "paper",
@@ -72,9 +98,7 @@
         "foreground": "#1a1916",
         "contrast": 48
       }
-    }
-  ],
-  "presets": [
+    },
     {
       "kind": "theme",
       "id": "dracula",

@@ -2153,3 +2153,99 @@
 ) {
   visibility: hidden !important;
 }
+
+/* The Files tab row owns the pencil. Standalone readers use the same
+   control on the page, without reserving another permanent header. */
+.file-pdf-viewer.pdf-editor-root { display: flex; }
+.pdf-tools-toggle {
+  display: inline-flex;
+  position: relative;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--lens-radius-md);
+  background: transparent;
+  color: var(--lens-text-secondary);
+  cursor: pointer;
+}
+.pdf-tools-toggle:hover,
+.pdf-tools-toggle[aria-expanded="true"] {
+  color: var(--lens-text-primary);
+  background: var(--lens-bg-hover);
+}
+.pdf-tools-toggle[data-attention="true"]::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-accent);
+}
+.pdf-editor-root > .pdf-tools-toggle {
+  position: absolute;
+  top: var(--lens-space-2);
+  right: var(--lens-space-2);
+  background: var(--lens-surface-raised);
+  box-shadow: var(--lens-shadow-popover);
+  z-index: 16;
+}
+.pdf-editor-root > .pdf-toolbar {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 100%;
+  max-height: 65%;
+  overflow: auto;
+  z-index: 17;
+  padding: var(--lens-space-1);
+  gap: var(--lens-space-1);
+  background: var(--lens-surface-raised);
+  border: var(--lens-border-width) solid var(--lens-border-default);
+  border-radius: var(--lens-radius-lg);
+  box-shadow: var(--lens-shadow-popover);
+}
+.pdf-editor-root > .pdf-toolbar[data-pinned="true"] {
+  position: relative;
+  left: auto;
+  transform: none;
+  align-self: center;
+  box-shadow: none;
+  z-index: 1;
+}
+.pdf-editor-root > .pdf-tools-toggle[aria-expanded="true"] { visibility: hidden; }
+.pdf-toolbar[data-visible="false"], .pdf-footer[data-visible="false"] { display: none; }
+.pdf-toolbar .pdf-tb-grp {
+  max-width: 100%;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.pdf-toolbar .pdf-tb-btn {
+  border-radius: var(--lens-radius-md);
+  padding-inline: var(--lens-space-1);
+}
+.pdf-toolbar .pdf-tb-lbl { display: none; }
+.pdf-toolbar .pdf-tb-btn[aria-pressed="true"] {
+  background: var(--lens-surface-selected);
+  color: var(--lens-text-primary);
+  border-color: var(--lens-border-subtle);
+}
+.pdf-toolbar .pdf-more-wrap:has(.pdf-pop) { width: 100%; flex-wrap: wrap; }
+.pdf-toolbar .pdf-pop { position: static; box-shadow: none; width: 100%; }
+.pdf-toolbar .pdf-find-wrap { max-width: 100%; }
+.pdf-toolbar .pdf-ai-pending-wrap { flex-wrap: wrap; }
+.pdf-toolbar .pdf-nav-count { overflow: hidden; text-overflow: ellipsis; }
+.pdf-stage { padding: var(--lens-space-2); }
+@media (pointer: coarse) {
+  .pdf-tools-toggle, .pdf-toolbar .pdf-tb-btn, .pdf-toolbar .pdf-save-btn,
+  .pdf-toolbar .pdf-find-wrap, .pdf-toolbar .pdf-pop-item {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

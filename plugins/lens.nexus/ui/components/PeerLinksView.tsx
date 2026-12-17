@@ -28,10 +28,12 @@ import {
 } from "../model";
 import {
   classifyAcceptError,
+  cleanNexusVersion,
   currentPeerLinksScopeId,
   decodePeerInviteCode,
   formatPeerLinkError,
   formatTimeLeft,
+  nexusVersionsDiffer,
   subscribePeerLinksChanged,
   usePeerLinks,
   type PeerInvite,
@@ -93,17 +95,54 @@ function modeLabel(mode: PeerLinkMode): string {
   return mode === "talk" ? "Talk only" : "My machine";
 }
 
-function linkStatusInfo(link: PeerLink): {
+export function linkStatusInfo(link: Pick<PeerLink, "status" | "rosterSynced">): {
   label: string;
-  tone: "good" | "warning";
+  tone: "good" | "warning" | "danger";
 } {
   if (link.status === "connected") {
-    return { label: link.rosterSynced ? "Linked" : "Syncing", tone: "good" };
+    return link.rosterSynced
+      ? { label: "Connected", tone: "good" }
+      : { label: "Syncing", tone: "warning" };
   }
   if (link.status === "connecting") {
     return { label: "Connecting", tone: "warning" };
   }
-  return { label: "Unreachable", tone: "warning" };
+  if (link.status === "error") {
+    return { label: "Error", tone: "danger" };
+  }
+  return { label: "Disconnected", tone: "warning" };
+}
+
+/** DMs waiting for this peer, or 0 when the Gateway reports none. */
+function queuedDmCountOf(link: Pick<PeerLink, "queuedDmCount">): number {
+  return typeof link.queuedDmCount === "number" && link.queuedDmCount > 0
+    ? Math.floor(link.queuedDmCount)
+    : 0;
+}
+
+function queuedLabel(count: number): string {
+  return `${count} queued`;
+}
+
+/** The peer's version and ours, plus a quiet warning pill when both are known and differ. */
+export function LinkVersionPills({
+  link,
+  localVersion,
+}: {
+  link: Pick<PeerLink, "node" | "remoteNexusVersion">;
+  localVersion: string | null;
+}) {
+  const remote = cleanNexusVersion(link.remoteNexusVersion);
+  const differs = nexusVersionsDiffer(remote, localVersion);
+  return differs ? (
+    <StatusPill
+      tone="warning"
+      data-testid={`nexus-link-version-mismatch-${link.node}`}
+      title={`${link.node} runs Nexus ${remote}; this machine runs Nexus ${localVersion}`}
+    >
+      Version differs
+    </StatusPill>
+  ) : null;
 }
 
 function isInviteActive(invite: PeerInvite, now = Date.now()): boolean {
@@ -144,6 +183,7 @@ export function PeerLinksView({
     scopeId,
     localNode,
     localOwnerName,
+    localNexusVersion,
     links,
     invites,
     sharedThreadsByNode,
@@ -341,6 +381,7 @@ export function PeerLinksView({
   }, [nextDeadline]);
   const visibleLocalNode = scopeReady ? localNode : null;
   const visibleLocalOwnerName = scopeReady ? localOwnerName : null;
+  const visibleLocalVersion = scopeReady ? cleanNexusVersion(localNexusVersion) : null;
   const visibleSharedThreadsByNode = scopeReady ? sharedThreadsByNode : {};
   const visibleModal = scopeReady ? modal : null;
   const visibleCreatedInvite = scopeReady ? createdInvite : null;
@@ -943,6 +984,13 @@ export function PeerLinksView({
     const peerSharedAgents = allMembers.filter((member) => remoteNodeOf(member) === node);
     const isUnreachable =
       selectedLink.status === "disconnected" || selectedLink.status === "error";
+    const detailStatus = linkStatusInfo(selectedLink);
+    const detailQueued = queuedDmCountOf(selectedLink);
+    const remoteVersion = cleanNexusVersion(selectedLink.remoteNexusVersion);
+    const versionsDiffer = nexusVersionsDiffer(remoteVersion, visibleLocalVersion);
+    const waitingFor = selectedLink.ownerName?.trim()
+      ? `${selectedLink.ownerName.trim()}'s machine`
+      : node;
     return frame(
       <>
         <PageHeader
@@ -956,10 +1004,67 @@ export function PeerLinksView({
             <p>
               Can&apos;t reach {node}. Lens keeps trying. What you share stays as set and
               applies again when it is back.
+              {detailQueued > 0
+                ? ` ${detailQueued === 1 ? "One message is" : `${detailQueued} messages are`} waiting for ${waitingFor} and will send when it reconnects.`
+                : ""}
             </p>
           </InsetBox>
         ) : null}
         {errorNote(actionError, "nexus-links-action-error")}
+        <Panel title="Connection" data-testid={`nexus-machine-connection-${node}`}>
+          <ListRow
+            testId={`nexus-machine-connection-status-${node}`}
+            title="Status"
+            subtitle={
+              selectedLink.status === "error" && selectedLink.lastError?.trim()
+                ? selectedLink.lastError.trim()
+                : undefined
+            }
+            trailing={
+              <>
+                {detailQueued > 0 ? (
+                  <StatusPill data-testid={`nexus-machine-queued-${node}`}>
+                    {queuedLabel(detailQueued)}
+                  </StatusPill>
+                ) : null}
+                <StatusPill tone={detailStatus.tone} data-testid={`nexus-machine-status-${node}`}>
+                  {detailStatus.label}
+                </StatusPill>
+              </>
+            }
+          />
+          <ListRow
+            testId={`nexus-machine-version-remote-${node}`}
+            title={`Nexus on ${node}`}
+            trailing={
+              <>
+                {versionsDiffer ? (
+                  <StatusPill tone="warning" data-testid={`nexus-link-version-mismatch-${node}`}>
+                    Version differs
+                  </StatusPill>
+                ) : null}
+                <span className="nx-link-version" data-testid={`nexus-machine-remote-version-${node}`}>
+                  {remoteVersion ?? "unknown"}
+                </span>
+              </>
+            }
+          />
+          <ListRow
+            testId={`nexus-machine-version-local-${node}`}
+            title="Nexus on this machine"
+            trailing={
+              <span className="nx-link-version" data-testid={`nexus-machine-local-version-${node}`}>
+                {visibleLocalVersion ?? "unknown"}
+              </span>
+            }
+          />
+          {versionsDiffer ? (
+            <p className="nx-panel-note" data-testid={`nexus-machine-version-note-${node}`}>
+              {node} runs Nexus {remoteVersion}; this machine runs Nexus {visibleLocalVersion}. If
+              this link misbehaves, update the older one first.
+            </p>
+          ) : null}
+        </Panel>
         <div className="nx-split" data-testid={`nexus-machine-detail-${node}`}>
           <Panel title="Shared threads" data-testid="nexus-machine-thread-grants">
             {channels.length === 0 ? (
@@ -1173,7 +1278,7 @@ export function PeerLinksView({
             testId="nexus-links-local-node"
             leading={<Monitor size={18} aria-hidden="true" />}
             title={visibleLocalNode}
-            subtitle={`This machine · ${localAgents.length} ${localAgents.length === 1 ? "agent" : "agents"}`}
+            subtitle={`This machine · ${localAgents.length} ${localAgents.length === 1 ? "agent" : "agents"} · Nexus ${visibleLocalVersion ?? "unknown"}`}
             trailing={<StatusPill>Local</StatusPill>}
             onClick={onOpenDevices ? () => onOpenDevices("machine") : undefined}
           />
@@ -1191,6 +1296,8 @@ export function PeerLinksView({
         {visibleLinks.map((link) => {
           const status = linkStatusInfo(link);
           const shared = sharedCount(link.node);
+          const queued = queuedDmCountOf(link);
+          const remoteVersion = cleanNexusVersion(link.remoteNexusVersion);
           return (
             <ListRow
               key={link.node}
@@ -1205,11 +1312,19 @@ export function PeerLinksView({
               }}
               leading={<Monitor size={18} aria-hidden="true" />}
               title={link.node}
-              subtitle={`${link.ownerName?.trim() ? `${link.ownerName.trim()} · ` : ""}${link.remoteAgentCount} ${link.remoteAgentCount === 1 ? "agent" : "agents"} · ${shared} ${shared === 1 ? "channel" : "channels"} · ${modeLabel(link.mode)}`}
+              subtitle={`${link.ownerName?.trim() ? `${link.ownerName.trim()} · ` : ""}${link.remoteAgentCount} ${link.remoteAgentCount === 1 ? "agent" : "agents"} · ${shared} ${shared === 1 ? "channel" : "channels"} · ${modeLabel(link.mode)} · Nexus ${remoteVersion ?? "unknown"}`}
               trailing={
-                <StatusPill tone={status.tone} data-testid={`nexus-link-status-${link.node}`}>
-                  {status.label}
-                </StatusPill>
+                <>
+                  <LinkVersionPills link={link} localVersion={visibleLocalVersion} />
+                  {queued > 0 ? (
+                    <StatusPill data-testid={`nexus-link-queued-${link.node}`}>
+                      {queuedLabel(queued)}
+                    </StatusPill>
+                  ) : null}
+                  <StatusPill tone={status.tone} data-testid={`nexus-link-status-${link.node}`}>
+                    {status.label}
+                  </StatusPill>
+                </>
               }
             />
           );

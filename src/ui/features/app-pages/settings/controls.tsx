@@ -81,11 +81,13 @@ export function IconAction({
   icon,
   children,
   disabled,
+  rowId,
   onClick,
 }: {
   icon: ReactNode;
   children: ReactNode;
   disabled?: boolean;
+  rowId?: string;
   onClick: () => void;
 }) {
   return (
@@ -93,6 +95,7 @@ export function IconAction({
       type="button"
       variant="ghost"
       size="sm"
+      data-settings-row={rowId}
       disabled={disabled}
       onClick={onClick}
       className="lens-settings-icon-action"
@@ -259,17 +262,29 @@ export function FontSizeRow({
   );
 }
 
+/** C15 addendum: the row anchor search and deep links reveal. Native rows
+ * default to a slug of their label, e.g. "Translucent sidebar" ->
+ * "translucent-sidebar"; register the same id in the page's `rows`. */
+export function settingsRowId(label: string): string {
+  return label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
 export function SettingRow({
   label,
   hint,
+  rowId,
   children,
 }: {
   label: string;
   hint?: string;
+  rowId?: string;
   children: ReactNode;
 }) {
   return (
-    <div className="lens-settings-row">
+    <div className="lens-settings-row" data-settings-row={rowId ?? settingsRowId(label)}>
       <div className="lens-settings-row-label">
         <div className="lens-settings-row-label-text">{label}</div>
         {hint && <div className="lens-settings-row-hint">{hint}</div>}
@@ -285,15 +300,18 @@ export function SettingsGroup({
   actions,
   children,
   hint,
+  rowId,
   title,
 }: {
   actions?: ReactNode;
   children: ReactNode;
   hint?: string;
+  /** Anchor the whole group as one searchable row. */
+  rowId?: string;
   title?: string;
 }) {
   return (
-    <section className="lens-settings-group">
+    <section className="lens-settings-group" data-settings-row={rowId}>
       {title || actions ? (
         <div className="lens-settings-group-head u-row u-gap-2">
           <div className="u-flex-1 u-min-w-0">

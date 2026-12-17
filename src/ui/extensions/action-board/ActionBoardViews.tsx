@@ -50,6 +50,7 @@ import { BoardMarks, BoardProgress } from "./BoardProgress";
 import { LibraryColumns, Owner } from "./ActionBoardList";
 import { TicketOwnerNamesSource } from "./ticketOwnerNames";
 import { BoardTicketCard } from "./ActionBoardTicketCard";
+import { JiraChip } from "./jira/JiraChip";
 import { UncountedTag, useListContext } from "./ActionBoardList";
 import { listComparator, listSignals, subtaskProgress, type ListSort } from "./actionBoardListModel";
 import { BoardRowMenu, useBoardRowCloseHost } from "./ActionBoardRowMenu";
@@ -579,6 +580,7 @@ export function TriageRow({
         <span className="abl-context">
           <span>{projectName || item.project || "Inbox"}</span>
           {item.linearKey && <span>{item.linearKey}</span>}
+          {item.jira && <span className="lens-jira-cell"><JiraChip sync={item.jira} compact /></span>}
           {waitingOn && <span>waiting on {waitingOn}</span>}
           {item.source !== "lens" && <span>{SOURCE_LABEL[item.source]}</span>}
           {item.dueDate && <span data-overdue={overdue || undefined}>{dueLabel(item.dueDate)}</span>}
@@ -587,6 +589,7 @@ export function TriageRow({
       </span> : <span className="lens-board-triage-title" title={title}>{title}</span>}
       {phone && <>
         <span className="lens-board-mobile-head">
+          <JiraChip sync={item.jira} compact />
           <span className="ab-triage-stage">{libraryStageLabel(item)}</span>
           <BoardMarks item={item} />
           {["urgent", "high"].includes(item.priority) && <span className="lens-board-mobile-priority">{PRIORITY_LABEL[item.priority]}</span>}
@@ -603,6 +606,7 @@ export function TriageRow({
           {item.linearKey ? (
             <span className="lens-board-triage-key">{item.linearKey}</span>
           ) : null}
+          {item.jira ? <span className="lens-jira-cell"><JiraChip sync={item.jira} compact /></span> : null}
           {waitingOn ? (
             <span className="lens-board-triage-waiting">waiting on {waitingOn}</span>
           ) : null}

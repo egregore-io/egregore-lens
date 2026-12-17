@@ -47,6 +47,17 @@
   pointer-events: none;
 }
 
+/* The outer keyline sits within the stage gap. The second rail line
+   uses its existing non-interactive rim, including in the narrow overlay. */
+:root[data-lens-theme="obsidian-deco"] .lens-tiled-root {
+  box-shadow: inset 0 0 0 1px var(--lens-border-default);
+}
+
+:root[data-lens-theme="obsidian-deco"] .lens-tiled-root > .lens-tiled-rail::after {
+  outline: 1px solid var(--lens-border-subtle);
+  outline-offset: -4px;
+}
+
 /* Each plate re-points the background tokens at its own tone, so every pane
    inside that paints "the background" paints the plate. */
 .lens-tiled-root > .lens-tiled-rail {
@@ -178,6 +189,15 @@
   border-radius: 0 var(--lens-radius-xs) var(--lens-radius-xs) 0;
   background: var(--lens-accent);
   pointer-events: none;
+}
+
+/* Bevel only the painted markers, leaving the row hit areas intact. */
+:root[data-lens-theme="obsidian-deco"] .lens-tiled-rail :is(
+  .lens-styled-row[data-selected],
+  .lens-spine-btn[data-rail-active="true"]
+)::before {
+  border-radius: 0;
+  clip-path: polygon(0 0, 100% 3px, 100% calc(100% - 3px), 0 100%);
 }
 
 /* --- App header over the plates ------------------------------------------ */

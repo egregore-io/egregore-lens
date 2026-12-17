@@ -535,6 +535,9 @@ const SETTING_FIELDS = [
   "category",
   "surfaceId",
   "keywords",
+  "sections",
+  "rows",
+  "sectionTabs",
   "rail",
   "dataBoundary"
 ] as const;
@@ -863,7 +866,7 @@ const GATE_FIXES = {
   },
   "projectIntegrationIdInvalid": {
     "violation": "project integration id is invalid",
-    "fix": "Use \"action-board\", \"nexus\", or \"video\""
+    "fix": "Use \"action-board\" or \"nexus\""
   },
   "projectIntegrationContractInvalid": {
     "violation": "project integration contract is invalid",
@@ -952,6 +955,10 @@ const GATE_FIXES = {
   "settingKeywordsInvalid": {
     "violation": "settings keywords must be an array of strings",
     "fix": "Use a JSON array of keyword strings"
+  },
+  "settingSectionsInvalid": {
+    "violation": "invalid settings sections or rows",
+    "fix": "Use unique section keys and row ids, give each row a declared section and use sectionTabs only with sections"
   },
   "settingRailInvalid": {
     "violation": "settings rail must be an object",
@@ -1270,8 +1277,8 @@ export interface PluginProjectIntegrationRuntimeLinks {
 }
 
 export interface PluginProjectIntegrationContribution {
-  id: "action-board" | "nexus" | "video";
-  contract: "lens.project-action-board" | "lens.project-nexus" | "lens.project-video";
+  id: "action-board" | "nexus";
+  contract: "lens.project-action-board" | "lens.project-nexus";
   version: number;
   title: string;
   goToLabel: string;
@@ -1325,6 +1332,9 @@ export interface PluginSettingContribution {
   category: string;
   surfaceId: string;
   keywords?: readonly string[];
+  sectionTabs?: boolean;
+  sections?: readonly { key: string; title: string; keywords?: readonly string[] }[];
+  rows?: readonly { id: string; section: string; label: string; keywords?: readonly string[] }[];
   rail?: {
     label: string;
     icon?: string;
@@ -2070,7 +2080,7 @@ export function validateRawPluginManifest(
       if (!isRecord(integration)) return fail(folder, locus, "projectIntegrationObject");
       const extra = firstExtraKey(integration, PROJECT_INTEGRATION_FIELDS);
       if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
-      if (integration.id !== "action-board" && integration.id !== "nexus" && integration.id !== "video") {
+      if (integration.id !== "action-board" && integration.id !== "nexus") {
         return fail(folder, `${locus}.id`, "projectIntegrationIdInvalid");
       }
       if (seenProjectIntegrationIds.has(integration.id)) {
@@ -2079,9 +2089,7 @@ export function validateRawPluginManifest(
       seenProjectIntegrationIds.add(integration.id);
       const expectedContract = integration.id === "action-board"
         ? "lens.project-action-board"
-        : integration.id === "video"
-          ? "lens.project-video"
-          : "lens.project-nexus";
+        : "lens.project-nexus";
       if (integration.contract !== expectedContract) {
         return fail(folder, `${locus}.contract`, "projectIntegrationContractInvalid");
       }
@@ -2341,6 +2349,38 @@ export function validateRawPluginManifest(
       ) {
         return fail(folder, `${locus}.keywords`, "settingKeywordsInvalid");
       }
+      const sections = new Set<string>();
+      const rows = new Set<string>();
+      for (const kind of ["sections", "rows"] as const) {
+        const items = setting[kind];
+        if (items === undefined) continue;
+        if (!Array.isArray(items)) return fail(folder, locus, "settingSectionsInvalid");
+        const isRow = kind === "rows";
+        const fields = isRow ? [
+  "id",
+  "section",
+  "label",
+  "keywords"
+] : [
+  "key",
+  "title",
+  "keywords"
+];
+        const seen = isRow ? rows : sections;
+        for (const item of items) {
+          if (!isRecord(item) || firstExtraKey(item, fields)) return fail(folder, locus, "settingSectionsInvalid");
+          const key = stringValue(isRow ? item.id : item.key);
+          if (!key || /[/?#\s]/.test(key) || seen.has(key) ||
+              !stringValue(isRow ? item.label : item.title)?.trim() ||
+              (isRow && !sections.has(stringValue(item.section) ?? "")) ||
+              (item.keywords !== undefined && !stringArray(item.keywords))) {
+            return fail(folder, locus, "settingSectionsInvalid");
+          }
+          seen.add(key);
+        }
+      }
+      if ((setting.sectionTabs !== undefined && typeof setting.sectionTabs !== "boolean") ||
+          (setting.sectionTabs && !sections.size)) return fail(folder, locus, "settingSectionsInvalid");
       if (setting.rail !== undefined) {
         if (!isRecord(setting.rail)) {
           return fail(folder, `${locus}.rail`, "settingRailInvalid");

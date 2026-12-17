@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Project } from "@/runtime/types/projects";
 import { DEFAULT_APPEARANCE } from "./projectAppearance";
 import { ProjectThemes } from "./ProjectThemes";
@@ -64,7 +64,7 @@ it("offers each layout in both centers and restores the saved layout on leaving 
       preview={DEFAULT_APPEARANCE} navigate={vi.fn()} onSaved={vi.fn()} close={vi.fn()} />);
     const cards = screen.getAllByRole("article");
     expect(cards).toHaveLength(11);
-    expect(cards[0].textContent).toContain("Horizon");
+    expect(cards[0].textContent).toContain("Obsidian Starlight");
     for (const card of cards) expect(card.querySelector("img")?.getAttribute("src")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Preview Gallery" }));
     expect(change).toHaveBeenCalledWith({ ...DEFAULT_APPEARANCE,
@@ -85,4 +85,44 @@ it("applies a cross-center layout directly without changing the other center", a
   expect(port.updateProject.mock.calls[0][1].metadata.appearance).toEqual({
     ...DEFAULT_APPEARANCE, control: { ...DEFAULT_APPEARANCE.control, layout: "spotlight" },
   });
+});
+
+it("previews project defaults and resets just the tab accent to inherit", async () => {
+  port.getProject.mockResolvedValue({ project });
+  port.updateProject.mockResolvedValue(project);
+  render(<Gallery />);
+  fireEvent.click(screen.getByText("Create theme"));
+  fireEvent.click(screen.getByText(/^Project defaults ·/));
+  const choose = (group: string, name: string) =>
+    fireEvent.click(within(screen.getByRole("group", { name: group })).getByRole("button", { name }));
+  choose("Project accent", "Gold");
+  choose("Project card style", "Glass");
+  choose("Accent", "Coral");
+  choose("Card style", "Outline");
+  choose("Accent", "Inherit Gold");
+  expect(port.updateProject).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Apply"));
+  await waitFor(() => expect(port.updateProject).toHaveBeenCalledOnce());
+  expect(port.updateProject.mock.calls[0][1].metadata.appearance).toEqual({
+    ...DEFAULT_APPEARANCE, defaults: { accent: "Gold", finish: "Glass" },
+    control: { ...DEFAULT_APPEARANCE.control, finish: "Outline" },
+  });
+});
+
+it("previews Deco locally and keeps explicit tab designs when saving a project default", async () => {
+  const appearance = { ...DEFAULT_APPEARANCE, jobs: { ...DEFAULT_APPEARANCE.jobs, design: "starlight" } } as const;
+  const record = { ...project, metadata: { ...project.metadata, appearance } };
+  port.getProject.mockResolvedValue({ project: record });
+  port.updateProject.mockResolvedValue(record);
+  const change = vi.fn();
+  render(<ProjectThemes project={record} active="control" change={change}
+    preview={appearance} navigate={vi.fn()} onSaved={vi.fn()} close={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Preview Obsidian Deco on Control Center" }));
+  expect(change).toHaveBeenLastCalledWith({ ...appearance, control: { ...appearance.control, design: "deco" } });
+  fireEvent.click(screen.getByRole("button", { name: "Back to themes" }));
+  expect(change).toHaveBeenLastCalledWith(appearance);
+  expect(port.updateProject).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Obsidian Deco" }));
+  await waitFor(() => expect(port.updateProject).toHaveBeenCalledOnce());
+  expect(port.updateProject.mock.calls[0][1].metadata.appearance).toEqual({ ...appearance, defaults: { design: "deco" } });
 });

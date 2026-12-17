@@ -20,6 +20,7 @@ import { descriptionPreviewText } from "./taskDescriptionText";
 import type { ActionItemLatestUpdate, ActionTrack, BuiltInActionStatus } from "@/runtime/types/projects";
 import type { PaneParams } from "@/ui/workbench/protocol";
 import { columnOf, isDone, itemKind, type ActionColumnKind } from "./actionBoardColumns";
+import { keepJiraTicketSync, readJiraTicketSync, type JiraTicketSync } from "./jira/jiraTicketSync";
 
 /** A column id of the ticket's scope (C37 "Columns"): a built-in or the user's own. */
 export type ActionStatus = BuiltInActionStatus | (string & {});
@@ -127,6 +128,8 @@ export interface ActionItem {
    */
   statusChangedAt?: number;
   metadata: Record<string, ActionMetadataValue>;
+  /** T-1733, output only: the Jira link read from the wire's nested `metadata.jira`. */
+  jira?: JiraTicketSync | null;
   /** Output only: derived from unfinished `blocked_by` links. */
   blocked?: boolean;
   /** Output only: count of unfinished `blocked_by` links. */
@@ -359,6 +362,7 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
         ? record.completedAt
         : typeof record.updatedAt === "number" ? record.updatedAt : now,
     metadata: normalizeFlatMetadata(record.metadata),
+    ...jiraField(record),
     ...(typeof record.blocked === "boolean" ? { blocked: record.blocked } : {}),
     ...(typeof record.blockedByCount === "number" ? { blockedByCount: record.blockedByCount } : {}),
     ...(Array.isArray(record.blockedByRefs) ? { blockedByRefs: normalizeStringArray(record.blockedByRefs) } : {}),
@@ -375,6 +379,11 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     ...(typeof record.canonicalItemId === "string" && record.canonicalItemId ? { canonicalItemId: record.canonicalItemId } : {}),
     ...(typeof record.canonicalItemRef === "string" && record.canonicalItemRef ? { canonicalItemRef: record.canonicalItemRef } : {}),
   };
+}
+
+function jiraField(record: Partial<ActionItem>): { jira?: JiraTicketSync } {
+  const jira = readJiraTicketSync(record) ?? keepJiraTicketSync(record.jira);
+  return jira ? { jira } : {};
 }
 
 function normalizeLatestUpdate(raw: unknown): ActionItemLatestUpdate | null {
@@ -594,6 +603,7 @@ const ATTRIBUTION_RULE_LABELS: Record<string, string> = {
   commit_message: "commit message",
   active_ticket: "active ticket",
   pact_backfill: "session history",
+  brief_parse: "ticket brief",
   manual: "manual link",
 };
 
@@ -910,6 +920,7 @@ export function filterActionItems(
         .map(link => link.toRef).join(" "),
       item.linearKey,
       item.linearUrl,
+      item.jira?.state === "linked" ? item.jira.link.issueKey : "",
     ]
       .join(" ")
       .toLowerCase()

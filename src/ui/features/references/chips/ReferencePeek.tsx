@@ -1,4 +1,5 @@
 // A reference preview expands in place for this hover or focus visit.
+import { loadPeekCardsModule } from "./peekCardsLoader";
 import {
   Children,
   cloneElement,
@@ -24,6 +25,7 @@ import {
 import { usePhonePreview } from "@/lib/phoneHistory";
 import { lensRuntimeVisit } from "@/runtime";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/design/primitives";
+import { ThemeScope } from "@/ui/design/ThemeScope";
 import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
 import { usePhoneLayout, usePhonePeekGesture } from "@/ui/design/utils/phonePeek";
 import type { DiscussionReference } from "./discussionReference";
@@ -169,7 +171,7 @@ function hasDraft(card: HTMLElement | null) {
 // directly so React.lazy doesn't suspend an already-cached preview.
 let warmCard: typeof import("./peekCards").default | undefined;
 const loadPeekCards = async () => {
-  const cards = await import("./peekCards");
+  const cards = await loadPeekCardsModule();
   warmCard = cards.default;
   return cards;
 };
@@ -624,7 +626,7 @@ export function ReferencePeek({
       </HoverCardContent>
   );
   const PeekCard = phone ? PhonePeekCard : LazyPeekCard;
-  const mounted = open ? (
+  const preview = open ? (
     target.kind === "scoped" && target.style === "channel" ? (
       <Suspense fallback={phone ? frame(<div className="lens-peek-loading" aria-hidden="true" />) : null}>
         <PeekCard {...cardProps} channelFrame={frame} />
@@ -635,6 +637,8 @@ export function ReferencePeek({
       </Suspense>,
     )
   ) : null;
+  // A reference can point outside the project that rendered the trigger.
+  const mounted = preview && <ThemeScope value={null}>{preview}</ThemeScope>;
   const card = phone ? (
     <>
       <span className="lens-peek-anchor" data-anchor={anchor ?? "text"} data-phone-gesture=""

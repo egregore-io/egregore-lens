@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isMockupPath, mockupEntryPath, mockupTopicFolder } from "./mockupPaths";
+import { isDesignRunPath, isMockupPath, mockupEntryPath, mockupTopicFolder } from "./mockupPaths";
 
 describe("isMockupPath (C47)", () => {
   it("accepts HTML under mockups/ or a <topic>-mockups folder", () => {
@@ -13,6 +13,16 @@ describe("isMockupPath (C47)", () => {
     expect(isMockupPath("/work/proj/site/index.html")).toBe(false);
     expect(isMockupPath("/work/proj/-mockups/index.html")).toBe(false);
     expect(isMockupPath("/work/mockups.html")).toBe(false);
+  });
+});
+
+describe("design run links (C47 R)", () => {
+  it("opens a run manifest and its exact deep links in Mock-ups, wherever the run lives", () => {
+    expect(isDesignRunPath("/w/nexus-mockups/design-run.json")).toBe(true);
+    expect(isDesignRunPath("/w/anywhere/design-run.json#rev=c3&screen=manager&state=empty&viewport=phone")).toBe(true);
+    expect(mockupEntryPath("/w/anywhere/design-run.json#rev=c3")).toBe("/w/anywhere/design-run.json#rev=c3");
+    expect(isDesignRunPath("/w/anywhere/design-run.json.bak")).toBe(false);
+    expect(isDesignRunPath("/w/anywhere/my-design-run.json")).toBe(false);
   });
 });
 

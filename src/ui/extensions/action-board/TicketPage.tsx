@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { ProjectCoverageDoor, PersonChip, DecisionChip, FileChip, MarkdownPathLink, ReferenceText, TicketChip, TicketUsageFold } from "@/ui/extensions/host";
+import { ProjectCoverageDoor, PersonChip, DecisionChip, FileChip, MarkdownPathLink, ReferenceText, TicketChip, TicketAnalyticsLink } from "@/ui/extensions/host";
 import { ReportAction } from "../ReportAction";
 import { TicketLinks, documentKind, linkName } from "./BoardLinkPicker";
 import { readActionBoardItems } from "./actionBoardStore";
@@ -22,6 +22,7 @@ import { AgentNudges } from "./AgentNudges";
 import { TicketBuildLink, TicketBuilds, useTicketBuilds } from "./TicketBuilds";
 import { useBoardActivity, useBoardLinks } from "./ticketHistory";
 import { activeBoardLinks, boardDocumentKind, updateLine } from "./actionBoardListModel";
+import { JiraChip } from "./jira/JiraChip";
 import "./ticketPage.css";
 import "./ticketConversation.css";
 
@@ -45,10 +46,21 @@ type Props = {
 function StoryParts({item, activity}: {item: ActionItem; activity: ReturnType<typeof useBoardActivity>}) {
   const data = item.metadata;
   const links = activeBoardLinks(item);
-  const document = (type: string) => links.find(link => boardDocumentKind(link) === type);
+  const designLinks = links
+    .filter(link => {
+      const kind = boardDocumentKind(link);
+      return (kind === "design" || kind === "mockup") && link.toRef.trim().length > 0;
+    })
+    .sort((a, b) => {
+      const aOrd = typeof a.metadata.briefOrder === "number" ? a.metadata.briefOrder : Number.POSITIVE_INFINITY;
+      const bOrd = typeof b.metadata.briefOrder === "number" ? b.metadata.briefOrder : Number.POSITIVE_INFINITY;
+      if (aOrd !== bOrd) return aOrd - bOrd;
+      return a.createdAt - b.createdAt || a.id.localeCompare(b.id);
+    });
   const repro = links.find(link => link.kind === "evidenced_by" && (link.metadata.docType === "repro" ||
     (link.metadata.kind === "hold_repro" && item.activeReview && link.toVersion === item.activeReview.roundRef)) &&
     (link.toType === "document" || link.toType === "evidence"));
+  const reproPath = repro?.toRef ?? item.activeReview?.repro;
   const tests = links.filter(link => link.kind === "tested_by" && link.toType === "test_case");
   const totals = activity.rows.filter(row => row.testTotals)
     .sort((a,b) => b.timestampMs - a.timestampMs)[0]?.testTotals;
@@ -68,17 +80,30 @@ function StoryParts({item, activity}: {item: ActionItem; activity: ReturnType<ty
     {extras.map(([label, text]) => typeof text === "string" && text.trim()
       ? <div key={String(label)}><h4>{label}</h4><div style={{whiteSpace:"pre-wrap"}}><ReferenceText text={text} code projectId={item.egregoreProjectId || null} /></div></div>
       : null)}
-    {!document("design") && !document("mockup") && <div className="ticket-evidence"><small>Design</small>No mock-up linked</div>}
-    {[document("design"), document("mockup"), repro].map((link,index) => {
-      const path = link?.toRef ?? (index === 2 ? item.activeReview?.repro : null);
-      return typeof path === "string" && path.trim() ? <div key={index} className="ticket-evidence">
-        <small>{index === 2 ? "Repro" : "Design"}</small>
-        {/^https?:\/\//i.test(path) ? <MarkdownPathLink href={path}>{path}</MarkdownPathLink> :
-          <FileChip path={path} written={path} label={index === 1 ? "Mock-up" : path.split("/").pop() || path}
-            documentKind={index === 2 ? "repro" : index === 1 ? "mockup" : undefined}/>}
-        {index !== 2 && link?.toVersion && <small>@ {link.toVersion}</small>}
-      </div> : null;
-    })}
+    {designLinks.length === 0 ? (
+      <div className="ticket-evidence"><small>Design</small>No mock-up linked</div>
+    ) : (
+      <div className="ticket-evidence">
+        <small>Design</small>
+        {designLinks.map(link => {
+          const path = link.toRef.trim();
+          const isMockup = boardDocumentKind(link) === "mockup";
+          const metaLabel = typeof link.metadata.label === "string" && link.metadata.label.trim() ? link.metadata.label.trim() : "";
+          const label = metaLabel || path.split("/").pop() || (isMockup ? "Mock-up" : path);
+          return <span key={link.id} className="ticket-evidence-item">
+            {/^(?:https?|lens):\/\//i.test(path)
+              ? <MarkdownPathLink href={path}>{label}</MarkdownPathLink>
+              : <FileChip path={path} written={path} label={label} documentKind={isMockup ? "mockup" : undefined} />}
+            {link.toVersion && <small> @ {link.toVersion}</small>}
+          </span>;
+        })}
+      </div>
+    )}
+    {typeof reproPath === "string" && reproPath.trim() && <div className="ticket-evidence">
+      <small>Repro</small>
+      {/^https?:\/\//i.test(reproPath) ? <MarkdownPathLink href={reproPath}>{reproPath}</MarkdownPathLink> :
+        <FileChip path={reproPath} written={reproPath} label={reproPath.split("/").pop() || reproPath} documentKind="repro" />}
+    </div>}
     <div><h4>Tests</h4>
       {totals ? <p>{totals.passed} passed · {totals.failed} failed</p> :
           !tests.length && <small>No test results recorded</small>}
@@ -266,7 +291,9 @@ export function TicketPage({item, hasChildren, ownerName, project, track, manage
     ["Kind", type ? kind + " · " + type[0].toUpperCase() + type.slice(1) : kind],
     ["Priority", PRIORITY_LABEL[item.priority]],
     ["UI part", humanUiPartLabel(item.metadata.ui_part)],
-    ["Project", (project ?? item.project) || "—"], ["Track", track || "—"], ["PM", manager ? person(manager) : "—"],
+    ["Project", (project ?? item.project) || "—"],
+    ["Jira", item.jira ? <span className="lens-jira-cell"><JiraChip sync={item.jira} /></span> : null],
+    ["Track", track || "—"], ["PM", manager ? person(manager) : "—"],
     ["Due", item.dueDate],
   ];
   return <div className="ticket-page">
@@ -299,6 +326,7 @@ export function TicketPage({item, hasChildren, ownerName, project, track, manage
           <dl>{fields.map(([key,val]) => val ? <div key={String(key)}><dt>{key}</dt><dd>{val}</dd></div> : null)}</dl>
           {latest && item.latestUpdate && <small>Latest update · <ReferenceText text={latest} projectId={item.egregoreProjectId || null} /> · {formatRelativeTime(item.latestUpdate.createdAt)}</small>}
           <div className="ticket-full-title"><small>Full title</small><p>{item.title}</p></div>
+          {item.ref && <TicketAnalyticsLink ticketRef={item.ref} ticketTitle={item.title} projectId={item.egregoreProjectId} />}
           {!editing && item.assignee.type === "profile" && item.assignee.id &&
             <AgentNudges key={item.assignee.id} agentId={item.assignee.id} />}
           {!item.egregoreProjectId && !manager && <p>
@@ -307,8 +335,6 @@ export function TicketPage({item, hasChildren, ownerName, project, track, manage
               onClick={onLinkProject}>Link to project</button>}
           </p>}
         </section>
-        {/* T-1632: tokens, cost, active turn time and review rounds per agent. */}
-        {item.ref && <TicketUsageFold key={item.ref} ticketRef={item.ref} ticketTitle={item.title} />}
         <LinkedWork key={item.id} item={item} related={related} buildsLink={
           builds && !editing && current !== "Builds" &&
             <TicketBuildLink builds={builds} open={() => select("Builds")} />

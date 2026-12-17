@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Input } from "@/ui/design/primitives";
-import { ArrowUp, Check, MessageSquare } from "lucide-react";
+import { ArrowUp, ArrowUpRight, Check, MessageSquare } from "lucide-react";
 import type { CommentEntryView, CommentsPort, CommentSubjectInput } from "@/ports/comments/CommentsPort";
 import { PeekReplyDraft, useNewPeekReplyOwner, usePeekReplyOwner, type PeekReplyOwner } from "./peekReplyDraft";
 import { useCommentThreads } from "@/ui/features/comments/useCommentThreads";
 import { CommentAuthorAvatar, CommentDeliveryNote, type CommentDeliveryControls } from "@/ui/features/comments/CommentThreadParts";
 import { MENTION_OWNER_THREAD, MENTION_PENDING, MENTION_SAVE_ONLY, useCommentMentions, withOwnerLead } from "@/ui/features/comments/CommentMentions";
 import { mentionTargetsOf, ownerOf, recipientsDecision } from "@/ui/features/comments/recipientDecision";
-import { canSend } from "@/ui/features/comments/sendComment";
+import { canSend, type CommentSendOutcome } from "@/ui/features/comments/sendComment";
+import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import { replyDoorAuthorText } from "@/ui/features/comments/commentFormat";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { InlineDiscussionScope, useDiscardPeekReply, usePeekDiscussion } from "./ReferencePeek";
+import { InlineDiscussionScope, useDiscardPeekReply, usePeekDiscussion, type PeekActions } from "./ReferencePeek";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { getAgentPeekDraft, setAgentPeekDraft, subscribeAgentPeekDraft } from "./agentPeekDrafts";
+import type { DiscussionReference } from "./discussionReference";
 import { PeekComposer, revealInPeek } from "./PeekShell";
 import "./peekDiscussion.css";
 
@@ -65,9 +69,23 @@ function useCount(port: CommentsPort | null, subject: PeekSubject) {
   return { count: reading?.owner === owner ? reading.count : null, refresh };
 }
 
+/** The name a peek shows for a comment's author (the same reading every peek row uses). */
+export function peekCommentAuthorName(author: CommentEntryView["author"]): string {
+  return author.kind === "unrecognised" ? "Unknown" : author.kind === "reply_door" ? replyDoorAuthorText(author.label) : author.label;
+}
+
+/** One stored comment as a peek row: avatar, resolved author, age, text. */
+export function PeekCommentRow({ entry, text }: { entry: CommentEntryView; text?: string }) {
+  return <li className="lens-peek-comment">
+    <CommentAuthorAvatar author={entry.author} evidence={entry} />
+    <div><small><b>{peekCommentAuthorName(entry.author)}</b> {formatRelativeTime(entry.createdAt)}</small>
+      <p>{text ?? entry.body}</p></div>
+  </li>;
+}
+
 function Entry({ entry, posted, controls }: { entry: CommentEntryView; posted: boolean; controls: CommentDeliveryControls }) {
   const author = entry.author;
-  const who = author.kind === "unrecognised" ? "Unknown" : author.kind === "reply_door" ? replyDoorAuthorText(author.label) : author.label;
+  const who = peekCommentAuthorName(author);
   return <li className="lens-peek-comment">
     <CommentAuthorAvatar author={author} evidence={entry} />
     <div><small><b>{who}</b> · {formatRelativeTime(entry.createdAt)} {posted && <span role="status"><Check />Posted</span>}</small>
@@ -270,4 +288,102 @@ function SubjectDiscussion({ subject, alias, taskOwner, decisionAsker, renderFoo
     <MessageSquare aria-hidden="true" />{count != null && count > 0 ? count : null}
   </button>);
   return layout ? layout(panel, footer) : <>{panel}{footer}</>;
+}
+
+/** The draft key of one referenced thread: drafts outlive the peek until posted (the agent peek's pattern). */
+export function discussionReplyDraftKey(discussion: Pick<DiscussionReference, "threadId">): string {
+  return "discussion:" + discussion.threadId;
+}
+
+/**
+ * A discussion reference's foot (approved v2 Thread peek): an inline Reply
+ * that appends to exactly the referenced thread through the shared comment
+ * path (saved, then sent to the owner and any @mentions), and a separate
+ * open-thread action. A closed thread takes no reply; a draft survives a
+ * failed post, a closed peek and a closed thread.
+ */
+export function DiscussionThreadFoot({ discussion, closed, actions, onClose }: {
+  discussion: DiscussionReference;
+  /** `null`: the thread's state is not known (yet), so no reply is offered. */
+  closed: boolean | null;
+  actions: PeekActions;
+  onClose?: () => void;
+}) {
+  const phone = usePhoneLayout();
+  const port = useRuntimeCommentsPort();
+  const subject = useMemo<PeekSubject>(() => discussion.ownerKind === "task"
+    ? { kind: "task", taskId: discussion.ownerId, alias: discussion.ownerRef, title: discussion.ownerTitle }
+    : { kind: "decision", decisionId: discussion.ownerId, alias: discussion.ownerRef, projectId: discussion.projectId, title: discussion.ownerTitle },
+  [discussion]);
+  const comments = useCommentThreads(port, subject, "preview");
+  const { subjectClosed, unavailable, storeUnavailable } = comments.state;
+  const key = discussionReplyDraftKey(discussion);
+  const subscribe = useCallback((listener: () => void) => subscribeAgentPeekDraft(key, listener), [key]);
+  const read = useCallback(() => getAgentPeekDraft(key), [key]);
+  const draft = useSyncExternalStore(subscribe, read, read);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const host = useProjectCommentDelivery(discussion.ownerKind === "decision"
+    ? { projectId: discussion.projectId, decisionAsker: discussion.decisionAsker ?? null }
+    : { projectId: discussion.projectId, assigneeId: discussion.assigneeId ?? null });
+  const delivery = canSend(port) ? host : null;
+  const latest = useRef(delivery);
+  latest.current = delivery;
+  const owner = ownerOf(delivery);
+  const { targets } = recipientsDecision(delivery, draft);
+  const postLabel = targets?.length ? "Send to " + targets.map(t => t.label).join(", ") : delivery ? "Save comment" : "Post reply";
+  const shut = closed === true || Boolean(subjectClosed);
+  const canPost = closed === false && !subjectClosed && !unavailable && !storeUnavailable && Boolean(port);
+
+  async function post() {
+    const typed = draft.trim();
+    if (!canPost || busy || !typed || !targets) return;
+    setBusy(true); setError("");
+    try {
+      const body = targets.length ? withOwnerLead(typed, owner) : typed;
+      const send = delivery ? {
+        delivery: () => latest.current, typed,
+        onSent: (sent: Promise<CommentSendOutcome[]>) => {
+          void sent.then(outcomes => {
+            const failed = outcomes.filter(outcome => !outcome.ok);
+            if (failed.length) setError(failed.map(outcome => `Not sent to ${outcome.label}: ${outcome.error ?? "unknown error"}`).join(" "));
+          }, () => setError("Saved, but Lens could not send it."));
+        },
+      } : undefined;
+      const result = await comments.appendTo(discussion.threadId, body, send);
+      if (!result.ok) {
+        // The store's message; its detail carries internal ids, not words for the person.
+        setError(result.error.message || "Could not post this reply.");
+        return;
+      }
+      // Only the posted text clears: anything typed while it was saving stays.
+      if (getAgentPeekDraft(key) === draft) setAgentPeekDraft(key, "");
+    } catch {
+      setError("Could not post this reply.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const open = actions.open && <button type="button" className="lens-peek-action lens-discussion-open" data-peek-initial=""
+    aria-label="Open discussion" title="Open discussion" onClick={() => {
+      if (phone) onClose?.();
+      actions.open?.();
+    }}><ArrowUpRight aria-hidden="true" /></button>;
+
+  return <div className="lens-peek-foot lens-discussion-foot">
+    {canPost && <form className="lens-discussion-reply" onSubmit={event => { event.preventDefault(); void post(); }}>
+      <input type="text" value={draft} readOnly={busy} autoComplete="off"
+        aria-label={"Reply to " + (discussion.threadTitle || discussion.ownerTitle)} placeholder="Reply…"
+        onChange={event => { setError(""); setAgentPeekDraft(key, event.target.value); }} />
+      <button type="submit" aria-label={postLabel} title={postLabel} disabled={busy || !draft.trim() || !targets}>
+        <ArrowUp aria-hidden="true" />
+      </button>
+    </form>}
+    {!canPost && shut && <span className="lens-discussion-closed" role="status">Discussion closed</span>}
+    {!canPost && <span className="lens-peek-foot-space" aria-hidden="true" />}
+    {open}
+    {!canPost && shut && draft && <Input className="lens-peek-kept-draft lens-discussion-kept" aria-label="Unposted reply" value={draft} readOnly />}
+    {error && <p className="lens-discussion-error" role="alert">{error}</p>}
+  </div>;
 }

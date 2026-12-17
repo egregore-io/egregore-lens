@@ -131,6 +131,12 @@ function pageSectionId(doc: ProjectDoc, page: ParsedPage): string {
   return nerveSectionOfDoc({ ...doc, section: section || doc.section, header });
 }
 
+/** Persisted reader location for a single Nerve Center document. */
+export type DocumentReaderLocation = Readonly<{
+  sectioned?: boolean;
+  chapterId?: string | null;
+}>;
+
 /** Ids for page editor claims: one per mounted page view. */
 let nextEditorId = 0;
 
@@ -155,12 +161,14 @@ export function ProjectDocumentView({
   onReload,
   externalChangeAuthor,
   pageSourceEditor,
+  initialReaderLocation,
+  onReaderLocationChange,
 }: {
   commentState: WikiCommentState;
   doc: ProjectDoc | null;
   error: string;
   lookup: Map<string, { kind: ProjectWikiKind; doc: ProjectDocSummary }>;
-  onCreateComment: (selection: PendingCommentSelection, body: string) => void;
+  onCreateComment: (selection: PendingCommentSelection, body: string) => Promise<boolean> | boolean | void;
   mentionsFor?: CommentMentionControl | null;
   /** Open a linked document (in its own tab). */
   onFollowWikiLink: (target: string) => void;
@@ -187,6 +195,10 @@ export function ProjectDocumentView({
   externalChangeAuthor?: string | null;
   /** The code editor in Edit; the app's own unless a test passes another. */
   pageSourceEditor?: ComponentType<PageSourceEditorProps>;
+  /** Restored reader mode + section id from persisted surface instance state. */
+  initialReaderLocation?: DocumentReaderLocation | null;
+  /** Notifies host when the user changes reading mode or active section. */
+  onReaderLocationChange?: (location: { sectioned: boolean; chapterId: string | null }) => void;
 }) {
   const frameRef = useRef<HTMLElement | null>(null);
   const markdownRef = useRef<HTMLDivElement | null>(null);
@@ -195,6 +207,15 @@ export function ProjectDocumentView({
   const [pendingSelection, setPendingSelection] =
     useState<PendingCommentSelection | null>(null);
   const [commentDraft, setCommentDraft] = useState("");
+  const draftVersionRef = useRef(0);
+  const submittingDraftVersionRef = useRef<number | null>(null);
+  const unmountedRef = useRef(false);
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
   const reviewTrigger = useRef<HTMLButtonElement>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [selectedCommentId, setSelectedCommentId] = useState("");
@@ -248,10 +269,14 @@ export function ProjectDocumentView({
   // A new page resets the view; the same page read again (a save, a file-watcher
   // refresh, the loading gap in between) keeps the mode and any unsaved text.
   const pageIdentity = doc?.path ?? null;
+  const currentPageIdentityRef = useRef<string | null>(pageIdentity);
+  currentPageIdentityRef.current = pageIdentity;
   const shownPage = useRef<string | null>(null);
   useEffect(() => {
     if (pageIdentity === null || pageIdentity === shownPage.current) return;
     shownPage.current = pageIdentity;
+    draftVersionRef.current += 1;
+    submittingDraftVersionRef.current = null;
     setPendingSelection(null);
     setCommentDraft("");
     setSelectedCommentId("");
@@ -396,13 +421,26 @@ export function ProjectDocumentView({
   }
   const { page, source, nodes, blocks, entries } = pageView;
   const documentKey = JSON.stringify([projectId, doc.path]);
-  const selected = (chapter?.document === documentKey && entries.find(entry => entry.id === chapter.id)) || entries[0];
+  const restoredChapter =
+    chapter?.document !== documentKey && initialReaderLocation?.chapterId
+      ? entries.find(entry => entry.id === initialReaderLocation.chapterId)
+      : undefined;
+  const selected =
+    (chapter?.document === documentKey && entries.find(entry => entry.id === chapter.id))
+    || restoredChapter
+    || entries[0];
   const canSection = entries.length > 1 && entries[0].end < nodes.length;
-  const sectioned = readingMode?.document === documentKey ? readingMode.sectioned : pageView.paged;
+  const sectioned =
+    readingMode?.document === documentKey
+      ? readingMode.sectioned
+      : typeof initialReaderLocation?.sectioned === "boolean"
+        ? initialReaderLocation.sectioned
+        : pageView.paged;
   const paged = canSection && sectioned && selected && !showComponents;
   const changeReadingMode = (next: boolean) => {
     if (next === paged) return;
     setReadingMode({ document: documentKey, sectioned: next });
+    onReaderLocationChange?.({ sectioned: next, chapterId: selected?.id ?? null });
     // Keep the header in view at the beginning. Otherwise follow the active
     // heading into the new layout without moving focus off the control.
     if (selected !== entries[0]) {
@@ -416,8 +454,12 @@ export function ProjectDocumentView({
     ? entries.find(entry => entry.id === selected.parentId && entry.start !== selected.start)
     : undefined;
   const navigation = selected ? { entries, selected, onSelect: (entry: Chapter, quote?: string) => {
-    if (!commentDraft.trim()) setPendingSelection(null);
+    if (!commentDraft.trim()) {
+      draftVersionRef.current += 1;
+      setPendingSelection(null);
+    }
     setChapter({ document: documentKey, id: entry.id });
+    onReaderLocationChange?.({ sectioned, chapterId: entry.id });
     requestAnimationFrame(() => {
       const destination = markdownRef.current?.querySelector<HTMLElement>(`[data-start-line="${entry.line}"]`);
       if (!destination) return;
@@ -621,6 +663,7 @@ export function ProjectDocumentView({
           discuss={draftPlan && pageCommentsOn ? (quote, draft) => {
             if (!commentDraft.trim()) {
               const offset = doc.content.indexOf(quote);
+              draftVersionRef.current += 1;
               setPendingSelection({ quote, quoteOffset: offset < 0 ? null : offset,
                 anchor: `selection:${offset >= 0 ? offset : Date.now()}`, left: 0, top: 0 });
               setCommentDraft(draft);
@@ -641,6 +684,7 @@ export function ProjectDocumentView({
       frameRef.current,
       doc,
     );
+    draftVersionRef.current += 1;
     setPendingSelection(selection);
     if (selection) setCommentDraft("");
   };
@@ -653,11 +697,44 @@ export function ProjectDocumentView({
     : source.indexOf(sectionQuote);
   const submitComment = () => {
     if (!commentDraft.trim() || (!pendingSelection && sectionOffset < 0)) return;
-    onCreateComment(pendingSelection ?? {
-      quote: sectionQuote, quoteOffset: sectionOffset, anchor: `selection:${sectionOffset}`, top: 0, left: 0,
-    }, commentDraft);
-    setPendingSelection(null);
-    setCommentDraft("");
+    const submittedPage = pageIdentity;
+    const submittedVersion = draftVersionRef.current;
+    if (submittingDraftVersionRef.current === submittedVersion || commentState.submitting === "new") return;
+    const submittedDraft = commentDraft;
+    const submittedSelection: PendingCommentSelection = pendingSelection ?? {
+      quote: sectionQuote,
+      quoteOffset: sectionOffset,
+      anchor: `selection:${sectionOffset}`,
+      top: 0,
+      left: 0,
+    };
+    submittingDraftVersionRef.current = submittedVersion;
+    let outcome: Promise<boolean> | boolean | void;
+    try {
+      outcome = onCreateComment(submittedSelection, submittedDraft);
+    } catch {
+      outcome = false;
+    }
+    void Promise.resolve(outcome)
+      .then(
+        (succeeded) => succeeded !== false,
+        () => false,
+      )
+      .then((saved) => {
+        if (submittingDraftVersionRef.current === submittedVersion) {
+          submittingDraftVersionRef.current = null;
+        }
+        if (!saved || unmountedRef.current) return;
+        if (
+          currentPageIdentityRef.current !== submittedPage ||
+          draftVersionRef.current !== submittedVersion
+        ) {
+          return;
+        }
+        draftVersionRef.current += 1;
+        setPendingSelection(null);
+        setCommentDraft("");
+      });
   };
   const pinComment = (comment: ProjectPlanComment) => {
     setReviewOpen(false);
@@ -1029,10 +1106,13 @@ export function ProjectDocumentView({
             commentState={commentState}
             driftedComments={driftedComments}
             onCancelDraft={() => {
+              draftVersionRef.current += 1;
+              submittingDraftVersionRef.current = null;
               setPendingSelection(null);
               setCommentDraft("");
             }}
             onChangeDraft={value => {
+              draftVersionRef.current += 1;
               if (!pendingSelection && value && sectionOffset >= 0) {
                 setPendingSelection({ quote: sectionQuote, quoteOffset: sectionOffset,
                   anchor: `selection:${sectionOffset}`, left: 0, top: 0, section: true });
@@ -1143,10 +1223,23 @@ function PlanCommentRail({
   const submitReply = (commentId: string) => {
     const body = replyDrafts[commentId] ?? "";
     if (!body.trim()) return;
-    void Promise.resolve(onReplyComment(commentId, body)).then((succeeded) => {
-      if (succeeded === false) return;
-      setReplyDrafts((current) => ({ ...current, [commentId]: "" }));
-    });
+    let outcome: Promise<boolean> | boolean;
+    try {
+      outcome = onReplyComment(commentId, body);
+    } catch {
+      outcome = false;
+    }
+    void Promise.resolve(outcome)
+      .then(
+        (succeeded) => succeeded !== false,
+        () => false,
+      )
+      .then((saved) => {
+        if (!saved) return;
+        setReplyDrafts((current) =>
+          current[commentId] === body ? { ...current, [commentId]: "" } : current,
+        );
+      });
   };
 
   useEffect(() => {

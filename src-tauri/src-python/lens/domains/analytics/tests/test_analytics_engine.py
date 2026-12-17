@@ -788,3 +788,175 @@ def test_nested_pact_multi_db_empty_board_owner_and_window_session_isolation(tmp
     assert idle_agent.totals.active_time_ms == 0
     assert idle_agent.day_totals.active_time_ms == 0
 
+
+def test_90d_window_weekly_buckets_durable_rollups_and_pruned_logs(tmp_path: Path) -> None:
+    """T-1662: 90d emits 13 weekly buckets, survives logs.db pruning via 95d daily rollups,
+    avoids double-counting raw vs rolled-up days, applies dynamic pricing overrides, and prunes >95d."""
+    from lens.domains.analytics.rollups import read_daily_rollups, sync_daily_rollups
+    from lens.domains.analytics.sources import read_proxy_usage_events
+
+    now_ms = 1_780_000_000_000  # fixed deterministic timestamp
+    day_ms = 86_400_000
+    logs_db = tmp_path / "logs.db"
+    cfg_path = tmp_path / "analytics-config.json"
+    rollup_db = tmp_path / "analytics-rollups.sqlite3"
+    empty_pact = tmp_path / "no-pact"
+    empty_board = tmp_path / "no-board.sqlite3"
+
+    # Seed historical events at day -100 (expired past 95d), day -75, day -45, and day -2
+    _create_logs_db(
+        logs_db,
+        [
+            (
+                now_ms - 100 * day_ms,
+                "proxy.usage.observed",
+                "agt_kernel",
+                "s_expired",
+                1200,
+                json.dumps({"model": "claude-sonnet-4-5", "provider": "anthropic", "harness": "claude", "status": 200, "input_tokens": 9999, "output_tokens": 999}),
+            ),
+            (
+                now_ms - 75 * day_ms,
+                "proxy.usage.observed",
+                "agt_kernel",
+                "s_old_75",
+                2500,
+                json.dumps({"model": "claude-sonnet-4-5", "provider": "anthropic", "harness": "claude", "status": 200, "input_tokens": 4000, "output_tokens": 1000}),
+            ),
+            (
+                now_ms - 45 * day_ms,
+                "proxy.usage.observed",
+                "agt_orbit",
+                "s_old_45",
+                3000,
+                json.dumps({"model": "gpt-5.4", "provider": "openai", "harness": "codex", "status": 500, "input_tokens": 2000, "output_tokens": 500}),
+            ),
+            (
+                now_ms - 2 * day_ms,
+                "proxy.usage.observed",
+                "agt_kernel",
+                "s_recent",
+                1800,
+                json.dumps({"model": "claude-sonnet-4-5", "provider": "anthropic", "harness": "claude", "status": 200, "input_tokens": 6000, "output_tokens": 1500}),
+            ),
+        ],
+    )
+
+    # First 90d query syncs rollups and aggregates all 3 in-window events (excluding day -100)
+    first = compute_analytics_summary(
+        window="90d",
+        timezone="UTC",
+        now_ms=now_ms,
+        logs_db_path=logs_db,
+        pact_db_path=empty_pact,
+        board_db_path=empty_board,
+        config_path=cfg_path,
+        rollup_db_path=rollup_db,
+    )
+    assert first.window == "90d"
+    assert len(first.series) == 13  # 13 weekly buckets across 90 days
+    assert first.totals.requests == 3
+    assert first.totals.error_requests == 1
+    assert first.totals.total_tokens == (4000 + 1000) + (2000 + 500) + (6000 + 1500)
+    assert sum(b.total_tokens for b in first.series) == first.totals.total_tokens
+    assert sum(b.requests for b in first.series) == first.totals.requests
+
+    # Verify day -100 was pruned past 95-day retention in rollups DB
+    all_rollups, ok = read_daily_rollups(since_day_utc="2000-01-01", rollup_db_path=rollup_db)
+    assert ok is True
+    assert len(all_rollups) == 3
+
+    # Simulate logs.db archiving/pruning everything older than 30 days!
+    conn = sqlite3.connect(str(logs_db))
+    conn.execute("DELETE FROM log_events WHERE ts_ms < ?", (now_ms - 30 * day_ms,))
+    conn.commit()
+    conn.close()
+
+    # Re-run 90d summary: historical day -75 & day -45 come seamlessly from rollups, day -2 from raw logs, ZERO double counting!
+    after_prune = compute_analytics_summary(
+        window="90d",
+        timezone="UTC",
+        now_ms=now_ms,
+        logs_db_path=logs_db,
+        pact_db_path=empty_pact,
+        board_db_path=empty_board,
+        config_path=cfg_path,
+        rollup_db_path=rollup_db,
+    )
+    assert after_prune.totals.requests == 3
+    assert after_prune.totals.error_requests == 1
+    assert after_prune.totals.total_tokens == first.totals.total_tokens
+    assert after_prune.totals.active_time_ms > 0
+    assert len(after_prune.by_agent) == 2
+    assert len(after_prune.by_model) == 2
+    assert sum(b.total_tokens for b in after_prune.series) == after_prune.totals.total_tokens
+
+    # Agent-scoped 90d query also preserves pruned historical rollups without leaking other agents
+    builder_90d = compute_agent_usage(
+        agent_id="agt_kernel",
+        window="90d",
+        timezone="UTC",
+        now_ms=now_ms,
+        logs_db_path=logs_db,
+        pact_db_path=empty_pact,
+        board_db_path=empty_board,
+        config_path=cfg_path,
+        rollup_db_path=rollup_db,
+    )
+    assert builder_90d.window == "90d"
+    assert len(builder_90d.series) == 13
+    assert builder_90d.totals.requests == 2
+    assert builder_90d.totals.total_tokens == (4000 + 1000) + (6000 + 1500)
+
+    # Dynamic custom pricing override applies retroactively across rolled-up 90d data
+    custom_cfg = AnalyticsConfig(
+        modelPriceOverrides={
+            "claude-sonnet-4-5": ModelPriceRate(
+                inputPerMillionUsd=10.0,
+                outputPerMillionUsd=20.0,
+                source="custom",
+            )
+        }
+    )
+    save_analytics_config(custom_cfg, cfg_path)
+    repriced = compute_agent_usage(
+        agent_id="agt_kernel",
+        window="90d",
+        timezone="UTC",
+        now_ms=now_ms,
+        logs_db_path=logs_db,
+        pact_db_path=empty_pact,
+        board_db_path=empty_board,
+        config_path=cfg_path,
+        rollup_db_path=rollup_db,
+    )
+    # 10_000 input @ $10/1M = $0.10, 2_500 output @ $20/1M = $0.05 -> $0.15
+    assert repriced.totals.cost_usd == pytest.approx(0.15, abs=1e-6)
+
+    # Newest-first raw scan cap preserves most recent events when truncated
+    cap_logs = tmp_path / "cap-logs.db"
+    _create_logs_db(
+        cap_logs,
+        [
+            (now_ms - (10 - i) * day_ms, "proxy.usage.observed", "agt_kernel", f"s_{i}", 500, json.dumps({"model": "gpt-5.4", "status": 200, "input_tokens": 100, "output_tokens": 50}))
+            for i in range(10)
+        ],
+    )
+    evs, avail, truncated = read_proxy_usage_events(
+        since_ms=now_ms - 20 * day_ms,
+        until_ms=now_ms,
+        logs_db_path=cap_logs,
+        limit=3,
+    )
+    assert avail is True
+    assert truncated is True
+    assert len(evs) == 3
+    # Must be the 3 NEWEST events, returned in chronological ASC order
+    assert [e.ts_ms for e in evs] == [
+        now_ms - 3 * day_ms,
+        now_ms - 2 * day_ms,
+        now_ms - 1 * day_ms,
+    ]
+    assert sync_daily_rollups(logs_db_path=cap_logs, rollup_db_path=tmp_path / "cap-rollups.sqlite3", now_ms=now_ms) is True
+
+

@@ -1,3 +1,4 @@
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { boardTags } from "./actionBoardListModel";
 import { FileFollowUp } from "./FileFollowUp";
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
@@ -369,6 +370,7 @@ export function ActionDetail({
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [archiveError, setArchiveError] = useState("");
   const resolveCachedOwner = useTicketOwnerDisplay();
+  const themeProps = useThemeScopeProps();
   if (!selected) {
     return null;
   }
@@ -483,6 +485,7 @@ export function ActionDetail({
   const manager = commentDelivery?.targets.find(t => t.linkId === commentDelivery.projectManagerLinkId)?.label;
   const detail = (
     <aside
+      {...themeProps}
       ref={detailRef}
       className={cn("lens-board-detail-aside lens-task-open", inline ? "lens-board-detail-inline" : "lens-board-detail-companion")}
       data-placement={placement}

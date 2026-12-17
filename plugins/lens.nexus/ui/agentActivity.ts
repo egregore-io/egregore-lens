@@ -10,7 +10,9 @@
 import { emitChatStreamLog } from "./chatStreamLog";
 import {
   isLivePresence,
+  isSignInRequiredPresence,
   isUnreachablePresence,
+  SIGN_IN_REQUIRED_LABEL,
   isWaitingPresence,
   type NexusMember,
 } from "./model";
@@ -19,10 +21,12 @@ export type AgentActivityTone = "positive" | "warning" | "neutral";
 
 export type AgentActivityStateId =
   | "working"
+  | "working_background"
   | "idle"
   | "waiting"
   | "held"
   | "offline"
+  | "sign_in"
   | "unreachable"
   | "unknown";
 
@@ -39,14 +43,18 @@ export interface ResolvedAgentActivity {
   inactiveVeto: boolean;
   /** True when Nexus reports the agent is actively working (`presence === "busy"`). */
   working: boolean;
-  /** Rail avatar badge tone: "busy" (pulsing green), "on" (solid green), "off" (hollow muted). */
-  presenceTone: "busy" | "on" | "off";
+  /** Rail avatar badge tone: "busy" (pulsing green), "on" (solid green),
+   * "sign-in" (the Needs-you warning tone, T-198), "off" (hollow muted). */
+  presenceTone: "busy" | "on" | "sign-in" | "off";
   /** Shared tab / lane-header state (dot tone + accessible label). */
   laneState: AgentActivityLaneState;
 }
 
 export function resolveAgentActivity(input: {
-  member: Pick<NexusMember, "presence" | "sessionId"> | null | undefined;
+  member:
+    | Pick<NexusMember, "presence" | "sessionId" | "subagents" | "turnActive" | "backgroundTasks">
+    | null
+    | undefined;
   attention?: AgentLaneAttention;
   readOnly?: boolean;
   operatorStopped?: boolean;
@@ -67,9 +75,19 @@ export function resolveAgentActivity(input: {
   const inactiveVeto = Boolean(
     gatewayOffline || unreachable || operatorStopped || stopped || !isLivePresence(presence),
   );
-  const working = !readOnly && !inactiveVeto && presence === "busy";
-  const presenceTone: "busy" | "on" | "off" = inactiveVeto
-    ? "off"
+  const hasLiveBackgroundWork =
+    (typeof member?.backgroundTasks === "number" && member.backgroundTasks > 0) ||
+    Boolean(member?.subagents?.some((sub) => sub.live));
+  const workingBackgroundOnly =
+    !readOnly && !inactiveVeto && hasLiveBackgroundWork && member?.turnActive === false;
+  const working = !readOnly && !inactiveVeto && (presence === "busy" || hasLiveBackgroundWork);
+  const signIn = isSignInRequiredPresence(presence);
+  const presenceTone: ResolvedAgentActivity["presenceTone"] = inactiveVeto
+    ? // `stopped` is true for every non-live presence; only an operator stop
+      // or a lost Gateway hides that the harness is on its sign-in screen.
+      signIn && !gatewayOffline && !operatorStopped
+      ? "sign-in"
+      : "off"
     : working
       ? "busy"
       : "on";
@@ -79,12 +97,20 @@ export function resolveAgentActivity(input: {
     laneState = { id: "unknown", label: "Gateway offline", tone: "neutral" };
   } else if (unreachable) {
     laneState = { id: "unreachable", label: "unreachable", tone: "warning" };
+  } else if (signIn) {
+    laneState = { id: "sign_in", label: SIGN_IN_REQUIRED_LABEL, tone: "warning" };
   } else if (presence === "offline") {
     laneState = { id: "offline", label: "offline", tone: "neutral" };
   } else if (attention === "waiting" || isWaitingPresence(presence)) {
     laneState = { id: "waiting", label: "waiting on you", tone: "warning" };
   } else if (attention === "held" || presence === "held") {
     laneState = { id: "held", label: "held", tone: "warning" };
+  } else if (workingBackgroundOnly) {
+    laneState = {
+      id: "working_background",
+      label: "working in background",
+      tone: "positive",
+    };
   } else if (working) {
     laneState = { id: "working", label: "working", tone: "positive" };
   } else if (isLivePresence(presence)) {

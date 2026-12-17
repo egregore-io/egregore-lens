@@ -1,6 +1,8 @@
 // Shared atoms: harness badges, marks, presence — the session-type
 // visibility requirement (every author/member/card carries these).
 import { HarnessMark as Mark } from "./components/HarnessMark";
+import { SignInRequiredMark } from "./components/SignInRequiredMark";
+import { isSignInRequiredPresence, SIGN_IN_REQUIRED_LABEL } from "./model";
 
 export function HarnessBadge({ kind }: { kind: string | null | undefined }) {
   if (!kind || kind === "human") {
@@ -24,6 +26,19 @@ export function Presence({
         aria-label="Unreachable"
         data-presence="unreachable"
       />
+    );
+  }
+  if (!on && isSignInRequiredPresence(presence)) {
+    return (
+      <span
+        className="nx-presence-sign-in"
+        role="img"
+        title={SIGN_IN_REQUIRED_LABEL}
+        aria-label={SIGN_IN_REQUIRED_LABEL}
+        data-presence="sign-in"
+      >
+        <SignInRequiredMark />
+      </span>
     );
   }
   return <span className={`nx-presence ${on ? "nx-on" : "nx-off"}`} />;

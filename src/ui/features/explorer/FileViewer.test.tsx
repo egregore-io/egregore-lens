@@ -399,7 +399,13 @@ describe("FileViewer skeleton", () => {
       />,
     );
 
-    expect(await screen.findByText("pdf.js viewer")).toBeTruthy();
+    const tools = await screen.findByRole("button", { name: "PDF tools", expanded: false }, { timeout: 5000 });
+    fireEvent.click(tools);
+    expect(screen.getByText("pdf.js viewer")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Pin PDF tools" }));
+    expect(screen.getByRole("button", { name: "Pin PDF tools", pressed: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close PDF tools" }));
+    expect(tools.getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByLabelText("report.pdf first page")).toBeTruthy();
   });
 
@@ -974,7 +980,7 @@ describe("FileViewer as the Files rail element (files-v5a)", () => {
     upLabel: "Show this file in All files",
     folderPath: "/repo",
     onSubmitFolderPath: vi.fn(),
-    showTreeToggle: true,
+    treeDrawerOpen: overrides.browsing ? undefined : false,
     ...overrides,
   });
 
@@ -1198,21 +1204,16 @@ describe("FileViewer as the Files rail element (files-v5a)", () => {
     expect(controls.onShowAllFiles).not.toHaveBeenCalled();
   });
 
-  it("offers the tree beside the file from the file's left edge", () => {
+  it("uses the All files drawer trigger without reserving a gutter", () => {
     const file = fileResult("/repo/notes.md");
-    const onToggleTree = vi.fn();
-    render(
-      <FileViewer
-        {...baseProps}
-        file={file}
-        openPaths={[file.path]}
-        activePath={file.path}
-        onToggleTree={onToggleTree}
-        filesRail={rail()}
-      />,
+    const controls = rail();
+    const { container } = render(
+      <FileViewer {...baseProps} file={file} openPaths={[file.path]} activePath={file.path} filesRail={controls} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Show file tree" }));
-    expect(onToggleTree).toHaveBeenCalledTimes(1);
+    const toggle = screen.getByRole("button", { name: "All files", expanded: false });
+    fireEvent.click(toggle);
+    expect(controls.onShowAllFiles).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[data-tree-gutter],.files-rail-tree-toggle")).toBeNull();
   });
 
   it("omits Sync to context from open-file tab context menus while keeping Remove from context and File versions", async () => {

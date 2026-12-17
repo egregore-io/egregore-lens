@@ -193,6 +193,7 @@ export function rankPaletteItems(
     const profiles: PaletteItem[] = [];
     const sessions: PaletteItem[] = [];
     for (const item of items) {
+      if (item.searchOnly) continue;
       if (item.kind === "command") commands.push(item);
       else if (item.kind === "person" || item.kind === "channel") contributed.push(item);
       else if (item.kind === "profile") profiles.push(item);

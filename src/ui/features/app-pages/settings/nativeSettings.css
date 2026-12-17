@@ -1,0 +1,278 @@
+@layer lens-features {
+  .lens-settings-main:has(
+    > [data-native-settings]:is(
+        [data-native-settings="appearance"],
+        [data-native-settings="archived"],
+        [data-native-settings="experimental"],
+        [data-native-settings="context"]
+      )
+  ) {
+    container: native-settings / inline-size;
+    --native-inset: clamp(0.75rem, 3cqi, 2.25rem);
+    & > .lens-settings-content {
+      padding: var(--lens-space-5) var(--native-inset) var(--lens-space-6);
+    }
+    & > .lens-settings-shell-head {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      margin: var(--native-inset) var(--native-inset) 0;
+      padding: clamp(1rem, 3cqi, 1.75rem);
+      padding-inline-end: 39%;
+      gap: var(--lens-space-2);
+      border: 1px solid var(--lens-border-subtle);
+      border-radius: var(--lens-radius-lg);
+      background: var(--lens-bg-secondary);
+      &[data-native-settings="appearance"] {
+        --native-art: url("../../../design/projectDeco.svg#horizon");
+      }
+      &[data-native-settings="context"] {
+        --native-art: url("../../../design/projectDeco.svg#decision");
+      }
+      &[data-native-settings="archived"] {
+        --native-art: url("../../../design/projectDeco.svg#page");
+      }
+      &[data-native-settings="experimental"] {
+        --native-art: url("../../../design/projectDeco.svg#active");
+      }
+      &::after {
+        content: "";
+        position: absolute;
+        inset: 0 -2% 0 auto;
+        width: 46%;
+        background: var(--native-art) center / cover no-repeat;
+        mask-image: linear-gradient(to right, transparent, black 34%);
+        z-index: -1;
+      }
+      & .lens-settings-shell-title {
+        font-size: clamp(1.45rem, 4.2cqi, 2.5rem);
+        letter-spacing: -0.045em;
+        overflow-wrap: anywhere;
+      }
+      & .lens-settings-shell-desc {
+        font-size: var(--lens-text-sm);
+      }
+    }
+  }
+  .native-appearance {
+    container: native-appearance / inline-size;
+    gap: var(--lens-space-3);
+  }
+  .native-appearance .lens-settings-card {
+    background: var(--lens-bg-secondary);
+    padding: var(--lens-space-4);
+    border-radius: var(--lens-radius-lg);
+  }
+  .native-themes {
+    display: grid;
+    gap: var(--lens-space-3);
+  }
+  .native-themes .lens-settings-card-head {
+    flex-wrap: wrap;
+  }
+  .native-themes h2 {
+    margin: 0;
+  }
+  .native-appearance .lens-settings-card-label {
+    font: 600 var(--lens-text-base)/1.3 var(--lens-font-ui);
+    color: var(--lens-text-primary);
+    letter-spacing: normal;
+    text-transform: none;
+  }
+  .native-appearance .lens-settings-card-note {
+    font: 400 var(--lens-text-xs)/1.4 var(--lens-font-ui);
+  }
+  .native-screens {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--lens-space-3);
+  }
+  .native-tile {
+    position: relative;
+  }
+  .native-select {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+    text-align: start;
+    padding: var(--lens-space-1) var(--lens-space-1) 0;
+    color: var(--lens-text-primary);
+    background: var(--lens-bg-secondary);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    cursor: pointer;
+    &:hover {
+      background: var(--lens-bg-tertiary);
+    }
+    &[aria-pressed="true"] {
+      border-color: var(--lens-text-primary);
+      background: var(--lens-bg-tertiary);
+    }
+    & > span {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 2.25rem 0 var(--lens-space-2);
+      min-height: 2.5rem;
+      font-size: var(--lens-text-sm);
+    }
+  }
+  .native-select > svg,
+  .native-compare .lens-settings-preset-modal-body > svg,
+  .native-live [data-testid="appearance-workbench-preview"] > svg {
+    display: block;
+    height: auto;
+    border-radius: var(--lens-radius-md);
+  }
+  .native-zoom {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    bottom: 1px;
+    right: 1px;
+    width: 2.5rem;
+    height: 2.5rem;
+    background: transparent;
+    border: none;
+    border-radius: var(--lens-radius-md);
+    color: var(--lens-text-muted);
+    cursor: pointer;
+    &:hover {
+      background: var(--lens-surface-inset);
+      color: var(--lens-text-primary);
+    }
+  }
+  .native-compare.lens-settings-preset-modal {
+    width: min(52rem, 95vw);
+  }
+  .native-compare .lens-settings-preset-modal-body {
+    max-height: 76dvh;
+  }
+  .native-confirm,
+  .native-step,
+  .native-theme-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    flex-wrap: wrap;
+  }
+  .native-confirm {
+    justify-content: end;
+  }
+  .native-step {
+    justify-content: space-between;
+    font-size: var(--lens-text-sm);
+    color: var(--lens-text-muted);
+    margin-block: var(--lens-space-3);
+  }
+  .native-theme-actions > :last-child {
+    margin-inline-start: auto;
+  }
+  .native-settings-columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: var(--lens-space-4);
+  }
+  .native-live {
+    position: sticky;
+    top: var(--lens-space-3);
+  }
+  .native-appearance .lens-settings-pvtab {
+    flex: 1;
+    padding: var(--lens-space-2) var(--lens-space-1);
+    font-size: var(--lens-text-xs);
+  }
+  .native-appearance .lens-settings-pvtab[data-active="true"] {
+    background: var(--lens-bg-tertiary);
+    color: var(--lens-text-primary);
+  }
+  .native-appearance .lens-settings-identity-advanced {
+    padding: var(--lens-space-3);
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-secondary);
+    border: 1px solid var(--lens-border-subtle);
+  }
+  .native-appearance .lens-settings-identity-advanced-toggle {
+    width: 100%;
+    font: 500 var(--lens-text-sm)/1.5 var(--lens-font-ui);
+  }
+  .native-knobs .lens-settings-theme-button-icon {
+    display: none;
+  }
+  .native-knobs .lens-settings-card-rows .lens-settings-surface-row {
+    flex-direction: row;
+    align-items: center;
+    padding-block: var(--lens-space-2);
+  }
+  .native-knobs .lens-settings-theme-button-group,
+  .native-appearance .lens-settings-pvtabs {
+    flex-wrap: wrap;
+  }
+  @container native-appearance (max-width: 48rem) {
+    .native-settings-columns {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .native-live {
+      order: -1;
+      position: static;
+    }
+    .native-screens {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--lens-space-2);
+    }
+  }
+  @container native-appearance (max-width: 26rem) {
+    .lens-settings-identity-advanced .lens-settings-row:has(.lens-settings-card-actions) {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--lens-space-2);
+    }
+    .native-appearance .lens-settings-card {
+      padding: var(--lens-space-3);
+    }
+    .native-select > span {
+      padding-left: var(--lens-space-1);
+      font-size: var(--lens-text-xs);
+    }
+    .native-theme-actions {
+      gap: var(--lens-space-1);
+    }
+    .native-live .lens-settings-pvtab {
+      flex: auto;
+      font-size: 0.6875rem;
+      padding-inline: var(--lens-space-1);
+    }
+    .native-knobs .lens-settings-surface-row {
+      gap: var(--lens-space-1);
+    }
+    .native-knobs .lens-settings-surface-label {
+      font-size: var(--lens-text-sm);
+    }
+    .native-theme-actions .lens-button {
+      font-size: var(--lens-text-xs);
+      padding-inline: var(--lens-space-1);
+    }
+    .native-knobs .lens-settings-theme-button {
+      padding-inline: var(--lens-space-2);
+    }
+    .native-knobs .lens-settings-row:has(.lens-settings-toggle) {
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+    }
+  }
+  @container native-appearance (max-width: 17rem) {
+    .native-screens {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (pointer: coarse) {
+    .native-zoom {
+      width: 44px;
+      height: 44px;
+    }
+    .native-select > span {
+      min-height: 44px;
+      padding-right: 44px;
+    }
+  }
+}

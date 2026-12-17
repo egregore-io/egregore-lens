@@ -7,6 +7,7 @@ import {
   addBaseSkill,
   addRoleJob,
   addRoleSkill,
+  clearProjectMemberRoleEntry,
   createRoleJob,
   flushProjectRolesSavesForTest,
   hydrateProjectRoles,
@@ -19,9 +20,12 @@ import {
   removeRoleMcpServer,
   removeRoleSkill,
   resetProjectRolesStoreForTest,
+  resolveEffectiveProjectMemberRole,
+  setProjectMemberRole,
   setRoleHubGrant,
   setRoleJobRun,
   setRoleMcpServer,
+  syncProjectMemberRoles,
 } from "./projectRoles";
 import { BASE_SKILL, bootLine, planRoleSwitch, roleSkillFile, skillsLoadedFor } from "./roleLoads";
 import {
@@ -243,7 +247,11 @@ describe("switchAgentRole", () => {
   it("sets the role fenced on what was shown, sends exactly one note on the same identity, records it", async () => {
     const d = driver();
     const result = await switchAgentRole({ ...base, driver: d, now: () => 1000 });
-    expect(d.setJobRole).toHaveBeenCalledExactlyOnceWith(agent, "reviewer", { expected: "builder-ui" });
+    expect(d.setJobRole).toHaveBeenCalledExactlyOnceWith(agent, "reviewer", {
+      expected: "builder-ui",
+      projectId: P,
+      expectedMemberPresent: false,
+    });
     expect(d.sendNote).toHaveBeenCalledTimes(1);
     expect(d.sendNote.mock.calls[0][0]).toEqual(agent);
     expect(d.sendNote.mock.calls[0][1]).toMatch(/^You're now Reviewer\. Load skills: /);
@@ -251,17 +259,204 @@ describe("switchAgentRole", () => {
     expect(result.warning).toBeNull();
     expect(result.change).toMatchObject({ fromLabel: "Builder UI", toLabel: "Reviewer", by: "Owner", at: 1000, noteStatus: "accepted" });
     expect(readProjectRoles(P).changes).toHaveLength(1);
+    expect(readProjectRoles(P).memberRoles?.[agent.agentId]).toBe("reviewer");
   });
 
   it("a refused note puts the old role back, fenced on the value just written", async () => {
     const d = driver({ sendNote: vi.fn(async () => ({ status: "refused" as const, reason: "agent gone" })) });
-    await expect(switchAgentRole({ ...base, fromRaw: "PM", from: { id: "pm", label: "PM" }, to: null, driver: d }))
+    await expect(switchAgentRole({ ...base, fromRaw: "PM", fromMemberPresent: true, from: { id: "pm", label: "PM" }, to: null, driver: d }))
       .rejects.toThrow(/refused, so quill keeps its old role\. agent gone/);
     expect(d.setJobRole.mock.calls).toEqual([
-      [agent, null, { expected: "PM" }],
-      [agent, "PM", { expected: null }],
+      [agent, null, { expected: "PM", projectId: P, expectedMemberPresent: true }],
+      [agent, "PM", { expected: null, projectId: P, expectedMemberPresent: true }],
     ]);
     expect(readProjectRoles(P).changes).toHaveLength(0);
+    expect(readProjectRoles(P).memberRoles?.[agent.agentId]).toBe("PM");
+  });
+
+  it("isolates the same agent across two projects, respects explicit null vs absent fallback, and restores absent on refused note", async () => {
+    const P2 = "proj-2";
+    // Absent in both projects -> legacy fallback applies independently
+    expect(resolveEffectiveProjectMemberRole(readProjectRoles(P), agent.agentId, "builder-ui")).toEqual({
+      effectiveRoleId: "builder-ui",
+      memberPresent: false,
+      storedRoleId: null,
+    });
+    expect(resolveEffectiveProjectMemberRole(readProjectRoles(P2), agent.agentId, "builder-ui")).toEqual({
+      effectiveRoleId: "builder-ui",
+      memberPresent: false,
+      storedRoleId: null,
+    });
+
+    // Explicitly clear in Project A -> unassigned (never falls back), Project B untouched
+    setProjectMemberRole(P, agent.agentId, null);
+    expect(resolveEffectiveProjectMemberRole(readProjectRoles(P), agent.agentId, "builder-ui")).toEqual({
+      effectiveRoleId: null,
+      memberPresent: true,
+      storedRoleId: null,
+    });
+    expect(resolveEffectiveProjectMemberRole(readProjectRoles(P2), agent.agentId, "builder-ui")).toEqual({
+      effectiveRoleId: "builder-ui",
+      memberPresent: false,
+      storedRoleId: null,
+    });
+
+    // Assign different role in Project B -> Project A remains explicitly unassigned
+    setProjectMemberRole(P2, agent.agentId, "reviewer");
+    expect(resolveEffectiveProjectMemberRole(readProjectRoles(P), agent.agentId, "builder-ui").effectiveRoleId).toBeNull();
+    expect(resolveEffectiveProjectMemberRole(readProjectRoles(P2), agent.agentId, "builder-ui")).toEqual({
+      effectiveRoleId: "reviewer",
+      memberPresent: true,
+      storedRoleId: "reviewer",
+    });
+
+    // Cold-reloading from persisted localStorage preserves both projects' exact three-state records
+    const persisted = window.localStorage.getItem(PROJECT_ROLES_STORAGE_KEY);
+    expect(persisted).toBeTruthy();
+    resetProjectRolesStoreForTest();
+    window.localStorage.setItem(PROJECT_ROLES_STORAGE_KEY, persisted!);
+    expect(resolveEffectiveProjectMemberRole(readProjectRoles(P), agent.agentId, "builder-ui")).toEqual({
+      effectiveRoleId: null,
+      memberPresent: true,
+      storedRoleId: null,
+    });
+    expect(resolveEffectiveProjectMemberRole(readProjectRoles(P2), agent.agentId, "builder-ui")).toEqual({
+      effectiveRoleId: "reviewer",
+      memberPresent: true,
+      storedRoleId: "reviewer",
+    });
+
+    // Syncing authoritative projectMembers reconciles absent/explicit-null/assigned
+    syncProjectMemberRoles(P, { [agent.agentId]: { roleId: null } });
+    expect(readProjectRoles(P).memberRoles).toEqual({ [agent.agentId]: null });
+    clearProjectMemberRoleEntry(P, agent.agentId);
+    expect(agent.agentId in (readProjectRoles(P).memberRoles ?? {})).toBe(false);
+
+    // Refused note on an initially absent membership restores absent via fenced setProjectMember(remove: true)
+    const setProjectMember = vi.fn(async () => ({ ok: true }));
+    const d = driver({
+      setProjectMember,
+      sendNote: vi.fn(async () => ({ status: "refused" as const, reason: "offline" })),
+    });
+    await expect(
+      switchAgentRole({
+        ...base,
+        projectId: P,
+        fromRaw: "builder-ui",
+        fromMemberPresent: false,
+        to: { id: "pm", label: "PM" },
+        driver: d,
+      }),
+    ).rejects.toThrow(/keeps its old role/);
+    expect(setProjectMember).toHaveBeenCalledExactlyOnceWith({
+      projectId: P,
+      agentId: agent.agentId,
+      remove: true,
+      expectedMemberPresent: true,
+      expectedRoleId: "pm",
+    });
+    expect(agent.agentId in (readProjectRoles(P).memberRoles ?? {})).toBe(false);
+  });
+
+  it("persists explicit empty memberRoles {} on last-entry clear and prunes removed members in syncProjectMemberRoles", async () => {
+    let diskMemberRoles: Record<string, string | null> | undefined = undefined;
+    let rev = 1;
+    const save = vi.fn(async (_projectId: string, state: ReturnType<typeof readProjectRoles>) => {
+      rev += 1;
+      // Mirrors backend save_project_roles semantics: undefined preserves disk, {} explicitly clears disk
+      if (state.memberRoles !== undefined) {
+        diskMemberRoles = { ...state.memberRoles };
+      }
+      return {
+        version: 1,
+        projectId: P,
+        path: "/tmp/roles.json",
+        exists: true,
+        imported: true,
+        definitionsMigrated: true,
+        revision: rev,
+        baseSkills: [...state.baseSkills],
+        memberRoles: diskMemberRoles ?? {},
+        roles: state.roles,
+        jobs: [...state.jobs],
+        changes: [...state.changes],
+        globalDefaults: {},
+      };
+    });
+    const read = vi.fn(async () => ({
+      version: 1,
+      projectId: P,
+      path: "/tmp/roles.json",
+      exists: true,
+      imported: true,
+      definitionsMigrated: true,
+      revision: rev,
+      baseSkills: [...DEFAULT_BASE_SKILLS],
+      memberRoles: diskMemberRoles ?? {},
+      roles: {},
+      jobs: [],
+      changes: [],
+      globalDefaults: {},
+    }));
+    const unregister = registerProjectRolesPersistence({ read, save, importLegacy: save });
+    try {
+      // 1. First-time switch refused -> clearProjectMemberRoleEntry must send explicit memberRoles: {} to durable save
+      const setProjectMember = vi.fn(async () => ({ ok: true }));
+      const d = driver({
+        setProjectMember,
+        sendNote: vi.fn(async () => ({ status: "refused" as const, reason: "offline" })),
+      });
+      await expect(
+        switchAgentRole({
+          ...base,
+          projectId: P,
+          fromRaw: "builder-ui",
+          fromMemberPresent: false,
+          to: { id: "pm", label: "PM" },
+          driver: d,
+        }),
+      ).rejects.toThrow(/keeps its old role/);
+      await flushProjectRolesSavesForTest(P);
+      expect(diskMemberRoles).toEqual({});
+      expect(readProjectRoles(P).memberRoles).toEqual({});
+
+      // Cold reload from durable disk does NOT resurrect the refused role
+      resetProjectRolesStoreForTest();
+      const unregister2 = registerProjectRolesPersistence({ read, save, importLegacy: save });
+      try {
+        await hydrateProjectRoles(P);
+        expect(resolveEffectiveProjectMemberRole(readProjectRoles(P), agent.agentId, "builder-ui")).toEqual({
+          effectiveRoleId: "builder-ui",
+          memberPresent: false,
+          storedRoleId: null,
+        });
+
+        // 2. syncProjectMemberRoles prunes removed keys AND reconciles to {} when empty
+        syncProjectMemberRoles(P, { a1: { roleId: "pm" }, a2: { roleId: "reviewer" } });
+        await flushProjectRolesSavesForTest(P);
+        expect(diskMemberRoles).toEqual({ a1: "pm", a2: "reviewer" });
+
+        syncProjectMemberRoles(P, { a2: { roleId: "reviewer" } });
+        await flushProjectRolesSavesForTest(P);
+        expect(readProjectRoles(P).memberRoles).toEqual({ a2: "reviewer" });
+        expect(diskMemberRoles).toEqual({ a2: "reviewer" });
+
+        syncProjectMemberRoles(P, {});
+        await flushProjectRolesSavesForTest(P);
+        expect(readProjectRoles(P).memberRoles).toEqual({});
+        expect(diskMemberRoles).toEqual({});
+
+        // 3. Stale hydrateProjectRoles finishing after syncProjectMemberRoles does not clobber synced members
+        syncProjectMemberRoles(P, { a1: { roleId: "reviewer" } });
+        diskMemberRoles = { a1: "pm" }; // simulate stale disk snapshot
+        await hydrateProjectRoles(P);
+        expect(readProjectRoles(P).memberRoles).toEqual({ a1: "reviewer" });
+      } finally {
+        unregister2();
+      }
+    } finally {
+      unregister();
+    }
   });
 
   it("a refusal never overwrites a role changed elsewhere meanwhile", async () => {

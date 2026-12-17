@@ -164,6 +164,40 @@ def test_project_update_missing_project(tmp_path, monkeypatch):
         )
 
 
+def test_list_projects_includes_appearance_only(tmp_path, monkeypatch):
+    _wire_db(tmp_path, monkeypatch)
+    from lens.domains.projects.crud import (
+        create_project_impl,
+        list_projects_impl,
+        update_project_impl,
+    )
+    from lens.schemas import CreateProjectArgs, UpdateProjectArgs
+
+    handle = _FakeHandle()
+    deco_project = _run(create_project_impl(CreateProjectArgs(name="DecoProj"), handle))
+    plain_project = _run(create_project_impl(CreateProjectArgs(name="PlainProj"), handle))
+
+    appearance = {
+        "defaults": {"design": "deco", "accent": "Gold", "finish": "Glass"},
+        "control": {"layout": "spotlight", "accent": "Inherit", "finish": "Inherit"},
+    }
+    _run(
+        update_project_impl(
+            UpdateProjectArgs(
+                project_id=deco_project.id,
+                metadata={"appearance": appearance, "secret_extra": "should-not-leak"},
+            ),
+            handle,
+        )
+    )
+
+    listed = _run(list_projects_impl(handle))
+    by_id = {p.id: p for p in listed.projects}
+    assert by_id[deco_project.id].appearance == appearance
+    assert by_id[plain_project.id].appearance is None
+    assert "secret_extra" not in by_id[deco_project.id].model_dump()
+
+
 # ---------------------------------------------------------------------------
 # 3. Project resources roundtrip
 # ---------------------------------------------------------------------------

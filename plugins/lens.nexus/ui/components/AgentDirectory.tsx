@@ -8,6 +8,7 @@ import {
   harnessKind,
   harnessLabel,
   isLivePresence,
+  presenceBucket,
   visibleMembers,
 } from "../model";
 import {
@@ -72,10 +73,9 @@ export function AgentsView({ ui }: { ui: NexusUi }) {
   const snapshot = useNexusSnapshot(ui.store);
   const offline = Boolean(snapshot.gatewayOffline);
   const members = visibleMembers(snapshot.members);
-  const working = members.filter((m) => m.presence === "busy").length;
-  const idle = members.filter(
-    (m) => m.presence !== "busy" && isLivePresence(m.presence),
-  ).length;
+  // T-198: sign-in required is its own count, never folded into offline.
+  const counts = { working: 0, idle: 0, sign_in: 0, offline: 0 };
+  for (const member of members) counts[presenceBucket(member.presence)] += 1;
   return (
     <DetailPage data-testid="nexus-agents">
       {offline && <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />}
@@ -85,7 +85,12 @@ export function AgentsView({ ui }: { ui: NexusUi }) {
         subtitle={
           offline
             ? "Showing saved agents."
-            : `${working} working · ${idle} idle · ${members.length - working - idle} offline`
+            : [
+                `${counts.working} working`,
+                `${counts.idle} idle`,
+                ...(counts.sign_in > 0 ? [`${counts.sign_in} sign-in required`] : []),
+                `${counts.offline} offline`,
+              ].join(" · ")
         }
         actions={
           <NewAgentButton ui={ui} disabled={offline} />

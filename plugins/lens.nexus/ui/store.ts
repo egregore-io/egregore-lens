@@ -7,6 +7,7 @@ import { logAgentActivityTransition } from "./agentActivity";
 import type { PluginContext } from "./plugin-api";
 import { publishTicketOwnerNames } from "@/lib/ticketOwnerNamesCache";
 import { phoneCacheActive } from "@/lib/phoneCache";
+import { MobileDisconnect } from "@/lib/mobileDisconnect";
 import type {
   NexusMember,
   NexusRuntime,
@@ -283,6 +284,8 @@ export class NexusStore {
       revision: number;
       presence?: string;
       currentWork?: string | null;
+      turnActive?: boolean;
+      backgroundTasks?: number;
     }
   >();
   private runtimeLivePatches = new Map<
@@ -360,9 +363,19 @@ export class NexusStore {
           ? (mp.currentWork ?? null)
           : member.currentWork;
       const resolvedSubagents = rp ? rp.subagents : member.subagents;
+      const nextTurnActive =
+        mp && Object.prototype.hasOwnProperty.call(mp, "turnActive")
+          ? mp.turnActive
+          : member.turnActive;
+      const nextBackgroundTasks =
+        mp && Object.prototype.hasOwnProperty.call(mp, "backgroundTasks")
+          ? mp.backgroundTasks
+          : member.backgroundTasks;
       if (
         member.presence === nextPresence &&
         member.currentWork === nextCurrentWork &&
+        member.turnActive === nextTurnActive &&
+        member.backgroundTasks === nextBackgroundTasks &&
         sameValue(member.subagents, resolvedSubagents) === member.subagents
       ) {
         return member;
@@ -372,6 +385,8 @@ export class NexusStore {
         ...member,
         presence: nextPresence,
         currentWork: nextCurrentWork,
+        ...(nextTurnActive !== undefined ? { turnActive: nextTurnActive } : {}),
+        ...(nextBackgroundTasks !== undefined ? { backgroundTasks: nextBackgroundTasks } : {}),
         ...(rp ? { subagents: resolvedSubagents } : {}),
       };
     });
@@ -890,7 +905,13 @@ export class NexusStore {
     if (this.disposed) return false;
     if (!gateway || (epoch !== this.snapshot.sourceEpoch &&
         !(this.offlineViewer && epoch === this.offlineReadEpoch))) return false;
-    if (isGatewayTransportFailure(error, gateway)) return this.holdOffline(gateway, String(error), probe);
+    if (isGatewayTransportFailure(error, gateway) || isMobileTransportFailure(error)) {
+      return this.holdOffline(
+        gateway,
+        isMobileTransportFailure(error) ? "Reconnecting to Gateway…" : String(error),
+        probe,
+      );
+    }
     // These two diagnostics omit the URL. An exact queue/history request
     // still names its intended Gateway. Keep that read gated while status
     // confirms the source; a different viewer or ambiguous outage revokes it.
@@ -907,6 +928,13 @@ export class NexusStore {
     if (this.snapshot.status?.connected && gateway === this.snapshot.status.gatewayUrl)
       void this.refresh();
     return false;
+  }
+
+  /** Hold the currently proved viewer read-only during a mobile/transport reconnect. */
+  holdOfflineForTransport(error = "Reconnecting to Gateway…"): boolean {
+    const viewer = this.offlineViewer ?? this.snapshot.status;
+    if (!viewer?.gatewayUrl) return false;
+    return this.holdOffline(viewer.gatewayUrl, error);
   }
 
   private holdOffline(gateway: string, error: string, probe?: RecoveryProbe): boolean {
@@ -945,7 +973,19 @@ export class NexusStore {
     if (this.disposed) return;
     const key = sourceAuthorityKey(status);
     if (this.offlineViewer) {
-      if (key === sourceAuthorityKey(this.offlineViewer)) return;
+      // T-1755: A restarted Gateway rotates sourceGeneration while keeping the
+      // same proved viewer (Gateway URL + minted operator name/project + writeAuth).
+      // Preserve the held offline view through recovery probes instead of blanking.
+      const sameProvedOfflineViewer =
+        key === sourceAuthorityKey(this.offlineViewer) ||
+        (viewerAuthorityKeyFromStatus(status) !== null &&
+          viewerAuthorityKeyFromStatus(status) === viewerAuthorityKeyFromStatus(this.offlineViewer) &&
+          Boolean(
+            status.writeAuthenticated &&
+            status.localOperatorName?.trim() &&
+            status.localOperatorProject?.trim(),
+          ));
+      if (sameProvedOfflineViewer) return;
       this.revokeOfflineView();
     }
     if (key === sourceAuthorityKey(this.snapshot.status) || key === this.announcedAuthority) return;
@@ -1002,6 +1042,8 @@ export class NexusStore {
     sessionId?: string;
     currentWork?: string | null;
     subagents?: unknown;
+    turnActive?: boolean;
+    backgroundTasks?: number;
     thread?: string;
     dm?: string;
     from?: string;
@@ -1009,7 +1051,13 @@ export class NexusStore {
     state?: string;
     supported?: boolean;
     error?: string;
-    data?: { t?: string; presence?: string; subagents?: unknown };
+    data?: {
+      t?: string;
+      presence?: string;
+      subagents?: unknown;
+      turnActive?: boolean;
+      backgroundTasks?: number;
+    };
   }): void {
     if (this.disposed) return;
     if (event.kind === "gateway_connection") {
@@ -1145,11 +1193,32 @@ export class NexusStore {
       ? normalizeNexusSubagents(rawSubagents)
       : undefined;
     const hasSubagents = nextSubagents !== undefined;
-    if (!event.sessionId || (typeof presence !== "string" && !hasCurrentWork && !hasSubagents)) {
+    const rawTurnActive =
+      typeof event.data?.turnActive === "boolean"
+        ? event.data.turnActive
+        : typeof event.turnActive === "boolean"
+          ? event.turnActive
+          : undefined;
+    const rawBackgroundTasks =
+      typeof event.data?.backgroundTasks === "number"
+        ? event.data.backgroundTasks
+        : typeof event.backgroundTasks === "number"
+          ? event.backgroundTasks
+          : undefined;
+    const hasTurnActive = rawTurnActive !== undefined;
+    const hasBackgroundTasks = rawBackgroundTasks !== undefined;
+    if (
+      !event.sessionId ||
+      (typeof presence !== "string" &&
+        !hasCurrentWork &&
+        !hasSubagents &&
+        !hasTurnActive &&
+        !hasBackgroundTasks)
+    ) {
       return;
     }
     const revision = ++this.fleetRevision;
-    if (typeof presence === "string" || hasCurrentWork) {
+    if (typeof presence === "string" || hasCurrentWork || hasTurnActive || hasBackgroundTasks) {
       if (this.memberLivePatches.size >= 2048) this.memberLivePatches.clear();
       const previousPatch = this.memberLivePatches.get(event.sessionId);
       this.memberLivePatches.set(event.sessionId, {
@@ -1157,6 +1226,8 @@ export class NexusStore {
         revision,
         ...(typeof presence === "string" ? { presence } : {}),
         ...(hasCurrentWork ? { currentWork: event.currentWork ?? null } : {}),
+        ...(hasTurnActive ? { turnActive: rawTurnActive } : {}),
+        ...(hasBackgroundTasks ? { backgroundTasks: rawBackgroundTasks } : {}),
       });
     }
     if (hasSubagents) {
@@ -1396,13 +1467,14 @@ export class NexusStore {
     if (this.disposed || this.snapshot.sourceEpoch !== startedUnder) return;
     const gateway = status.gatewayUrl;
     const failures = Object.values(errors);
-    if (gateway && failures.length && failures.every(error => isGatewayTransportFailure(error, gateway)) &&
+    if (gateway && failures.length && failures.every(error =>
+        isGatewayTransportFailure(error, gateway) || isMobileTransportFailure(error)) &&
         this.holdOffline(gateway, failures[0]!)) return;
     if (this.offlineViewer) {
       // This recovery already confirmed the same viewer. A failed resolution
       // on a subsequent read leaves the view held for the next status check.
       if (gateway && failures.length && failures.every(error =>
-        isGatewayTransportFailure(error, gateway) || noHealthyGateway(error))) return;
+        isGatewayTransportFailure(error, gateway) || isMobileTransportFailure(error) || noHealthyGateway(error))) return;
       if (!threads || !members) {
         this.revokeOfflineView();
         this.commit({ status: { ...status, connected: false, writeAuthenticated: false, error: Object.values(errors)[0] }, errors });
@@ -1426,7 +1498,7 @@ export class NexusStore {
         if (this.recoveryFailureRevision !== checkedRevision) return;
       } catch (error) {
         if (this.disposed || startedUnder !== this.snapshot.sourceEpoch) return;
-        if (gateway && (isGatewayTransportFailure(error, gateway) || noHealthyGateway(error) ||
+        if (gateway && (isGatewayTransportFailure(error, gateway) || isMobileTransportFailure(error) || noHealthyGateway(error) ||
             gatewayDiagnostic(error) === "Gateway saved history unavailable: TransportError")) return;
         this.revokeOfflineView();
         this.commit({ status: { ...status, connected: false, writeAuthenticated: false, error: String(error) } });
@@ -1769,6 +1841,12 @@ export function isAgentAlreadyGoneError(error: unknown): boolean {
 
 function noHealthyGateway(error: unknown): boolean {
   return gatewayDiagnostic(error).startsWith("no healthy nexus gateway — candidates tried: ");
+}
+
+function isMobileTransportFailure(error: unknown): boolean {
+  if (error instanceof MobileDisconnect) return true;
+  const text = gatewayDiagnostic(error);
+  return text === "Lens disconnected." || text.startsWith("Lens disconnected.");
 }
 
 function isGatewayTransportFailure(error: unknown, gateway: string): boolean {

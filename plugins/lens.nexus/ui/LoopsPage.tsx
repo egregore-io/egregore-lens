@@ -460,7 +460,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
         items={[{ id: "", label: "All jobs" }, ...projects.map(id => ({ id, label: scopeLabel(id) }))]} /> : null;
     if (library) {
       page = <DetailPage className="nxj-page" role="main" aria-label="Jobs">
-        <ProjectJobLibrary projectName={projectName} jobs={data ? all : null} targetLabels={targetLabels} tabs={<>{tabs}{status}</>}
+        <ProjectJobLibrary busy={busy} toggle={row => actions(row).toggle()} projectName={projectName} jobs={data ? all : null} targetLabels={targetLabels} tabs={<>{tabs}{status}</>}
           create={() => openEditor("new")} inspect={id => inspect(id)} />
       </DetailPage>;
     } else {

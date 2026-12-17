@@ -1,25 +1,48 @@
 @layer lens-features {
-  .lens-question-by, .lens-question-options, .lens-question-reply, .lens-question-sent {
+  .lens-question-by, .lens-question-reply, .lens-question-sent {
     display: flex; gap: 6px; align-items: center;
   }
-  .lens-question-by { color: var(--lens-text-muted); margin-top: 5px; }
-  .lens-question-by svg, .lens-question-comment > svg { width: 16px; height: 16px; flex: none; }
-  .lens-question-options, .lens-question-answer, .lens-question-disc, .lens-question-complex {
-    border-top: 1px solid var(--lens-border-default); padding: 10px 12px;
+  .lens-question-by { color: var(--lens-text-muted); font-size: var(--lens-text-micro); overflow-wrap: anywhere; }
+  .lens-question-by svg, .lens-question-comment > svg { width: 18px; height: 18px; flex: none; }
+  .lens-question-answer, .lens-question-disc, .lens-question-complex {
+    border-top: 1px solid var(--lens-border-default); padding: 13px 15px;
   }
-  .lens-question-options { flex-wrap: wrap; }
-  .lens-question-options button, .lens-question-reply {
-    border: 1px solid var(--lens-border-default); border-radius: 7px; min-height: 28px;
+  /* Let the embedded form use its own narrow layout even on a wide desktop. */
+  .lens-question-complex { container-type: inline-size; }
+  .lens-question-complex .lens-ask-header-chip {
+    max-width: 42%;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    font-size: var(--lens-text-micro);
   }
-  .lens-question-options button { padding: 0 9px; }
-  .lens-question-options button:hover:enabled { background: var(--lens-bg-hover); }
-  .lens-question-options button:disabled { color: var(--lens-text-muted); }
+  .lens-question-disc select { max-width: 100%; margin-bottom: 8px; }
+  .lens-question-answer p { color: var(--lens-text-secondary); }
+  .lens-question-answer p + p { margin-top: 6px; }
   .lens-question-comment { display: flex; gap: 8px; margin-bottom: 8px; }
-  .lens-question-comment small { color: var(--lens-text-muted); }
+  .lens-question-reply:focus-within { border-color: var(--lens-border-strong); }
+  .lens-question-comment small { color: var(--lens-text-secondary); font-weight: 590; font-size: 0.8125rem; overflow-wrap: anywhere; }
   .lens-question-comment p, .lens-question-answer p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .lens-question-reply { padding: 0 7px; background: var(--lens-bg-primary); }
-  .lens-question-reply input { flex: 1; min-width: 0; padding: 4px 0; background: transparent; }
-  .lens-question-reply button svg, .lens-question-sent svg { width: 14px; height: 14px; }
+  .lens-question-reply {
+    flex: 1;
+    min-width: 0;
+    padding: 3px 4px 3px 12px;
+    background: var(--lens-surface-inset);
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-pill);
+    font-size: var(--lens-text-xs);
+  }
+  .lens-question-reply input { flex: 1; min-width: 0; padding: 0; background: transparent; color: var(--lens-text-primary); }
+  .lens-question-reply button {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--lens-radius-pill);
+    background: var(--lens-bg-hover);
+  }
+  .lens-question-reply button:disabled { color: var(--lens-text-faint); }
+  .lens-question-reply button svg, .lens-question-sent svg { width: 16px; height: 16px; }
   .lens-question-sent { padding: 4px 12px; color: var(--lens-good); }
-  .lens-question-composer { padding: 6px 12px 8px; }
 }
+.lens-peek-foot:has(.lens-question-reply) .lens-peek-foot-space { display: none; }

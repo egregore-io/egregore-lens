@@ -8,14 +8,14 @@ import { ProjectSettings } from "./ProjectSettings";
 import { ClosePolicy, ProjectSync } from "./ProjectPolicies";
 
 const env = vi.hoisted(() => ({
-  get: vi.fn(), update: vi.fn(), visit: 1,
+  get: vi.fn(), update: vi.fn(), visit: 1, openSettingsLink: vi.fn(),
   board: { getSyncConfig: vi.fn(), setSyncConfig: vi.fn(), getClosePolicy: vi.fn(), setClosePolicy: vi.fn() },
 }));
 vi.mock("@/ui/extensions/host", () => ({
   currentActionItemsVisit: () => env.visit, currentActionItemsDoor: () => env.board,
   captureBoardIntent: () => env.visit, boardIntentCurrent: (visit: number) => visit === env.visit,
   dispatchBoardGesture: (_intent: number, write: () => Promise<unknown>) => write(),
-  getProject: env.get, updateProject: env.update,
+  getProject: env.get, updateProject: env.update, openSettingsLink: env.openSettingsLink,
 }));
 vi.mock("./projectWorkspaces", () => ({isWorkspaceResource: vi.fn()}));
 vi.mock("./ProjectManagerControl", () => ({ProjectManagerControl: vi.fn()}));
@@ -72,7 +72,7 @@ it("offers folder actions in Settings outside the project edit form", () => {
   const detail = { project: { id: "p", name: "Lens", metadata: {} } } as unknown as ProjectDetail;
   render(<ProjectSettings detail={detail} entries={[]} board={false} go={vi.fn()} onSaved={vi.fn()}
     folders={<button>Link folder</button>}>{null}</ProjectSettings>);
-  fireEvent.click(screen.getByRole("button", { name: "Sources" }));
+  fireEvent.click(screen.getByRole("button", { name: "Integrations" }));
   expect(screen.getByRole("button", { name: "Link folder" }).closest("form")).toBeNull();
 });
 
@@ -98,4 +98,18 @@ it("archives only after confirmation and fences the project revision", async () 
   fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
   await screen.findByText("Project archived.");
   expect(env.update).toHaveBeenCalledWith("p", { status: "archived", expected_status_revision: 7 });
+});
+
+it("Integrations links to the project's Jira routing; Board sync and Jira moved to Settings > Action Board", () => {
+  const detail = { project: { id: "p", name: "Lens", metadata: {} } } as unknown as ProjectDetail;
+  render(<ProjectSettings detail={detail} entries={[]} board go={vi.fn()} onSaved={vi.fn()}>{null}</ProjectSettings>);
+  fireEvent.click(screen.getByRole("button", { name: "Integrations" }));
+  expect(screen.queryByLabelText(/Sync · Board/)).toBeNull();
+  expect(screen.queryByLabelText("API token")).toBeNull();
+  expect(screen.queryByText("Disconnect")).toBeNull();
+  expect(env.board.getSyncConfig).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Open Jira routing" }));
+  expect(env.openSettingsLink).toHaveBeenCalledWith({
+    pageId: "plugin:lens.action-board:jira-routing", section: "routing", row: "jira-connection", projectId: "p",
+  });
 });

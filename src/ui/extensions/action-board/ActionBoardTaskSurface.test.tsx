@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtensionSurfaceRenderProps, RegisteredExtension } from "@/ports";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
@@ -93,6 +94,39 @@ it("shows the ticket's tags beside its metadata and keeps the story and comment 
   }
   fireEvent.click(within(tabs).getByText("Brief"));
   expect(screen.getByDisplayValue("Keep my draft")).toBe(field);
+});
+
+it("keeps the popped ticket and its source on the same live board theme", async () => {
+  const projectId = "ticket-owner";
+  let accent = "Green";
+  const get = vi.fn(async (id: string) => ({
+    project: { id, metadata: { appearance: {
+      defaults: { accent: "Blue" },
+      board: { accent, finish: "Outline", layout: "cards" },
+    } } },
+  }));
+  installLensRuntime(createTestRuntime({
+    actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime(),
+    projects: { get, list: async () => ({ projects: [] }) } as never,
+  }));
+  backend.table.set(task.id, { ...task, egregoreProjectId: projectId });
+  render(<OverlayHost />);
+  taskTab(undefined, undefined, "main");
+  await screen.findByRole("group", { name: "Task details" });
+  act(() => readSurfaceHeader("ticket-test")!.popOut!());
+  const dialog = await screen.findByRole("dialog", { name: task.ref });
+  const tickets = () => [...document.querySelectorAll<HTMLElement>(".lens-board-detail-aside")];
+  await waitFor(() => expect(tickets().map(el => el.dataset.pcAccent)).toEqual(["Green", "Green"]));
+  expect(get).toHaveBeenCalledWith(projectId);
+  expect(dialog.querySelector("[data-pc-finish=Outline]")).toBeTruthy();
+  expect(dialog.hasAttribute("data-pc-accent")).toBe(false);
+  accent = "Gold";
+  window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: projectId } }));
+  await waitFor(() => expect(tickets().map(el => el.dataset.pcAccent)).toEqual(["Gold", "Gold"]));
+  get.mockRejectedValueOnce(new Error("removed"));
+  window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: projectId } }));
+  await waitFor(() => expect(tickets().map(el => el.dataset.pcAccent)).toEqual([undefined, undefined]));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
 });
 
 it("returns a popped-out ticket to its exact main pane and discussion", async () => {

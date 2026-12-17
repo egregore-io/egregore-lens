@@ -40,18 +40,6 @@
         "surfaceId": "video-settings",
         "dataBoundary": "plugin"
       }
-    ],
-    "projectIntegrations": [
-      {
-        "id": "video",
-        "contract": "lens.project-video",
-        "version": 1,
-        "title": "Video",
-        "goToLabel": "Open",
-        "projectTab": {
-          "label": "Video"
-        }
-      }
     ]
   },
   "capabilities": [

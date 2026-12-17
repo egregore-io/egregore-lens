@@ -214,4 +214,50 @@ describe("Nexus role driver", () => {
     };
     expect(driver.supportsAgentAvatar!(GW)).toBe(false);
   });
+
+  it("project-scoped setJobRole writes only per-project membership with three-state fence and never mutates global jobRole", async () => {
+    const { ui, invoke } = makeUi();
+    invoke.mockResolvedValue({ ok: true });
+    const driver = createNexusRoleDriver(ui);
+
+    // Absent membership -> assigned role in proj-a
+    await driver.setJobRole(targetAgent, "reviewer", {
+      expected: "pm",
+      projectId: "proj-a",
+      expectedMemberPresent: false,
+    });
+    expect(ui.setAgentJobRole).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith("agent_config_set_project_member", {
+      projectId: "proj-a",
+      agentId: "a-triage",
+      roleId: "reviewer",
+      expectedMemberPresent: false,
+    });
+
+    // Present membership -> explicitly cleared (null) in proj-a
+    invoke.mockClear();
+    await driver.setJobRole(targetAgent, null, {
+      expected: "reviewer",
+      projectId: "proj-a",
+      expectedMemberPresent: true,
+    });
+    expect(ui.setAgentJobRole).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith("agent_config_set_project_member", {
+      projectId: "proj-a",
+      agentId: "a-triage",
+      roleId: null,
+      expectedMemberPresent: true,
+      expectedRoleId: "reviewer",
+    });
+
+    // Stale conflict maps cleanly to RoleChangedElsewhereError
+    invoke.mockRejectedValueOnce(new Error("a-triage's role in project proj-a was changed elsewhere; nothing was written."));
+    await expect(
+      driver.setJobRole(targetAgent, "pm", {
+        expected: null,
+        projectId: "proj-a",
+        expectedMemberPresent: true,
+      }),
+    ).rejects.toBeInstanceOf(RoleChangedElsewhereError);
+  });
 });

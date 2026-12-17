@@ -1,0 +1,31 @@
+/* Keep the Obsidian foundation in both modes. Starlight colors accents and content. */
+:root {
+  --lens-text-on-accent: var(--lens-bg-primary);
+  --lens-accent: #abc5ff;
+  --lens-accent-hover: #d0dfff;
+  --lens-md-code: #ffc78b;
+  --lens-syntax-keyword: #dbbaf7;
+  --lens-syntax-string: #a5dfd9;
+  --lens-syntax-number: #ffb1ae;
+  --lens-syntax-escape: #c1b9ff;
+}
+
+:root[data-theme="light"] {
+  --lens-text-on-accent: #ffffff;
+  --lens-accent: #284f96;
+  --lens-accent-hover: #203d78;
+  --lens-md-code: #85450c;
+  --lens-syntax-keyword: #693785;
+  --lens-syntax-string: #145754;
+  --lens-syntax-number: #922937;
+  --lens-syntax-escape: #493593;
+}
+
+:root {
+  --lens-md-link: var(--lens-accent);
+  --lens-syntax-function: var(--lens-md-code);
+  --lens-syntax-property: var(--lens-accent);
+  --lens-rail-dot: color-mix(in srgb, var(--lens-accent) 55%, transparent);
+  --lens-accent-faint: color-mix(in srgb, var(--lens-accent) 12%, transparent);
+  --lens-border-focus: var(--lens-accent);
+}

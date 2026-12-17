@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { readAppearance, DEFAULT_APPEARANCE, parseThemeBundle } from "./projectAppearance";
+import { projectThemeScope, resolveProjectTheme, readAppearance, DEFAULT_APPEARANCE, parseThemeBundle } from "./projectAppearance";
 
 it("keeps the two centers independent across JSON roundtrips and projects", () => {
   const one = { ...DEFAULT_APPEARANCE, nerve: { ...DEFAULT_APPEARANCE.nerve, layout: "library" } };
@@ -38,8 +38,8 @@ it("inherits live Lens styles for missing tabs and preserves the two legacy cent
   const bundle = JSON.stringify({ version: 1, name: "Legacy", appearance: old });
   expect(parseThemeBundle(bundle, current).appearance).toEqual(current);
   expect(current.jobs.layout).toBe("cards");
-  expect(readAppearance(undefined).jobs).toEqual({ layout: "comfortable", accent: "Default", finish: "Solid" });
-  expect(readAppearance(undefined).threads).toEqual({ layout: "conversation", accent: "Default", finish: "Solid" });
+  expect(readAppearance(undefined).jobs).toEqual({ layout: "comfortable", accent: "Inherit", finish: "Inherit" });
+  expect(readAppearance(undefined).threads).toEqual({ layout: "conversation", accent: "Inherit", finish: "Inherit" });
 });
 
 it("checks each tab’s own presets on import and keeps unrelated stored selections intact", () => {
@@ -78,4 +78,49 @@ it("moves old Jobs choices to Action Board once and preserves explicit Spotlight
   const text = JSON.stringify({ version: 1, name: "Tickets", appearance: legacy });
   expect(parseThemeBundle(text, current).appearance).toEqual({ ...migrated, jobs: current.jobs });
   expect(readAppearance({ ...current, board: null })).toEqual(current);
+});
+
+it("inherits each field from this project while preserving explicit legacy choices", () => {
+  const theme = readAppearance({
+    defaults: { accent: "Gold", finish: "Glass" },
+    control: { layout: "desk", accent: "Default", finish: "Solid" },
+    board: { layout: "compact", accent: "Inherit", finish: "Outline" },
+    threads: { layout: "focus", accent: "Coral", finish: "Inherit" },
+  });
+  expect(resolveProjectTheme(theme)).toEqual(theme.defaults);
+  expect(resolveProjectTheme(theme, "control")).toEqual({ accent: "Default", finish: "Solid" });
+  expect(resolveProjectTheme(theme, "nerve")).toEqual(theme.defaults);
+  expect(projectThemeScope(theme, "board", "starlight")).toEqual({ "data-pc-design": "starlight", "data-pc-accent": "Gold", "data-pc-finish": "Outline" });
+  expect(resolveProjectTheme(theme, "threads")).toEqual({ accent: "Coral", finish: "Glass" });
+  expect(resolveProjectTheme(readAppearance(null), "threads")).toEqual({ accent: "Default", finish: "Solid" });
+});
+
+it("round-trips optional project defaults and validates them before preview", () => {
+  const bundle = (defaults: unknown) => JSON.stringify({ version: 1, name: "Shared", appearance: { ...DEFAULT_APPEARANCE, defaults } });
+  const current = parseThemeBundle(bundle({ accent: "Blue" })).appearance;
+  expect(resolveProjectTheme(current, "board")).toEqual({ accent: "Blue", finish: "Solid" });
+  expect(parseThemeBundle(bundle(undefined), current).appearance).toEqual(current);
+  expect(parseThemeBundle(bundle({}), current).appearance.defaults).toEqual({});
+  for (const defaults of [null, [], { css: "" }, { accent: "Inherit" }, { finish: "Gold" }]) {
+    expect(() => parseThemeBundle(bundle(defaults))).toThrow();
+    expect(readAppearance({ defaults })).toEqual(DEFAULT_APPEARANCE);
+  }
+});
+
+it("resolves the design per tab, then per project, then from Lens, including round trips", () => {
+  const appearance = readAppearance({
+    ...DEFAULT_APPEARANCE,
+    defaults: { design: "deco" },
+    jobs: { ...DEFAULT_APPEARANCE.jobs, design: "starlight" },
+  });
+  const imported = parseThemeBundle(JSON.stringify({ version: 1, name: "Form", appearance })).appearance;
+  expect(imported).toEqual(appearance);
+  const design = (tab?: "jobs" | "board") => projectThemeScope(imported, tab, "starlight")["data-pc-design"];
+  expect(design()).toBe("deco");
+  expect(design("board")).toBe("deco");
+  expect(design("jobs")).toBe("starlight");
+  expect(projectThemeScope(DEFAULT_APPEARANCE, "jobs", "deco")["data-pc-design"]).toBe("deco");
+  for (const patch of [{ defaults: { design: "unknown" } }, { nerve: { ...appearance.nerve, design: 1 } }]) {
+    expect(() => parseThemeBundle(JSON.stringify({ version: 1, name: "Invalid", appearance: { ...appearance, ...patch } }))).toThrow();
+  }
 });

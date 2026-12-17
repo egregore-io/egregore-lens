@@ -1216,3 +1216,128 @@ def test_durable_role_bundles_feed_cascade_and_agent_overrides(tmp_path: Path):
     assert after["launchConfig"]["mcpServers"]["docs"] == {"type": "http", "url": "http://127.0.0.1:4199"}
     assert after["provenance"]["mcpServers"]["docs"]["state"] == "added_here"
     assert after["provenance"]["mcpServers"]["docs"]["reEnabledHere"] is True
+
+
+def test_project_member_three_state_fence_joined_at_and_multi_project_isolation(tmp_path):
+    """T-1770: Same agent holds independent roles across projects with three-state semantics
+    (absent / explicit roleId=None / assigned), optimistic conflict checks distinguishing absent
+    vs cleared, preserved joinedAt, reload durability, and zero legacy/cross-project bleed."""
+    from lens.plugin import PluginCommandError
+    from lens_nexus_plugin.agent_config import ProjectMemberRoleConflict
+
+    host = _Host(tmp_path / "plugin-data")
+    backend = NexusBackend(host)
+    store = backend._require_agent_config_store()
+    store.set_scope("role:pm", hub_grants={"board": "allow"}, instructions="PM standing instructions")
+    store.set_scope("role:reviewer", hub_grants={"crit": "allow"}, instructions="Reviewer standing instructions")
+    store.set_scope("role:builder-backend", hub_grants={"cargo": "allow"}, instructions="Backend standing instructions")
+
+    # Seed legacy global role (pre-T-1770): both proj-a and proj-b initially absent -> fallback to builder-backend.
+    store.assign_agent_role("a_kernel", "builder-backend")
+    assert store.resolve_effective_view(harness="claude", project="proj-a", agent_id="a_kernel")["roleId"] == "builder-backend"
+    assert store.resolve_effective_view(harness="claude", project="proj-b", agent_id="a_kernel")["roleId"] == "builder-backend"
+
+    # Assign proj-a to reviewer with absent-membership fence (`expectedMemberPresent=False`).
+    res_a = store.set_project_member(
+        "proj-a",
+        "a_kernel",
+        role_id="reviewer",
+        expected_member_present=False,
+        now=1000.0,
+    )
+    joined_at_a = res_a["joinedAt"]
+    assert joined_at_a == 1_000_000
+
+    # Stale absent fence now fails closed with ProjectMemberRoleConflict!
+    with pytest.raises(ProjectMemberRoleConflict):
+        store.set_project_member(
+            "proj-a",
+            "a_kernel",
+            role_id="pm",
+            expected_member_present=False,
+        )
+
+    # proj-b is STILL absent -> keeps its legacy fallback ("builder-backend"), untouched by proj-a!
+    view_a = store.resolve_effective_view(harness="claude", project="proj-a", agent_id="a_kernel")
+    view_b = store.resolve_effective_view(harness="claude", project="proj-b", agent_id="a_kernel")
+    assert view_a["roleId"] == "reviewer"
+    assert view_a["launchConfig"]["hubGrants"] == [{"target": "crit", "effect": "allow"}]
+    assert view_b["roleId"] == "builder-backend"
+    assert view_b["launchConfig"]["hubGrants"] == [{"target": "cargo", "effect": "allow"}]
+
+    # Clear proj-a to explicit roleId=None with exact fence (`expectedMemberPresent=True, expectedRoleId="reviewer"`).
+    cleared_a = store.set_project_member(
+        "proj-a",
+        "a_kernel",
+        role_id=None,
+        expected_member_present=True,
+        expected_role_id="reviewer",
+        now=2000.0,
+    )
+    assert cleared_a["roleId"] is None
+    assert cleared_a["joinedAt"] == joined_at_a  # joinedAt preserved across edits!
+
+    # Explicit roleId=None MUST NEVER fall back to legacy "builder-backend", while proj-b stays "builder-backend"!
+    assert store.resolve_effective_view(harness="claude", project="proj-a", agent_id="a_kernel")["roleId"] is None
+    assert store.resolve_effective_view(harness="claude", project="proj-b", agent_id="a_kernel")["roleId"] == "builder-backend"
+
+    # Absent fence vs explicit-null fence are strictly distinct (no conflation of missing with cleared).
+    with pytest.raises(ProjectMemberRoleConflict):
+        store.set_project_member("proj-a", "a_kernel", role_id="pm", expected_member_present=False)
+    with pytest.raises(ProjectMemberRoleConflict):
+        store.set_project_member("proj-b", "a_kernel", role_id="pm", expected_member_present=True, expected_role_id=None)
+
+    # Backend RPC surfaces ProjectMemberRoleConflict as kind="conflict".
+    with pytest.raises(PluginCommandError) as exc_info:
+        _run(
+            backend.agent_config_set_project_member(
+                NexusAgentConfigSetProjectMemberArgs(
+                    projectId="proj-a",
+                    agentId="a_kernel",
+                    roleId="pm",
+                    expectedMemberPresent=True,
+                    expectedRoleId="reviewer",
+                ),
+                object(),
+            )
+        )
+    assert exc_info.value.kind == "conflict"
+
+    # Re-assign proj-a from explicit None -> pm with exact fence; joinedAt STILL preserved.
+    reassigned_a = store.set_project_member(
+        "proj-a",
+        "a_kernel",
+        role_id="pm",
+        expected_member_present=True,
+        expected_role_id=None,
+        now=3000.0,
+    )
+    assert reassigned_a["roleId"] == "pm"
+    assert reassigned_a["joinedAt"] == joined_at_a
+
+    # Fenced remove_project_member rejects stale expected_role_id and succeeds with exact fence
+    with pytest.raises(ProjectMemberRoleConflict):
+        store.remove_project_member(
+            "proj-a",
+            "a_kernel",
+            expected_member_present=True,
+            expected_role_id="reviewer",
+        )
+
+    # Simulate full reload from disk: proj-a is pm (joinedAt preserved), proj-b still builder-backend!
+    reloaded = NexusBackend(_Host(tmp_path / "plugin-data"))._require_agent_config_store()
+    assert reloaded.resolve_effective_view(harness="claude", project="proj-a", agent_id="a_kernel")["roleId"] == "pm"
+    assert reloaded.resolve_effective_view(harness="claude", project="proj-b", agent_id="a_kernel")["roleId"] == "builder-backend"
+    assert reloaded.snapshot()["projectMembers"]["proj-a"]["a_kernel"]["joinedAt"] == joined_at_a
+    assert reloaded.snapshot()["agentRoles"]["a_kernel"] == "builder-backend"
+
+    # Removing proj-a with exact fence restores absent membership without wiping legacy fleet fallback!
+    assert reloaded.remove_project_member(
+        "proj-a",
+        "a_kernel",
+        expected_member_present=True,
+        expected_role_id="pm",
+    ) is True
+    assert "proj-a" not in reloaded.snapshot()["projectMembers"]
+    assert reloaded.snapshot()["agentRoles"]["a_kernel"] == "builder-backend"
+    assert reloaded.resolve_effective_view(harness="claude", project="proj-a", agent_id="a_kernel")["roleId"] == "builder-backend"

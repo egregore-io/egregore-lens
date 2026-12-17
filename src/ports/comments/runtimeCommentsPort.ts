@@ -677,6 +677,11 @@ const FALLBACK_LABEL: Record<CommentProvenance, string> = {
   unrecognised: "",
 };
 
+/** A stored entry as every comment view shows it (author, provenance), for readers outside the port. */
+export function commentEntryView(entry: CommentEntry): CommentEntryView {
+  return entryView(entry);
+}
+
 function entryView(entry: CommentEntry): CommentEntryView {
   const provenance = provenanceOf(entry);
   const mentions = entry.metadata?.v === 1 && Array.isArray(entry.metadata.mentions)

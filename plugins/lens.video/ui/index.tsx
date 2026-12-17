@@ -32,35 +32,6 @@ const plugin: LensPlugin = {
       />;
     });
 
-    ctx.projectIntegrations?.bind("video", {
-      Render({ mode, projectId }) {
-        const store = useMemo(() => ctx.backend && createVideoStorage(ctx.backend, projectId), [projectId]);
-        if (mode === "summary") {
-          return <div className="lv-summary">
-            <p>Project-scoped video editor with range comments, audio stems, speech captions and local ffmpeg export.</p>
-          </div>;
-        }
-        return <div className="lv-project-host"><VideoEditor
-          key={projectId}
-          store={store}
-          plugins={ctx.plugins}
-          loop={loop()}
-          speechModel={speechModel()}
-          onSpeechModel={saveSpeechModel}
-          skills={curatedSkills()}
-          projectScope={projectId}
-        /></div>;
-      },
-      open({ projectId }) {
-        return {
-          extensionId: "lens.video",
-          surfaceId: "video",
-          params: { projectId },
-          title: "Video",
-        };
-      },
-    });
-
     ctx.surfaces.bind("video-settings", function VideoSettings() {
       const [enabled, setEnabled] = useState(loop);
       const [model, setModel] = useState(speechModel);

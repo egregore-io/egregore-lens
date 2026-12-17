@@ -153,27 +153,24 @@ export function connectWorkbench() {
   });
   bar.append(dot, message, unlock, retry, enter);
   document.body.prepend(bar);
-  let notice: ReturnType<typeof setTimeout> | undefined;
   function render() {
     const status = getMobileConnectionStatus();
     const auth = isMobileAuthRequired();
     const stopped = status === "disconnected";
-    clearTimeout(notice);
-    bar.hidden = !stopped;
-    if (status === "reconnecting") {
-      notice = setTimeout(() => { bar.hidden = false; }, 2500);
-    }
+    const reconnecting = status === "reconnecting";
+    bar.hidden = !(stopped || reconnecting);
+    bar.dataset.state = status;
     unlock.hidden = !(stopped && auth);
     retry.hidden = !stopped || auth;
     enter.hidden = !stopped || (auth && !unlockFailed);
     enter.href = auth ? "/login?mode=device&returnTo=%2Flens%2F" : "/lens/";
     enter.textContent = auth ? "Sign in" : "Reopen Lens";
     dot.hidden = stopped;
-    message.hidden = !stopped;
-    dot.setAttribute("aria-expanded", "false");
+    message.hidden = !(stopped || reconnecting);
+    dot.setAttribute("aria-expanded", String(!message.hidden));
     const detail = auth && stopped
       ? (unlockFailed ? "Passkey unlock failed" : "Session locked")
-      : (stopped ? "Offline" : "Reconnecting") +
+      : (stopped ? "Offline" : "Reconnecting…") +
         (hasInterruptedSend() ? " · Check delivery before resending." : "");
     message.textContent = detail;
     dot.title = detail;

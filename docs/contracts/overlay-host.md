@@ -163,3 +163,27 @@ ticket pop-up) wears the surface frame ([surface-frame.md](./surface-frame.md))
 with close only; closing or Esc puts it back where it came from. The ticket
 pop-up still portals its own dialog (the L7 boundary issue recorded in the
 surface architecture review is unchanged by this step).
+
+## Theme inheritance across placements (T-1740)
+
+Presentation follows the verified target. A surface owner supplies its semantic
+theme attributes through `ThemeScope` and on the existing surface root. A
+portalled control applies `useThemeScopeProps()` on its own content root.
+React retains the originating scope through portals. Each nested menu, tooltip,
+dialog and phone sheet therefore resolves its variables in the correct DOM
+subtree. Use owner-defined attributes and stylesheets with named Lens tokens.
+Never spread arbitrary persisted attributes, CSS, or commands from a payload.
+
+An independent overlay such as a ticket or decision popup resolves its own
+target again inside the host. A reference visit clears the triggering scope
+before resolving its object. Missing or ambiguous ownership, a retired runtime,
+and unavailable data yield the neutral Lens theme. Neither the focused pane nor
+the opener's project is an identity fallback. A theme change must preserve
+mounted content, focus, unsent text, avatar identity and the host's existing
+input, accessibility, dismissal and navigation rules.
+
+The same target surface renders inside C46 floating windows. Keep shared shell
+chrome neutral. Native window creation remains disabled under C46. Any future
+native renderer must resolve the verified target through its own authorized
+runtime and change events. Do not transmit style strings or share global DOM
+variables between windows.

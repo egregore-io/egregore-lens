@@ -65,12 +65,13 @@ export type ChatPlaneBuildConversationInput = {
     steer?(input: ChatInput): Promise<void> | void;
     retryOutgoing?(rowId: string): Promise<void> | void;
     dismissOutgoing?(rowId: string): Promise<void> | void;
-    stop?(): Promise<void> | void;
+    stop?(): Promise<void | { alreadyIdle?: boolean }> | void;
     redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   };
   lifecycle?: {
     status?: ChatSessionStatus;
     ready?: boolean;
+    backgroundWorkActive?: boolean;
     bootError?: string | null;
   };
   addOns?: {
@@ -213,6 +214,9 @@ export function createChatPlaneContract(
             status: input.lifecycle?.status ?? "ready",
             ready: input.lifecycle?.ready ?? true,
             inFlight: input.composer.inFlight ?? false,
+            ...(input.lifecycle?.backgroundWorkActive
+              ? { backgroundWorkActive: true }
+              : {}),
             bootError: input.lifecycle?.bootError ?? null,
             activeSessionMeta: null,
           },

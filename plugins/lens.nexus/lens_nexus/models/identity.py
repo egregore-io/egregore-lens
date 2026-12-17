@@ -37,6 +37,12 @@ class Member(WireModel):
     subagents: list[Subagent] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    turn_active: bool | None = Field(
+        default=None, alias="turnActive", exclude_if=lambda value: value is None
+    )
+    background_tasks: int | None = Field(
+        default=None, alias="backgroundTasks", exclude_if=lambda value: value is None
+    )
 
     @field_validator("subagents", mode="before")
     @classmethod

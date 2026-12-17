@@ -172,6 +172,9 @@ def _project_lens_items(items_models: list[Any]) -> list[dict[str, Any]]:
             if iid in seen_ids or iid in archived_ids:
                 continue
             out.append(_board_only_to_lens_dict(bitem))
+        from lens.domains.board.jira_sync import attach_jira_metadata_dicts_conn
+
+        attach_jira_metadata_dicts_conn(conn, out)
         return out
     finally:
         conn.close()
@@ -270,6 +273,9 @@ def _project_lens_items_subset(conn: Any, items_models: list[Any], item_ids: set
         if iid in seen_ids:
             continue
         out.append(_board_only_to_lens_dict(bitem))
+    from lens.domains.board.jira_sync import attach_jira_metadata_dicts_conn
+
+    attach_jira_metadata_dicts_conn(conn, out)
     return out
 
 
@@ -279,7 +285,15 @@ def _project_single_lens_item(item_id: str, items_models: list[Any] | None = Non
         for it in projected:
             if it.get("id") == item_id:
                 return it
-    return _board_only_to_lens_dict(board_store.get_item(item_id))
+    item_dict = _board_only_to_lens_dict(board_store.get_item(item_id))
+    conn = board_store._connect_ui_cache_db()
+    try:
+        from lens.domains.board.jira_sync import attach_jira_metadata_dicts_conn
+
+        attach_jira_metadata_dicts_conn(conn, [item_dict])
+    finally:
+        conn.close()
+    return item_dict
 
 
 class BoardService(CommandService):
@@ -435,7 +449,7 @@ class BoardService(CommandService):
                     )
                 }
             target_id = str(d.get("id") or d.get("itemId") or raw_patch.get("id") or "").strip()
-            clean_patch = {k: v for k, v in raw_patch.items() if k not in ("id", "boardLinks", "linkedDocs", "childIds", "activeReview", "latestUpdate", "updateCount")}
+            clean_patch = {k: v for k, v in raw_patch.items() if k not in ("id", "boardLinks", "linkedDocs", "childIds", "activeReview", "latestUpdate", "updateCount", "assignedAt")}
             updated = await action_item_update_impl(
                 ActionItemUpdateArgs(
                     id=target_id,
@@ -1102,3 +1116,205 @@ class BoardService(CommandService):
             )
         except ValueError as exc:
             return {"ok": False, "code": "INVALID_ARGS", "message": str(exc)}
+
+    @register_command
+    async def jira_connections(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_connections"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        return await run_blocking(jira_sync.list_jira_connections)
+
+    @register_command
+    async def jira_status(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_status"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        project_id = d.get("projectId") if "projectId" in d else d.get("project_id")
+        return await run_blocking(jira_sync.get_jira_status, project_id)
+
+    @register_command
+    async def jira_connect(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_connect"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        has_pid = "projectId" in d or "project_id" in d
+        project_id = d.get("projectId") if "projectId" in d else d.get("project_id") if has_pid else None
+        connection_id = d.get("connectionId") if "connectionId" in d else d.get("connection_id")
+        label = d.get("label") if "label" in d else None
+        site_url = str(d.get("siteUrl") or d.get("site_url") or "")
+        email = str(d.get("email") or "")
+        token = str(d.get("token") or "")
+        return await run_blocking(
+            jira_sync.connect_jira,
+            project_id,
+            connection_id=connection_id,
+            label=str(label) if label is not None else None,
+            site_url=site_url,
+            email=email,
+            token=token,
+        )
+
+    @register_command
+    async def jira_list_projects(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_list_projects"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        connection_id = d.get("connectionId") if "connectionId" in d else d.get("connection_id")
+        has_pid = "projectId" in d or "project_id" in d
+        project_id = d.get("projectId") if "projectId" in d else d.get("project_id") if has_pid else None
+        return await run_blocking(
+            jira_sync.list_jira_projects,
+            project_id,
+            connection_id=connection_id,
+        )
+
+    @register_command
+    async def jira_project_links(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_project_links"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        include_default = bool(d.get("includeDefault", d.get("include_default", False)))
+        return await run_blocking(jira_sync.list_jira_project_links, include_default=include_default)
+
+    @register_command
+    async def jira_link_project(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_link_project"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        project_id = d.get("projectId") if "projectId" in d else d.get("project_id")
+        connection_id = d.get("connectionId") if "connectionId" in d else d.get("connection_id")
+        jira_project_key = (
+            d.get("jiraProjectKey")
+            if "jiraProjectKey" in d
+            else d.get("jira_project_key")
+            if "jira_project_key" in d
+            else d.get("projectKey")
+            if "projectKey" in d
+            else d.get("project_key")
+        )
+        jira_project_name = (
+            d.get("jiraProjectName")
+            if "jiraProjectName" in d
+            else d.get("jira_project_name")
+            if "jira_project_name" in d
+            else d.get("projectName")
+            if "projectName" in d
+            else d.get("project_name")
+        )
+        return await run_blocking(
+            jira_sync.link_jira_project,
+            project_id,
+            connection_id=connection_id,
+            jira_project_key=jira_project_key,
+            jira_project_name=str(jira_project_name) if jira_project_name is not None else None,
+        )
+
+    @register_command
+    async def jira_list_statuses(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_list_statuses"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        project_id = d.get("projectId") if "projectId" in d else d.get("project_id")
+        connection_id = d.get("connectionId") if "connectionId" in d else d.get("connection_id")
+        jira_project_key = (
+            d.get("jiraProjectKey")
+            if "jiraProjectKey" in d
+            else d.get("jira_project_key", d.get("projectKey", d.get("project_key")))
+        )
+        return await run_blocking(
+            jira_sync.list_jira_statuses,
+            project_id,
+            connection_id=connection_id,
+            jira_project_key=jira_project_key,
+        )
+
+    @register_command
+    async def jira_set_status_mapping(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_set_status_mapping"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        project_id = d.get("projectId") if "projectId" in d else d.get("project_id")
+        status_mapping = d.get("statusMapping") if "statusMapping" in d else d.get("status_mapping")
+        return await run_blocking(
+            jira_sync.set_jira_status_mapping,
+            project_id,
+            status_mapping=status_mapping,
+        )
+
+    @register_command
+    async def jira_set_project(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_set_project"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        project_id = d.get("projectId") if "projectId" in d else d.get("project_id")
+        project_key = str(d.get("projectKey") or d.get("project_key") or "")
+        project_name = d.get("projectName") if "projectName" in d else d.get("project_name")
+        return await run_blocking(
+            jira_sync.set_jira_project,
+            project_id,
+            project_key=project_key,
+            project_name=str(project_name) if project_name is not None else None,
+        )
+
+    @register_command
+    async def jira_disconnect_impact(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_disconnect_impact"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        connection_id = d.get("connectionId") if "connectionId" in d else d.get("connection_id")
+        return await run_blocking(jira_sync.get_jira_disconnect_impact, connection_id)
+
+    @register_command
+    async def jira_disconnect(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_disconnect"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        connection_id = d.get("connectionId") if "connectionId" in d else d.get("connection_id")
+        has_pid = "projectId" in d or "project_id" in d
+        project_id = d.get("projectId") if "projectId" in d else d.get("project_id") if has_pid else None
+        return await run_blocking(
+            jira_sync.disconnect_jira,
+            project_id,
+            connection_id=connection_id,
+        )
+
+    @register_command
+    async def jira_sync_now(self, body: _AnyArgs, app_handle: "AppHandle") -> dict[str, Any]:
+        """wire: board.jira_sync_now"""
+        from lens.domains.board import jira_sync
+        from lens.stores.blocking import run_blocking
+
+        d = body.model_dump()
+        connection_id = d.get("connectionId") if "connectionId" in d else d.get("connection_id")
+        has_pid = "projectId" in d or "project_id" in d
+        project_id = d.get("projectId") if "projectId" in d else d.get("project_id") if has_pid else None
+        item_id = d.get("itemId") if "itemId" in d else d.get("item_id")
+        include_done = bool(d.get("includeDone", d.get("include_done", False)))
+        return await run_blocking(
+            jira_sync.sync_now,
+            connection_id=connection_id,
+            project_id=project_id,
+            item_id=str(item_id) if item_id else None,
+            include_done=include_done,
+        )

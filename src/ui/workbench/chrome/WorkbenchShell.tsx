@@ -1,4 +1,5 @@
 import { PluginNavBridge } from "@/plugin/registerManifestPlugins";
+import { SettingsLinkBridge } from "@/ui/features/app-pages/settings/settingsNavigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppHeader } from "./AppHeader";
 import { useCommandPaletteHotkey } from "./useCommandPaletteHotkey";
@@ -94,6 +95,7 @@ function WorkbenchShellContent({
       <SettingsProvider>
         <NavigationProvider>
           <PluginNavBridge />
+          <SettingsLinkBridge />
           {import.meta.env.DEV ? <WireDevHook /> : null}
           <WorkbenchShellFrame
             activeProfileName={activeProfileName}

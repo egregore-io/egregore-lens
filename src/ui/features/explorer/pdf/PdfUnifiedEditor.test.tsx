@@ -302,6 +302,10 @@ async function createUnifiedHarness(options: {
   mocks.callOrders.push(callOrder);
 
   const reviewApi = {
+    // A PDF is never a design run (C47 R).
+    run: vi.fn(async () => { throw new Error("[not_a_run] This folder has no design run"); }),
+    branchRun: vi.fn(async () => { throw new Error("[not_a_run] This folder has no design run"); }),
+    runScope: vi.fn(async () => { throw new Error("[not_a_run] This folder has no design run"); }),
     open: vi.fn(async () => snapshotReview()),
     content: vi.fn(async (_p: string, ver: number) => ({
       data_url: bytesToDataUrl(versionBytes.get(ver) ?? diskBytes),

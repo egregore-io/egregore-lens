@@ -115,9 +115,7 @@ export function CopyAlias({
       {alias}
     </button>
   );
-  // Hovering the alias shows the ticket's or decision's peek (Owner: "hover
-  // should work for every chip"); its click still copies.
-  if (/^T-[1-9]\d*$/.test(alias)) return <PeekFor ticket={alias}>{control}</PeekFor>;
+  // The ticket is already visible here. Its ID only copies the reference.
   if (/^D-[1-9]\d*$/.test(alias)) return <PeekFor decision={alias}>{control}</PeekFor>;
   return control;
 }

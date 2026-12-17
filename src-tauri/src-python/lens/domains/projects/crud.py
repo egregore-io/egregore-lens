@@ -5,6 +5,7 @@ session_id access via self.store.get("current_session_id") at the command layer.
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
@@ -164,6 +165,19 @@ def _project_work_link_from_row(row: Any) -> ProjectWorkLink:
 # Internal readers
 # ---------------------------------------------------------------------------
 
+def _extract_project_appearance(metadata_json: Any) -> dict[str, Any] | None:
+    if not metadata_json or not isinstance(metadata_json, str):
+        return None
+    try:
+        meta = json.loads(metadata_json)
+    except ValueError:
+        return None
+    if not isinstance(meta, dict):
+        return None
+    appearance = meta.get("appearance")
+    return appearance if isinstance(appearance, dict) else None
+
+
 def _read_projects_list() -> list[ProjectMeta]:
     try:
         with closing(_connect_ui_cache_db()) as conn, conn:
@@ -179,6 +193,7 @@ def _read_projects_list() -> list[ProjectMeta]:
                     p.status_revision,
                     p.color,
                     p.icon,
+                    p.metadata_json,
                     COUNT(s.session_id) AS session_count
                 FROM projects p
                 LEFT JOIN session_ui s
@@ -186,7 +201,7 @@ def _read_projects_list() -> list[ProjectMeta]:
                     AND s.archived_at IS NULL
                 GROUP BY
                     p.id, p.name, p.created_at, p.updated_at,
-                    p.description, p.status, p.status_revision, p.color, p.icon
+                    p.description, p.status, p.status_revision, p.color, p.icon, p.metadata_json
                 ORDER BY p.updated_at DESC, p.name COLLATE NOCASE ASC
                 """
             ).fetchall()
@@ -205,8 +220,21 @@ def _read_projects_list() -> list[ProjectMeta]:
             status_revision=int(status_revision),
             color=str(color) if color else None,
             icon=str(icon) if icon else None,
+            appearance=_extract_project_appearance(metadata_json),
         )
-        for (project_id, name, created_at, updated_at, description, status, status_revision, color, icon, session_count) in rows
+        for (
+            project_id,
+            name,
+            created_at,
+            updated_at,
+            description,
+            status,
+            status_revision,
+            color,
+            icon,
+            metadata_json,
+            session_count,
+        ) in rows
     ]
 
 

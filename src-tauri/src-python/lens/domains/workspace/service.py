@@ -315,6 +315,7 @@ class WorkspaceService(CommandService):
             body.visit_id,
             cwd=body.cwd,
             default_cwd=DEFAULT_STARTING_CWD,
+            copy_path=body.copy_path,
         )
         if declined:
             return WorkspaceBinaryFileCopyResult(
@@ -334,6 +335,8 @@ class WorkspaceService(CommandService):
             expected_sha256=body.expected_sha256,
         )
         if result.status == "saved" and result.path:
+            # A copy result carries no sha256 (T-1773 found this raising after every saved copy).
+            sha256 = getattr(result, "sha256", None)
             from lens.bridge_events import emit_change
             from lens.domains.workspace.project_documents import project_document_target
 
@@ -345,13 +348,13 @@ class WorkspaceService(CommandService):
                     "doc_kind": kind,
                     "slug": slug,
                     "page_saved": True,
-                    **({"sha256": result.sha256} if result.sha256 else {}),
+                    **({"sha256": sha256} if sha256 else {}),
                 })
             emit_change(app_handle, "comment_threads_changed", {
                 "subjectKind": "file",
                 "subjectKey": result.path,
                 "action": "review_copy_saved",
-                **({"sha256": result.sha256} if result.sha256 else {}),
+                **({"sha256": sha256} if sha256 else {}),
             })
         return result
 

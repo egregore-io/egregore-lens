@@ -126,7 +126,7 @@ describe("mobile transport", () => {
       invokeBackend(command, {})));
     socket.close(1011);
     await burst;
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(1000);
     const next = Socket.instances[1];
     next.open();
     await vi.advanceTimersByTimeAsync(0);
@@ -154,7 +154,7 @@ describe("mobile transport", () => {
     expect(await reads).toMatchObject([{ status: "fulfilled", value: "links" },
       { status: "rejected", reason: { code: "LENS_DISCONNECTED" } },
       { status: "rejected", reason: { code: "LENS_DISCONNECTED" } }]);
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(1000);
     Socket.instances[1].open();
     expect(Socket.instances[1].sent).toEqual([]);
   });
@@ -219,7 +219,7 @@ describe("mobile transport", () => {
     first.close();
     off();
     await expect(ack).rejects.toThrow(/disconnect/i);
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(1000);
     const next = Socket.instances[1];
     next.open();
     expect(next.sent).toEqual([]);
@@ -259,7 +259,7 @@ describe("mobile transport", () => {
     expect(mobile.getMobileConnectionStatus()).toBe("connecting");
     await expect(invokeBackend("sessions.send_message", {})).rejects.toThrow(/disconnect/i);
     first.close();
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(1000);
     const next = Socket.instances[1];
     next.open(false);
     first.frame({ type: "pong" });
@@ -286,7 +286,7 @@ describe("mobile transport", () => {
     const send = invokeBackend("sessions.send_message", {});
     first.close(1011);
     await expect(send).rejects.toThrow(/unknown/i);
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(1000);
     expect(failed).not.toHaveBeenCalled();
     const second = Socket.instances[1];
     second.open();
@@ -320,7 +320,7 @@ describe("mobile transport", () => {
       await ack;
     }
     first.close();
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(1000);
     const second = Socket.instances[1];
     second.open();
     for (const lane of ["fleet", "history"]) {
@@ -358,13 +358,13 @@ describe("mobile transport", () => {
     first.onclose?.({ code: 1011, wasClean: true, ...{ reason: "private content" } });
     const previousClose = { code: 1011, cause: "socket", connectionId: firstId, closedAt: Date.now(),
       ageMs: 61_321, hidden: false, backgrounded: true, networkChanged: true, wasClean: true };
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(1000);
     const next = Socket.instances[1];
     next.open(false);
     const ping = { type: "ping", connectionId: expect.stringMatching(/^[a-f0-9]{32}$/), previousClose };
     expect(next.sent).toEqual([ping]);
     next.close(1006);
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(2000);
     const last = Socket.instances[2];
     last.open(false);
     expect(last.sent).toEqual([ping]);
@@ -419,7 +419,7 @@ describe("mobile transport", () => {
   it("uses a failed replacement's own refusal code even with an unacknowledged close report", async () => {
     const old = await connect();
     old.close(1006);
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(1000);
     const next = Socket.instances[1];
     next.open(false);
     next.close(4403);
@@ -772,5 +772,90 @@ describe("mobile transport", () => {
       },
     });
     await expect(call).rejects.toThrow("Title is required");
+  });
+
+  it("follows 1s -> 2s -> 4s -> 5.5s capped backoff, recovers within 6s after relay restore, and resets after stable link", async () => {
+    expect(mobile.MOBILE_RETRY_DELAYS_MS).toEqual([1000, 2000, 4000, 5500]);
+    const initial = await connect();
+
+    // Drop relay and verify exact backoff schedule: 1s, 2s, 4s, 5.5s, 5.5s.
+    initial.close(1006);
+    expect(mobile.getMobileConnectionStatus()).toBe("reconnecting");
+
+    const expectedDelays = [1000, 2000, 4000, 5500, 5500];
+    for (let i = 0; i < expectedDelays.length; i++) {
+      const delay = expectedDelays[i]!;
+      const before = Socket.instances.length;
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(Socket.instances).toHaveLength(before);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(Socket.instances).toHaveLength(before + 1);
+      expect(mobile.getMobileConnectionStatus()).toBe("reconnecting");
+      // Relay still down on attempts 0..3; relay restored on attempt 4.
+      if (i < expectedDelays.length - 1) {
+        Socket.instances[Socket.instances.length - 1]!.close(1006);
+      }
+    }
+
+    // Relay comes back; within 5.5s (<= 6s) the phone reconnects automatically.
+    const recovered = Socket.instances[Socket.instances.length - 1]!;
+    recovered.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mobile.getMobileConnectionStatus()).toBe("connected");
+
+    // After staying connected for 10s, backoff resets to 1s on the next drop.
+    await vi.advanceTimersByTimeAsync(10_000);
+    recovered.close(1006);
+    const beforeResetRetry = Socket.instances.length;
+    await vi.advanceTimersByTimeAsync(999);
+    expect(Socket.instances).toHaveLength(beforeResetRetry);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(Socket.instances).toHaveLength(beforeResetRetry + 1);
+  });
+
+  it("reconnects immediately on foreground, focus, or visible network change and retires a stalled handshake on network change", async () => {
+    const winEvents = new EventTarget();
+    window.addEventListener = winEvents.addEventListener.bind(winEvents);
+    const tab = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    const connection = Object.assign(new EventTarget(), {});
+    vi.stubGlobal("document", tab);
+    vi.stubGlobal("navigator", { connection });
+
+    const first = await connect();
+
+    // 1. Backoff pending -> visible network change triggers immediate reconnect without waiting out backoff.
+    first.close(1006);
+    const afterFirstClose = Socket.instances.length;
+    connection.dispatchEvent(new Event("change"));
+    expect(Socket.instances).toHaveLength(afterFirstClose + 1);
+    expect(mobile.getMobileConnectionStatus()).toBe("reconnecting");
+
+    // 2. Stalled mid-handshake socket -> network change retires it and opens a fresh socket immediately.
+    const stalled = Socket.instances[Socket.instances.length - 1]!;
+    expect(stalled.readyState).toBe(0);
+    connection.dispatchEvent(new Event("change"));
+    expect(stalled.readyState).toBe(3);
+    expect(Socket.instances).toHaveLength(afterFirstClose + 2);
+    const active = Socket.instances[Socket.instances.length - 1]!;
+    active.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mobile.getMobileConnectionStatus()).toBe("connected");
+
+    // 3. Window focus while in backoff triggers immediate reconnect.
+    active.close(1006);
+    const afterSecondClose = Socket.instances.length;
+    winEvents.dispatchEvent(new Event("focus"));
+    expect(Socket.instances).toHaveLength(afterSecondClose + 1);
+    Socket.instances[Socket.instances.length - 1]!.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mobile.getMobileConnectionStatus()).toBe("connected");
+
+    // 4. Visible network change on an already-open zombie socket probes and retires if unanswered.
+    const zombie = Socket.instances[Socket.instances.length - 1]!;
+    const beforeProbe = Socket.instances.length;
+    connection.dispatchEvent(new Event("change"));
+    expect(zombie.sent.some(f => f.type === "ping")).toBe(true);
+    await vi.advanceTimersByTimeAsync(5600);
+    expect(Socket.instances.length).toBeGreaterThan(beforeProbe);
   });
 });

@@ -42,6 +42,7 @@ import {
   useJobRoles,
 } from "@/stores/workbench/appChrome/jobRolesSettings";
 import { AgentDetailsPeek, type AgentDetailsPeekProps } from "./components/AgentDetailsPeek";
+import { SignInRequiredMark } from "./components/SignInRequiredMark";
 import { ProjectAgentLauncher } from "./components/ProjectAgentLauncher";
 import {
   TeamUsageCells,
@@ -87,11 +88,13 @@ import {
   isHumanMember,
   isLivePresence,
   isRemoteMember,
+  isSignInRequiredPresence,
   isUnreachablePresence,
   memberIdentity,
   remoteNodeOf,
   resolveAgentLiveSubagents,
   runtimeForMember,
+  SIGN_IN_REQUIRED_LABEL,
   visibleMembers,
   type NexusMember,
   type NexusThread,
@@ -647,6 +650,23 @@ export function projectNexusFleetRows(
           state: "offline",
           ...(member.jobRole?.trim() ? { jobRole: member.jobRole.trim() } : {}),
           ...detail,
+        };
+      }
+      if (isSignInRequiredPresence(member.presence)) {
+        // T-198: the host's ProjectFleetLinkState is a closed enum it validates
+        // (online | offline | unavailable | unresolved). Sign-in required has no
+        // value of its own, so the row takes the closest one, "unavailable"
+        // (never "offline"), and carries the shared label as its detail (no
+        // provider mark, which would replace it) so Projects reads "Sign-in required".
+        return {
+          linkId: link.id,
+          label: member.name,
+          state: "unavailable",
+          ...(member.agentId ? { agentId: member.agentId } : {}),
+          ...(member.sessionId ? { sessionId: member.sessionId } : {}),
+          ...(member.jobRole?.trim() ? { jobRole: member.jobRole.trim() } : {}),
+          detail: SIGN_IN_REQUIRED_LABEL,
+          ...fleetAvatar(member, snapshot),
         };
       }
       return {
@@ -2259,11 +2279,23 @@ function ProjectNexusLinksView({
     </RowPeekScope.Provider>
   );
 }
+/** T-198: the team dot's state, from the shared presence mapping. */
+function presenceDotState(presence: string): string {
+  if (isLivePresence(presence)) return "online";
+  if (isSignInRequiredPresence(presence)) return "sign-in";
+  return presence;
+}
+
+/** The row's spoken/hover state word; sign-in reads as the shared label. */
+function presenceWord(presence: string): string {
+  return isSignInRequiredPresence(presence) ? SIGN_IN_REQUIRED_LABEL : presence;
+}
+
 function resolutionText(resolution: NexusLinkResolution): string {
   if (resolution.state === "unresolved") return UNRESOLVED_COPY;
   if (resolution.state === "unavailable") return resolution.reason;
   if (resolution.cached) return "Gateway offline";
-  if (resolution.kind === NEXUS_AGENT_LINK_KIND) return resolution.member.presence;
+  if (resolution.kind === NEXUS_AGENT_LINK_KIND) return presenceWord(resolution.member.presence);
   const count = resolution.thread.members.length;
   return count === 1 ? "1 member" : `${count} members`;
 }
@@ -2498,7 +2530,8 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
     setLifecycleError(null);
   }, [gateway, cached, sourceEpoch]);
   const waitingOnYou = waitingRequests > 0;
-  const presence = cached ? "unavailable" : member ? (isLivePresence(member.presence) ? "online" : member.presence) : resolution.state;
+  const presence = cached ? "unavailable" : member ? presenceDotState(member.presence) : resolution.state;
+  const signIn = presence === "sign-in";
   const compactTitle = compacting
     ? compacting.waitingCount && compacting.waitingCount > 0
       ? `${compactingTooltip(compacting.trigger)} · ${waitingMessagesTooltip(compacting.waitingCount)}`
@@ -2764,6 +2797,16 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
           title={lifecycleError}
         >
           {lifecycleError}
+        </span>
+      ) : signIn ? (
+        <span
+          className="nx-project-sign-in"
+          data-testid={`projects-fleet-sign-in-${member?.agentId ?? link.target_id}`}
+          title={`${SIGN_IN_REQUIRED_LABEL} — open its terminal to finish`}
+          aria-hidden="true"
+        >
+          <SignInRequiredMark />
+          <span>{SIGN_IN_REQUIRED_LABEL}</span>
         </span>
       ) : null}
       {isManager && !projectRole && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
@@ -3217,7 +3260,7 @@ function readFoldedSections(): FoldedSections {
 }
 
 function choiceDescription(choice: Choice): string {
-  const base = choice.kind === NEXUS_AGENT_LINK_KIND ? choice.member.presence
+  const base = choice.kind === NEXUS_AGENT_LINK_KIND ? presenceWord(choice.member.presence)
     : choice.kind === NEXUS_THREAD_LINK_KIND
       ? `${choice.channel.members.length} ${choice.channel.members.length === 1 ? "member" : "members"}`
       : choice.linked && choice.session.linkedLabel ? choice.session.linkedLabel : `Lens session, ${choice.session.detail}`;
@@ -3336,7 +3379,7 @@ function PickerList({ choices, sessions = false, onChoose }: { choices: Choice[]
                       </span>
                       {hint && <span className="nx-project-picker-hint" aria-hidden="true">{hint}</span>}
                       {choice.kind === NEXUS_AGENT_LINK_KIND
-                        ? <span className="nx-project-presence" data-state={isLivePresence(choice.member.presence) ? "online" : choice.member.presence} aria-hidden="true" />
+                        ? <span className="nx-project-presence" data-state={presenceDotState(choice.member.presence)} aria-hidden="true" />
                         : choice.kind === NEXUS_THREAD_LINK_KIND
                           ? <span className="nx-project-member-count" aria-hidden="true"><Users className="nx-project-glyph" />{choice.channel.members.length}</span>
                           : null}

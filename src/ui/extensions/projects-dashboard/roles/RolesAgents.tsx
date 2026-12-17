@@ -27,8 +27,10 @@ export type RolesAgent = Readonly<{
   name: string;
   /** The Gateway of the agent's project link; null on a legacy link. */
   gatewayUrl: string | null;
-  /** The stored `metadata.role` value (a role id), as-is. */
+  /** Effective per-project role id (or legacy fleet fallback when absent). */
   jobRole: string | null;
+  /** True when an explicit `(projectId, agentId)` membership entry exists (T-1770). */
+  memberPresent?: boolean;
   activity: "working" | "waiting" | "idle" | null;
   online: boolean;
   /** The harness as the fleet words it ("Claude Code", "Codex"), and its mark. */
@@ -170,6 +172,7 @@ export function SwitchDialog({
         // Captured once here and used for the write, the note and any undo.
         agent: { agentId: agent.agentId, name: agent.name, gatewayUrl: agent.gatewayUrl },
         fromRaw: agent.jobRole,
+        ...(agent.memberPresent !== undefined ? { fromMemberPresent: agent.memberPresent } : {}),
         from: from ? { id: from.id, label: from.label } : null,
         to: to ? { id: to.id, label: to.label } : null,
         by,

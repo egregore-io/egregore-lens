@@ -6,6 +6,33 @@
   "description": "The nexus bus: channels, agents, sessions, notifications.",
   "kernel": ">=1 <2",
   "contributes": {
+    "settings": [
+      {
+        "id": "settings",
+        "title": "Nexus",
+        "description": "Manage this machine and the agents running on it.",
+        "category": "Plugins",
+        "surfaceId": "nexus-settings",
+        "rail": { "label": "Nexus", "icon": "plugin", "group": "Plugins" },
+        "dataBoundary": "plugin",
+        "sectionTabs": true,
+        "sections": [
+          { "key": "memory", "title": "Memory" },
+          { "key": "devices", "title": "Devices" },
+          { "key": "gateway", "title": "Gateway" },
+          { "key": "voice", "title": "Voice" }
+        ],
+        "rows": [
+          { "section": "memory", "id": "limits", "label": "Default memory limits", "keywords": ["slow down", "stop at", "high", "max"] },
+          { "section": "memory", "id": "agents", "label": "Agent memory and restarts" },
+          { "section": "devices", "id": "remote-access", "label": "Devices and remote access", "keywords": ["pair device", "phone", "passkeys"] },
+          { "section": "gateway", "id": "connection", "label": "Gateway connection", "keywords": ["discovery", "address", "test connection"] },
+          { "section": "gateway", "id": "options", "label": "Connection options" },
+          { "section": "voice", "id": "dictation", "label": "Dictation", "keywords": ["speech recognition", "transcript", "voice input"] },
+          { "section": "voice", "id": "models", "label": "Voice models", "keywords": ["read aloud", "transcription"] }
+        ]
+      }
+    ],
     "surfaces": [
       {
         "id": "nexus",
@@ -22,6 +49,14 @@
           "gatewayUrl",
           "node"
         ]
+      },
+      {
+        "id": "nexus-settings",
+        "label": "Nexus settings",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "listed": false
       },
       {
         "id": "nexus-archived-threads",
@@ -427,7 +462,8 @@
     }
   ],
   "activation": [
-    "onSurface:nexus"
+    "onSurface:nexus",
+    "onSurface:nexus-settings"
   ],
   "lanes": [
     { "name": "models", "kind": "now", "types": { "registry.changed": { "type": "object" } } },

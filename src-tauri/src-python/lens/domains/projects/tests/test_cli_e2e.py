@@ -39,7 +39,8 @@ from lens.stores.ref_counters import allocate_ref_number
 pytestmark = pytest.mark.loopback
 
 _METHODS = frozenset({
-    "projects.cli_context", "projects.list_projects", "projects.action_items_list", "projects.ref_lookup",
+    "projects.cli_context", "projects.list_projects", "projects.action_items_list",
+    "projects.action_items_search", "projects.action_items_search_rebuild", "projects.ref_lookup",
     "projects.action_item_check_duplicates",
     "projects.action_item_create", "projects.action_item_update",
     "projects.action_item_update_add", "projects.action_item_updates_list",

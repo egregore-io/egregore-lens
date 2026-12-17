@@ -4,7 +4,13 @@
 /** A `<topic>-mockups` folder: one topic's mock-ups and their versions. */
 const TOPIC_MOCKUPS = /.-mockups$/;
 
+/** C47 R: a design run's manifest, optionally with an exact deep-link fragment. */
+export function isDesignRunPath(path: string): boolean {
+  return /(^|[\\/])design-run\.json(#[^\\/]*)?$/.test(path);
+}
+
 export function isMockupPath(path: string): boolean {
+  if (isDesignRunPath(path)) return true;
   if (!/\.html?$/i.test(path)) return false;
   const folders = path.split(/[\\/]/).slice(0, -1);
   return folders.some((name) => name === "mockups" || TOPIC_MOCKUPS.test(name));

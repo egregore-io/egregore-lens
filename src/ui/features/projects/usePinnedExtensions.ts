@@ -1,18 +1,68 @@
 import { useCallback, useState } from "react";
 
 const PIN_STORAGE_KEY = "lens.pinned-extensions";
+const PIN_STORAGE_VERSION_KEY = "lens.pinned-extensions.version";
+const CURRENT_PIN_STORAGE_VERSION = "2";
+
+/**
+ * Only Projects Center, Action Board, and Nexus are pinned on the spine by
+ * default (T-1759). Every other plugin (including standalone extensions) stays
+ * unpinned under Plugins/Extensions until the user explicitly pins it.
+ */
+export const DEFAULT_PINNED_EXTENSION_SURFACE_IDS: readonly string[] = [
+  "extension:lens.projects:projects-dashboard",
+  "extension:lens.action-board:action-board",
+  "extension:lens.nexus:nexus",
+];
+
+const CORE_PIN_SET = new Set<string>(DEFAULT_PINNED_EXTENSION_SURFACE_IDS);
+
+function defaultPins(): Set<string> {
+  return new Set(DEFAULT_PINNED_EXTENSION_SURFACE_IDS);
+}
+
+function isLegacyNonCoreBundledPin(id: string): boolean {
+  return id.startsWith("extension:lens.") && !CORE_PIN_SET.has(id);
+}
+
+function writePins(pins: Set<string>): void {
+  try {
+    window.localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify([...pins]));
+    window.localStorage.setItem(
+      PIN_STORAGE_VERSION_KEY,
+      CURRENT_PIN_STORAGE_VERSION,
+    );
+  } catch {
+    /* storage may be disabled - silently keep in-memory state */
+  }
+}
 
 function readPins(): Set<string> {
-  if (typeof window === "undefined") return new Set();
+  if (typeof window === "undefined") return defaultPins();
   try {
     const raw = window.localStorage.getItem(PIN_STORAGE_KEY);
-    if (!raw) return new Set();
+    if (raw === null) return defaultPins();
     const arr = JSON.parse(raw);
-    return Array.isArray(arr)
-      ? new Set(arr.filter((x) => typeof x === "string"))
-      : new Set();
+    if (!Array.isArray(arr)) return defaultPins();
+    const parsed = arr.filter((x): x is string => typeof x === "string");
+    const version = window.localStorage.getItem(PIN_STORAGE_VERSION_KEY);
+    if (version === CURRENT_PIN_STORAGE_VERSION) {
+      return new Set(parsed);
+    }
+
+    // One-time T-1759 migration for pre-v2 storage: drop non-core bundled
+    // `extension:lens.*` pins seeded by older builds while preserving core
+    // defaults, explicit empty lists, and any user-added third-party pins.
+    const migrated = parsed.filter((id) => !isLegacyNonCoreBundledPin(id));
+    const droppedLegacy = migrated.length < parsed.length;
+    const next =
+      droppedLegacy && migrated.length === 0
+        ? defaultPins()
+        : new Set(migrated);
+    writePins(next);
+    return next;
   } catch {
-    return new Set();
+    return defaultPins();
   }
 }
 
@@ -24,11 +74,7 @@ export function usePinnedExtensions(): {
 } {
   const [pinned, setPinned] = useState<Set<string>>(() => readPins());
   const persistPins = useCallback((next: Set<string>) => {
-    try {
-      window.localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify([...next]));
-    } catch {
-      /* storage may be disabled - silently keep in-memory state */
-    }
+    writePins(next);
   }, []);
   const togglePin = useCallback(
     (id: string) => {

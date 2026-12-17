@@ -1,0 +1,17 @@
+/* T-1768: Settings > Action Board (Ticket views, Sync). Rows reuse the native
+   settings row classes; these are the page's own notes and values. */
+.lens-board-settings .lens-board-settings-note {
+  margin: var(--lens-space-3) 0 0;
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+}
+.lens-board-settings .lens-board-settings-error {
+  margin: var(--lens-space-3) var(--lens-space-4);
+  color: var(--lens-danger);
+  font-size: var(--lens-text-xs);
+}
+.lens-board-settings .lens-board-settings-value {
+  color: var(--lens-text-readable, var(--lens-text-primary));
+  font-size: var(--lens-text-sm);
+  &[data-warning] { color: var(--lens-warning); }
+}

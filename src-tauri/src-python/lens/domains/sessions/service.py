@@ -403,13 +403,13 @@ class SessionsService(CommandService):
         from lens.runtime.egregore_adapter import runtime_registry
         from lens.session_meta import SessionMetaStore
         session_id = str(body.session_id)
-        self.store["current_session_id"] = session_id
 
         agent = runtime_registry.agent_for(session_id)
         if agent is None:
             if not SessionMetaStore(SESSIONS_ROOT).path(session_id).exists():
                 raise RuntimeError(f"session not found: {session_id}")
             agent = resume_session_agent(session_id)
+        self.store["current_session_id"] = session_id
         emit_change(app_handle, "sessions_changed", {"id": session_id, "loaded": True})
 
         return InitResult(

@@ -41,6 +41,7 @@ import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationM
 import {
   useSurfaceFrameKey,
   useSurfaceHeader,
+  type PhoneAgentSwitcher as PhoneAgentSwitcherDecl,
   type SurfaceHeaderDeclaration,
   type SurfaceHeaderItem,
   type SurfaceHeaderTone,
@@ -52,6 +53,7 @@ import {
   isRemoteMember,
   remoteNodeOf,
   runtimeCapabilities,
+  SIGN_IN_REQUIRED_LABEL,
   type NexusMember,
   type NexusRuntime,
 } from "./model";
@@ -84,8 +86,10 @@ import {
 } from "./agentLifecycle";
 import type { SurfaceRenderProps } from "./plugin-api";
 import { InboxHeaderSlot, openLaneInbox } from "./inboxHeaderSlot";
+import { PhoneAgentSwitcher, recordSwitcherVisit, SwitcherCount } from "./components/PhoneAgentSwitcher";
 import { usePhoneTitleSlot } from "@/ui/workbench/frame/phoneTitleSlot";
 import { useAgentSheetIntent } from "./agentSheetIntent";
+import { useSilencedBannerHeaderItem, withSilencedBannerItem } from "./components/BannerSilence";
 
 export type LaneFace = "chat" | "terminal";
 
@@ -129,7 +133,16 @@ const TerminalPane = lazy(() =>
 );
 
 export type LaneState = Readonly<{
-  id: "working" | "idle" | "waiting" | "held" | "offline" | "unreachable" | "unknown";
+  id:
+    | "working"
+    | "working_background"
+    | "idle"
+    | "waiting"
+    | "held"
+    | "offline"
+    | "sign_in"
+    | "unreachable"
+    | "unknown";
   label: string;
   tone: SurfaceHeaderTone;
 }>;
@@ -146,10 +159,12 @@ export function laneState(member: NexusMember | null, _turnActive: boolean = fal
 
 const PHONE_AGENT_STATE_LABELS: Record<LaneState["id"], string> = {
   working: "Working",
+  working_background: "Working in background",
   idle: "Idle",
   waiting: "Waiting on you",
   held: "Paused",
   offline: "Offline",
+  sign_in: SIGN_IN_REQUIRED_LABEL,
   unreachable: "Unreachable",
   unknown: "Status unavailable",
 };
@@ -1041,6 +1056,20 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   }, [agentMenu, lifecycleAvail, member, requestRestart, ui]);
 
   const phone = usePhoneLayout();
+  // T-1750: the phone header switches agents. Keyed by agent, not by render.
+  const switcherName = member?.name ?? "";
+  const switcherAgentId = authority?.agentId;
+  const switcherSessionId = authority?.sessionId;
+  const switcherNode = authority?.node;
+  const switcher = useMemo<PhoneAgentSwitcherDecl | undefined>(() => {
+    if (!phone || !switcherName) return undefined;
+    const current = { name: switcherName, agentId: switcherAgentId, sessionId: switcherSessionId, node: switcherNode };
+    return {
+      subtitle: <SwitcherCount ui={ui} />,
+      render: controls => <PhoneAgentSwitcher ui={ui} current={current} {...controls} />,
+      seen: () => recordSwitcherVisit(ui, current),
+    };
+  }, [phone, ui, switcherName, switcherAgentId, switcherSessionId, switcherNode]);
   const baseHeader = member && authority && !sessionUnretained
     ? buildLaneHeader({
         inboxSlotKey: frameKey ?? undefined,
@@ -1074,6 +1103,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
         <AgentAutoApprove compact key={autoApproveScopeKey} ctx={ui.ctx} scope={autoApproveScope} /> :
         <span className="lens-agent-row">Auto-accept unavailable</span>,
       inbox: () => openLaneInbox(frameKey ?? member.name),
+      ...(switcher ? { switcher } : {}),
     } },
   } : baseHeader;
   useEffect(() => {
@@ -1225,11 +1255,18 @@ export function makeFramedConversation(
     const dmDecl = useMemo<SurfaceHeaderDeclaration | null>(() =>
       mode === "dm" && target ? { identity: { title: target }, link: `@${target}` } : null,
     [mode, target]);
-    useSurfaceHeader(mode === "session" ? lane.decl : dmDecl);
+    // T-1758: a silenced status banner leaves its dot in this frame's header.
+    const silencedItem = useSilencedBannerHeaderItem(useSurfaceFrameKey());
+    const ownDecl = mode === "session" ? lane.decl : dmDecl;
+    const framedDecl = useMemo(
+      () => withSilencedBannerItem(ownDecl, silencedItem),
+      [ownDecl, silencedItem],
+    );
+    useSurfaceHeader(framedDecl);
     return (
       <LaneTerminalDoorContext.Provider value={mode === "session" ? lane.terminalDoor : null}>
         {mode === "session" && lane.intent}
-        {mode === "thread" && target ? <ChannelMembersHeader key={target} ui={ui} target={target} params={params} chatBinding={props.chatBinding} framed /> : null}
+        {mode === "thread" && target ? <ChannelMembersHeader key={target} ui={ui} target={target} params={params} chatBinding={props.chatBinding} framed extraItem={silencedItem} /> : null}
         <div className="nx-lane-face" data-face="chat" hidden={!!lane.terminal}>
           <Inner {...props} />
         </div>

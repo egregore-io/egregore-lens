@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Callable, Sequence, TypeVar
 
 from lens.domains.analytics.engine import (
+    _resolve_cache_db_path,
     compute_agent_usage,
     compute_analytics_summary,
     compute_request_log,
@@ -37,6 +40,16 @@ if TYPE_CHECKING:
     from pytauri import AppHandle
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
+
+
+def _drain_task_exception(task: "asyncio.Task[Any]") -> None:
+    if task.cancelled():
+        return
+    try:
+        task.exception()
+    except Exception:
+        pass
 
 
 class AnalyticsService(CommandService):
@@ -51,12 +64,55 @@ class AnalyticsService(CommandService):
         pact_db_path: Path | None = None,
         board_db_path: Path | None = None,
         config_path: Path | None = None,
+        rollup_db_path: Path | None = None,
+        cache_db_path: Path | None = None,
+        codex_homes: Sequence[Path] | None = None,
+        gateway_db_path: Path | None = None,
+        nexus_db_path: Path | None = None,
     ) -> None:
         self._logs_db_path = logs_db_path
         self._pact_db_path = pact_db_path
         self._board_db_path = board_db_path
         self._config_path = config_path
+        self._rollup_db_path = rollup_db_path
+        self._cache_db_path = cache_db_path
+        self._codex_homes = tuple(codex_homes) if codex_homes is not None else None
+        self._gateway_db_path = gateway_db_path
+        self._nexus_db_path = nexus_db_path
+        self._inflight: dict[str, asyncio.Task[Any]] = {}
         super().__init__()
+
+    def _effective_cache_db_path(self) -> Path | None:
+        return _resolve_cache_db_path(
+            cache_db_path=self._cache_db_path,
+            rollup_db_path=self._rollup_db_path,
+            logs_db_path=self._logs_db_path,
+            config_path=self._config_path,
+        )
+
+    async def _coalesced_blocking(
+        self,
+        key: str,
+        fn: Callable[..., _T],
+        *args: Any,
+        **kwargs: Any,
+    ) -> _T:
+        """Deduplicate simultaneous identical analytics queries in flight."""
+        existing = self._inflight.get(key)
+        if existing is not None and not existing.done():
+            return await asyncio.shield(existing)
+
+        async def _runner() -> _T:
+            try:
+                return await run_blocking(fn, *args, **kwargs)
+            finally:
+                if self._inflight.get(key) is task:
+                    self._inflight.pop(key, None)
+
+        task: asyncio.Task[_T] = asyncio.create_task(_runner())
+        task.add_done_callback(_drain_task_exception)
+        self._inflight[key] = task
+        return await asyncio.shield(task)
 
     @register_command
     async def summary(
@@ -66,7 +122,12 @@ class AnalyticsService(CommandService):
     ) -> AnalyticsSummaryResult:
         """wire: analytics.summary"""
         del app_handle
-        result = await run_blocking(
+        cache_key = "summary:" + json.dumps(
+            body.model_dump(by_alias=True), sort_keys=True, separators=(",", ":")
+        )
+        eff_cache_path = self._effective_cache_db_path()
+        result = await self._coalesced_blocking(
+            cache_key,
             compute_analytics_summary,
             window=body.window,
             timezone=body.timezone,
@@ -79,6 +140,11 @@ class AnalyticsService(CommandService):
             pact_db_path=self._pact_db_path,
             board_db_path=self._board_db_path,
             config_path=self._config_path,
+            rollup_db_path=self._rollup_db_path,
+            cache_db_path=eff_cache_path,
+            codex_homes=self._codex_homes,
+            gateway_db_path=self._gateway_db_path,
+            nexus_db_path=self._nexus_db_path,
         )
         for alert in result.alerts:
             logger.warning(
@@ -100,7 +166,12 @@ class AnalyticsService(CommandService):
     ) -> AnalyticsAgentUsageResult:
         """wire: analytics.agent_usage"""
         del app_handle
-        return await run_blocking(
+        cache_key = "agent_usage:" + json.dumps(
+            body.model_dump(by_alias=True), sort_keys=True, separators=(",", ":")
+        )
+        eff_cache_path = self._effective_cache_db_path()
+        return await self._coalesced_blocking(
+            cache_key,
             compute_agent_usage,
             agent_id=body.agent_id,
             agent_name=body.agent_name,
@@ -110,6 +181,11 @@ class AnalyticsService(CommandService):
             pact_db_path=self._pact_db_path,
             board_db_path=self._board_db_path,
             config_path=self._config_path,
+            rollup_db_path=self._rollup_db_path,
+            cache_db_path=eff_cache_path,
+            codex_homes=self._codex_homes,
+            gateway_db_path=self._gateway_db_path,
+            nexus_db_path=self._nexus_db_path,
         )
 
     @register_command
@@ -120,7 +196,12 @@ class AnalyticsService(CommandService):
     ) -> AnalyticsTicketUsageResult:
         """wire: analytics.ticket_usage"""
         del app_handle
-        return await run_blocking(
+        cache_key = "ticket_usage:" + json.dumps(
+            body.model_dump(by_alias=True), sort_keys=True, separators=(",", ":")
+        )
+        eff_cache_path = self._effective_cache_db_path()
+        return await self._coalesced_blocking(
+            cache_key,
             compute_ticket_usage,
             ticket_ref=body.ticket_ref,
             ticket_id=body.ticket_id,
@@ -129,6 +210,10 @@ class AnalyticsService(CommandService):
             pact_db_path=self._pact_db_path,
             board_db_path=self._board_db_path,
             config_path=self._config_path,
+            cache_db_path=eff_cache_path,
+            codex_homes=self._codex_homes,
+            gateway_db_path=self._gateway_db_path,
+            nexus_db_path=self._nexus_db_path,
         )
 
     @register_command
@@ -139,7 +224,12 @@ class AnalyticsService(CommandService):
     ) -> AnalyticsRequestLogResult:
         """wire: analytics.request_log"""
         del app_handle
-        return await run_blocking(
+        cache_key = "request_log:" + json.dumps(
+            body.model_dump(by_alias=True), sort_keys=True, separators=(",", ":")
+        )
+        eff_cache_path = self._effective_cache_db_path()
+        return await self._coalesced_blocking(
+            cache_key,
             compute_request_log,
             window=body.window,
             timezone=body.timezone,
@@ -155,6 +245,10 @@ class AnalyticsService(CommandService):
             pact_db_path=self._pact_db_path,
             board_db_path=self._board_db_path,
             config_path=self._config_path,
+            cache_db_path=eff_cache_path,
+            codex_homes=self._codex_homes,
+            gateway_db_path=self._gateway_db_path,
+            nexus_db_path=self._nexus_db_path,
         )
 
     @register_command

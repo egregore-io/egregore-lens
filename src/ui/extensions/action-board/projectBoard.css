@@ -100,3 +100,134 @@
     background-color: var(--lens-bg-secondary);
   }
 }
+
+/* Project Form uses the actual movable, foldable column as its lane.
+   Stage shortcuts stay available on filtered boards and custom workflows. */
+[data-pc-design="deco"][data-board-layout] .lens-board-project-view {
+  @container projects-dashboard (max-width:900px) {
+    & .ab-library-board .lens-board-columns-frame .lens-board-kanban-scroll {
+      scroll-snap-type: none;
+      overflow: visible;
+      & > .lens-board-column-track {
+        display: grid;
+        grid-template-columns: repeat(2,minmax(0,1fr));
+        gap: var(--lens-space-2);
+        align-items: start;
+        @container projects-dashboard (max-width:540px) { grid-template-columns: minmax(0,1fr); }
+      }
+      & .lens-board-kanban-col {
+        padding-inline: 0;
+        & .lens-board-kanban-col-body { max-block-size: none; }
+        &[data-collapsed=true] .lens-board-kanban-col-header {
+          flex-direction: row;
+          padding: .65rem 1rem;
+          & .lens-board-kanban-col-title { writing-mode: horizontal-tb; white-space: normal; }
+        }
+      }
+    }
+  }
+}
+[data-board-layout=comfortable][data-pc-design="deco"] .lens-board-project-view {
+  & .ab-cover h2.lens-board-project-heading {
+    font-size: var(--pc-form-title);
+    font-weight: 550;
+    letter-spacing: -.052em;
+  }
+  & .ab-cover .ab-actions .lens-board-new-btn {
+    color: var(--lens-text-primary);
+    background: var(--lens-bg-active);
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
+  }
+  & .ab-cover .ab-actions .lens-board-new-btn:hover { background: var(--lens-bg-hover); }
+  & .ab-mast { order: 1; margin-block: .6em; }
+  & .ab-command { margin-top: 0; }
+  & .ab-mast:not([data-phone]) {
+    gap: .35em;
+    grid-template-columns: repeat(auto-fit, minmax(min(10rem,100%), 1fr));
+    & button[data-stage] {
+      block-size: auto;
+      gap: .45em;
+      padding: .65em .7em .65em 3.2em;
+      align-items: center;
+      justify-content: flex-start;
+      border-radius: var(--lens-radius-lg);
+      & span, & b { margin: 0; font-size: .95em; font-weight: 480; color: var(--lens-text-secondary); }
+      &::before, &::after, & i { display: none; }
+      &:hover, &[aria-pressed=true] {
+        background: var(--lens-bg-active);
+        & span { color: var(--lens-text-primary); }
+      }
+    }
+    & .lens-board-quick-add-btn { inset: .16em auto auto .35em; }
+  }
+  & .ab-mast[data-phone] .ab-strip {
+    background: var(--scene, url("../../design/projectDeco.svg#backlog")) right center / 51% 112% no-repeat, var(--lens-bg-secondary);
+    & > .pc-scene { display: none; }
+  }
+  & .lens-board-kanban-col[data-collapsed=false] {
+    --lane-art: url("../../design/projectDeco.svg#nerve");
+    &[data-stage=backlog] { --lane-art: url("../../design/projectDeco.svg#backlog"); }
+    &[data-stage=todo] { --lane-art: url("../../design/projectDeco.svg#todo"); }
+    &[data-stage=in_progress] { --lane-art: url("../../design/projectDeco.svg#active"); }
+    &[data-stage=in_review] { --lane-art: url("../../design/projectDeco.svg#review"); }
+    &[data-stage=blocked] { --lane-art: url("../../design/projectDeco.svg#decision"); }
+    &:not([data-drag-over=true]) {
+      background: var(--pc-form-card);
+      background-clip: content-box;
+      border-radius: var(--lens-radius-xl);
+    }
+    & .lens-board-kanban-col-header {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      min-height: clamp(9.5rem,12cqi,14rem);
+      padding: 1rem 1.25rem;
+      align-items: end;
+      &::before {
+        content: "";
+        position: absolute;
+        inset: -19% -12% 2.9rem auto;
+        width: 89%;
+        z-index: -1;
+        pointer-events: none;
+        background: var(--lane-art) center / cover no-repeat;
+        mask-image: linear-gradient(25deg,transparent 16%,black 52%);
+        @container board-column (max-width:16rem) { bottom: 4.3rem; }
+      }
+      @container projects-dashboard (max-width:720px) {
+        min-height: 3rem;
+        padding: .65rem 1rem;
+        &::before { display: none; }
+      }
+      color: var(--lens-text-primary);
+      background: var(--pc-form-cover);
+      border-radius: var(--lens-radius-xl) var(--lens-radius-xl) 0 0;
+    }
+    & .lens-board-kanban-col-title {
+      font-size: clamp(1.2rem,1.6cqi,1.8rem);
+      font-weight: 520;
+      letter-spacing: -.035em;
+    }
+    & .lens-board-kanban-col-count {
+      border-radius: var(--lens-radius-lg);
+      padding: .18em .48em;
+      background: var(--lens-bg-active);
+    }
+    & .lens-board-kanban-col-body { padding: 0 .68em .68em; }
+    & .lens-board-kanban-card:not(:hover,:focus-within,[data-selected=true]) {
+      background: var(--lens-bg-primary);
+      box-shadow: inset 0 0 0 1px var(--lens-border-subtle);
+    }
+    & .lens-abl-own { background: transparent; color: var(--lens-text-primary); padding-inline: 0; }
+  }
+}
+
+@container projects-dashboard (max-width: 540px) {
+  [data-board-layout][data-pc-design=deco] .lens-board-project-view .ab-frame .ab-actions {
+    flex-wrap: wrap;
+    justify-content: start;
+    flex-direction: row;
+    & .lens-board-new-btn { order: -1; }
+    & button { min-height: 44px; padding-inline: .55em; }
+  }
+}

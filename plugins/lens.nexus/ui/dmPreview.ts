@@ -4,8 +4,17 @@
 // honest state ("unavailable") instead of a placeholder.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { NexusUi } from "./runtime";
+import { peerDeliveryFailureLine, peerDeliveryFailureOf } from "./peerDeliveryFailure";
+import { readActionBoardComment, type ActionBoardComment } from "./actionBoardRelay";
 
-export type DmPreviewMessage = Readonly<{ key: string; from: string; when: number; body: string }>;
+/** `comment`: the body is an Action Board comment relay (T-1732), drawn as a card. */
+export type DmPreviewMessage = Readonly<{
+  key: string;
+  from: string;
+  when: number;
+  body: string;
+  comment: ActionBoardComment | null;
+}>;
 
 export type DmPreview =
   | Readonly<{ state: "loading" }>
@@ -16,7 +25,7 @@ export type DmPreview =
 export const DM_PREVIEW_COUNT = 2;
 const READ_LIMIT = 6;
 
-type WireEntry = { messageId?: string | null; from?: unknown; when?: unknown; body?: unknown; summary?: unknown };
+type WireEntry = { messageId?: string | null; from?: unknown; fromKind?: unknown; when?: unknown; body?: unknown; summary?: unknown };
 
 /** The newest readable messages, oldest first, without blanks or duplicates. */
 export function recentDmMessages(entries: readonly WireEntry[], count = DM_PREVIEW_COUNT): DmPreviewMessage[] {
@@ -24,14 +33,17 @@ export function recentDmMessages(entries: readonly WireEntry[], count = DM_PREVI
   const rows: DmPreviewMessage[] = [];
   for (const entry of entries) {
     if (!entry || typeof entry.from !== "string" || typeof entry.when !== "number" || !Number.isFinite(entry.when)) continue;
-    const body = typeof entry.body === "string" && entry.body.trim()
-      ? entry.body
-      : typeof entry.summary === "string" ? entry.summary : "";
+    // A peer's delivery report reads as a sentence, never its JSON.
+    const body = peerDeliveryFailureOf(entry)
+      ? peerDeliveryFailureLine(null)
+      : typeof entry.body === "string" && entry.body.trim()
+        ? entry.body
+        : typeof entry.summary === "string" ? entry.summary : "";
     if (!body.trim()) continue;
     const key = entry.messageId || JSON.stringify([entry.from, entry.when, body]);
     if (seen.has(key)) continue;
     seen.add(key);
-    rows.push({ key, from: entry.from, when: entry.when, body });
+    rows.push({ key, from: entry.from, when: entry.when, body, comment: readActionBoardComment(body) });
   }
   rows.sort((a, b) => a.when - b.when);
   return rows.slice(-count);

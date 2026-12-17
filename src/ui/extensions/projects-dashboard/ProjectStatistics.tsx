@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { statisticsQuery } from "./projectStatisticsCache";
-import { ProjectModelUsage, type ProjectStatisticsSnapshot as Snapshot } from "@/ui/extensions/host";
+import { ProjectModelUsage, ProjectWorkUsage, type ProjectStatisticsSnapshot as Snapshot } from "@/ui/extensions/host";
 import "./project-statistics.css";
 
 type Ticket = Snapshot["tickets"][number];
@@ -64,6 +64,8 @@ function StatisticsPeriod({ projectId, name, onBack, days, timezone, select, own
     <p>Model usage counts proxied requests attributed to this project: by PACT episode, then the Board ticket
       the agent was working on, then the agent’s only linked project. Unattributed usage is left out.
       Cost is an estimate from model prices; a model without a price shows —. Account balances and reservations aren’t spend.</p>
+    <p>Work splits the same usage by ticket, role, PACT episode or review round. Usage with no ticket at the
+      time of the request shows as Unattributed; active time isn’t split for it.</p>
   </>);
   return <div className="project-statistics">
     <main>
@@ -82,9 +84,14 @@ function StatisticsPeriod({ projectId, name, onBack, days, timezone, select, own
           {snapshot.partial && <p role="status">Partial snapshot · the Board record limit was reached. Counts and rates cover only the records shown.</p>}
           <StatisticsGrid name={name} snapshot={snapshot} show={show} sources={sources}
             projectId={projectId} period={days} timezone={timezone} />
-          <footer><span>{snapshot.total} eligible {snapshot.total === 1 ? "ticket" : "tickets"} · {snapshot.missing} closed without a date excluded from trends</span>
-            <span>{timezone} · Today is partial</span></footer>
         </>}
+      {/* Work reads Nexus analytics, not the Board snapshot: it stays mounted while the snapshot loads
+          or refreshes, so a ticket link's focus is kept (T-1776). */}
+      <div className="statistics-grid statistics-work">
+        <ProjectWorkUsage projectId={projectId} days={days} timezone={timezone} />
+      </div>
+      {snapshot && <footer><span>{snapshot.total} eligible {snapshot.total === 1 ? "ticket" : "tickets"} · {snapshot.missing} closed without a date excluded from trends</span>
+        <span>{timezone} · Today is partial</span></footer>}
     </main>
     {sheet && <dialog ref={dialog} aria-label={sheet.title} onClose={() => setSheet(undefined)}>
       <div className="row"><h2>{sheet.title}</h2><button className="info" onClick={() => dialog.current?.close()}>Close</button></div>

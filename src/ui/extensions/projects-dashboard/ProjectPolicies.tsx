@@ -55,10 +55,12 @@ function usePolicy<T>(id: string, read: (door: Door, id: string) => Promise<Resu
 const readSync = (door: Door, id: string) => door.getSyncConfig?.(id);
 const readClose = (door: Door, id: string) => door.getClosePolicy?.(id);
 
-export function ProjectSync({ pluginId, name }: { pluginId: string; name: string }) {
+export function ProjectSync({ pluginId, name, workspace = false }: { pluginId: string; name: string; workspace?: boolean }) {
   const { data, write, error, busy } = usePolicy<ProjectSyncConfig>(pluginId, readSync);
+  const replica = data?.mode === "local_only" ? "Local copy" : data?.replicaStatus || "No replica connected";
+  const lastSync = data?.lastSyncMs ? new Date(data.lastSyncMs).toLocaleString() : "Never synced";
   return <section>
-    <label>Sync · {name}
+    <label>{workspace ? "Sync mode" : "Sync · " + name}
       <select disabled={!data || busy} value={data?.mode ?? ""} onChange={event => {
         const mode = event.target.value as ProjectSyncConfig["mode"];
         void write(door => door.setSyncConfig?.(pluginId, mode));
@@ -69,11 +71,15 @@ export function ProjectSync({ pluginId, name }: { pluginId: string; name: string
         <option value="self_hosted">Self-hosted</option>
       </select>
     </label>
-    {data && <>
-      <p>{data.mode === "local_only" ? "Local copy" : data.replicaStatus || "No replica connected"} · {data.lastSyncMs ? new Date(data.lastSyncMs).toLocaleString() : "Never synced"}</p>
+    {data && (workspace ? <dl>
+      <div><dt>Replica</dt><dd>{replica}</dd></div>
+      <div><dt>Last sync</dt><dd>{lastSync}</dd></div>
+      <div><dt>Conflicts</dt><dd>{data.conflictsCount}</dd></div>
+    </dl> : <>
+      <p>{replica} · {lastSync}</p>
       <small className="project-status" data-warning={!!data.conflictsCount}>{data.conflictsCount} conflicts</small>
       <details><summary>Sync details</summary>Leaving sync keeps all local data. Board and Projects sync independently.</details>
-    </>}
+    </>)}
     {error && <p role="alert">{error}</p>}
   </section>;
 }

@@ -1,5 +1,6 @@
+import { createPortal } from "react-dom";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { ArrowLeft, BookOpen, Code2, Download, Ellipsis, ExternalLink, Eye, FilePlus, FileText, Folders, History, List, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Pin, PinOff, Plus, X } from "lucide-react";
+import { ArrowLeft, BookOpen, Code2, Download, Ellipsis, ExternalLink, Eye, FileCode2, FileImage, FilePlus, FileText, FolderTree, Presentation, Folders, History, List, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Pin, PinOff, Plus, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
@@ -117,8 +118,8 @@ export type FilesRailControls = Readonly<{
   /** The folder the strip shows while All files is highlighted. */
   folderPath: string | null;
   onSubmitFolderPath: (path: string) => void;
-  /** Shown at the left edge of the file while the side tree is closed. */
-  showTreeToggle: boolean;
+  /** All files toggles the pane-local desktop drawer. */
+  treeDrawerOpen?: boolean;
 }>;
 
 function withoutIdentityInFilesRail(
@@ -1267,6 +1268,15 @@ export function FileViewer({
   );
   const hasFrameHeader = useSurfaceHeader(visible && !closeDrawer ? frameDecl : null);
 
+  const inlineMode = Boolean(filesRail && hasFrameHeader && !closeDrawer);
+  const [toolsHost, setToolsHost] = useState<HTMLDivElement | null>(null);
+  // The editor owns its trigger. Only placement crosses the contribution boundary.
+  const EditorTools = useMemo(() => toolsHost && inlineMode
+    ? function FileEditorTools({ children }: { children: ReactNode }) {
+        return createPortal(children, toolsHost);
+      }
+    : undefined, [inlineMode, toolsHost]);
+
   let mainContent: ReactNode;
   let status: ReactNode = null;
 
@@ -1343,6 +1353,7 @@ export function FileViewer({
       ) : SeatedEditorComponent ? (
         <div className="file-seated-editor-host" data-seated-editor={seatedEditor?.id}>
           <SeatedEditorComponent
+            EditorTools={EditorTools}
             file={displayedFile}
             cwd={cwd ?? projectRoot ?? undefined}
             visitId={fileEditOwner ?? ""}
@@ -1368,6 +1379,7 @@ export function FileViewer({
       ) : fileType === "pdf" ? (
         <Suspense fallback={<LoadingPlaceholder className="code-editor-loading" label="Opening PDF…" />}>
         <PdfFileViewer
+          EditorTools={EditorTools}
           surfaceId={surfaceId}
           sessionId={sessionId}
           file={displayedFile}
@@ -1498,8 +1510,12 @@ export function FileViewer({
     );
   }
 
+  const hasFileActions = reviewAvailable || hasPreviewMode || (!versionPreview && file && (
+    onToggleComments || (onOpenFileVersions && hasFileVersions?.(file.path)) ||
+    (fileComments?.path === file.path && fileComments.marks.length > 0)
+  ));
   const compactTools =
-    !loading && !error && displayedFile ? (
+    !loading && !error && displayedFile && hasFileActions ? (
       <div className="file-toolbar-inline-tools">
         {reviewAvailable ? (
           <button
@@ -1649,7 +1665,13 @@ export function FileViewer({
         hasFileVersions={hasFileVersions}
         onPrefetchFileVersions={onPrefetchFileVersions}
         onOpenFileVersions={handleOpenFileVersions}
-        trailingTools={hasFrameHeader ? compactTools : null}
+        trailingTools={inlineMode && !railBrowsing ? (
+          <>
+            {!loading && !error && displayedFile ? modeSwitch : null}
+            <div className="file-editor-trigger" ref={setToolsHost} />
+            {compactTools ? <FileActions>{compactTools}</FileActions> : null}
+          </>
+        ) : hasFrameHeader ? compactTools : null}
       />
   );
 
@@ -1799,14 +1821,14 @@ export function FileViewer({
       {!closeDrawer && !loading &&
       !error &&
       displayedFile &&
-      (!isPdfFile || Boolean(staticReadOnlyReason) || (!hasFrameHeader && Boolean(placementControl))) ? (
+      ((!inlineMode && !isPdfFile) || Boolean(staticReadOnlyReason) || (!hasFrameHeader && Boolean(placementControl))) ? (
         <div
           className="file-mode-bar"
           data-file-mode={activeEditing ? "edit" : "read"}
           data-file-readonly={staticReadOnlyReason || activeOpenError ? "true" : "false"}
         >
           <div className="file-mode-controls">
-            {modeSwitch}
+            {!inlineMode && modeSwitch}
             {!hasFrameHeader && reviewAvailable && (
               <button type="button" className="file-mode-option file-review-toggle" aria-label={reviewLabel}
                 aria-pressed={reviewing} title={reviewLabel}
@@ -2114,28 +2136,13 @@ export function FileViewer({
       <div
         className="file-preview-body"
         data-file-tree-open={sidePaneOpen ? "true" : "false"}
-        data-left-pane-open={Boolean(treePane) ? "true" : "false"}
+        data-left-pane-open={treePane && !filesRail?.treeDrawerOpen ? "true" : "false"}
         data-comments-pane-open={Boolean(commentsPane) ? "true" : "false"}
         data-version-history-open={versionHistoryOpen ? "true" : "false"}
       >
         {treePane}
         {treeResizeHandle}
-        {!closeDrawer && filesRail?.showTreeToggle && !treePane ? (
-          <IconButton
-            aria-label="Show file tree"
-            className="files-rail-tree-toggle"
-            onClick={onToggleTree}
-            title="Show the tree beside the file"
-            type="button"
-            variant="ghost"
-          >
-            <PanelLeft size={14} />
-          </IconButton>
-        ) : null}
-        <div
-          className="file-preview-main"
-          data-tree-gutter={!closeDrawer && filesRail?.showTreeToggle && !treePane ? "true" : undefined}
-        >
+        <div className="file-preview-main">
           {mainContent}
         </div>
         {commentsResizeHandle}
@@ -2233,6 +2240,49 @@ function PhoneFileName({ path, folder }: { path: string; folder: boolean }) {
   );
 }
 
+function fileTabMark(path: string) {
+  const route = contentTypeFor(path);
+  switch (typeof route === "string" ? null : route.fileType) {
+    case "image": return FileImage;
+    case "markdown": return BookOpen;
+    case "presentation": return Presentation;
+    case "code":
+    case "html": return FileCode2;
+  }
+  return FileText;
+}
+
+// Keep the active tab and close target reachable even in a narrow split.
+function FileActions({ children }: { children: ReactNode }) {
+  const anchor = useRef<HTMLDivElement>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  useLayoutEffect(() => {
+    const strip = anchor.current?.closest(".file-preview-tabs");
+    if (!strip || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setCollapsed(entry.contentRect.width < 480);
+    });
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div ref={anchor} className="file-actions-seat">
+      {collapsed ? (
+        <Popover>
+          <PopoverTrigger asChild>
+            <IconButton type="button" aria-label="File actions" variant="ghost">
+              <Ellipsis size={15} />
+            </IconButton>
+          </PopoverTrigger>
+          <PopoverContent align="end" className="file-actions-popover" aria-label="File actions">
+            {children}
+          </PopoverContent>
+        </Popover>
+      ) : children}
+    </div>
+  );
+}
+
 function OpenFileTabs({
   compact = false,
   paths,
@@ -2301,9 +2351,10 @@ function OpenFileTabs({
     const inContext = Boolean(syncedPaths?.has(path));
     const isReading = Boolean(readingPaths?.has(path));
     const showPinnedBadge = pinned && path === activePath;
+    const Mark = fileTabMark(path);
     const label = (
       <>
-        <FileText size={13} />
+        <Mark size={14} aria-hidden="true" />
         {(inContext || isReading) ? (
           <span
             aria-label={isReading ? "Agent is reading" : "In agent context"}
@@ -2314,7 +2365,6 @@ function OpenFileTabs({
           </span>
         ) : null}
         <span>{fileName(path)}</span>
-        <span className="file-preview-tab-meta">{fileExtension(path)}</span>
         {showPinnedBadge ? (
           <span className="lens-file-tab-pinned-badge">Pinned</span>
         ) : null}
@@ -2410,7 +2460,9 @@ function OpenFileTabs({
               <ArrowLeft size={14} />
             </IconButton>
             <Button
-              aria-pressed={filesRail.browsing}
+              aria-label="All files"
+              aria-expanded={filesRail.treeDrawerOpen}
+              aria-pressed={filesRail.treeDrawerOpen == null ? filesRail.browsing : undefined}
               className="files-rail-all-files"
               data-active={filesRail.browsing ? "true" : "false"}
               disabled={browsingBlocked && !filesRail.browsing}
@@ -2420,8 +2472,8 @@ function OpenFileTabs({
               type="button"
               variant={filesRail.browsing ? "primary" : "ghost"}
             >
-              <List className="file-preview-mode-glyph" aria-hidden="true" />
-              All files
+              <FolderTree className="file-preview-mode-glyph" aria-hidden="true" />
+              <span>All files</span>
             </Button>
           </>
         ) : null}

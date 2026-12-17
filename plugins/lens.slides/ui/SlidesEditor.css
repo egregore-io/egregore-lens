@@ -1083,3 +1083,183 @@
     transition-duration: 1ms;
   }
 }
+
+/* Controls live over the deck until the user pins the editing row. */
+.sl-root,
+.sl-viewport,
+.sl-stage-col {
+  position: relative;
+}
+
+.sl-viewport {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sl-stage {
+  container-type: size;
+  padding: 6px;
+  background-image: none;
+}
+
+.sl-filmstrip.is-collapsed,
+.sl-notes-acc:not(.is-open) {
+  visibility: hidden;
+}
+
+.sl-tools-trigger {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--lens-radius-md);
+  background: transparent;
+  color: var(--lens-text-secondary);
+  cursor: pointer;
+}
+
+.sl-tools-trigger:is(:hover, [aria-expanded="true"]) {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+
+.sl-tools-trigger:focus-visible {
+  outline: 1px solid var(--lens-text-secondary);
+}
+
+.sl-tools-fallback {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  z-index: 3;
+  border-radius: var(--lens-radius-md);
+  background: var(--lens-surface-raised);
+}
+
+.sl-edit-toolbar,
+.sl-stage-bar {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 8px);
+  box-sizing: border-box;
+  height: auto;
+  flex-wrap: wrap;
+  padding: 4px;
+  border-radius: var(--lens-radius-lg);
+  border: 1px solid var(--lens-border-default);
+  background: var(--lens-surface-raised);
+  box-shadow: var(--lens-shadow-popover);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--lens-duration-fast) var(--lens-easing-standard) 180ms;
+}
+
+.sl-edit-toolbar {
+  top: 3px;
+}
+
+.sl-stage-bar {
+  bottom: 6px;
+  border-radius: var(--lens-radius-pill);
+}
+
+.sl-root[data-tools-visible="true"] :is(.sl-edit-toolbar, .sl-stage-bar),
+.sl-root[data-tools-pinned="true"] .sl-edit-toolbar,
+.sl-viewport :is(.sl-edit-toolbar, .sl-stage-bar):focus-within {
+  opacity: 1;
+  pointer-events: auto;
+  transition-delay: 0ms;
+}
+
+.sl-root[data-tools-pinned="true"] .sl-edit-toolbar {
+  position: static;
+  align-self: center;
+  transform: none;
+  margin: 3px 0;
+  box-shadow: none;
+}
+
+.sl-tools-fallback + .sl-viewport .sl-edit-toolbar {
+  max-width: calc(100% - 44px);
+  margin-right: 36px;
+  left: calc(50% - 18px);
+}
+
+.sl-stage-col:has(.sl-notes-acc.is-open) .sl-stage-bar {
+  position: static;
+  align-self: center;
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+  box-shadow: none;
+}
+
+@media (hover: hover) {
+  .sl-viewport::before,
+  .sl-stage-col::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset: 0 0 auto;
+    height: 6px;
+  }
+
+  .sl-stage-col::after {
+    inset: auto 0 0;
+  }
+
+  .sl-viewport:hover:not(:has(> :hover)) > .sl-edit-toolbar,
+  .sl-stage-col:hover:not(:has(> :hover)) > .sl-stage-bar,
+  .sl-viewport :is(.sl-edit-toolbar, .sl-stage-bar):hover {
+    opacity: 1;
+    pointer-events: auto;
+    transition-delay: 0ms;
+  }
+}
+
+@container sl-editor (max-width: 560px) {
+  .sl-stage-bar .sl-tb-btn span,
+  .sl-edit-toolbar .sl-tb-div {
+    display: none;
+  }
+
+  .sl-stage-bar .sl-stage-grp,
+  .sl-edit-toolbar .sl-tb-grp {
+    gap: 0;
+  }
+
+  .sl-stage-bar {
+    gap: 0;
+  }
+
+  .sl-edit-toolbar .sl-tb-more-wrap {
+    position: static;
+  }
+
+  .sl-edit-toolbar .sl-pop {
+    right: 4px;
+  }
+}
+
+@media (pointer: coarse) {
+  .sl-tools-trigger,
+  .sl-edit-toolbar .sl-tb-btn,
+  .sl-stage-bar .sl-tb-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .sl-tools-fallback + .sl-viewport .sl-edit-toolbar {
+    max-width: calc(100% - 60px);
+    left: calc(50% - 26px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sl-edit-toolbar, .sl-stage-bar { transition: none; }
+}

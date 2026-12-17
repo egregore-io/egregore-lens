@@ -40,14 +40,15 @@ function hover(element: Element) {
 }
 
 describe("existing chips peek on hover, keeping their own click", () => {
-  it("a board alias (the copy control) shows the ticket's peek and still copies on click", async () => {
+  it("a board ticket ID copies without showing a redundant peek", async () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     render(<CopyAlias alias="T-242" what="task" />);
     const control = screen.getByRole("button", { name: "Copy task alias T-242" });
     hover(control);
-    const peek = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    await waitFor(() => expect(peek.textContent).toContain("Message to an agy agent refused"));
+    act(() => control.focus());
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 700)); });
+    expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(control);
     expect(writeText).toHaveBeenCalledWith("T-242");
   });

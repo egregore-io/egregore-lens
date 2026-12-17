@@ -30,7 +30,7 @@
 }
 .nx-profile-ident h1 {
   margin: 0;
-  font-size: clamp(1.5rem, 4cqi, 2.25rem);
+  font-size: var(--lens-text-xl);
   font-weight: 600;
   letter-spacing: -0.045em;
   line-height: 1.1;

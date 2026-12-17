@@ -6,6 +6,8 @@ import {
   Lock,
   MoreHorizontal,
   PanelLeft,
+  PencilLine,
+  SlidersHorizontal,
   StickyNote,
 } from "lucide-react";
 import type { SeatedFileEditorProps } from "@lens/plugin";
@@ -152,6 +154,7 @@ function errorText(cause: unknown, fallback: string): string {
 }
 
 export function SlidesEditor({
+  EditorTools,
   file,
   cwd,
   visitId,
@@ -188,10 +191,10 @@ export function SlidesEditor({
   );
   const [zoom, setZoom] = useState<SlideZoom>(() => initialCached?.zoom ?? "fit");
   const [filmstripOpen, setFilmstripOpen] = useState<boolean>(
-    () => initialCached?.filmstripOpen ?? true,
+    () => initialCached?.filmstripOpen ?? false,
   );
   const [notesOpen, setNotesOpen] = useState<boolean>(
-    () => initialCached?.notesOpen ?? true,
+    () => initialCached?.notesOpen ?? false,
   );
   const [selectedDataPath, setSelectedDataPath] = useState<string | null>(
     () => initialCached?.selectedDataPath ?? null,
@@ -205,6 +208,9 @@ export function SlidesEditor({
   );
   const [failedStageError, setFailedStageError] = useState<string | null>(null);
   const [failedStageUnknown, setFailedStageUnknown] = useState(false);
+  const [toolsPinned, setToolsPinned] = useState(initialCached?.toolsPinned ?? false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [toolsHovered, setToolsHovered] = useState(false);
   const [openPopover, setOpenPopover] = useState<"toolbar" | "zoom" | null>(null);
   const [inspectRetryTick, setInspectRetryTick] = useState(0);
 
@@ -255,6 +261,7 @@ export function SlidesEditor({
     activeSlideIndex,
     zoom,
     filmstripOpen,
+    toolsPinned,
     notesOpen,
     selectedDataPath,
   });
@@ -262,6 +269,7 @@ export function SlidesEditor({
     activeSlideIndex,
     zoom,
     filmstripOpen,
+    toolsPinned,
     notesOpen,
     selectedDataPath,
   };
@@ -387,6 +395,7 @@ export function SlidesEditor({
       activeSlideIndex,
       zoom,
       filmstripOpen,
+      toolsPinned,
       notesOpen,
       selectedDataPath,
       inlineTextDraft: binarySession?.grantId ? inlineTextDraft : null,
@@ -397,6 +406,7 @@ export function SlidesEditor({
     binarySession?.grantId,
     file.path,
     filmstripOpen,
+    toolsPinned,
     inlineTextDraft,
     notesDraft,
     notesOpen,
@@ -936,6 +946,8 @@ export function SlidesEditor({
     };
 
     const cached = getCachedSlidesViewState(file.path, binarySession?.grantId ?? null);
+    setToolsPinned(cached?.toolsPinned ?? false);
+    setToolsOpen(false);
     if (cached) {
       setActiveSlideIndex(cached.activeSlideIndex);
       setZoom(cached.zoom);
@@ -1892,9 +1904,43 @@ export function SlidesEditor({
     </>
   ) : null;
 
+  const trigger = (
+    <button
+      className="sl-tools-trigger"
+      type="button"
+      title="Slide controls"
+      aria-label="Slide controls"
+      aria-expanded={toolsOpen || toolsHovered}
+      onPointerEnter={(event) => { if (event.pointerType === "mouse") setToolsHovered(true); }}
+      onPointerLeave={() => setToolsHovered(false)}
+      onClick={() => {
+        setToolsHovered(false);
+        setToolsOpen(!toolsOpen);
+      }}
+    >
+      {showEditToolbar ? <PencilLine size={15} /> : <SlidersHorizontal size={15} />}
+    </button>
+  );
+
   return (
     <div
       ref={rootRef}
+      data-tools-visible={toolsOpen || toolsHovered || openPopover !== null}
+      data-tools-pinned={toolsPinned}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !openPopover) {
+          setToolsOpen(false);
+          setToolsHovered(false);
+          if (event.target instanceof HTMLElement && event.target.closest(".sl-edit-toolbar, .sl-stage-bar")) {
+            event.target.blur();
+          }
+        }
+      }}
+      onPointerDown={(event) => {
+        if (event.target instanceof Element && event.target.closest(".sl-stage, .sl-notes-acc")) {
+          setToolsOpen(false);
+        }
+      }}
       className="sl-root"
       data-testid="slides-editor"
       data-mode={isEditMode ? "edit" : "read"}
@@ -1991,8 +2037,12 @@ export function SlidesEditor({
         </div>
       ) : null}
 
+      {EditorTools ? <EditorTools>{trigger}</EditorTools> : <div className="sl-tools-fallback">{trigger}</div>}
+      <div className="sl-viewport">
       {showEditToolbar ? (
         <SlideEditToolbar
+          pinned={toolsPinned}
+          onTogglePin={() => setToolsPinned((pinned) => !pinned)}
           selectedElement={selectedElement}
           canUndo={canUndoNow && !failedStageUnknown}
           canRedo={canRedoNow && !failedStageUnknown}
@@ -2220,6 +2270,7 @@ export function SlidesEditor({
             </div>
           </div>
         </div>
+      </div>
       </div>
     </div>
   );

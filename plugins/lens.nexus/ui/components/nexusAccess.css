@@ -22,7 +22,7 @@
 .nx-links-page .nx-dev-head h2,
 .nx-settings .nx-hero h1,
 .nx-wizard-backdrop .nx-wizard h2 {
-  font-size: clamp(1.4rem, 3cqi, 2rem);
+  font-size: var(--lens-text-xl);
   letter-spacing: -0.035em;
   line-height: 1.18;
   font-weight: 570;
@@ -73,7 +73,7 @@
   margin: 0;
 }
 .nx-mgr-feature h2 {
-  font-size: var(--lens-text-xl);
+  font-size: 1.25rem;
   font-weight: 540;
   letter-spacing: -0.025em;
 }
@@ -124,4 +124,11 @@
 .nx-restart-review > span {
   flex: 1 1 14rem;
   overflow-wrap: anywhere;
+}
+
+/* Peer link Nexus version text (link detail Connection panel). */
+.nx-link-version {
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-micro);
+  font-variant-numeric: tabular-nums;
 }

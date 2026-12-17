@@ -153,11 +153,14 @@ from lens_nexus_plugin.submission_recovery import (
 from lens_nexus_plugin.channel_history import (
     CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer, encode_cursor, is_after,
 )
+from lens_nexus_plugin.chat_cache import DEFAULT_CHAT_CACHE_LIMIT, LocalChatCacheStore
+from lens_nexus.config import normalize_gateway_url
 from lens_nexus_plugin.loop_commands import LoopCommands
 from lens_nexus_plugin.voice_commands import VoiceCommands
 from lens_nexus_plugin.model_hub import ModelHub
 from lens_nexus_plugin import lane_history
 from lens_nexus_plugin import read_marks as rail_marks
+from lens_nexus_plugin.banner_silence import BannerSilenceStore
 from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, RecordingAuth, RecordingAuthError, RecordingAuthScope, TransientAuthError
 
 _CONTROL_AUTH_RETRY_BASE_S = 1.0
@@ -298,6 +301,9 @@ from lens_nexus_plugin.bridge_models import (
     NexusSetAgentJobRoleArgs,
     NexusSetAgentJobRoleResult,
     NexusEmptyArgs,
+    NexusChatCacheClearArgs,
+    NexusChatCacheReadArgs,
+    NexusChatCacheWriteArgs,
     NexusHistoryArgs,
     NexusObserveArgs,
     NexusObserveEvent,
@@ -343,6 +349,8 @@ from lens_nexus_plugin.bridge_models import (
     NexusQueueSnapshotResult,
     NexusRailSeenArgs,
     NexusRailSeenResult,
+    NexusBannerSilenceResult,
+    NexusBannerSilenceSetArgs,
     NexusInboxMarksArgs,
     NexusInboxMarksResult,
     NexusInboxSeenArgs,
@@ -651,6 +659,7 @@ async def resolve_gateway_url(
     discovery: dict[str, Any],
     legacy_url: str | None,
     previous_selection: tuple[str, str] | None = None,
+    previous_discovery_url: str | None = None,
     probe=_probe_gateway_health,
     pid_alive=_pid_alive,
 ) -> tuple[str, str]:
@@ -686,19 +695,41 @@ async def resolve_gateway_url(
             return candidate, source
         tried.append((candidate, source, "failed health"))
     if not tried:
-        raise PluginCommandError(
+        message = (
             "nexus gateway not configured — set LENS_NEXUS_GATEWAY_URL, run"
             " `nexus gateway start` (discovery at $NEXUS_HOME/gateway.json),"
             " or store"
-            " gatewayUrl in the plugin settings",
-            kind="config",
+            " gatewayUrl in the plugin settings"
         )
+        # T-1755: During a Gateway restart on single-source auto-discovery,
+        # gateway.json can be briefly absent while the replacement starts.
+        if (
+            previous_discovery_url
+            and not stored_url
+            and not env_url
+            and not legacy_url
+        ):
+            raise _GatewayOffline(message, previous_discovery_url, kind="config")
+        raise PluginCommandError(message, kind="config")
     detail = "; ".join(f"{source}: {url} ({why})" for url, source, why in tried)
     message = f"no healthy nexus gateway — candidates tried: {detail}"
     # A dead fallback must not erase a warm viewer's known selection. The
     # caller supplies it only for the same configuration and discovery record.
     if previous_selection and (*previous_selection, "failed health") in tried:
         raise _GatewayOffline(message, previous_selection[0], kind="config")
+    # T-1755: During a Gateway restart on single-source auto-discovery, the old
+    # Gateway PID exits ("stale — pid not alive") or a replacement PID/instanceId
+    # at the same URL is still starting ("failed health") before passing /health.
+    if (
+        previous_discovery_url
+        and not stored_url
+        and not env_url
+        and not legacy_url
+        and len(tried) == 1
+        and tried[0][0] == previous_discovery_url
+        and tried[0][1] == "discovery"
+    ):
+        raise _GatewayOffline(message, previous_discovery_url, kind="config")
     urls = {url for url, _, _ in tried}
     if len(urls) == 1 and all(reason == "failed health" for _, _, reason in tried):
         raise _GatewayOffline(message, urls.pop(), kind="config")
@@ -1627,6 +1658,8 @@ class NexusBackend:
             self._link_auth_stopped = False
         if retire_control:
             self._last_gateway_selection = None
+            self._last_discovery_only_gateway = None
+            self._last_proved_viewer = None
             self._session_source_generation = uuid.uuid4().hex
         self._observers.invalidate_source(self._session_source_generation)
 
@@ -2369,11 +2402,26 @@ class NexusBackend:
         prior = getattr(self, "_last_gateway_selection", None)
         if prior and prior[0] != config:
             self._last_gateway_selection = prior = None
-        resolved = await resolve_gateway_url(
-            env_url=env_url, stored_url=stored_url, discovery=discovered, legacy_url=legacy_url,
-            previous_selection=prior[1] if prior else None,
+        discovery_only_prior = (
+            getattr(self, "_last_discovery_only_gateway", None)
+            if (not stored_url and not env_url and not legacy_url)
+            else None
         )
+        resolve_kwargs: dict[str, Any] = {
+            "env_url": env_url,
+            "stored_url": stored_url,
+            "discovery": discovered,
+            "legacy_url": legacy_url,
+            "previous_selection": prior[1] if prior else None,
+        }
+        if discovery_only_prior is not None:
+            resolve_kwargs["previous_discovery_url"] = discovery_only_prior
+        resolved = await resolve_gateway_url(**resolve_kwargs)
         self._last_gateway_selection = (config, resolved)
+        if resolved[1] == "discovery" and not stored_url and not env_url and not legacy_url:
+            self._last_discovery_only_gateway = resolved[0]
+        else:
+            self._last_discovery_only_gateway = None
         return resolved
 
     def _configured_bearer(self, url: str) -> str | None:
@@ -3467,6 +3515,8 @@ class NexusBackend:
             self._host.storage.set("gatewayUrl", None)
             self._host.storage.set("gatewayChoice", "auto")
             self._last_gateway_selection = None
+            self._last_discovery_only_gateway = None
+            self._last_proved_viewer = None
             return {"ok": True, "url": None, "source": "auto"}
         url = url.rstrip("/")
         if not url.startswith(("http://", "https://")):
@@ -3482,6 +3532,8 @@ class NexusBackend:
         self._host.storage.set("gatewayUrl", url)
         self._host.storage.set("gatewayChoice", "manual")
         self._last_gateway_selection = None
+        self._last_discovery_only_gateway = None
+        self._last_proved_viewer = None
         return {"ok": True, "url": url, "source": "storage"}
 
     @asynccontextmanager
@@ -3530,7 +3582,141 @@ class NexusBackend:
             or scope.generation != self._session_source_generation
         ):
             return None
-        return self._control_auth.identity(scope)
+        identity = self._control_auth.identity(scope)
+        if identity is not None:
+            self._last_proved_viewer = (normalize_gateway_url(gateway), identity[0], identity[1])
+        return identity
+
+    def _chat_cache_store(self) -> LocalChatCacheStore:
+        return LocalChatCacheStore(self._host.storage_dir)
+
+    async def chat_cache_read(
+        self, body: NexusChatCacheReadArgs, app_handle: "AppHandle"
+    ) -> dict[str, Any] | None:
+        """Read Lens's derived local chat cache without contacting the Gateway (T-1755)."""
+        gateway = body.expected_gateway_url.strip()
+        if not gateway:
+            return None
+        normalized_gw = normalize_gateway_url(gateway)
+        store = self._chat_cache_store()
+        limit = body.limit or DEFAULT_CHAT_CACHE_LIMIT
+
+        # 1. Live proved viewer takes precedence; never cross viewers.
+        live_identity = self._channel_history_identity(gateway)
+        if live_identity is not None:
+            if (
+                body.expected_operator_name is not None
+                and body.expected_operator_name.strip() != live_identity[0]
+            ) or (
+                body.expected_operator_project is not None
+                and body.expected_operator_project.strip() != live_identity[1]
+            ):
+                return None
+            return await asyncio.to_thread(
+                store.read,
+                gateway_url=normalized_gw,
+                operator_name=live_identity[0],
+                operator_project=live_identity[1],
+                kind=body.kind,
+                conversation_key=body.conversation_key,
+                limit=limit,
+            )
+
+        # 2. Gateway offline/restarting: allow reading for the last proved viewer
+        # on this exact Gateway URL.
+        last_proved = getattr(self, "_last_proved_viewer", None)
+        if last_proved is not None:
+            if last_proved[0] != normalized_gw:
+                return None
+            if (
+                body.expected_operator_name is not None
+                and body.expected_operator_name.strip() != last_proved[1]
+            ) or (
+                body.expected_operator_project is not None
+                and body.expected_operator_project.strip() != last_proved[2]
+            ):
+                return None
+            return await asyncio.to_thread(
+                store.read,
+                gateway_url=normalized_gw,
+                operator_name=last_proved[1],
+                operator_project=last_proved[2],
+                kind=body.kind,
+                conversation_key=body.conversation_key,
+                limit=limit,
+            )
+
+        # 3. Cold open before live status resolves: explicit viewer match or
+        # unambiguous single-viewer lookup on this local Lens data home.
+        if body.expected_operator_name and body.expected_operator_project:
+            return await asyncio.to_thread(
+                store.read,
+                gateway_url=normalized_gw,
+                operator_name=body.expected_operator_name.strip(),
+                operator_project=body.expected_operator_project.strip(),
+                kind=body.kind,
+                conversation_key=body.conversation_key,
+                limit=limit,
+            )
+        return await asyncio.to_thread(
+            store.read_unambiguous_gateway,
+            gateway_url=normalized_gw,
+            kind=body.kind,
+            conversation_key=body.conversation_key,
+            limit=limit,
+        )
+
+    async def chat_cache_write(
+        self, body: NexusChatCacheWriteArgs, app_handle: "AppHandle"
+    ) -> dict[str, Any]:
+        """Update Lens's derived local chat cache for the currently proved viewer (T-1755)."""
+        gateway = body.expected_gateway_url.strip()
+        identity = self._channel_history_identity(gateway)
+        if identity is None:
+            return {"ok": False, "storedCount": 0, "reason": "unproved_viewer"}
+        store = self._chat_cache_store()
+        try:
+            return await asyncio.to_thread(
+                store.write,
+                gateway_url=normalize_gateway_url(gateway),
+                operator_name=identity[0],
+                operator_project=identity[1],
+                kind=body.kind,
+                conversation_key=body.conversation_key,
+                target=body.target,
+                messages=body.messages,
+                mode=body.mode,
+                agent_id=body.agent_id,
+                session_id=body.session_id,
+                limit=body.limit or DEFAULT_CHAT_CACHE_LIMIT,
+            )
+        except Exception:  # noqa: BLE001 — derived cache writes never break live chat
+            logger.exception("local chat cache write failed for %s:%s", body.kind, body.conversation_key)
+            return {"ok": False, "storedCount": 0, "reason": "cache_write_failed"}
+
+    async def chat_cache_clear(
+        self, body: NexusChatCacheClearArgs, app_handle: "AppHandle"
+    ) -> dict[str, Any]:
+        """Clear Lens's derived local chat cache (rebuildable and safe to clear)."""
+        store = self._chat_cache_store()
+        gateway = body.expected_gateway_url.strip() if body.expected_gateway_url else None
+        if gateway:
+            identity = self._channel_history_identity(gateway)
+            if identity is None:
+                last_proved = getattr(self, "_last_proved_viewer", None)
+                if last_proved is not None and last_proved[0] == normalize_gateway_url(gateway):
+                    identity = (last_proved[1], last_proved[2])
+            if identity is None:
+                return {"ok": True, "cleared": 0}
+            return await asyncio.to_thread(
+                store.clear,
+                gateway_url=normalize_gateway_url(gateway),
+                operator_name=identity[0],
+                operator_project=identity[1],
+                kind=body.kind,
+                conversation_key=body.conversation_key,
+            )
+        return await asyncio.to_thread(store.clear)
 
     def _channel_history_viewer(self, gateway: str) -> str | None:
         identity = self._channel_history_identity(gateway)
@@ -3967,7 +4153,13 @@ class NexusBackend:
         self._clear_conversation_needs_you(
             app_handle, agent_id=body.agent_id, agent_name=body.name
         )
-        return NexusDmAgentResult(status="accepted", messageId=sent.message_id)
+        return NexusDmAgentResult(
+            status="accepted",
+            messageId=sent.message_id,
+            queued=sent.queued,
+            deliveryStatus=sent.delivery_status,
+            waitingReason=sent.waiting_reason,
+        )
 
     async def notify_board_agent(
         self, body: NexusBoardNotificationArgs, app_handle: "AppHandle"
@@ -6351,6 +6543,28 @@ class NexusBackend:
                 logger.exception("rail_unread thread push subscription failed")
         return NexusRailUnreadResult(gatewayUrl=gateway, marks=marks)
 
+    async def banner_silence_get(
+        self, body: NexusEmptyArgs, app_handle: "AppHandle"
+    ) -> NexusBannerSilenceResult:
+        """T-1758: the Lens-wide banner silence record every client of this
+        host reads (desktop windows and the phone via the mobile peer)."""
+        storage_dir = getattr(getattr(self, "_host", None), "storage_dir", None)
+        if storage_dir is None:
+            raise PluginCommandError("Banner silence storage unavailable", kind="upstream")
+        store = BannerSilenceStore(storage_dir)
+        return NexusBannerSilenceResult(entries=await asyncio.to_thread(store.read))
+
+    async def banner_silence_set(
+        self, body: NexusBannerSilenceSetArgs, app_handle: "AppHandle"
+    ) -> NexusBannerSilenceResult:
+        """T-1758: merge silences/unsilences into the record; per kind the
+        newer ``updatedAt`` wins. Returns the merged record."""
+        storage_dir = getattr(getattr(self, "_host", None), "storage_dir", None)
+        if storage_dir is None:
+            raise PluginCommandError("Banner silence storage unavailable", kind="upstream")
+        store = BannerSilenceStore(storage_dir)
+        return NexusBannerSilenceResult(entries=await asyncio.to_thread(store.write, body.entries))
+
     async def rail_seen(
         self, body: NexusRailSeenArgs, app_handle: "AppHandle"
     ) -> NexusRailSeenResult:
@@ -6904,10 +7118,18 @@ class NexusBackend:
                                 kind="ok",
                                 elapsed_ms=(time.monotonic() - rpc_started_mono) * 1000.0,
                             )
+                            raw_held = ack.get("held")
+                            raw_reason = ack.get("reason")
                             return NexusInterruptResult(
                                 sessionId=ack.get("sessionId"),
                                 interrupted=interrupted,
                                 commandId=command_id,
+                                held=raw_held if isinstance(raw_held, bool) else None,
+                                reason=(
+                                    raw_reason.strip()
+                                    if isinstance(raw_reason, str) and raw_reason.strip()
+                                    else None
+                                ),
                             )
                         reader_stop = getattr(reader, "_stop", None)
                         if reader_stop is not None and reader_stop.is_set():
@@ -9585,7 +9807,9 @@ class NexusBackend:
     async def agent_config_set_project_member(
         self, body: NexusAgentConfigSetProjectMemberArgs, app_handle: "AppHandle"
     ) -> NexusAgentConfigMutationResult:
-        """Assign, update, or remove one agent's per-project role membership (T-1610)."""
+        """Assign, update, or remove one agent's per-project role membership (T-1610, T-1770)."""
+        from .agent_config import ProjectMemberRoleConflict
+
         store = self._require_agent_config_store()
         try:
             if body.remove:
@@ -9593,6 +9817,8 @@ class NexusBackend:
                     body.project_id,
                     body.agent_id,
                     clear_overrides=body.clear_overrides,
+                    expected_member_present=body.expected_member_present,
+                    expected_role_id=body.expected_role_id,
                 )
             else:
                 store.set_project_member(
@@ -9600,8 +9826,12 @@ class NexusBackend:
                     body.agent_id,
                     role_id=body.role_id,
                     set_default_project=body.set_default_project,
+                    expected_member_present=body.expected_member_present,
+                    expected_role_id=body.expected_role_id,
                 )
             snap = store.snapshot()
+        except ProjectMemberRoleConflict as error:
+            raise PluginCommandError(str(error), kind="conflict") from error
         except ValueError as error:
             raise PluginCommandError(str(error), kind="user") from error
         return NexusAgentConfigMutationResult.model_validate(
@@ -10722,7 +10952,23 @@ class NexusBackend:
                 f"{member.name} has no live terminal (no PTY-backed runtime).",
                 kind="not_found",
             )
-        attach = await TerminalAttach.open(endpoint, emit, attach_id)
+        try:
+            attach = await TerminalAttach.open(endpoint, emit, attach_id)
+        except TimeoutError as error:
+            raise PluginCommandError(
+                f"Timed out attaching to {member.name}'s terminal ({error}).",
+                kind="timeout",
+            ) from None
+        except (ConnectionRefusedError, FileNotFoundError) as error:
+            raise PluginCommandError(
+                f"{member.name}'s terminal socket is not accepting connections (daemon may be restarting): {error}",
+                kind="unavailable",
+            ) from None
+        except (OSError, RuntimeError, ValueError) as error:
+            raise PluginCommandError(
+                f"Failed to attach to {member.name}'s terminal: {error}",
+                kind="error",
+            ) from None
         self._terminals[attach_id] = attach
         return NexusTerminalAttachResult(attach_id=attach_id)
 
@@ -11055,6 +11301,9 @@ def register(host: BackendHost) -> None:
     host.command(backend.threads)
     host.command(backend.thread_history)
     host.command(backend.thread_history_cached)
+    host.command(backend.chat_cache_read)
+    host.command(backend.chat_cache_write)
+    host.command(backend.chat_cache_clear)
     host.command(backend.members)
     host.command(backend.channel_roster)
     host.command(backend.agent_show)
@@ -11098,6 +11347,8 @@ def register(host: BackendHost) -> None:
     host.command(backend.queue_dismiss)
     host.command(backend.rail_unread)
     host.command(backend.rail_seen)
+    host.command(backend.banner_silence_get)
+    host.command(backend.banner_silence_set)
     host.command(backend.inbox_marks)
     host.command(backend.inbox_seen)
     host.command(backend.inbox_times)
@@ -11202,6 +11453,10 @@ def register(host: BackendHost) -> None:
     host.command(admin_reads.admin_secrets_list)
     host.command(admin_reads.admin_proxy_activity)
     host.command(admin_reads.admin_proxy_policy)
+    from lens_nexus_plugin.notifications_commands import NotificationsCommands
+    notifications = NotificationsCommands(backend._nexus)
+    host.command(notifications.notifications_list)
+    host.command(notifications.notifications_mark_read)
     from lens_nexus_plugin.system_identity_commands import SystemIdentityCommands
     system_identities = SystemIdentityCommands(backend._nexus)
     host.command(system_identities.system_identities_list)

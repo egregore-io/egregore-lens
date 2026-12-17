@@ -1,70 +1,74 @@
 # Egregore Lens
 
-A desktop chat app for working with AI agents. Built on Egregore + pytauri.
+Desktop and mobile workbench for working with AI coding agents on [Egregore Nexus](https://github.com/egregore-io/egregore-nexus).
 
-Tauri Rust binary embeds CPython via [pytauri](https://pytauri.github.io/pytauri/). Python registers Tauri commands directly; the React frontend invokes them with `@tauri-apps/api`. Single process, no socket.
+Lens runs as an **Electron** desktop app paired with a local Python host (`src-tauri/src-python/lens/`) and a React UI. Packaged AppImage and prealpha builds bundle a self-contained, relocatable Python 3.11+ runtime (`resources/python`) so no system Python setup is required.
 
-## Mobile workbench (Electron)
+## Quick start (Nexus 0.2.x + Electron Lens)
 
-Run the desktop with a built UI bundle and `LENS_MOBILE_ENABLED=1`.
-It serves only a private Unix socket, by default
-`~/.local/state/egregore-lens/mobile/lens.sock`. The matching Nexus Gateway
-must run under the same user. For an alternate location set the same absolute
-`LENS_MOBILE_SOCKET` in both processes, inside an owner-only (0700) directory.
-The default desktop without this opt-in continues to use IPC alone.
-
-Open `/lens/` on the Gateway's HTTPS relay address from a paired owner
-device and use the existing passkey sign-in. Tap a reference to preview,
-double-tap to open, or hold for actions. The tabs button switches surfaces.
-Phone uploads create desktop copies. Disconnecting retires the phone's
-terminal connections. Check delivery before resending a message after a
-disconnect: Lens reconnects subscriptions but does not replay commands.
-See [mobile workbench](docs/contracts/mobile-workbench.md).
-
-## Setup
-
-Requires:
-- **Python 3.11+** (Egregore needs it; pytauri itself supports 3.9+)
-- **Rust toolchain**: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
-- **Tauri CLI**: `cargo install tauri-cli --version "^2.0"`
-- **Node 20+** and npm
-- **uv** (recommended) or pip for Python deps: `curl -LsSf https://astral.sh/uv/install.sh | sh`
+### 1. Install and start Nexus
 
 ```bash
-# 1. Frontend deps
-npm install
-
-# 2. Python venv at src-tauri/.venv (pytauri dev mode reads VIRTUAL_ENV)
-cd src-tauri
-uv venv --python 3.11
-source .venv/bin/activate
-uv pip install -e .          # installs pytauri, egregore (path dep), etc.
-
-# 3. Run dev (build the lib.rs cdylib and launch via tauri dev)
-cd ..
-cargo tauri dev
+npm install --global @egregore/nexus
+nexus daemon install
 ```
 
-The Tauri Rust binary loads the activated venv's Python, runs `python -m lens`, which builds the Tauri app with command handlers from `lens/__init__.py`.
+`nexus daemon install` registers and starts the local Nexus stack (`nexus-daemon`, `nexus-mcp-hub`, `nexus-pact-memory-mcp`, and `nexus-gateway`) under your user service manager (systemd on Linux/WSL, launchd on macOS, Task Scheduler on Windows).
+
+### 2. Run Electron Lens
+
+- **Packaged release (recommended):** launch the Egregore Lens AppImage (Linux) or prealpha bundle directly.
+- **Zero-config local connection:** on startup, Lens automatically discovers the local Nexus Gateway (`~/.nexus/gateway.json`) and authenticates via daemon-issued operator tokens (`daemon-ipc.sock`, `SO_PEERCRED` UID-verified) — no manual password or token configuration is required on loopback.
+
+### 3. CLI (`lens-cli`)
+
+Lens exposes a local CLI for project tickets, agent messaging, and Needs-you attention items:
+
+```bash
+lens-cli projects ticket list
+lens-cli attention list
+```
+
+## Mobile workbench (`/lens/`)
+
+Enable the mobile workbench bridge on desktop with a built UI bundle and `LENS_MOBILE_ENABLED=1`.
+It serves only an owner-private Unix socket (`~/.local/state/egregore-lens/mobile/lens.sock` by default; override with `LENS_MOBILE_SOCKET` in both Lens and Nexus Gateway inside a `0700` directory).
+
+Open `/lens/` on your Nexus Remote Access HTTPS URL from a paired phone or browser and sign in with your owner passkey. See [mobile workbench](docs/contracts/mobile-workbench.md).
+
+## Development (from source)
+
+Requires:
+- **Node.js 20+** and npm
+- **Python 3.11+** (or `uv`) for local host development
+
+```bash
+# 1. Install frontend and Electron dependencies
+npm install
+
+# 2. Create the local Python host environment at .venv (used automatically by electron:dev)
+uv sync
+# Or without uv:
+# python3 -m venv .venv && .venv/bin/pip install -e ./src-tauri
+
+# 3. Run Electron Lens in development mode
+npm run electron:dev
+```
+
+### Packaging
+
+- Prealpha bundle: `node scripts/build-electron-prealpha.mjs`
+- Linux AppImage (with bundled relocatable Python): `node scripts/build-electron-appimage.mjs`
 
 ## Layout
 
-```
+```text
+electron/                 Electron main process, preload, and bundled Python resolution
 src/                      React frontend
-src-tauri/                Tauri shell + Python live together
-  ├─ src/lib.rs           Rust → exposes ext_mod to Python via pyo3
-  ├─ src/main.rs          standalone bundle entry (PythonInterpreterBuilder)
-  ├─ python/lens/
-  │   ├─ __init__.py      pytauri commands + main()
-  │   ├─ __main__.py      `python -m lens` entry
-  │   ├─ agent_wrapper.py wraps Egregore Agent
-  │   └─ context_serializer.py PACT tree → JSON for the inspector
-  ├─ Cargo.toml
-  ├─ pyproject.toml       declares ext_mod = "lens.ext_mod"
-  └─ tauri.conf.json
+plugins/lens.nexus/       Nexus agents, threads, jobs, accounts, and analytics surfaces
+src-tauri/src-python/     Python host (`lens` package + `lens-cli`)
+scripts/                  Build, packaging, and test scripts
 ```
-
-Egregore is included as a path dependency from `../egregore-v2`. Local edits flow through immediately.
 
 ## License
 

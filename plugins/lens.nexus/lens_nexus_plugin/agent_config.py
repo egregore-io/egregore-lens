@@ -72,6 +72,10 @@ _HUB_GRANT_TARGET_RE = re.compile(
 _SCOPE_ID_RE = re.compile(r"^[^\s/\\\x00-\x1f\x7f-\x9f]{1,128}$")
 
 
+class ProjectMemberRoleConflict(ValueError):
+    """Optimistic concurrency mismatch on a per-project member role write (T-1770)."""
+
+
 def _normalized_server_key(name: str) -> str:
     return name.strip().lower().replace("-", "_")
 
@@ -1603,16 +1607,44 @@ class AgentConfigStore:
         *,
         role_id: str | None = None,
         set_default_project: bool = False,
+        expected_member_present: bool | None = None,
+        expected_role_id: str | None = None,
         now: float | None = None,
     ) -> dict[str, Any]:
-        """Assign or update one agent's membership and role inside one specific project (multi-project safe)."""
+        """Assign or update one agent's membership and role inside one specific project (multi-project safe).
+
+        Preserves three-state semantics (absent / explicit roleId=None / assigned) across read,
+        write, and optimistic concurrency checks (`expected_member_present` + `expected_role_id`),
+        preserves `joinedAt` across edits, and never overwrites global `agentRoles` unless
+        `set_default_project=True` (T-1770).
+        """
         clean_project = _validate_scope_segment(project_id.strip() if isinstance(project_id, str) else "", "project id")
         clean_agent = _validate_scope_segment(agent_id.strip() if isinstance(agent_id, str) else "", "agentId")
         clean_role = _validate_role_id(role_id) if role_id is not None and role_id.strip() else None
+        clean_expected_role = (
+            _validate_role_id(expected_role_id)
+            if expected_role_id is not None and expected_role_id.strip()
+            else None
+        )
 
         def _mut(doc: dict[str, Any]) -> dict[str, Any]:
+            existing_members = doc["projectMembers"].get(clean_project)
+            is_present = bool(isinstance(existing_members, dict) and clean_agent in existing_members)
+            existing = existing_members.get(clean_agent) if is_present and existing_members else None
+
+            if expected_member_present is False:
+                if is_present:
+                    raise ProjectMemberRoleConflict(
+                        f"{clean_agent}'s role in project {clean_project} was changed elsewhere; nothing was written."
+                    )
+            elif expected_member_present is True:
+                current_role = existing.get("roleId") if isinstance(existing, dict) else None
+                if not is_present or current_role != clean_expected_role:
+                    raise ProjectMemberRoleConflict(
+                        f"{clean_agent}'s role in project {clean_project} was changed elsewhere; nothing was written."
+                    )
+
             members = doc["projectMembers"].setdefault(clean_project, {})
-            existing = members.get(clean_agent)
             member_entry: dict[str, Any] = {"roleId": clean_role}
             if isinstance(existing, dict):
                 existing_joined = _normalize_joined_at(existing.get("joinedAt"))
@@ -1621,14 +1653,16 @@ class AgentConfigStore:
             else:
                 member_entry["joinedAt"] = int((now if now is not None else time.time()) * 1000)
             members[clean_agent] = member_entry
-            if set_default_project or clean_agent not in doc["agentDefaultProject"]:
+            if set_default_project:
                 doc["agentDefaultProject"][clean_agent] = clean_project
                 doc["agentProjects"][clean_agent] = clean_project
-            if doc["agentDefaultProject"].get(clean_agent) == clean_project:
                 if clean_role is not None:
                     doc["agentRoles"][clean_agent] = clean_role
                 else:
                     doc["agentRoles"].pop(clean_agent, None)
+            elif clean_agent not in doc["agentDefaultProject"]:
+                doc["agentDefaultProject"][clean_agent] = clean_project
+                doc["agentProjects"][clean_agent] = clean_project
             return {
                 "projectId": clean_project,
                 "agentId": clean_agent,
@@ -1645,14 +1679,33 @@ class AgentConfigStore:
         agent_id: str,
         *,
         clear_overrides: bool = False,
+        expected_member_present: bool | None = None,
+        expected_role_id: str | None = None,
     ) -> bool:
         """Remove an agent from one project's membership (optionally clearing `project:<pid>/agent:<aid>`)."""
         clean_project = _validate_scope_segment(project_id.strip() if isinstance(project_id, str) else "", "project id")
         clean_agent = _validate_scope_segment(agent_id.strip() if isinstance(agent_id, str) else "", "agentId")
+        clean_expected_role = (
+            _validate_role_id(expected_role_id)
+            if expected_role_id is not None and expected_role_id.strip()
+            else None
+        )
 
         def _mut(doc: dict[str, Any]) -> bool:
             members = doc["projectMembers"].get(clean_project)
-            existed = bool(members and clean_agent in members)
+            existed = bool(isinstance(members, dict) and clean_agent in members)
+            existing = members.get(clean_agent) if existed and members else None
+            if expected_member_present is False:
+                if existed:
+                    raise ProjectMemberRoleConflict(
+                        f"{clean_agent}'s role in project {clean_project} was changed elsewhere; nothing was written."
+                    )
+            elif expected_member_present is True:
+                current_role = existing.get("roleId") if isinstance(existing, dict) else None
+                if not existed or current_role != clean_expected_role:
+                    raise ProjectMemberRoleConflict(
+                        f"{clean_agent}'s role in project {clean_project} was changed elsewhere; nothing was written."
+                    )
             if members and clean_agent in members:
                 members.pop(clean_agent, None)
                 if not members:
@@ -1675,7 +1728,6 @@ class AgentConfigStore:
                 else:
                     doc["agentDefaultProject"].pop(clean_agent, None)
                     doc["agentProjects"].pop(clean_agent, None)
-                    doc["agentRoles"].pop(clean_agent, None)
             return existed
 
         return self._mutate(_mut)

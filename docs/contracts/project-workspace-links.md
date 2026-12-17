@@ -421,6 +421,17 @@ chosen at creation are linked individually after creation by the link verb
 above. A retry keeps the returned project ID and skips successful links.
 The internal project library stays separate from the attached sources.
 
+## Workspace Projects preferences (T-1785)
+
+The bundled Projects extension registers its workspace page through
+[C15](./settings.md). General edits the same device pins as Projects home
+and opens the chosen project's Settings through the existing dashboard
+sub-view. Appearance edits the shared overview column width (256–560 px,
+reset to 416 px). Sync uses the existing `lens.projects` configuration
+only. Neither a selected project nor an Action Board sync configuration
+is required to identify the target. Project roles, theme overrides and Jira
+routing remain project-specific. The page does not write proposed defaults.
+
 ## Center themes (T-1138)
 
 Settings stores each tab’s selection in the current project's
@@ -428,6 +439,35 @@ Settings stores each tab’s selection in the current project's
 to Horizon, Threads to Conversation and both Action Board and Jobs to Comfortable. Each
 selection has a named layout, accent and card finish. Lens default uses
 the current global theme tokens. Reset applies to the selected tab alone.
+
+T-1740 adds optional `appearance.defaults` for accent and finish. Each tab's
+`Inherit` fields follow the corresponding project default, falling back to Lens
+Default and Solid. Existing explicit choices, including Default and Solid, remain
+explicit. New and reset tabs inherit both fields. Layout and widget order stay
+local to each tab. Imports and exports use the same validated names.
+
+T-1748 adds optional `design` to `appearance.defaults` and each tab in v1
+bundles. A tab overrides its project, which otherwise follows the loaded
+Lens theme. Use `deco` for Obsidian Deco and `starlight` for Obsidian Starlight.
+An omitted key inherits. Only global `obsidian-deco` opts into Deco by
+default. A change of design preserves layout, accent, finish and widget
+choices. The saved Horizon key remains `horizon`. Custom layouts and
+explicit widget arrangements keep their structure. The resolved
+`data-pc-design` travels with the verified target, including peeks.
+
+On standard layouts Deco places the work queue and activity beside a
+project summary, and groups documents around a featured page. The embedded
+Board starts in Kanban unless a view was requested or saved. The project
+job list includes a selected job inspector. Threads opens the newest
+matching discussion when none is selected and uses a horizontal list on
+narrow panes. Standalone plugins keep their own layout.
+
+A confirmed ticket uses Board, a project document uses Nerve Center, a
+discussion uses Threads and a decision uses the project default. A standalone
+surface reads saved appearance through the owning runtime, isolated by project
+ID. Preview changes stay in the dashboard. A project change refreshes live
+visits without remounting them. Follow the [overlay scope contract](./overlay-host.md#theme-inheritance-across-placements-t-1740).
+
 The board layout changes the presentation of the existing Action Board
 project view. Jobs styles the project-scoped Nexus schedule independently.
 Earlier four-tab previews stored the board choice under `jobs`. When the

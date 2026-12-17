@@ -1,4 +1,6 @@
 import {
+  Pin,
+  PinOff,
   AlignCenter,
   AlignLeft,
   Image as ImageIcon,
@@ -21,6 +23,8 @@ import {
 } from "./types";
 
 export type SlideEditToolbarProps = {
+  pinned: boolean;
+  onTogglePin: () => void;
   selectedElement: SlideElement | null;
   canUndo: boolean;
   canRedo: boolean;
@@ -44,6 +48,8 @@ export type SlideEditToolbarProps = {
 };
 
 export function SlideEditToolbar({
+  pinned,
+  onTogglePin,
   selectedElement,
   canUndo,
   canRedo,
@@ -359,6 +365,16 @@ export function SlideEditToolbar({
       >
         <Trash2 size={14} aria-hidden="true" />
         <span className="sl-hide-narrow">Delete</span>
+      </button>
+      <button
+        type="button"
+        className="sl-tb-btn"
+        aria-label="Pin slide tools"
+        aria-pressed={pinned}
+        title={pinned ? "Unpin slide tools" : "Pin slide tools"}
+        onClick={onTogglePin}
+      >
+        {pinned ? <PinOff size={14} /> : <Pin size={14} />}
       </button>
     </div>
   );

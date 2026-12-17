@@ -8,18 +8,21 @@ describe("parseMockupVersionStem", () => {
       tag: "v1b",
       order: 1,
       suffix: "b",
+      edit: 0,
     });
     expect(parseMockupVersionStem("Notify_Settings_V12A.HTM")).toEqual({
       stem: "notify_settings",
       tag: "v12a",
       order: 12,
       suffix: "a",
+      edit: 0,
     });
     expect(parseMockupVersionStem("dash-v2.html")).toEqual({
       stem: "dash",
       tag: "v2",
       order: 2,
       suffix: "",
+      edit: 0,
     });
   });
 
@@ -81,5 +84,19 @@ describe("countChangedTextRuns", () => {
     expect(countChangedTextRuns(undefined, { a: "1" })).toBe(0);
     expect(countChangedTextRuns({ a: "1" }, undefined)).toBe(0);
     expect(countChangedTextRuns(undefined, undefined)).toBe(0);
+  });
+});
+
+describe("a saved edit (-edit-N) reads after the version it came from", () => {
+  it("parses <stem>-vN-edit-M as edit M of vN in the same family", () => {
+    expect(parseMockupVersionStem("integrations-v2-edit-1.html")).toEqual({ stem: "integrations", tag: "v2 edit 1", order: 2, suffix: "", edit: 1 });
+  });
+
+  it("lists an edit after its version and before the next one", () => {
+    const entries = ["integrations-v1.html", "integrations-v3.html", "integrations-v2-edit-1.html", "integrations-v2.html"]
+      .map((name) => ({ name, path: `/m/${name}` }));
+    expect(findSiblingVersions("/m/integrations-v2-edit-1.html", entries).map((s) => [s.tag, s.isCurrent])).toEqual([
+      ["v1", false], ["v2", false], ["v2 edit 1", true], ["v3", false],
+    ]);
   });
 });

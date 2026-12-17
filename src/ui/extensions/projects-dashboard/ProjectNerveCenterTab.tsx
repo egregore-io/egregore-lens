@@ -11,6 +11,8 @@ import { IconButton } from "@/ui/design/primitives";
 import { useProjectNerveIndex } from "../project-wiki/nerveIndex";
 import { ProjectNerveHome } from "../project-wiki/ProjectWikiSurface";
 import { ProjectDocumentPane } from "../project-wiki/ProjectDocumentSurface";
+import type { DocumentReaderLocation } from "../project-wiki/ProjectDocumentView";
+import type { ProjectDocumentRef } from "../project-wiki/projectDocumentTabs";
 import { reviewProjectPageTemplate } from "@/ui/extensions/host";
 import { PageDraftsProvider } from "../project-wiki/pageDrafts";
 import { ProjectPageCreateDialog } from "../project-wiki/ProjectPageCreateDialog";
@@ -76,6 +78,11 @@ function NerveCenterTab({
   onOpenDocumentTab,
   onOpenFolder,
   trackers = null,
+  initialReaderLocation,
+  onReaderLocationChange,
+  onMissingDocument,
+  onDocLoaded,
+  onRedirectedDocument,
 }: {
   layout?: Appearance["nerve"]["layout"];
   projectId: string;
@@ -92,6 +99,16 @@ function NerveCenterTab({
   /** Plans with progress (the status digest); null when unavailable. They
    *  moved here from Overview (Plank, 2 Dec: reading widgets, C-011). */
   trackers?: readonly ProjectTracker[] | null;
+  /** Restored reader location (sectioned mode + active section) for `page`. */
+  initialReaderLocation?: DocumentReaderLocation | null;
+  /** Persists reader location updates for the open page. */
+  onReaderLocationChange?: (location: { sectioned: boolean; chapterId: string | null }) => void;
+  /** Called when reading the current page fails because it no longer exists. */
+  onMissingDocument?: (ref: ProjectDocumentRef) => void;
+  /** Called when the current page finishes loading. */
+  onDocLoaded?: (ref: ProjectDocumentRef) => void;
+  /** Called when reading an old slug redirected to its canonical document. */
+  onRedirectedDocument?: (next: ProjectDocumentRef & { title?: string }) => void;
 }) {
   const api = useNerveHomeApi();
   const [indexRevision, setIndexRevision] = useState(0);
@@ -252,11 +269,16 @@ function NerveCenterTab({
           key={`${projectId}\u0000${page.kind}\u0000${page.slug}`}
           documentRef={{ projectId, kind: page.kind, slug: page.slug }}
           onOpenDocument={(next) => onPage({ kind: next.kind, slug: next.slug, ...(next.title ? { title: next.title } : {}) })}
+          onRedirected={onRedirectedDocument}
           projectName={projectName}
           onOpenNerveHome={openNerveHome}
           onOpenSection={openSectionLanding}
           // The breadcrumb is the way back; "Open in its own tab" sits in the page's header.
           onOpenInOwnTab={() => onOpenDocumentTab(page)}
+          initialReaderLocation={initialReaderLocation}
+          onReaderLocationChange={onReaderLocationChange}
+          onMissingDocument={onMissingDocument}
+          onDocLoaded={onDocLoaded}
         />
         {dialogs}
       </div>

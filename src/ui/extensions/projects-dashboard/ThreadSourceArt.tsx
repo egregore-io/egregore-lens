@@ -90,7 +90,7 @@ export function ThreadSourceArt({ kind }: { kind: ThreadScene }) {
   const ink = mix(tone, 21);
   const sun = mix(amber, kind === "decision" ? 32 : 20, light);
   const mid = mix(tone, 68);
-  return <svg viewBox="0 0 760 240" width="100%" height="100%" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+  return <svg data-source={kind} viewBox="0 0 760 240" width="100%" height="100%" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
     <defs>
       <linearGradient id={id + "sky"} x2="0" y2="1">
         <stop stopColor={mix(tone, 17)}/><stop offset=".46" stopColor={mid}/>

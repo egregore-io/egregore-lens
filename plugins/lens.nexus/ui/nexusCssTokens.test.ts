@@ -80,3 +80,13 @@ describe("nexus.css design tokens", () => {
     expect(on).toMatch(/\.nx-switch\[data-on="true"\]::after\s*\{[^}]*background:\s*var\(--lens-text-on-accent\)/);
   });
 });
+
+describe("Nexus typography follows Lens appearance", () => {
+  it("keeps plugin styles free of fixed pixel text sizes", () => {
+    const fixed = walk(__dirname).filter(path => path.endsWith(".css")).flatMap(path =>
+      [...readFileSync(path, "utf8").matchAll(/(?:font-size:\s*|font:\s*(?:\d{3}\s+)?)[\d.]+px\b/g)]
+        .map(match => [path, match[0]]),
+    );
+    expect(fixed).toEqual([]);
+  });
+});

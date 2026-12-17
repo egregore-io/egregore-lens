@@ -16,12 +16,29 @@ type Props = {
   backend: PluginContext["backend"];
 };
 
+const VOICE_UNAVAILABLE_PREFIX = "Voice unavailable: ";
+
+function safeVoiceUnavailableMessage(error: unknown): string | null {
+  if (!(error instanceof Error)) return null;
+  const raw = error.message.trim();
+  if (!raw || raw.includes("\n") || raw.includes("\r")) return null;
+  const idx = raw.indexOf(VOICE_UNAVAILABLE_PREFIX);
+  if (idx < 0) return null;
+  const prefix = raw.slice(0, idx);
+  if (prefix && !/^(?:(?:Error|ValueError|RuntimeError|PluginCommandError|Command failed)[^:]*:\s*)+$/.test(prefix)) {
+    return null;
+  }
+  const message = raw.slice(idx);
+  return message.length <= 240 ? message : null;
+}
+
 export function VoiceInput({ capture, backend, recent }: Props) {
   const fallback = useContext(PhoneDraftActionFallback);
   const setPhoneActive = useContext(PhoneDraftActionActive);
   const setPhoneActiveRef = useRef(setPhoneActive);
   setPhoneActiveRef.current = setPhoneActive;
-  const phone = !!fallback;
+  const phone = !!setPhoneActive || !!fallback;
+  const phonePrimarySlot = !!fallback;
   const source = useDictationSource();
   const phoneSpeech = phone && source === "phone";
   const [configured, setConfigured] = useState(false);
@@ -60,7 +77,9 @@ export function VoiceInput({ capture, backend, recent }: Props) {
       setStatus("Interrupted · Tap mic to retry");
     };
     const background = () => { if (document.hidden) interrupt(); };
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") cancel(); };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) cancel();
+    };
     window.addEventListener("pagehide", interrupt);
     document.addEventListener("visibilitychange", background);
     background();
@@ -93,6 +112,11 @@ export function VoiceInput({ capture, backend, recent }: Props) {
     operation.current = controller;
     setPhoneActiveRef.current?.(true);
     setStatus("Opening microphone…");
+    const unwatchText = phone
+      ? edit.watchText?.(() => {
+          if (operation.current === controller) cancel();
+        })
+      : undefined;
     try {
       const context = {
         before: edit.before.slice(-1024).replace(/^[\uDC00-\uDFFF]/, ""),
@@ -110,14 +134,21 @@ export function VoiceInput({ capture, backend, recent }: Props) {
       };
       let text: string;
       let interrupted = false;
+      let firstPreview = true;
+      const maxPreviewChars = phone ? 36 : 160;
+      const preview = (value: string) => {
+        if (controller.signal.aborted || !edit.current()) return;
+        const trimmed = value.trim();
+        if (!trimmed) return;
+        if (firstPreview) trace("preview");
+        firstPreview = false;
+        const chars = Array.from(trimmed);
+        const visible = chars.length > maxPreviewChars
+          ? "…" + chars.slice(-(maxPreviewChars - 1)).join("")
+          : trimmed;
+        edit.preview?.(visible);
+      };
       if (phoneSpeech) {
-        let first = true;
-        const preview = (value: string) => {
-          if (controller.signal.aborted || !edit.current()) return;
-          if (first) trace("preview");
-          first = false;
-          edit.preview?.(Array.from(value).slice(-36).join(""));
-        };
         text = (await recognizePhone(controller.signal, recording, preview, () => { interrupted = true; })).trim();
         if (controller.signal.aborted) return;
       } else {
@@ -130,7 +161,7 @@ export function VoiceInput({ capture, backend, recent }: Props) {
         text = await dictate(backend, binding, controller.signal, recording, finishing, () => edit.current(), {
           ...context,
           recent: (recent?.() ?? "").slice(-800).replace(/^[\uDC00-\uDFFF]/, ""),
-        }, trace);
+        }, trace, preview);
       }
       if (controller.signal.aborted) return;
       if (!edit.current()) return setStatus("Draft changed");
@@ -139,19 +170,24 @@ export function VoiceInput({ capture, backend, recent }: Props) {
       const { before, after, collapsed } = edit;
       const left = collapsed && /[\w.!?,;:]$/.test(before) && !/^\S/.test(after) && /^\w/.test(text);
       const right = collapsed && /^\w/.test(after) && !/\S$/.test(before) && /\w$/.test(text);
+      unwatchText?.();
       const inserted = edit.replace((left ? " " : "") + text + (right ? " " : ""), {...context, cue:"sorry"});
       trace(inserted ? "inserted" : "changed");
       setStatus(!inserted ? "Draft changed" : interrupted ? "Interrupted · Kept confirmed words" : "");
     } catch (error) {
       if (!controller.signal.aborted) trace("error");
-      if (!controller.signal.aborted) setStatus(!edit.current() ? "Draft changed"
-        : error instanceof DOMException && error.name === "NotAllowedError" ? "Allow microphone access"
-        : error instanceof DOMException && error.name === "NotFoundError" ? "Microphone unavailable"
-        : error instanceof DOMException && error.name === "NotSupportedError" ? "Try High quality in Voice settings"
-        : error instanceof DOMException && error.name === "NetworkError" ? "Speech service offline"
-        : error instanceof DOMException && error.name === "TimeoutError" ? "Voice timed out · Tap to retry"
-        : "Voice unavailable");
+      if (!controller.signal.aborted) {
+        const detailed = safeVoiceUnavailableMessage(error);
+        setStatus(!edit.current() ? "Draft changed"
+          : error instanceof DOMException && error.name === "NotAllowedError" ? "Allow microphone access"
+          : error instanceof DOMException && error.name === "NotFoundError" ? "Microphone unavailable"
+          : error instanceof DOMException && error.name === "NotSupportedError" ? "Try High quality in Voice settings"
+          : error instanceof DOMException && error.name === "NetworkError" ? "Speech service offline"
+          : error instanceof DOMException && error.name === "TimeoutError" ? "Voice timed out · Tap to retry"
+          : detailed ?? "Voice unavailable");
+      }
     } finally {
+      unwatchText?.();
       if (operation.current === controller) {
         edit.preview?.("");
         operation.current = null;
@@ -161,15 +197,15 @@ export function VoiceInput({ capture, backend, recent }: Props) {
     }
   }
 
-  if (fallback && !phoneSpeech && !configured && !busy) return fallback;
+  if (phone && !phoneSpeech && !configured && !busy) return fallback;
   const action = finish ? "Finish voice input" : "Start voice input";
   return <span className="nx-voice-input">
     {status && <span className="nx-voice-status" role="status">{status}</span>}
     {busy && <IconButton variant="ghost" size="icon-sm" title="Cancel voice input" aria-label="Cancel voice input"
       onClick={cancel}><X aria-hidden="true" /></IconButton>}
-    {(phone || !busy || finish) && <IconButton variant={phone ? "primary" : finish ? "secondary" : "ghost"} size="icon-sm"
+    {(phone || !busy || finish) && <IconButton variant={phonePrimarySlot ? "primary" : finish ? "secondary" : "ghost"} size="icon-sm"
       disabled={busy && !finish}
-      className={phone ? "lens-composer-action lens-composer-send" : undefined}
+      className={phonePrimarySlot ? "lens-composer-action lens-composer-send" : undefined}
       aria-label={action} title={action} onClick={finish ?? start}
       onMouseDown={event => event.preventDefault()}>
       {finish ? <Square aria-hidden="true" fill="currentColor" /> : <Mic aria-hidden="true" />}

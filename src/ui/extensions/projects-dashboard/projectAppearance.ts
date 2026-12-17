@@ -1,3 +1,6 @@
+import { resolveDesign, type ProjectDesign } from "./projectDesign";
+import "./projectThemeScope.css";
+
 export const controlLayouts = [
   "horizon", "spotlight", "focus", "desk", "workbench", "library",
   "sections", "team", "mosaic", "reader", "gallery",
@@ -17,7 +20,13 @@ export type ThemeTab = typeof themeTabs[number];
 export const accents = ["Default", "Blue", "Green", "Gold", "Coral"] as const;
 export const finishes = ["Glass", "Solid", "Outline"] as const;
 export type Center = "control" | "nerve";
-type Style<T extends string> = { layout: T; accent: typeof accents[number]; finish: typeof finishes[number] };
+type Theme = { accent: typeof accents[number]; finish: typeof finishes[number] };
+type Style<T extends string> = {
+  design?: ProjectDesign;
+  layout: T;
+  accent: Theme["accent"] | "Inherit";
+  finish: Theme["finish"] | "Inherit";
+};
 export const widgetLabels = {
   tiles: "Project counts", needs: "Needs you", reports: "Reports", folders: "Folders",
   metrics: "Metrics", work: "Work and decisions", activity: "Activity",
@@ -36,6 +45,7 @@ function validWidgets(items: unknown) {
     && new Set(items.map(item => item.id)).size === items.length;
 }
 export type Appearance = {
+  defaults?: Partial<Theme> & { design?: ProjectDesign };
   control: Style<typeof controlLayouts[number]> & { widgets?: GlanceWidget[] };
   nerve: Style<typeof nerveLayouts[number]>;
   board: Style<BoardLayout>;
@@ -43,24 +53,47 @@ export type Appearance = {
   threads: Style<ThreadsLayout>;
 };
 export const DEFAULT_APPEARANCE: Appearance = {
-  control: { layout: "horizon", accent: "Default", finish: "Solid" },
-  nerve: { layout: "horizon", accent: "Default", finish: "Solid" },
-  board: { layout: "comfortable", accent: "Default", finish: "Solid" },
-  jobs: { layout: "comfortable", accent: "Default", finish: "Solid" },
-  threads: { layout: "conversation", accent: "Default", finish: "Solid" },
+  control: { layout: "horizon", accent: "Inherit", finish: "Inherit" },
+  nerve: { layout: "horizon", accent: "Inherit", finish: "Inherit" },
+  board: { layout: "comfortable", accent: "Inherit", finish: "Inherit" },
+  jobs: { layout: "comfortable", accent: "Inherit", finish: "Inherit" },
+  threads: { layout: "conversation", accent: "Inherit", finish: "Inherit" },
 };
+// Saved Default/Solid are explicit Lens choices. Only Inherit follows
+// project defaults, so adding defaults never changes a legacy tab.
+export function resolveProjectTheme(appearance: Appearance, tab?: ThemeTab): Theme {
+  const style = tab && appearance[tab];
+  return {
+    accent: style && style.accent !== "Inherit" ? style.accent : appearance.defaults?.accent ?? "Default",
+    finish: style && style.finish !== "Inherit" ? style.finish : appearance.defaults?.finish ?? "Solid",
+  };
+}
+
+export function projectThemeScope(appearance: Appearance, tab: ThemeTab | undefined, lens: ProjectDesign) {
+  const { accent, finish } = resolveProjectTheme(appearance, tab);
+  return { "data-pc-design": resolveDesign(appearance, tab, lens), "data-pc-accent": accent, "data-pc-finish": finish };
+}
+
 export type ThemeBundle = { version: 1; name: string; appearance: Appearance; templates?: { slug: string; content: string }[] };
 
 function only(value: unknown, keys: string[]): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value)
     && Object.keys(value).every(key => keys.includes(key));
 }
+function validDesign(value: unknown) {
+  return value === undefined || value === "deco" || value === "starlight";
+}
+function validDefaults(value: unknown): value is Partial<Theme> {
+  return only(value, ["accent", "finish", "design"]) && validDesign(value.design)
+    && (value.accent === undefined || accents.some(key => key === value.accent))
+    && (value.finish === undefined || finishes.some(key => key === value.finish));
+}
 function validStyle<T extends ThemeTab>(tab: T, fields: unknown): fields is Appearance[T] {
-  return only(fields, ["layout", "accent", "finish", "widgets"])
+  return only(fields, ["layout", "accent", "finish", "widgets", "design"]) && validDesign(fields.design)
     && (fields.widgets === undefined || (tab === "control" && validWidgets(fields.widgets)))
     && tabLayouts[tab].some(key => key === fields.layout)
-    && accents.some(key => key === fields.accent)
-    && finishes.some(key => key === fields.finish);
+    && (fields.accent === "Inherit" || accents.some(key => key === fields.accent))
+    && (fields.finish === "Inherit" || finishes.some(key => key === fields.finish));
 }
 
 // Before scheduled jobs had their own tab, "jobs" meant the Action Board.
@@ -77,6 +110,7 @@ export function readAppearance(value: unknown): Appearance {
   if (!value || typeof value !== "object" || Array.isArray(value)) return DEFAULT_APPEARANCE;
   const stored = migrateTabs(value as Record<string, unknown>);
   return {
+    ...(validDefaults(stored.defaults) ? { defaults: stored.defaults } : {}),
     control: validStyle("control", stored.control) ? stored.control : DEFAULT_APPEARANCE.control,
     nerve: validStyle("nerve", stored.nerve) ? stored.nerve : DEFAULT_APPEARANCE.nerve,
     board: validStyle("board", stored.board) ? stored.board : DEFAULT_APPEARANCE.board,
@@ -86,8 +120,10 @@ export function readAppearance(value: unknown): Appearance {
 }
 
 function validBundleAppearance(value: unknown): value is Record<string, unknown> {
-  return only(value, [...themeTabs]) && themeTabs.every(tab =>
-    ((tab !== "control" && tab !== "nerve") && !(tab in value)) || validStyle(tab, value[tab]));
+  return only(value, [...themeTabs, "defaults"])
+    && (value.defaults === undefined || validDefaults(value.defaults))
+    && themeTabs.every(tab =>
+      ((tab !== "control" && tab !== "nerve") && !(tab in value)) || validStyle(tab, value[tab]));
 }
 
 // The renderer only consumes named layout, token and finish choices. Templates stay

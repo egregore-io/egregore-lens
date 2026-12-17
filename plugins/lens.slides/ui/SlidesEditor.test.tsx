@@ -831,13 +831,13 @@ describe("SlidesEditor Read mode", () => {
       right: "Slide 1 of 2 · Read mode",
     });
 
-    // Toggle filmstrip closed and back open.
+    // Toggle filmstrip open and back closed.
     const filmstrip = screen.getByTestId("slides-filmstrip");
-    expect(filmstrip.classList.contains("is-collapsed")).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Toggle slide filmstrip" }));
     expect(filmstrip.classList.contains("is-collapsed")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Toggle slide filmstrip" }));
     expect(filmstrip.classList.contains("is-collapsed")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Toggle slide filmstrip" }));
+    expect(filmstrip.classList.contains("is-collapsed")).toBe(true);
 
     // ArrowRight advances to Slide 2; ArrowLeft returns to Slide 1.
     fireEvent.keyDown(document, { key: "ArrowRight" });
@@ -863,15 +863,15 @@ describe("SlidesEditor Read mode", () => {
     fireEvent.click(screen.getByRole("button", { name: "125%" }));
     expect(screen.getByTestId("slides-canvas").getAttribute("data-zoom")).toBe("125");
 
-    // Speaker notes drawer is open by default (v27 B-223) and toggles cleanly.
+    // Speaker notes drawer is closed by default and toggles cleanly.
     const drawer = screen.getByTestId("slides-notes-drawer");
-    expect(drawer.classList.contains("is-open")).toBe(true);
+    expect(drawer.classList.contains("is-open")).toBe(false);
     expect(screen.getByTestId("slides-notes-hint").textContent).toBe("Read-only");
     expect(screen.getByTestId("slides-notes-read").textContent).toBe("Slide 1 opening notes.");
     fireEvent.click(screen.getByRole("button", { name: "Toggle speaker notes" }));
-    expect(drawer.classList.contains("is-open")).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Toggle speaker notes" }));
     expect(drawer.classList.contains("is-open")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Toggle speaker notes" }));
+    expect(drawer.classList.contains("is-open")).toBe(false);
   });
 });
 
@@ -1056,6 +1056,7 @@ describe("SlidesEditor Edit mode", () => {
     });
     render(<SlidesEditor {...props} invoke={backend.invoke} />);
     await screen.findByTestId("slides-edit-toolbar");
+    fireEvent.click(screen.getByRole("button", { name: "Toggle slide filmstrip" }));
 
     // Slide 1: Move up is disabled; Move down is enabled.
     expect(
@@ -1297,6 +1298,7 @@ describe("SlidesEditor Edit mode", () => {
     // Enter Edit mode, add a slide (2 -> 3), then click Discard edits -> restores 2 saved slides!
     fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
     await screen.findByTestId("slides-edit-toolbar");
+    fireEvent.click(screen.getByRole("button", { name: "Toggle slide filmstrip" }));
     fireEvent.click(screen.getByRole("button", { name: "Add slide" }));
     await waitFor(() =>
       expect(screen.getByTestId("slides-nav-count").textContent).toBe("2 / 3"),
@@ -1398,6 +1400,15 @@ describe("SlidesEditor Edit mode", () => {
     const mount1 = render(<SlidesEditor {...relocProps} invoke={backend.invoke} />);
     await screen.findByTestId("slides-edit-toolbar");
 
+    const trigger = screen.getByRole("button", { name: "Slide controls" });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Pin slide tools" }));
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByTestId("slides-editor").dataset.toolsPinned).toBe("true");
+
     // Navigate to Slide 2, set zoom to 100%, open notes, add a textbox (staged edit).
     fireEvent.click(screen.getByRole("button", { name: "Next slide" }));
     fireEvent.click(screen.getByRole("button", { name: "100%" }));
@@ -1425,8 +1436,9 @@ describe("SlidesEditor Edit mode", () => {
     );
     expect(screen.getByTestId("slides-nav-count").textContent).toBe("2 / 2");
     expect(screen.getByTestId("slides-canvas").getAttribute("data-zoom")).toBe("100");
-    // Toggling notes from the B-223 open default to closed must survive remount.
-    expect(screen.getByTestId("slides-notes-drawer").classList.contains("is-open")).toBe(false);
+    expect(screen.getByRole("button", { name: "Pin slide tools" }).getAttribute("aria-pressed")).toBe("true");
+    // Opening notes must survive remount.
+    expect(screen.getByTestId("slides-notes-drawer").classList.contains("is-open")).toBe(true);
     expect(document.querySelectorAll(".sl-el").length).toBe(3);
     expect(
       document.querySelector<HTMLElement>(".sl-el.is-selected")?.getAttribute("data-path"),
@@ -1813,6 +1825,7 @@ describe("Worker hold controls — stage failure retention & export completeness
     );
 
     await screen.findByTestId("slides-edit-toolbar");
+    fireEvent.click(screen.getByRole("button", { name: "Toggle slide filmstrip" }));
 
     const titleEl = document.querySelector<HTMLElement>(
       '.sl-el[data-path="/slide[1]/shape[@id=2]"]',
@@ -2113,6 +2126,7 @@ describe("Worker hold controls — stage failure retention & export completeness
     await screen.findByTestId("slides-canvas");
     fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
     await screen.findByTestId("slides-edit-toolbar");
+    fireEvent.click(screen.getByRole("button", { name: "Toggle slide filmstrip" }));
 
     // 1. Type a debounced inline title edit (not yet flushed to backend).
     const titleEl = document.querySelector<HTMLElement>(

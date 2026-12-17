@@ -218,3 +218,56 @@ class ReviewFile(BaseModel):
     conflict_suggestion_ids: list[str] = Field(default_factory=list)
     sidecar_error: str | None = None
     created_thread_id: str | None = None
+
+
+class DesignRunReadArgs(BaseModel):
+    """C47 R: open the design run that a manifest, run folder or file inside it belongs to."""
+    model_config = ConfigDict(extra="forbid")
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class DesignRunBoardRef(BaseModel):
+    revision: str
+    screen: str
+    state: str
+    viewport: str
+
+
+class DesignRunRead(BaseModel):
+    root: str
+    manifest: dict[str, Any]
+    warning: str | None = None
+    board: DesignRunBoardRef | None = None
+    missing: str | None = None
+    #: Board entries that cannot be shown, with the reason (C47 R2, plan 7.2).
+    broken: dict[str, str] = Field(default_factory=dict)
+    #: The revision a branch created (``comments.design_run_branch``).
+    created: str | None = None
+    #: T-1743: read from a plain mock-up folder (no manifest); nothing is written for it.
+    derived: bool = False
+
+
+class DesignRunScopeArgs(BaseModel):
+    """C47 R6: the immutable approval scope of one revision (written only when approving)."""
+    model_config = ConfigDict(extra="forbid")
+    path: str = Field(min_length=1, max_length=4096)
+    revision: str = Field(min_length=1, max_length=64)
+    write: bool = False
+
+
+class DesignRunScope(BaseModel):
+    path: str
+    sourceHash: str
+    label: str
+    revision: str
+    boards: int
+    written: bool
+
+
+class DesignRunBranchArgs(BaseModel):
+    """C47 R4: branch a new direction from one exact revision."""
+    model_config = ConfigDict(extra="forbid")
+    path: str = Field(min_length=1, max_length=4096)
+    from_revision: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=28)
+    expected_generation: int = Field(ge=1)

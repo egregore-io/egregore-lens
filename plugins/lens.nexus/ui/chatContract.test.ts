@@ -190,6 +190,37 @@ describe("buildNexusChatContract", () => {
     expect(EMPTY_SESSION_MODEL_SNAPSHOT.reportedActive).toBeNull();
   });
 
+  it("prefers configured selected model over responseReported side-call evidence in composer", () => {
+    const state = reportedRuntime();
+    state.runtime!.modelReport!.configured = {
+      status: "observed",
+      capability: "supported",
+      observation: {
+        modelId: "gemini-4-neon",
+        source: "antigravity.statusline",
+        observedAt: 100,
+      },
+    };
+    state.runtime!.modelReport!.responseReported = {
+      status: "observed",
+      capability: "supported",
+      observation: {
+        modelId: "gemini-4-hydrogen-low",
+        source: "antigravity.transcript.planner",
+        observedAt: 250,
+      },
+    };
+    const profile = createNexusSessionModelProfile({
+      snapshot: EMPTY_SESSION_MODEL_SNAPSHOT,
+      runtimeSnapshot: state,
+      refreshCatalog: async () => EMPTY_SESSION_MODEL_SNAPSHOT,
+      readSnapshot: () => EMPTY_SESSION_MODEL_SNAPSHOT,
+      setDesired: vi.fn(),
+    });
+    expect(profile.activeModel?.provider).toBe("gemini-4-neon");
+    expect(profile.activeModelDescription).toBe("configured");
+  });
+
   it.each(["openai", undefined])("preserves reported provider branding (%s) without rewriting model identity", providerId => {
     const state = reportedRuntime();
     state.runtime!.harness = "claude";

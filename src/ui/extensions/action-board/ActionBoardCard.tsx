@@ -16,6 +16,7 @@ import type { BoardIntent } from "./actionBoardColumns";
 import { descriptionPreviewText } from "./taskDescriptionText";
 import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 import { BoardMarks, BoardProgress, LinkedReviewer } from "./BoardProgress";
+import { JiraChip } from "./jira/JiraChip";
 
 type TaskMetaProps = {
   item: ActionItem;
@@ -110,6 +111,7 @@ export function ActionCardFace({
       <div className="lens-board-kanban-card-top">
         <ActionStatusChip status={item.status} scope={item.egregoreProjectId} target={item.id} cardTitle={title} onChange={onMove} />
         {item.ref && <CopyAlias alias={item.ref} what="task" />}
+        <JiraChip sync={item.jira} compact />
         {library && (projectName || item.project) && <span className="lens-board-card-project">· {projectName || item.project}</span>}
         <BoardMarks item={item} withProgress />
         <ActionItemCardBlockedMark item={item} />

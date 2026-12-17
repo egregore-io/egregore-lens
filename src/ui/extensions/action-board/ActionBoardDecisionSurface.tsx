@@ -1,3 +1,5 @@
+import { ProjectThemeScope } from "../projects-dashboard/ProjectThemeScope";
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 // The right-panel tab a decision's comment opens (C40 decision host, C43 S4):
 // the decision named by its `D-<n>` alias, read fresh from the store, with
 // its comment threads, the requested one expanded and a live composer.
@@ -93,19 +95,29 @@ function BoundDecisionDiscussion({ decisionRef, threadRef, contract }: {
   if (decision === undefined) return <p role="status">Loading decision</p>;
   if (!decision || !subject) return <p role="status">{`Decision ${decisionRef} is unavailable.`}</p>;
   return (
-    <section className="u-stack u-gap-3 u-p-3 u-min-h-0" aria-label={`Decision ${decision.ref}`}>
-      <div className="lens-board-detail-header-row u-row">
-        <CopyAlias alias={decision.ref} what="decision" className="lens-board-detail-alias" />
-        <h2 className="lens-board-detail-title u-min-w-0 u-flex-1">{decision.title}</h2>
-      </div>
-      <CommentThreads
-        subject={subject}
-        presentation="discussion"
-        label={`Comments on ${decision.ref}`}
-        delivery={delivery}
-        initialThreadRef={threadRef}
-        threadOpenRequest={typeof contract.params.threadOpenRequest === "string" ? contract.params.threadOpenRequest : undefined}
-      />
+    <ProjectThemeScope projectId={projectId}>
+      <DecisionSection label={`Decision ${decision.ref}`}>
+        <div className="lens-board-detail-header-row u-row">
+          <CopyAlias alias={decision.ref} what="decision" className="lens-board-detail-alias" />
+          <h2 className="lens-board-detail-title u-min-w-0 u-flex-1">{decision.title}</h2>
+        </div>
+        <CommentThreads
+          subject={subject}
+          presentation="discussion"
+          label={`Comments on ${decision.ref}`}
+          delivery={delivery}
+          initialThreadRef={threadRef}
+          threadOpenRequest={typeof contract.params.threadOpenRequest === "string" ? contract.params.threadOpenRequest : undefined}
+        />
+      </DecisionSection>
+    </ProjectThemeScope>
+  );
+}
+
+function DecisionSection({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <section {...useThemeScopeProps()} className="u-stack u-gap-3 u-p-3 u-min-h-0" aria-label={label}>
+      {children}
     </section>
   );
 }

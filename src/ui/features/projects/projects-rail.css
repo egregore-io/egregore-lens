@@ -249,7 +249,11 @@
      beside the spine (prototype state 2 — hover peeks, click pins open). */
   .lens-rail-peek-card {
     width: 300px;
-    max-width: 300px;
+    max-width: min(300px, var(--radix-hover-card-content-available-width, 100vw));
+    max-height: min(60vh, var(--radix-hover-card-content-available-height, 60vh));
+    border-color: var(--lens-border-strong);
+    border-radius: var(--lens-radius-xl);
+    box-shadow: var(--lens-shadow-popover);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -257,8 +261,10 @@
 
   .lens-rail-peek-head {
     flex: none;
-    padding: var(--lens-space-2) var(--lens-space-3);
-    font-size: 0.75rem;
+    padding: var(--lens-space-3);
+    overflow-wrap: anywhere;
+    font-size: var(--lens-text-sm);
+    line-height: var(--lens-line-tight);
     font-weight: 600;
     color: var(--lens-text-primary);
     border-bottom: 1px solid
@@ -268,7 +274,7 @@
   .lens-rail-peek-body {
     flex: 1 1 auto;
     min-height: 0;
-    max-height: 60vh;
+    overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
     overflow-y: auto;

@@ -28,13 +28,55 @@ describe("composer context and usage-limit projection", () => {
     expect(display.usage.windows[1]?.summary).toBe("42 of 100 requests remaining");
     expect(JSON.stringify(display)).not.toContain("120 tokens");
   });
-  it("does not infer remaining context from cumulative usage or missing context percentage", () => {
-    const state = ready();
-    const slot = state.runtime!.modelReport!.telemetry!.context;
-    if (slot.status !== "observed") throw new Error("fixture");
-    delete slot.observation.remainingPercent;
-    expect(buildComposerTelemetry(state, true).context.remainingPercent).toBeUndefined();
-    expect(buildComposerTelemetry(state, true).context.summary).toContain("250 tokens used");
+  it("derives remaining context from used+capacity when remainingPercent is omitted, and never invents % without capacity", () => {
+    const withCap = ready();
+    const slotWithCap = withCap.runtime!.modelReport!.telemetry!.context;
+    if (slotWithCap.status !== "observed") throw new Error("fixture");
+    delete slotWithCap.observation.remainingPercent;
+    expect(buildComposerTelemetry(withCap, true).context.remainingPercent).toBe(75);
+    expect(buildComposerTelemetry(withCap, true).context.state).toBe("Estimated");
+
+    const noCap = ready();
+    const slotNoCap = noCap.runtime!.modelReport!.telemetry!.context;
+    if (slotNoCap.status !== "observed") throw new Error("fixture");
+    delete slotNoCap.observation.remainingPercent;
+    delete slotNoCap.observation.effectiveCapacityTokens;
+    delete slotNoCap.observation.remainingTokens;
+    expect(buildComposerTelemetry(noCap, true).context.remainingPercent).toBeUndefined();
+    expect(buildComposerTelemetry(noCap, true).context.summary).toContain("250 tokens used");
+  });
+  it("per-harness matrix: renders ring percentage across all harnesses and clamps over-full to 0%", () => {
+    for (const harness of ["claude", "agy", "codex", "opencode", "hermes"] as const) {
+      const row = structuredClone(fixture);
+      row.harness = harness;
+      const state = ready(row);
+      const ctx = state.runtime!.modelReport!.telemetry!.context;
+      if (ctx.status !== "observed") throw new Error("fixture");
+      delete ctx.observation.remainingPercent;
+      delete ctx.observation.remainingTokens;
+      ctx.observation.usedTokens = { value: 200_000, provenance: "estimated", basis: `${harness}/used` };
+      ctx.observation.effectiveCapacityTokens = { value: 1_000_000, provenance: "native" };
+      const display = buildComposerTelemetry(state, true);
+      expect(display.context.remainingPercent).toBe(80);
+    }
+
+    const overfullState = ready();
+    const overCtx = overfullState.runtime!.modelReport!.telemetry!.context;
+    if (overCtx.status !== "observed") throw new Error("fixture");
+    delete overCtx.observation.remainingPercent;
+    delete overCtx.observation.remainingTokens;
+    overCtx.observation.usedPercent = { value: 112, provenance: "native" };
+    expect(buildComposerTelemetry(overfullState, true).context.remainingPercent).toBe(0);
+
+    const overfullTokState = ready();
+    const overTokCtx = overfullTokState.runtime!.modelReport!.telemetry!.context;
+    if (overTokCtx.status !== "observed") throw new Error("fixture");
+    delete overTokCtx.observation.remainingPercent;
+    delete overTokCtx.observation.remainingTokens;
+    delete overTokCtx.observation.usedPercent;
+    overTokCtx.observation.usedTokens = { value: 250_000, provenance: "estimated", basis: "overfull" };
+    overTokCtx.observation.effectiveCapacityTokens = { value: 200_000, provenance: "native" };
+    expect(buildComposerTelemetry(overfullTokState, true).context.remainingPercent).toBe(0);
   });
   it.each(["disconnected", "unavailable", "awaitingSnapshot"] as const)("clears current numbers for %s", phase => {
     const display = buildComposerTelemetry({ ...ready(), phase }, true);

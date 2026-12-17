@@ -81,6 +81,9 @@
         {
           "id": "settings",
           "title": "Nexus settings",
+          "sectionTabs": true,
+          "sections": [{ "key": "memory", "title": "Memory" }],
+          "rows": [{ "id": "limits", "label": "Limits", "section": "memory" }],
           "category": "plugin",
           "surfaceId": "nexus",
           "dataBoundary": "plugin",

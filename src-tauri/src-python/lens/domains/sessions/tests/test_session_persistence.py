@@ -20,8 +20,10 @@ def test_load_session_missing_raises(monkeypatch, tmp_path):
     monkeypatch.setattr("lens.appspace.SESSIONS_ROOT", tmp_path)
     runtime_registry.reset()
     svc = SessionsService()
-    with pytest.raises(RuntimeError):
+    svc.store["current_session_id"] = "valid-session"
+    with pytest.raises(RuntimeError, match="session not found"):
         _run(svc.load_session(LoadSessionArgs(session_id="does-not-exist"), object()))
+    assert svc.store["current_session_id"] == "valid-session"
 
 
 def test_load_session_no_provider_raises(monkeypatch, tmp_path):

@@ -210,7 +210,7 @@ function AgentMemory({ ui, member }: { ui: NexusUi; member: NexusMember }) {
           <Button
             variant="outline"
             onClick={() =>
-              ui.ctx.nav.openSurface(
+              ui.ctx.nav.openSettings?.("settings", "memory") || ui.ctx.nav.openSurface(
                 "nexus",
                 { view: "settings", section: "memory" },
                 { title: "Nexus" },

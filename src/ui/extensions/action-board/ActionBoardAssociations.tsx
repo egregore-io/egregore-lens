@@ -14,6 +14,7 @@ import {
 import {
   AlertTriangle,
   ArrowLeftRight,
+  BookOpen,
   Ban,
   Check,
   ChevronDown,
@@ -25,7 +26,8 @@ import {
   Plus,
   X,
 } from "lucide-react";
-import { IconButton } from "@/ui/design/primitives";
+import { ProjectLandscape } from "@/ui/design/ProjectLandscape";
+import { IconButton, Identicon } from "@/ui/design/primitives";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import {
   MarkdownPathLink, FileChip, TicketChip, PersonChip,
@@ -634,16 +636,19 @@ function AssociationVisit({
     return (
       <div className="lens-assoc-peek" role="tooltip">
         <div className="lens-assoc-peek-top">
-          <span className="lens-assoc-fmark" data-ftype={meta.ftype} data-missing={missing ? "true" : undefined}>
-            {meta.isWeb ? <Globe aria-hidden="true" className="lens-assoc-fmark-icon" /> : meta.badge}
-          </span>
-          <span className="lens-assoc-peek-name">{name}</span>
+          {!meta.isWeb && !imgUrl && !missing && <ProjectLandscape index={1} />}
+          <div className="lens-assoc-peek-type">
+            {missing ? <AlertTriangle aria-hidden="true" /> : meta.isWeb ? <Globe aria-hidden="true" /> : <BookOpen aria-hidden="true" />}
+            {meta.isWeb ? "Web link" : "Document"}
+            {!meta.isWeb && <small>{meta.badge}</small>}
+          </div>
+          <div className="lens-assoc-peek-name">{name}</div>
+          {doc.created_by && <div className="lens-assoc-peek-who"><Identicon seed={doc.created_by} />{doc.created_by} linked it</div>}
         </div>
         <div className="lens-assoc-peek-path">{doc.target}</div>
         {imgUrl ? <img className="lens-assoc-peek-thumb" src={imgUrl} alt="" aria-hidden="true" /> : null}
         <div className="lens-assoc-peek-foot">
           <span>{footText}</span>
-          {doc.created_by ? <span className="lens-assoc-peek-who">{doc.created_by} linked it</span> : null}
         </div>
       </div>
     );

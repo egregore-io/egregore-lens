@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import type { Project, ProjectDetail } from "@/runtime/types/projects";
-import { currentActionItemsVisit, getProject, updateProject } from "@/ui/extensions/host";
+import { currentActionItemsVisit, getProject, openSettingsLink, updateProject } from "@/ui/extensions/host";
 import { Button } from "@/ui/design/primitives";
 import type { ActiveProjectDashboardTab, ProjectIntegrationTabEntry } from "./projectDashboardTabs";
 import { PROJECT_ICONS, projectIconForValue } from "@/ui/design/projectIcons";
@@ -10,8 +10,11 @@ import { ProjectTeam } from "./team/ProjectTeam";
 import "./projectWorkspace.css";
 import { COVERS, ProjectLandscape, coverIndex } from "@/ui/design/ProjectLandscape";
 import { ProjectManagerControl } from "./ProjectManagerControl";
-import { ClosePolicy, ProjectSync } from "./ProjectPolicies";
+import { ClosePolicy } from "./ProjectPolicies";
 import "./project-sections.css";
+
+/** Settings deep-link target owned by the Action Board plugin (C15 addendum). */
+const JIRA_ROUTING_PAGE = "plugin:lens.action-board:jira-routing";
 
 const trustOptions = {
   allow_cross_resource_file_ops: "Allow file operations across resources",
@@ -49,7 +52,7 @@ export function ProjectSettings({ defaultCover, detail, entries, board, go, onSa
   const [cover, setCover] = useState(String(project.metadata?.cover ?? ""));
   const [confirming, setConfirming] = useState(false);
   const sections = [
-    ["Profile", IdCard], ["Sources", Folder], ["Team", UsersRound], ["Agents & Channels", Users],
+    ["Profile", IdCard], ["Integrations", Folder], ["Team", UsersRound], ["Agents & Channels", Users],
     ["Access & Instructions", Shield], ["Archive", Archive],
   ] as const;
   const formId = useId();
@@ -179,7 +182,7 @@ export function ProjectSettings({ defaultCover, detail, entries, board, go, onSa
               <label key={key}><input type="checkbox" name={key} defaultChecked={trust[key]} /> {trustOptions[key]}</label>)}
           </details>}
           </div>
-          <div hidden={page !== "Sources"}>
+          <div hidden={page !== "Integrations"}>
           {board && <details><summary>Tracks</summary><Button type="button" size="sm" onClick={() => go("action-board")}>Open Tasks</Button></details>}
           <details><summary>Repos and folders</summary><Button type="button" size="sm" onClick={() => go("coding-files")}>Manage folders</Button></details>
           </div>
@@ -196,7 +199,7 @@ export function ProjectSettings({ defaultCover, detail, entries, board, go, onSa
           </details>
           </div>
         </form>
-        {page === "Sources" && folders}
+        {page === "Integrations" && folders}
         <div hidden={page !== "Access & Instructions"}>
         <details><summary>Roles and notices</summary>{children}</details>
         {board && page === "Access & Instructions" && <ClosePolicy projectId={project.id} />}
@@ -208,11 +211,13 @@ export function ProjectSettings({ defaultCover, detail, entries, board, go, onSa
           {null}
         </ProjectManagerControl> : <p>No manager integration connected.</p>}</div>
         </div>}
-        {page === "Sources" && <div>
-        {board ? <div>
-          <ProjectSync pluginId="lens.projects" name="Projects" />
-          <ProjectSync pluginId="lens.action-board" name="Board" />
-        </div> : <p>Sync settings unavailable.</p>}
+        {page === "Integrations" && board && <div>
+          {/* T-1768: Jira routing and Board sync moved to Settings > Action Board (v9). */}
+          <h2>Jira routing</h2>
+          <p>Choose this project's Jira connection, Jira project and status mapping.</p>
+          <Button type="button" size="sm" onClick={() => openSettingsLink({
+            pageId: JIRA_ROUTING_PAGE, section: "routing", row: "jira-connection", projectId: project.id,
+          })}>Open Jira routing</Button>
         </div>}
         {page === "Archive" && <div>
           <p>{project.status === "archived" ? "Return this project to Projects." : "Move this project to Archived. You can restore it from Projects."}</p>

@@ -254,12 +254,12 @@ export function DecisionPeekOptions({ decision }: { decision: ActionDecision }) 
               );
             }}>
             <span className="lens-peek-option-key">{option.key.toUpperCase()}</span>
-            <span>{option.label}</span>
-            {selected && <Check size={14} aria-hidden="true" />}
+            <span>{option.label}{option.description && <small>{option.description}</small>}</span>
+            {selected && <Check size={16} aria-hidden="true" />}
           </button>
         );
       })}
-      {stored?.text && <p className="lens-peek-recorded-answer"><Check size={14} aria-hidden="true" />{stored.text}</p>}
+      {stored?.text && <p className="lens-peek-recorded-answer"><Check size={16} aria-hidden="true" />{stored.text}</p>}
       {activeOutcome?.kind === "sending" && (
         <p role="status" className="lens-peek-outcome-status">Notifying {activeOutcome.recipientLabel}…</p>
       )}

@@ -39,6 +39,16 @@ import type { ConversationMode } from "./runtime";
 
 export const NEXUS_CHANNEL_MESSAGE_KIND = "channel_message";
 
+function sentenceCase(text: string): string {
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}
+
+/** "Not delivered", naming who it did not reach when that is known. */
+function notDeliveredLabel(recipient: unknown): string {
+  const who = typeof recipient === "string" ? recipient.trim() : "";
+  return who ? `Not delivered to ${who}` : "Not delivered";
+}
+
 function ChannelAvatar({ author }: { author: ChatItemAuthor | null }) {
   const name = author?.name ?? "?";
   return (
@@ -58,21 +68,33 @@ export function ChannelMessageTurn({
 }: SpecialChatRowRendererProps) {
   const readOnly = metadata?.readOnly === true;
   const rowActions = useContext(ChatRowActionsContext);
-  const outgoingStatus = role === "user" ? metadata?.outgoingStatus : undefined;
+  // A DM held for an away peer (outgoingWaiting "peer") reads as the Gateway's
+  // reason; a queued DM that could not go reads Not delivered with its error.
+  const notDelivered = role === "user" && metadata?.deliveryStatus === "not_delivered";
+  const outgoingStatus = role === "user"
+    ? (notDelivered ? "not_delivered" : metadata?.outgoingStatus)
+    : undefined;
+  const peerWaiting = outgoingStatus === "sent" && metadata?.outgoingWaiting === "peer";
   const outgoingRowId = typeof metadata?.outgoingRowId === "string" ? metadata.outgoingRowId : null;
   const outgoingTier = typeof metadata?.outgoingTier === "string" ? metadata.outgoingTier : undefined;
   // Grey checkmarks: single check (✓) = sent, one overlapping double check = in context (PACT recorded).
-  const outgoingLabel = outgoingStatus === "sending" ? "Sending…"
+  const rawReason = notDelivered ? metadata?.deliveryReason : metadata?.outgoingReason;
+  const peerWaitingLabel = peerWaiting
+    ? sentenceCase((typeof rawReason === "string" && rawReason.trim()) || "Waiting for the remote machine")
+    : null;
+  const outgoingLabel = peerWaitingLabel ?? (outgoingStatus === "sending" ? "Sending…"
     : outgoingStatus === "delivered" ? "Delivered"
       : outgoingStatus === "unconfirmed" ? "Unconfirmed"
-        : outgoingStatus === "failed" ? "Failed" : null;
-  const outgoingIsCheckmark = outgoingStatus === "sent" || outgoingStatus === "in_context";
+        : outgoingStatus === "failed" ? "Failed"
+          : outgoingStatus === "not_delivered" ? notDeliveredLabel(metadata?.deliveryRecipient) : null);
+  const outgoingIsCheckmark = !peerWaiting && (outgoingStatus === "sent" || outgoingStatus === "in_context");
   const outgoingCheckGlyph = outgoingStatus === "in_context" ? <DeliveryDoubleCheck /> : "✓";
   const outgoingCheckAriaLabel = outgoingStatus === "in_context"
     ? "In context"
     : outgoingTier === "proxy" ? "Model received" : "Sent";
-  const outgoingReason = typeof metadata?.outgoingReason === "string" ? metadata.outgoingReason : undefined;
+  const outgoingReason = !peerWaiting && typeof rawReason === "string" && rawReason.trim() ? rawReason : undefined;
   const outgoingTooltip = outgoingReason
+    ?? peerWaitingLabel
     ?? (outgoingStatus === "in_context"
       ? `In context${outgoingTier ? ` · confirmed by ${outgoingTier}` : ""}`
       : outgoingTier

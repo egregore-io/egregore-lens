@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ThemeScope } from "@/ui/design/ThemeScope";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { KindMark } from "./LoopInspector";
@@ -268,4 +269,26 @@ it("counts the listed jobs by type and combines the strip with search without re
   expect(within(screen.getByRole("list", { name: "Scheduled jobs" })).getByText("Branch check")).toBeTruthy();
   // One jobs scan and one script identities read (T-1661); filtering refreshes neither.
   expect(invoke.mock.calls.map(([verb]) => verb).sort()).toEqual(["loops_list", "system_identities_list"]);
+});
+
+it("uses live project rows for the Deco inspector, including pause and details", async () => {
+  const { backend, invoke } = fixture();
+  render(<ThemeScope value={{ "data-pc-design": "deco" }}>
+    <LoopsPage backend={backend} projectId="lens" projectName="Lens" onOpenAllJobs={vi.fn()} />
+  </ThemeScope>);
+  const aside = await screen.findByRole("complementary", { name: "Selected job" });
+  expect(within(aside).getByRole("heading", { name: "Branch check" })).toBeTruthy();
+  fireEvent.click(within(aside).getByRole("button", { name: "Pause" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("loops_set_enabled", { loopId: managed.id, enabled: false }));
+  fireEvent.click(within(aside).getByRole("button", { name: "Details" }));
+  expect(await page("Branch check")).toBeTruthy();
+});
+
+it.each(["compact", "cards"])("preserves the %s project job layout under Deco", async layout => {
+  const { backend } = fixture();
+  const { container } = render(<ThemeScope value={{ "data-pc-design": "deco", "data-pc-layout": layout }}>
+    <LoopsPage backend={backend} projectId="lens" projectName="Lens" onOpenAllJobs={vi.fn()} />
+  </ThemeScope>);
+  await screen.findByText("Branch check");
+  expect(container.querySelector(".nxjf")).toBeNull();
 });

@@ -39,12 +39,14 @@ import {
   isLivePresence,
   isLocalityCompatibleRuntime,
   isRemoteMember,
+  isSignInRequiredPresence,
   isUnreachablePresence,
   memberIdentity,
   remoteNodeOf,
   resolveAgentLiveSubagents,
   runtimeCapabilities,
   shortSession,
+  SIGN_IN_REQUIRED_LABEL,
 } from "./model";
 import {
   isOwnerPeerLink,
@@ -1312,7 +1314,7 @@ function harnessLogoText(harness: string): string {
 }
 
 function formatPresenceLabel(presence: string): string {
-  if (presence === "needs_setup") return "needs setup";
+  if (isSignInRequiredPresence(presence)) return SIGN_IN_REQUIRED_LABEL.toLowerCase();
   if (presence === "not_responding") return "not responding";
   if (presence === "busy" || presence === "idle" || presence === "online" || presence === "offline") {
     return presence;
@@ -1338,7 +1340,7 @@ function agentBriefHeroStatus(
   }
   if (presence === "busy" || activity === "active") return { state: "running", label: "busy" };
   if (isLivePresence(presence)) return { state: "online", label: "online" };
-  if (presence === "needs_setup") return { state: "warning", label: "needs setup" };
+  if (isSignInRequiredPresence(presence)) return { state: "warning", label: SIGN_IN_REQUIRED_LABEL };
   if (presence === "not_responding") return { state: "warning", label: "not responding" };
   if (presence === "offline") return { state: "offline", label: `offline · ${relTime(lastSeen)}` };
   return { state: "unknown", label: humanAgentStatusLabel(presence, "Status unavailable") };

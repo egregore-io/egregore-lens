@@ -548,10 +548,10 @@
       "required": ["id", "contract", "version", "title", "goToLabel"],
       "dependentRequired": { "pageComponents": ["fleet"] },
       "properties": {
-        "id": { "type": "string", "enum": ["action-board", "nexus", "video"] },
+        "id": { "type": "string", "enum": ["action-board", "nexus"] },
         "contract": {
           "type": "string",
-          "enum": ["lens.project-action-board", "lens.project-nexus", "lens.project-video"]
+          "enum": ["lens.project-action-board", "lens.project-nexus"]
         },
         "version": { "type": "integer", "minimum": 1 },
         "title": { "type": "string", "minLength": 1 },
@@ -652,6 +652,69 @@
           "items": { "type": "string" },
           "default": []
         },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "key",
+              "title"
+            ],
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[^/\\s?#]+$"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "keywords": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "section",
+              "label"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[^/\\s?#]+$"
+              },
+              "section": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[^/\\s?#]+$"
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "keywords": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "sectionTabs": { "type": "boolean" },
         "rail": {
           "type": "object",
           "additionalProperties": false,

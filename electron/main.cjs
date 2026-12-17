@@ -95,6 +95,10 @@ class PythonBridge {
   start() {
     if (this.shuttingDown || this.child) return false;
     const python = resolvePython();
+    const bundledRoot = bundledPythonRoot(rootDir);
+    const usingBundledPython =
+      python !== "python3" &&
+      path.resolve(python).startsWith(path.resolve(bundledRoot) + path.sep);
     const env = {
       ...process.env,
       MALLOC_ARENA_MAX: process.env.MALLOC_ARENA_MAX || "2",
@@ -107,7 +111,12 @@ class PythonBridge {
       ]
         .filter(Boolean)
         .join(path.delimiter),
+      ...(usingBundledPython ? { PYTHONNOUSERSITE: "1" } : {}),
     };
+    if (usingBundledPython) {
+      delete env.PYTHONHOME;
+      delete env.VIRTUAL_ENV;
+    }
     const child = spawn(
       python,
       ["-m", "lens.electron_bridge"],
@@ -281,9 +290,26 @@ function sendToWindow(win, channel, payload) {
   }
 }
 
+function bundledPythonRoot(baseRootDir = rootDir) {
+  return path.join(path.dirname(baseRootDir), "python");
+}
+
+function resolveBundledPython(baseRootDir = rootDir) {
+  const pyRoot = bundledPythonRoot(baseRootDir);
+  const candidates = process.platform === "win32"
+    ? [path.join(pyRoot, "python.exe")]
+    : [path.join(pyRoot, "bin", "python3"), path.join(pyRoot, "bin", "python")];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 function resolvePython() {
+  const bundled = resolveBundledPython(rootDir);
   const candidates = [
     process.env.LENS_PYTHON,
+    bundled,
     process.env.VIRTUAL_ENV ? path.join(process.env.VIRTUAL_ENV, "bin", "python") : null,
     path.join(rootDir, ".venv", "bin", "python"),
     "python3",
@@ -486,7 +512,7 @@ ipcMain.handle("lens:mockup-pick", (event, input) => {
   const sender = event.sender;
   return mockupPicking.set(guest, input?.picking === true, (report) => {
     if (!sender.isDestroyed()) sender.send("lens:mockup-report", { webContentsId: guest.id, ...report });
-  }, input?.targets, input?.focusKey);
+  }, input?.targets, input?.focusKey, input?.texts, input?.edit);
 });
 
 ipcMain.handle("lens:mockup-close", (event, token) => {

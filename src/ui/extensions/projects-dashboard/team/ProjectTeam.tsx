@@ -12,10 +12,13 @@ import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationM
 import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import {
+  hydrateProjectRoles,
   readProjectSkillFile,
-  resolveJobRole,
+  resolveEffectiveProjectMemberRole,
+  resolveProjectJobRole,
   roleSkillFile,
-  useJobRoles,
+  syncProjectMemberRoles,
+  useProjectJobRoles,
   useProjectRoles,
   useRoleAgentDriver,
   type JobRoleDefinition,
@@ -85,15 +88,21 @@ export type TeamViewProps = {
 /** Settings / Team for one project: the team list and each member's page. */
 export function ProjectTeam({ projectId, ...rest }: Omit<TeamViewProps, "agents" | "roles" | "rolesState" | "driver" | "projectId"> & { projectId: string }) {
   const fleet = useProjectLinkedFleetAndLinks(projectId);
-  const agents = useMemo(() => rolesAgentsFromFleet(fleet.members, fleet.links), [fleet.members, fleet.links]);
-  const roles = useJobRoles();
+  const roles = useProjectJobRoles(projectId);
   const rolesState = useProjectRoles(projectId);
+  const agents = useMemo(
+    () => rolesAgentsFromFleet(fleet.members, fleet.links, rolesState),
+    [fleet.members, fleet.links, rolesState],
+  );
   const driver = useRoleAgentDriver();
+  useEffect(() => {
+    void hydrateProjectRoles(projectId);
+  }, [projectId]);
   return <TeamView projectId={projectId} agents={agents} roles={roles} rolesState={rolesState} driver={driver} {...rest} />;
 }
 
-function roleFor(roles: readonly JobRoleDefinition[], raw: string | null): JobRoleDefinition | null {
-  const resolved = resolveJobRole(roles, raw);
+function roleFor(projectId: string, roles: readonly JobRoleDefinition[], raw: string | null): JobRoleDefinition | null {
+  const resolved = resolveProjectJobRole(projectId, raw, { roles });
   return resolved && !resolved.custom ? roles.find((role) => role.id === resolved.id) ?? null : null;
 }
 
@@ -125,7 +134,17 @@ function useRolePurposes(projectId: string, roles: readonly JobRoleDefinition[])
 }
 
 export function TeamView(props: TeamViewProps) {
-  const { projectId, agents, roles, driver } = props;
+  const { projectId, roles, rolesState, driver } = props;
+  const agents = useMemo(
+    () =>
+      props.agents.map((agent) => {
+        const eff = resolveEffectiveProjectMemberRole(rolesState, agent.agentId, agent.jobRole);
+        return eff.memberPresent
+          ? { ...agent, jobRole: eff.effectiveRoleId, memberPresent: true }
+          : { ...agent, jobRole: eff.effectiveRoleId, memberPresent: agent.memberPresent ?? false };
+      }),
+    [props.agents, rolesState],
+  );
   const [open, setOpen] = useState<string | null>(props.initialAgentId ?? null);
   const [tab, setTab] = useState<Tab>(props.initialTab ?? "role");
   const [switching, setSwitching] = useState(false);
@@ -139,20 +158,31 @@ export function TeamView(props: TeamViewProps) {
       return () => undefined;
     }
     let live = true;
-    const role = roleFor(roles, agent.jobRole);
+    const role = roleFor(projectId, roles, agent.jobRole);
     driver.readAgentConfig({ harness: harnessKey(agent.harness), project: projectId, role: role?.id ?? null, agentId: agent.agentId }).then(
-      (read) => { if (live) setReads((cur) => ({ ...cur, [agent.agentId]: { state: "ready", read } })); },
+      (read) => {
+        if (!live) return;
+        if (read.projectMembers !== undefined) {
+          syncProjectMemberRoles(projectId, read.projectMembers[projectId] ?? {});
+        }
+        setReads((cur) => ({ ...cur, [agent.agentId]: { state: "ready", read } }));
+      },
       (error) => { if (live) setReads((cur) => ({ ...cur, [agent.agentId]: { state: "error", message: errorText(error) } })); },
     );
     return () => { live = false; };
   }, [driver, projectId, roles]);
 
-  const agentKey = agents.map((a) => `${a.agentId}:${a.jobRole ?? ""}`).join("|");
+  const agentKey = agents
+    .map((a) => `${a.agentId}:${a.jobRole ?? ""}:${a.memberPresent ? "1" : "0"}`)
+    .join("|");
+  const rolesKey = roles
+    .map((r) => `${r.id}:${r.label}:${r.icon}:${r.color}`)
+    .join("|");
   useEffect(() => {
     const stops = agents.map(readMember);
     return () => stops.forEach((stop) => stop());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentKey, readMember]);
+  }, [projectId, agentKey, rolesKey, readMember]);
 
   const harnesses = [...new Set(agents.map((a) => harnessKey(a.harness)))].join("|");
   useEffect(() => {
@@ -188,10 +218,11 @@ export function TeamView(props: TeamViewProps) {
         <MemberPage
           key={member.agentId}
           {...props}
+          agents={agents}
           tab={tab}
           setTab={setTab}
           member={member}
-          role={roleFor(roles, member.jobRole)}
+          role={roleFor(projectId, roles, member.jobRole)}
           purposes={purposes}
           read={reads[member.agentId] ?? { state: "loading" }}
           library={library(member)}
@@ -199,12 +230,12 @@ export function TeamView(props: TeamViewProps) {
           onSwitch={() => setSwitching(true)}
         />
       ) : (
-        <TeamList {...props} reads={reads} library={library} onOpen={(id) => openMember(id)} />
+        <TeamList {...props} agents={agents} reads={reads} library={library} onOpen={(id) => openMember(id)} />
       )}
       {switching && member ? (
         <TeamDialog title={`${props.projectName} team`} onClose={() => setSwitching(false)}>
           {agents.map((agent) => {
-            const role = roleFor(roles, agent.jobRole);
+            const role = roleFor(projectId, roles, agent.jobRole);
             return (
               <button key={agent.agentId} type="button" className="tm-chooser" onClick={() => openMember(agent.agentId)}>
                 <MemberAvatar agent={agent} />
@@ -335,11 +366,11 @@ function TeamList(props: TeamViewProps & {
   library: (agent: RolesAgent) => TeamConfigLibrary;
   onOpen: (agentId: string) => void;
 }) {
-  const { agents, roles, rolesState, reads, library, projectName, onOpen } = props;
+  const { projectId, agents, roles, rolesState, reads, library, projectName, onOpen } = props;
   const [query, setQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
   const people = agents.filter((agent) => {
-    const role = roleFor(roles, agent.jobRole);
+    const role = roleFor(projectId, roles, agent.jobRole);
     if (roleFilter !== "all" && (role?.id ?? "none") !== roleFilter) return false;
     return [agent.name, agent.harness ?? "", role?.label ?? "No role"].join(" ").toLowerCase().includes(query.trim().toLowerCase());
   });
@@ -389,7 +420,7 @@ function TeamList(props: TeamViewProps & {
               <span>Member</span><span>Project role</span><span>Status</span><span className="tm-counts">Skills / Tools</span><span>Changes</span>
             </div>
             {people.map((agent) => {
-              const role = roleFor(roles, agent.jobRole);
+              const role = roleFor(projectId, roles, agent.jobRole);
               const read = reads[agent.agentId] ?? { state: "loading" };
               const { skills, tools } = itemsFor(read, rolesState, role, library(agent));
               const changes = changedHere([...skills, ...tools], read.state === "ready" ? read.read : null);

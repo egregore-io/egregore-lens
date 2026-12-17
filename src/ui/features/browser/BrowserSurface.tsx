@@ -1,4 +1,5 @@
-import { ChevronLeft, ChevronRight, ExternalLink, FileText, Globe, Moon, Pin, PinOff, Plus, RefreshCw, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, ExternalLink, Globe, Moon, Pin, PinOff, Plus, RefreshCw, X } from "lucide-react";
+import { WaveLines } from "@/ui/design/primitives/WaveLines";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, IconButton } from "@/ui/design/primitives";
 import { TabStrip, type TabStripItem } from "@/ui/design/patterns/navigation/TabStrip";
@@ -299,7 +300,7 @@ export function BrowserSurface({
       autoFocus={draftOpen || (Boolean(closeDrawer) && editingDrawer)}
       errorMessage="Enter a valid URL."
       initialValue={activeTab?.source.url ?? ""}
-      leading={mobile || closeDrawer ? null : <BrowserNavigationControls webview={activeTab ? webviewKey(paneId, activeTab.id) : null} />}
+      leading={mobile || closeDrawer || !activeTab ? null : <BrowserNavigationControls webview={webviewKey(paneId, activeTab.id)} />}
       onSubmit={(value) => {
         openUrl(value);
         dismissAddress();
@@ -371,9 +372,11 @@ export function BrowserSurface({
             suspendedTabIds={effectiveSuspendedTabIds}
             tabs={tabs}
           />
-          <div className="browser-address" data-fixed={pinned || !activeTab}>
-            {address}
-          </div>
+          {activeTab && (
+            <div className="browser-address" data-fixed={pinned}>
+              {address}
+            </div>
+          )}
         </div>
       )}
       <div className="browser-content" data-testid="browser-content">
@@ -432,7 +435,7 @@ export function BrowserSurface({
             tabs={tabs}
           />
         ) : null}
-        {!activeTab ? <BrowserEmptyState /> : null}
+        {!activeTab ? <BrowserEmptyState address={closeDrawer ? null : address} /> : null}
       </div>
     </section>
   );
@@ -575,7 +578,7 @@ function BrowserWebsiteTabs({
         ? "file-preview-web-tab lens-button browser-web-tab-suspended"
         : "file-preview-web-tab lens-button",
       id: tab.id,
-      label: <span>{tab.title}</span>,
+      label: <><Globe size={13} aria-hidden="true" /><span>{tab.title}</span></>,
       shellClassName: "file-preview-tab-shell browser-web-tab-shell",
       title: suspended
         ? `${tab.title} (suspended — click to reload)\n${tab.source.url}`
@@ -980,12 +983,16 @@ function BrowserWebView({
   );
 }
 
-function BrowserEmptyState() {
+function BrowserEmptyState({ address }: { address: React.ReactNode }) {
   return (
-    <div className="routed-preview-stub browser-placeholder">
-      <FileText size={18} />
-      <strong>Open a website</strong>
-      <span>Enter a URL to open a Web tab.</span>
+    <div className="browser-start">
+      <div className="browser-start-card">
+        <WaveLines className="browser-start-wave" />
+        <div className="browser-start-mark"><Globe size={22} aria-hidden="true" /></div>
+        <strong>Open a website</strong>
+        <span>Enter a URL to open a Web tab.</span>
+        {address && <div className="browser-address" data-fixed="true">{address}</div>}
+      </div>
     </div>
   );
 }

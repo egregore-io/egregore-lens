@@ -144,6 +144,17 @@ export function bucketDateLabel(bucketStartMs: number): string {
   return String(new Date(bucketStartMs).getDate());
 }
 
+/** Start of a week bucket on a 90-day axis ("18 Sep"). */
+export function bucketWeekLabel(bucketStartMs: number): string {
+  return new Date(bucketStartMs).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
+/** A week bucket's days ("18 Sep – 24 Sep"); the current week ends today. */
+export function bucketWeekRange(bucketStartMs: number, nowMs = Date.now()): string {
+  const end = Math.min(bucketStartMs + 6 * 86_400_000, nowMs);
+  return `${bucketWeekLabel(bucketStartMs)} – ${bucketWeekLabel(end)}`;
+}
+
 export function bucketLongLabel(bucketStartMs: number, hourly: boolean): string {
   const d = new Date(bucketStartMs);
   if (hourly) {

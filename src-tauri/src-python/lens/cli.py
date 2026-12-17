@@ -33,6 +33,10 @@ class CliError(RuntimeError):
         self.code = code
 
 
+class UnsupportedSocketKindError(CliError):
+    """Raised when the running Lens reply.sock predates ``cli_invoke`` support."""
+
+
 def _match_project_entry(projects: list[dict[str, Any]], hint: str) -> dict[str, Any] | None:
     needle = hint.strip()
     if not needle:
@@ -96,6 +100,33 @@ async def _resolve_ticket_project(
             return str(matched.get("id") or ""), str(matched.get("name") or "")
 
     return "", ""
+
+
+async def _resolve_project_id(client: Any, hint: str) -> str:
+    """A project id from an id or a name (matched as `ticket create --project` does)."""
+    projects: list[dict[str, Any]] = []
+    listed = await client.invoke("projects.list_projects", {})
+    if isinstance(listed, dict) and isinstance(listed.get("projects"), list):
+        projects = [p for p in listed["projects"] if isinstance(p, dict)]
+    matched = _match_project_entry(projects, hint)
+    if matched is None:
+        raise CliError(f"no project with id or name {hint.strip()!r}")
+    return str(matched.get("id") or "")
+
+
+_MOCKUP_TOPIC_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+
+
+def mockup_topic(value: str) -> str:
+    """kebab-case topic; a trailing `-mockups` is dropped (Lens checks it again)."""
+    clean = value.strip()
+    if clean.endswith("-mockups"):
+        clean = clean[: -len("-mockups")]
+    if not clean or len(clean) > 80 or not _MOCKUP_TOPIC_RE.fullmatch(clean):
+        raise argparse.ArgumentTypeError(
+            f"bad topic {value!r}: use kebab-case (lowercase letters, digits, single hyphens), e.g. t1747-project-folder"
+        )
+    return clean
 
 
 def check_manual_entry(kind: str, text: str) -> None:
@@ -241,9 +272,13 @@ def _recv_exact(sock: socket.socket, size: int) -> bytes:
 
 
 class UnixSocketBoardClient:
-    """Pure-stdlib (Python 3.10+, zero third-party deps) client for `lens inbox` and `lens msg`
-    over the running Lens's 0600 Unix socket (`<home>/comment-reply/reply.sock`).
+    """Pure-stdlib (Python 3.10+, zero third-party deps) client over the running Lens's
+    0600 Unix socket (``<home>/comment-reply/reply.sock``). Used for ``inbox``, ``msg``,
+    ``attention``, and fast ``projects`` ticket/thread/page CLI calls (T-1692).
     Never opens ui-cache.sqlite3 directly."""
+
+    _CLI_RESPONSE_FRAME_MAX = 16 * 1024 * 1024
+    _LEGACY_RESPONSE_FRAME_MAX = 512 * 1024
 
     _METHOD_TO_KIND = {
         "board.inbox_list": "board_inbox_list",
@@ -254,13 +289,65 @@ class UnixSocketBoardClient:
         "projects.needs_you_list": "needs_you_list",
     }
 
+    _CLI_INVOKE_METHODS = frozenset({
+        "projects.list_projects",
+        "projects.ref_lookup",
+        "projects.action_items_list",
+        "projects.action_items_archived_list",
+        "projects.action_items_search",
+        "projects.action_items_search_rebuild",
+        "projects.action_item_create",
+        "projects.action_item_update",
+        "projects.action_item_label",
+        "projects.action_item_updates_list",
+        "projects.action_item_update_add",
+        "projects.action_item_archive",
+        "projects.action_item_restore",
+        "projects.action_item_link_add",
+        "projects.action_item_check_duplicates",
+        "projects.action_dedupe_sweep",
+        "projects.action_dedupe_sweep_schedule_get",
+        "projects.action_dedupe_sweep_schedule_set",
+        "projects.project_doc_write",
+        "projects.project_doc_rename",
+        "projects.project_mockups_path",
+        "projects.project_mockups_new",
+        "comments.threads_list",
+        "comments.entries_list",
+        "comments.agent_reply",
+        "board.link_reattribute",
+        "board.backfill_git_work",
+        "board.jira_connections",
+        "board.jira_status",
+        "board.jira_connect",
+        "board.jira_list_projects",
+        "board.jira_project_links",
+        "board.jira_link_project",
+        "board.jira_list_statuses",
+        "board.jira_set_project",
+        "board.jira_set_status_mapping",
+        "board.jira_disconnect_impact",
+        "board.jira_disconnect",
+        "board.jira_sync_now",
+    })
+
+    binding: str | None = None
+
     def __init__(self, home: Path):
         self.home = Path(os.path.abspath(home.expanduser()))
         self.sock_path = self.home / "comment-reply" / "reply.sock"
 
-    def _call(self, method: str, args: dict) -> dict:
+    def _call(self, method: str, args: dict) -> Any:
         kind = self._METHOD_TO_KIND.get(method)
-        if not kind:
+        is_cli_invoke = False
+        if kind is not None:
+            payload = {"v": 1, "kind": kind, **{k: v for k, v in args.items() if v is not None}}
+            max_resp = self._LEGACY_RESPONSE_FRAME_MAX
+        elif method in self._CLI_INVOKE_METHODS:
+            is_cli_invoke = True
+            payload = {"v": 1, "kind": "cli_invoke", "method": method, "args": args}
+            max_resp = self._CLI_RESPONSE_FRAME_MAX
+        else:
             raise CliError(f"unsupported board unix-socket method {method!r}")
         try:
             st = os.lstat(self.sock_path)
@@ -270,17 +357,16 @@ class UnixSocketBoardClient:
             ) from exc
         if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.geteuid() or (stat.S_IMODE(st.st_mode) & 0o077):
             raise CliError("Lens local endpoint has unsafe ownership or permissions")
-        payload = {"v": 1, "kind": kind, **{k: v for k, v in args.items() if v is not None}}
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         frame = struct.pack(">I", len(encoded)) + encoded
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(15.0)
+                sock.settimeout(30.0 if is_cli_invoke else 15.0)
                 sock.connect(str(self.sock_path))
                 sock.sendall(frame)
                 header = _recv_exact(sock, 4)
                 (length,) = struct.unpack(">I", header)
-                if length == 0 or length > 512 * 1024:
+                if length == 0 or length > max_resp:
                     raise CliError("Invalid response length from Lens local endpoint")
                 raw = _recv_exact(sock, length)
         except (FileNotFoundError, ConnectionRefusedError) as exc:
@@ -294,7 +380,11 @@ class UnixSocketBoardClient:
         if not isinstance(response, dict) or not response.get("ok"):
             message = response.get("message") if isinstance(response, dict) else None
             code = response.get("code") if isinstance(response, dict) else None
-            raise CliError(str(message or code or "Lens refused the board inbox request"))
+            if is_cli_invoke and code == "invalid" and not message:
+                raise UnsupportedSocketKindError("Running Lens predates cli_invoke over reply.sock")
+            raise CliError(str(message or code or "Lens refused the local CLI request"))
+        if is_cli_invoke:
+            return response.get("result")
         return response
 
     async def invoke(self, method: str, args: dict):
@@ -454,6 +544,19 @@ async def execute(args, client, stdin) -> None:
             res = await client.invoke("projects.needs_you_list", payload)
             print(json.dumps(res, ensure_ascii=False))
             return
+    if args.noun == "mockups":
+        # T-1747: each project's own mock-ups folder (`<project home>/mockups/<topic>-mockups/`).
+        project_id = await _resolve_project_id(client, args.project)
+        if verb == "path":
+            result = await client.invoke("projects.project_mockups_path", {"project_id": project_id})
+        else:
+            result = await client.invoke("projects.project_mockups_new", {
+                "project_id": project_id,
+                "topic": args.topic,
+                "owner": args.owner or None,
+            })
+        print(result["path"])
+        return
     if args.noun == "page" and verb == "link-decisions":
         from lens.appspace import resolve_lens_data_home
         from lens.project_decision_links import link_decisions
@@ -497,6 +600,115 @@ async def execute(args, client, stdin) -> None:
             payload["link"] = f"lens://project/{result['project_id']}/{result['kind']}/{result['slug']}"
         print(json.dumps(payload, ensure_ascii=False))
         return
+    if args.noun == "jira":
+        if verb == "connections":
+            res = await client.invoke("board.jira_connections", {})
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        if verb == "project-links":
+            res = await client.invoke("board.jira_project_links", {
+                "includeDefault": bool(getattr(args, "include_default", False)),
+            })
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        if verb == "disconnect-impact":
+            res = await client.invoke("board.jira_disconnect_impact", {"connectionId": args.connection})
+            if not res.get("ok"):
+                raise CliError(str(res.get("error") or "Failed to inspect Jira disconnect impact"))
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        connection_id = str(getattr(args, "connection", "") or "").strip()
+        raw_project = getattr(args, "project", None) or ""
+        project_id = ""
+        if raw_project or not connection_id:
+            project_id, _project_name = await _resolve_ticket_project(client, raw_project)
+        if verb == "status":
+            res = await client.invoke("board.jira_status", {"projectId": project_id})
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        if verb == "connect":
+            token = ""
+            if getattr(args, "token_file", None):
+                token = Path(args.token_file).expanduser().read_text(encoding="utf-8").strip()
+            elif os.environ.get("LENS_JIRA_TOKEN"):
+                token = os.environ["LENS_JIRA_TOKEN"].strip()
+            elif not stdin.isatty():
+                token = stdin.read().strip()
+            payload_c: dict[str, Any] = {}
+            if connection_id:
+                payload_c["connectionId"] = connection_id
+            elif raw_project:
+                payload_c["projectId"] = project_id
+            if getattr(args, "label", None) is not None:
+                payload_c["label"] = args.label
+            if getattr(args, "site_url", None):
+                payload_c["siteUrl"] = args.site_url
+            if getattr(args, "email", None):
+                payload_c["email"] = args.email
+            if token:
+                payload_c["token"] = token
+            elif not connection_id:
+                raise CliError("Provide Jira API token via --token-file, LENS_JIRA_TOKEN, or stdin")
+            res = await client.invoke("board.jira_connect", payload_c)
+            if not res.get("ok"):
+                raise CliError(str(res.get("error") or "Jira connect failed"))
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        if verb == "projects":
+            payload_lp = {"connectionId": connection_id} if connection_id else {"projectId": project_id}
+            res = await client.invoke("board.jira_list_projects", payload_lp)
+            if not res.get("ok"):
+                raise CliError(str(res.get("error") or "Failed to list Jira projects"))
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        if verb == "link-project":
+            payload_link: dict[str, Any] = {
+                "projectId": project_id,
+                "connectionId": connection_id or None,
+                "jiraProjectKey": getattr(args, "jira_project_key", None) or None,
+            }
+            if getattr(args, "project_name", None):
+                payload_link["jiraProjectName"] = args.project_name
+            res = await client.invoke("board.jira_link_project", payload_link)
+            if not res.get("ok"):
+                raise CliError(str(res.get("error") or "Failed to link Jira project"))
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        if verb == "set-project":
+            payload_sp: dict[str, Any] = {
+                "projectId": project_id,
+                "projectKey": args.project_key,
+            }
+            if getattr(args, "project_name", None):
+                payload_sp["projectName"] = args.project_name
+            res = await client.invoke("board.jira_set_project", payload_sp)
+            if not res.get("ok"):
+                raise CliError(str(res.get("error") or "Failed to set Jira project"))
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        if verb == "disconnect":
+            payload_d = {"connectionId": connection_id} if connection_id else {"projectId": project_id}
+            res = await client.invoke("board.jira_disconnect", payload_d)
+            if not res.get("ok"):
+                raise CliError(str(res.get("error") or "Failed to disconnect Jira"))
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        if verb == "sync":
+            payload_sy: dict[str, Any] = {
+                "includeDone": bool(getattr(args, "include_done", False)),
+            }
+            if connection_id:
+                payload_sy["connectionId"] = connection_id
+            if raw_project or not connection_id:
+                payload_sy["projectId"] = project_id
+            if getattr(args, "item", None):
+                target_item = await load(client, args.item)
+                payload_sy["itemId"] = target_item["id"]
+            res = await client.invoke("board.jira_sync_now", payload_sy)
+            print(json.dumps(res, ensure_ascii=False))
+            if not res.get("ok"):
+                raise CliError(str(res.get("error") or "Jira sync finished with errors"))
+            return
     if args.noun == "thread":
         match = re.fullmatch(r"(T-[1-9][0-9]*)/(TH-[1-9][0-9]*)", args.ref.upper())
         if not match:
@@ -602,32 +814,82 @@ async def execute(args, client, stdin) -> None:
             "query": "",
         }))["items"]
         items.sort(key=lambda i: int(ticket_ref(i["ref"])[2:]) if i.get("ref") else 0, reverse=True)
-        for item in items[:args.limit]:
+        page = items[:args.limit]
+        if getattr(args, "as_json", False):
+            print(json.dumps({"items": page, "total": len(items), "truncated": len(items) > len(page)}, ensure_ascii=False))
+            return
+        for item in page:
             canon = f" -> {item['canonicalItemRef']}" if item.get("canonicalItemRef") else ""
             reason = f" ({item['archiveReason']})" if item.get("archiveReason") else ""
             print(f"{row(item)} [ARCHIVED{canon}]{reason}")
-        print(f"({len(items)} archived; showing {min(len(items), args.limit)})", file=sys.stderr)
+        print(f"({len(items)} archived; showing {len(page)})", file=sys.stderr)
         return
 
-    if verb in ("list", "search"):
-        items = (await client.invoke("projects.action_items_list", {}))["items"]
     if verb == "list":
+        items = (await client.invoke("projects.action_items_list", {}))["items"]
         items = [i for i in items if (args.all or (i.get("status") not in ("done", "cancelled") and not is_idea(i)))
                  and (not args.status or i.get("status") == args.status)
                  and (not args.assignee or assignee(i).lower() == args.assignee.lower())]
         items.sort(key=lambda i: int(ticket_ref(i["ref"])[2:]), reverse=True)
-        for item in items[:args.limit]:
+        page = items[:args.limit]
+        if getattr(args, "as_json", False):
+            print(json.dumps({"items": page, "total": len(items), "truncated": len(items) > len(page)}, ensure_ascii=False))
+            return
+        for item in page:
             print(row(item))
-        print(f"({len(items)} matching; showing {min(len(items), args.limit)})", file=sys.stderr)
+        print(f"({len(items)} matching; showing {len(page)})", file=sys.stderr)
         return
     if verb == "search":
-        print_hits(search(items, args.words, args.all), args.words, args.limit)
+        if getattr(args, "rebuild", False):
+            res = await client.invoke("projects.action_items_search_rebuild", {})
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        if not getattr(args, "words", None):
+            raise CliError("provide search words or --rebuild")
+        search_payload: dict[str, Any] = {
+            "query": args.words,
+            "include_closed": True,
+            "include_ideas": bool(args.all),
+            "include_archived": False,
+            "limit": args.limit,
+        }
+        if getattr(args, "project", None):
+            search_payload["project_id"] = await _resolve_project_id(client, args.project)
+        try:
+            res = await client.invoke("projects.action_items_search", search_payload)
+        except CliError as exc:
+            # Graceful fallback only when connected to an older Lens binary lacking action_items_search.
+            if "unknown" not in str(exc).lower() and "not allowed" not in str(exc).lower() and "method" not in str(exc).lower():
+                raise
+            items = (await client.invoke("projects.action_items_list", {}))["items"]
+            print_hits(search(items, args.words, args.all), args.words, args.limit)
+            return
+        if getattr(args, "as_json", False):
+            print(json.dumps(res, ensure_ascii=False))
+            return
+        matches = res.get("matches") or []
+        if not matches:
+            print("no matches")
+            return
+        for m in matches[:args.limit]:
+            score = float(m.get("score") or 0.0)
+            kind = str(m.get("matchKind") or "lexical")
+            ref_str = str(m.get("ref") or "?")
+            status_str = str(m.get("status") or "")
+            prio_str = str(m.get("priority") or "")
+            title_str = str(m.get("title") or "")[:90]
+            print(f"[{score:.2f} {kind}] {ref_str:>7}  {status_str:<11} {prio_str:<7} {title_str}")
         return
     if verb == "create":
         description = stdin.read().strip()
         if not description:
             raise CliError("give the description on stdin (current truth only)")
         check_manual_entry("ticket", args.title)
+        from lens.domains.projects.action_item_labels import validate_labels_for_write
+        try:
+            validated_labels = validate_labels_for_write(args.label or [])
+        except ValueError as exc:
+            raise CliError(str(exc)) from exc
         if getattr(args, "force", False) and not getattr(args, "distinct_reason", None):
             raise CliError(
                 "--force bypass is removed (D-111a); choose --add-update-to T-N, --link-to T-N, or --distinct-reason '...'",
@@ -644,7 +906,7 @@ async def execute(args, client, stdin) -> None:
             check = await client.invoke("projects.action_item_check_duplicates", {
                 "title": args.title,
                 "description": description,
-                "labels": args.label or [],
+                "labels": validated_labels,
                 "project_id": project_id,
                 "include_cross_project": not bool(project_id),
                 "limit": 5,
@@ -684,7 +946,7 @@ async def execute(args, client, stdin) -> None:
         now = int(time.time() * 1000)
         item = {"id": "board-" + uuid.uuid4().hex, "title": args.title, "description": description,
                 "createdAt": now, "updatedAt": now, "status": args.status, "priority": args.priority,
-                "labels": args.label or [], "parent_id": None,
+                "labels": validated_labels, "parent_id": None,
                 "egregoreProjectId": project_id, "project": project_name,
                 "origin": {"type": "agent", "id": args.who}}
         if args.assignee:
@@ -703,15 +965,24 @@ async def execute(args, client, stdin) -> None:
 
     item = await load(client, args.a if verb == "link" else args.ref)
     if verb == "show":
+        updates = await client.invoke("projects.action_item_updates_list", {"item_id": item["id"]})
+        pages = await threads(client, item)
+        if getattr(args, "as_json", False):
+            payload = dict(item)
+            payload["updates"] = (updates.get("updates") or [])[:args.updates]
+            payload["threads"] = [p["thread"] for p in pages]
+            print(json.dumps(payload, ensure_ascii=False))
+            return
         print(row(item))
+        jira_meta = (item.get("metadata") or {}).get("jira") if isinstance(item.get("metadata"), dict) else None
+        if isinstance(jira_meta, dict) and jira_meta.get("issueKey"):
+            print(f"jira: {jira_meta['issueKey']} ({jira_meta.get('syncState', 'synced')}) {jira_meta.get('url', '')}")
         print(f"labels: {', '.join(item.get('labels') or [])}   idea: {is_idea(item)}")
         print("\n" + (item.get("description") or "(no description)").strip() + "\n")
-        updates = await client.invoke("projects.action_item_updates_list", {"item_id": item["id"]})
         if updates["updates"] and args.updates:
             print("Recent updates:")
             for update in updates["updates"][:args.updates]:
                 print(f"  {update['author'] or '-'}: {' '.join(update['body'].split())[:220]}")
-        pages = await threads(client, item)
         if pages:
             print("Comment threads: " + ", ".join(f"{p['thread']['ref']} ({p['thread']['state']}) {p['thread'].get('title') or ''}" for p in pages))
         return
@@ -750,6 +1021,21 @@ async def execute(args, client, stdin) -> None:
             "source_item_id": item["id"], "target_item_id": target["id"], "kind": args.kind, "created_by": args.who,
             "expected_source_project_id": item.get("egregoreProjectId") or "",
             "expected_target_project_id": target.get("egregoreProjectId") or "",
+        })
+    elif verb == "label":
+        from lens.domains.projects.action_item_labels import normalize_label
+        try:
+            normalized_label = normalize_label(args.label)
+        except ValueError as exc:
+            raise CliError(str(exc)) from exc
+        result = await client.invoke("projects.action_item_label", {
+            "id": item["id"],
+            "action": args.label_action,
+            "label": normalized_label,
+            "expected_updated_at": item["updatedAt"],
+            "expected_project_id": item.get("egregoreProjectId") or "",
+            "update_author": args.who,
+            "update_source": "cli",
         })
     else:
         note: str | None = None
@@ -835,14 +1121,16 @@ def parser() -> argparse.ArgumentParser:
         "create",
         "reattribute",
         "backfill-git-work",
+        "label",
     ):
         command = tickets.add_parser(verb)
-        if verb not in ("list", "search", "check-duplicates", "dedupe-sweep", "create", "link", "reattribute", "backfill-git-work"):
+        if verb not in ("list", "search", "check-duplicates", "dedupe-sweep", "create", "link", "reattribute", "backfill-git-work", "label"):
             command.add_argument("ref")
         if verb == "list":
             command.add_argument("--status")
             command.add_argument("--assignee")
             command.add_argument("--archived", action="store_true", help="List archived tickets")
+            command.add_argument("--json", dest="as_json", action="store_true", help="Output JSON")
         if verb in ("list", "search"):
             command.add_argument("--all", action="store_true")
             command.add_argument("--limit", type=positive, default=50 if verb == "list" else 20)
@@ -867,8 +1155,12 @@ def parser() -> argparse.ArgumentParser:
             sched_group.add_argument("--resume", action="store_true", help="Resume the weekly duplicate sweep")
         if verb == "show":
             command.add_argument("--updates", type=positive, default=8)
+            command.add_argument("--json", dest="as_json", action="store_true", help="Output JSON")
         if verb == "search":
-            command.add_argument("words", type=nonempty)
+            command.add_argument("words", nargs="?", type=nonempty)
+            command.add_argument("--project", default=None, help="Filter search to one project id or name")
+            command.add_argument("--json", dest="as_json", action="store_true", help="Output JSON")
+            command.add_argument("--rebuild", action="store_true", help="Rebuild the local ticket search index from scratch")
         if verb == "update":
             command.add_argument("text")
             command.add_argument("--kind", choices=KINDS, default="note")
@@ -894,6 +1186,13 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--recordings-dir", action="append", help="Override PACT recording root(s)")
             command.add_argument("--max-files", type=positive, default=200)
             command.add_argument("--dry-run", action="store_true")
+        if verb == "label":
+            label_actions = command.add_subparsers(dest="label_action", required=True)
+            for laction in ("add", "remove"):
+                lcmd = label_actions.add_parser(laction)
+                lcmd.add_argument("ref")
+                lcmd.add_argument("label", type=nonempty)
+                lcmd.add_argument("--who", default=os.environ.get("LENS_WHO"))
         if verb == "create":
             command.add_argument("--assignee", type=nonempty)
             command.add_argument("--priority", default="medium")
@@ -905,14 +1204,61 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--link-kind", choices=("relates_to", "regression_of", "supersedes", "duplicates"), default="relates_to")
             command.add_argument("--distinct-reason", type=nonempty, help="Required rationale when filing a distinct ticket despite a strong match")
             command.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
-        if verb not in ("list", "show", "search", "check-duplicates", "backfill-git-work"):
+        if verb not in ("list", "show", "search", "check-duplicates", "backfill-git-work", "label"):
             command.add_argument("--who", default=os.environ.get("LENS_WHO"))
+    mockups = nouns.add_parser("mockups", help="A project's own mock-ups folder (T-1747)").add_subparsers(dest="verb", required=True)
+    mockups_path = mockups.add_parser("path", help="Print the project's mock-ups folder")
+    mockups_path.add_argument("project", type=nonempty, help="Project id or name")
+    mockups_new = mockups.add_parser("new", help="Create <topic>-mockups/ with .mockup-owner (idempotent) and print its path")
+    mockups_new.add_argument("project", type=nonempty, help="Project id or name")
+    mockups_new.add_argument("topic", type=mockup_topic, help="kebab-case topic, e.g. t1747-project-folder")
+    mockups_new.add_argument("--owner", default=os.environ.get("LENS_WHO") or os.environ.get("NEXUS_NAME") or "",
+                             help="Who made the mock-ups (default: LENS_WHO or NEXUS_NAME)")
     discussion = nouns.add_parser("thread").add_subparsers(dest="verb", required=True)
     for verb in ("history", "reply"):
         command = discussion.add_parser(verb)
         command.add_argument("ref")
         if verb == "reply":
             command.add_argument("--who", default=os.environ.get("LENS_WHO"))
+    jira_cmds = nouns.add_parser("jira", help="Action Board <-> Jira Cloud sync").add_subparsers(dest="verb", required=True)
+    for jverb in (
+        "connections",
+        "project-links",
+        "link-project",
+        "disconnect-impact",
+        "status",
+        "connect",
+        "projects",
+        "set-project",
+        "disconnect",
+        "sync",
+    ):
+        jcmd = jira_cmds.add_parser(jverb)
+        if jverb == "project-links":
+            jcmd.add_argument("--include-default", action="store_true", help="Include default unassigned board row")
+            continue
+        if jverb == "connections":
+            continue
+        if jverb == "disconnect-impact":
+            jcmd.add_argument("--connection", required=True, type=nonempty, help="Jira connection id")
+            continue
+        jcmd.add_argument("--project", default="", help="Lens project id or name (defaults to env or default board)")
+        if jverb in ("connect", "projects", "link-project", "disconnect", "sync"):
+            jcmd.add_argument("--connection", default="", help="Board-level Jira connection id")
+        if jverb == "connect":
+            jcmd.add_argument("--label", default=None, help="Optional human label for the Jira connection")
+            jcmd.add_argument("--site-url", default="", help="Jira Cloud site URL (https://<site>.atlassian.net)")
+            jcmd.add_argument("--email", default="", help="Atlassian account email")
+            jcmd.add_argument("--token-file", type=Path, help="Path to file containing the Jira API token (or use LENS_JIRA_TOKEN / stdin)")
+        if jverb == "link-project":
+            jcmd.add_argument("jira_project_key", nargs="?", default="", help="Jira project key (omit to unlink)")
+            jcmd.add_argument("--name", dest="project_name", default="", help="Optional Jira project display name")
+        if jverb == "set-project":
+            jcmd.add_argument("project_key", type=nonempty, help="Jira project key (e.g. DEMO)")
+            jcmd.add_argument("--name", dest="project_name", default="", help="Optional Jira project display name")
+        if jverb == "sync":
+            jcmd.add_argument("--item", default="", help="Optional ticket ref (e.g. T-42) to sync individually")
+            jcmd.add_argument("--include-done", action="store_true", help="Also push unlinked done/cancelled tickets")
     msg_cmd = plugins.add_parser("msg")
     msg_cmd.add_argument("to", type=nonempty)
     msg_cmd.add_argument("--priority", choices=("urgent", "normal"), default="normal")
@@ -969,6 +1315,10 @@ def main(argv: list[str] | None = None) -> int:
     if words[:3] == ["projects", "page", "check"]:
         from lens.project_document_rules import main as check
         return check(words[3:])
+    if words[:1] == ["mockups"]:
+        # Design runs publish on disk (C47 R3); no running Lens is needed.
+        from lens.domains.design_runs.manifest import main as mockups
+        return mockups(words[1:])
     args = parser().parse_args(argv)
     try:
         if hasattr(args, "who"):
@@ -984,6 +1334,22 @@ def main(argv: list[str] | None = None) -> int:
             board_client = UnixSocketBoardClient(home)
             asyncio.run(execute(args, board_client, sys.stdin))
             return 0
+
+        use_fast_socket = (
+            args.plugin == "projects"
+            and not os.environ.get("LENS_CDP_URL")
+            and not (getattr(args, "noun", None) == "page" and getattr(args, "verb", None) == "link-decisions")
+        )
+        if use_fast_socket:
+            # T-1692: route `lens projects ticket|thread|page save|rename` through the pure-stdlib
+            # 0600 Unix socket (`reply.sock`), avoiding ~320ms of pydantic/aiohttp/CDP overhead.
+            # Falls back to CDP ONLY if the running Lens predates `cli_invoke` (before execution).
+            sock_client = UnixSocketBoardClient(home)
+            try:
+                asyncio.run(execute(args, sock_client, sys.stdin))
+                return 0
+            except UnsupportedSocketKindError:
+                pass
 
         async def run():
             import aiohttp

@@ -214,7 +214,8 @@ function ChatTurnImpl({
     const outgoing = metadata?.outgoingStatus;
     const outgoingStatus = outgoing === "sending" || outgoing === "sent" || outgoing === "in_context" ||
       outgoing === "delivered" || outgoing === "unconfirmed" || outgoing === "failed" ? outgoing : undefined;
-    const outgoingWaiting = metadata?.outgoingWaiting === "compacting" || metadata?.outgoingWaiting === "busy"
+    const outgoingWaiting = metadata?.outgoingWaiting === "compacting" || metadata?.outgoingWaiting === "busy" ||
+      metadata?.outgoingWaiting === "peer"
       ? metadata.outgoingWaiting
       : undefined;
     const outgoingTier = typeof metadata?.outgoingTier === "string" ? metadata.outgoingTier : undefined;
@@ -222,6 +223,9 @@ function ChatTurnImpl({
       metadata?.deliveryStatus === "not_delivered" ? "not_delivered" : undefined;
     const reason = deliveryStatus ? metadata?.deliveryReason : metadata?.outgoingReason;
     const deliveryReason = typeof reason === "string" ? reason.trim() || undefined : undefined;
+    const deliveryRecipient = deliveryStatus && typeof metadata?.deliveryRecipient === "string"
+      ? metadata.deliveryRecipient.trim() || undefined
+      : undefined;
     const retryId = typeof metadata?.outgoingRowId === "string" ? metadata.outgoingRowId : null;
     const retryAction = !deliveryStatus && outgoingStatus === "failed" &&
       metadata?.outgoingRetryable === true && retryId && rowActions.retryOutgoing
@@ -248,6 +252,7 @@ function ChatTurnImpl({
           peerConversationCopy={isPeerConversationCopy}
           deliveryStatus={deliveryStatus}
           deliveryReason={deliveryReason}
+          deliveryRecipient={deliveryRecipient}
           outgoingStatus={outgoingStatus}
           outgoingWaiting={outgoingWaiting}
           outgoingTier={outgoingTier}
@@ -459,6 +464,7 @@ function UserBubble({
   peerConversationCopy = false,
   deliveryStatus,
   deliveryReason,
+  deliveryRecipient,
   outgoingStatus,
   outgoingWaiting,
   outgoingTier,
@@ -482,8 +488,11 @@ function UserBubble({
   peerConversationCopy?: boolean;
   deliveryStatus?: "not_delivered";
   deliveryReason?: string;
+  /** Who a Not delivered message did not reach, when known. */
+  deliveryRecipient?: string;
   outgoingStatus?: "sending" | "sent" | "in_context" | "delivered" | "unconfirmed" | "failed";
-  outgoingWaiting?: "busy" | "compacting";
+  /** `peer`: held for an away remote machine; the label is `deliveryReason`. */
+  outgoingWaiting?: "busy" | "compacting" | "peer";
   outgoingTier?: string;
   onQuote?: (event: MouseEvent<HTMLElement>) => void;
   onCopy?: () => Promise<void>;
@@ -493,11 +502,14 @@ function UserBubble({
   retryInPlace?: boolean;
 }) {
   const status = deliveryStatus ?? outgoingStatus;
+  const peerWaiting = status === "sent" && outgoingWaiting === "peer";
   const waitingLabel = status === "sent" && outgoingWaiting === "compacting"
     ? "Compacting…"
     : status === "sent" && outgoingWaiting === "busy"
       ? "Waiting for agent…"
-      : undefined;
+      : peerWaiting
+        ? sentenceCase(deliveryReason || "Waiting for the remote machine")
+        : undefined;
   const statusIsCheckmark = !waitingLabel && (status === "sent" || status === "in_context");
   const statusAriaLabel = waitingLabel
     ? undefined
@@ -509,6 +521,7 @@ function UserBubble({
   const statusLabel = waitingLabel
     ? waitingLabel
     : status === "sending" ? "Sending…"
+    : status === "not_delivered" && deliveryRecipient ? `Not delivered to ${deliveryRecipient}`
     : status === "not_delivered" || status === "failed" ? "Not delivered"
     : status === "unconfirmed" ? "Delivery unconfirmed"
     : status === "delivered" ? "Delivered"
@@ -571,7 +584,7 @@ function UserBubble({
           >
             <span className={statusIsCheckmark ? "lens-chat-user-delivery-check" : "lens-chat-user-delivery-label"}>
               {statusLabel}
-              {!statusIsCheckmark && deliveryReason ? ` · ${humanErrorMessage(deliveryReason, "")}` : ""}
+              {!statusIsCheckmark && !peerWaiting && deliveryReason ? ` · ${humanErrorMessage(deliveryReason, "")}` : ""}
             </span>
             {handleResend ? (
               <button
@@ -792,6 +805,10 @@ function TurnActionRow({
       )}
     </div>
   );
+}
+
+function sentenceCase(text: string): string {
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
 }
 
 function formatMessageTimestamp(timestamp?: number | null): string | null {

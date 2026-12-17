@@ -5,6 +5,12 @@ import {
   type JobRoleColorToken,
   type JobRoleIconId,
 } from "@/ui/design/patterns/badges/jobRoleVisuals";
+import {
+  hydrateProjectRoles,
+  readProjectRoles,
+  subscribeProjectRoles,
+  updateProjectRoleDefinitionsState,
+} from "@/stores/roles/projectRoles";
 
 export type JobRoleDefinition = Readonly<{
   id: string;
@@ -19,6 +25,8 @@ export type ResolvedJobRole = Readonly<{
   icon: JobRoleIconId;
   color: JobRoleColorToken;
   custom: boolean;
+  /** True when resolved from a project's retired role history via `includeRetired: true` (T-1769). */
+  retired?: boolean;
 }>;
 
 export const STORAGE_KEY = "lens.agent-job-roles.v1";
@@ -450,6 +458,332 @@ export function useJobRoles(): readonly JobRoleDefinition[] {
     readJobRoles,
     () => DEFAULT_ROLE_LIST,
   );
+}
+
+// ---------------------------------------------------------------------------
+// Per-project role definitions (T-1769)
+// ---------------------------------------------------------------------------
+
+const EMPTY_STRING_LIST: readonly string[] = Object.freeze([]);
+const EMPTY_ROLE_LIST: readonly JobRoleDefinition[] = Object.freeze([]);
+
+function cleanProjectId(projectId: string | null | undefined): string {
+  return typeof projectId === "string" ? projectId.trim() : "";
+}
+
+/** Read one project's active role definitions. Falls back to legacy global roles until
+ *  this project has explicit/migrated definitions stored. Referentially stable for hooks. */
+export function readProjectJobRoles(
+  projectId: string | null | undefined,
+): readonly JobRoleDefinition[] {
+  const pid = cleanProjectId(projectId);
+  if (!pid) return readJobRoles();
+  const state = readProjectRoles(pid);
+  if (state.definitions !== undefined) return state.definitions;
+  return readJobRoles();
+}
+
+export function readProjectRetiredJobRoleIds(
+  projectId: string | null | undefined,
+): readonly string[] {
+  const pid = cleanProjectId(projectId);
+  if (!pid) return readState().retiredIds;
+  const state = readProjectRoles(pid);
+  if (state.definitions !== undefined) return state.retiredRoleIds ?? EMPTY_STRING_LIST;
+  return readState().retiredIds;
+}
+
+export function readProjectRetiredJobRoles(
+  projectId: string | null | undefined,
+): readonly JobRoleDefinition[] {
+  const pid = cleanProjectId(projectId);
+  if (!pid) return EMPTY_ROLE_LIST;
+  const state = readProjectRoles(pid);
+  return state.retiredDefinitions ?? EMPTY_ROLE_LIST;
+}
+
+export function isProjectRetiredJobRoleId(
+  projectId: string | null | undefined,
+  rawId: string | null | undefined,
+): boolean {
+  const trimmed = typeof rawId === "string" ? rawId.trim() : "";
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  return readProjectRetiredJobRoleIds(projectId).some((id) => id.toLowerCase() === lower);
+}
+
+/** Resolve a role id/label inside one project.
+ *  - Active choices and legacy fallback (`includeRetired` falsy) exclude retired IDs (return `null`).
+ *  - History display (`includeRetired: true`) resolves retired IDs from `retiredDefinitions`
+ *    (or default metadata) with `retired: true`. */
+export function resolveProjectJobRole(
+  projectId: string | null | undefined,
+  rawValue: string | null | undefined,
+  options?: {
+    roles?: readonly JobRoleDefinition[];
+    includeRetired?: boolean;
+  },
+): ResolvedJobRole | null {
+  const trimmed = typeof rawValue === "string" ? rawValue.trim() : "";
+  if (!trimmed) return null;
+  const pid = cleanProjectId(projectId);
+  const roles = options?.roles ?? readProjectJobRoles(pid);
+  const lowered = trimmed.toLowerCase();
+  const byId = roles.find((role) => role.id === trimmed || role.id.toLowerCase() === lowered);
+  if (byId) {
+    return {
+      id: byId.id,
+      label: byId.label,
+      icon: byId.icon,
+      color: byId.color,
+      custom: false,
+    };
+  }
+  if (pid ? isProjectRetiredJobRoleId(pid, trimmed) : isRetiredJobRoleId(trimmed)) {
+    if (!options?.includeRetired) return null;
+    const retiredMatch =
+      readProjectRetiredJobRoles(pid).find((r) => r.id.toLowerCase() === lowered) ??
+      DEFAULT_JOB_ROLES.find((r) => r.id.toLowerCase() === lowered);
+    if (retiredMatch) {
+      return {
+        id: retiredMatch.id,
+        label: retiredMatch.label,
+        icon: retiredMatch.icon,
+        color: retiredMatch.color,
+        custom: false,
+        retired: true,
+      };
+    }
+    return {
+      id: trimmed,
+      label: trimmed,
+      icon: "tag",
+      color: "neutral",
+      custom: true,
+      retired: true,
+    };
+  }
+  const byLabel = roles.find((role) => role.label.trim().toLowerCase() === lowered);
+  if (byLabel) {
+    return {
+      id: byLabel.id,
+      label: byLabel.label,
+      icon: byLabel.icon,
+      color: byLabel.color,
+      custom: false,
+    };
+  }
+  return {
+    id: trimmed,
+    label: trimmed,
+    icon: "tag",
+    color: "neutral",
+    custom: true,
+  };
+}
+
+export function addProjectJobRole(
+  projectId: string,
+  input: {
+    label: string;
+    icon?: JobRoleIconId;
+    color?: JobRoleColorToken;
+  },
+): JobRoleDefinition {
+  const pid = cleanProjectId(projectId);
+  if (!pid) return addJobRole(input);
+  const label = input.label.trim();
+  if (!label) {
+    throw new Error("Role name cannot be empty.");
+  }
+  let created!: JobRoleDefinition;
+  updateProjectRoleDefinitionsState(pid, (current) => {
+    const duplicate = current.definitions.some(
+      (role) => role.label.trim().toLowerCase() === label.toLowerCase(),
+    );
+    if (duplicate) {
+      throw new Error(`A job role named "${label}" already exists.`);
+    }
+    created = {
+      id: uniqueRoleId(label, current.definitions, current.retiredRoleIds),
+      label,
+      icon: isJobRoleIconId(input.icon) ? input.icon : "tag",
+      color: isJobRoleColorToken(input.color) ? input.color : "neutral",
+    };
+    return {
+      definitions: [...current.definitions, created],
+      retiredRoleIds: current.retiredRoleIds,
+      retiredDefinitions: current.retiredDefinitions,
+    };
+  });
+  return created;
+}
+
+export function updateProjectJobRole(
+  projectId: string,
+  id: string,
+  patch: {
+    label?: string;
+    icon?: JobRoleIconId;
+    color?: JobRoleColorToken;
+  },
+): JobRoleDefinition {
+  const pid = cleanProjectId(projectId);
+  if (!pid) return updateJobRole(id, patch);
+  let updated!: JobRoleDefinition;
+  updateProjectRoleDefinitionsState(pid, (current) => {
+    const index = current.definitions.findIndex((role) => role.id === id);
+    if (index < 0) {
+      throw new Error(`Job role "${id}" does not exist.`);
+    }
+    const existing = current.definitions[index]!;
+    let nextLabel = existing.label;
+    if (patch.label !== undefined) {
+      const trimmed = patch.label.trim();
+      if (!trimmed) {
+        throw new Error("Role name cannot be empty.");
+      }
+      const duplicate = current.definitions.some(
+        (role) =>
+          role.id !== id &&
+          role.label.trim().toLowerCase() === trimmed.toLowerCase(),
+      );
+      if (duplicate) {
+        throw new Error(`A job role named "${trimmed}" already exists.`);
+      }
+      nextLabel = trimmed;
+    }
+    updated = {
+      id: existing.id,
+      label: nextLabel,
+      icon: patch.icon !== undefined && isJobRoleIconId(patch.icon) ? patch.icon : existing.icon,
+      color: patch.color !== undefined && isJobRoleColorToken(patch.color) ? patch.color : existing.color,
+    };
+    return {
+      definitions: current.definitions.map((role, idx) => (idx === index ? updated : role)),
+      retiredRoleIds: current.retiredRoleIds,
+      retiredDefinitions: current.retiredDefinitions,
+    };
+  });
+  return updated;
+}
+
+export function deleteProjectJobRole(
+  projectId: string,
+  id: string,
+): JobRoleDefinition | null {
+  const pid = cleanProjectId(projectId);
+  if (!pid) return deleteJobRole(id);
+  let deleted: JobRoleDefinition | null = null;
+  updateProjectRoleDefinitionsState(pid, (current) => {
+    const target = current.definitions.find((role) => role.id === id) ?? null;
+    if (!target) return current;
+    deleted = target;
+    const nextDefs = current.definitions.filter((role) => role.id !== id);
+    const lower = target.id.toLowerCase();
+    const nextRetired = current.retiredRoleIds.some((item) => item.toLowerCase() === lower)
+      ? current.retiredRoleIds
+      : [...current.retiredRoleIds, target.id];
+    const nextRetiredDefs = [
+      ...current.retiredDefinitions.filter((item) => item.id.toLowerCase() !== lower),
+      target,
+    ];
+    return {
+      definitions: nextDefs,
+      retiredRoleIds: nextRetired,
+      retiredDefinitions: nextRetiredDefs,
+    };
+  });
+  return deleted;
+}
+
+export function restoreProjectJobRole(
+  projectId: string,
+  role: JobRoleDefinition,
+  index?: number,
+): JobRoleDefinition {
+  const pid = cleanProjectId(projectId);
+  if (!pid) return restoreJobRole(role, index);
+  const id = role.id.trim().toLowerCase();
+  const label = role.label.trim();
+  if (!id || !label) {
+    throw new Error("Cannot restore a job role without id and label.");
+  }
+  let restored!: JobRoleDefinition;
+  updateProjectRoleDefinitionsState(pid, (current) => {
+    if (current.definitions.some((item) => item.id.toLowerCase() === id)) {
+      throw new Error(`Job role ID "${id}" is already active.`);
+    }
+    if (current.definitions.some((item) => item.label.trim().toLowerCase() === label.toLowerCase())) {
+      throw new Error(`A job role named "${label}" already exists.`);
+    }
+    restored = {
+      id,
+      label,
+      icon: isJobRoleIconId(role.icon) ? role.icon : "tag",
+      color: isJobRoleColorToken(role.color) ? role.color : "neutral",
+    };
+    const insertAt =
+      typeof index === "number" && Number.isFinite(index)
+        ? Math.max(0, Math.min(Math.trunc(index), current.definitions.length))
+        : current.definitions.length;
+    const nextDefs = [...current.definitions];
+    nextDefs.splice(insertAt, 0, restored);
+    return {
+      definitions: nextDefs,
+      retiredRoleIds: current.retiredRoleIds.filter((item) => item.toLowerCase() !== id),
+      retiredDefinitions: current.retiredDefinitions.filter((item) => item.id.toLowerCase() !== id),
+    };
+  });
+  return restored;
+}
+
+export function resetProjectJobRoles(projectId: string): readonly JobRoleDefinition[] {
+  const pid = cleanProjectId(projectId);
+  if (!pid) return resetJobRoles();
+  const next = updateProjectRoleDefinitionsState(pid, (current) => {
+    const remainingRetired = current.retiredRoleIds.filter(
+      (id) => !DEFAULT_ROLE_ID_SET.has(id.toLowerCase()),
+    );
+    const remainingRetiredDefs = current.retiredDefinitions.filter(
+      (item) => !DEFAULT_ROLE_ID_SET.has(item.id.toLowerCase()),
+    );
+    return {
+      definitions: cloneDefaultRoles(),
+      retiredRoleIds: remainingRetired,
+      retiredDefinitions: remainingRetiredDefs,
+    };
+  });
+  return next.definitions ?? DEFAULT_ROLE_LIST;
+}
+
+export function subscribeProjectJobRoles(listener: () => void): () => void {
+  const unsubProject = subscribeProjectRoles(listener);
+  const unsubGlobal = subscribeJobRoles(listener);
+  return () => {
+    unsubProject();
+    unsubGlobal();
+  };
+}
+
+export function useProjectJobRoles(
+  projectId: string | null | undefined,
+): readonly JobRoleDefinition[] {
+  const pid = cleanProjectId(projectId);
+  return useSyncExternalStore(
+    subscribeProjectJobRoles,
+    () => readProjectJobRoles(pid),
+    () => DEFAULT_ROLE_LIST,
+  );
+}
+
+export async function hydrateProjectJobRoles(
+  projectId: string,
+): Promise<readonly JobRoleDefinition[]> {
+  const pid = cleanProjectId(projectId);
+  if (!pid) return readJobRoles();
+  const state = await hydrateProjectRoles(pid);
+  return state.definitions ?? readProjectJobRoles(pid);
 }
 
 export function resetJobRolesStoreForTest(): void {

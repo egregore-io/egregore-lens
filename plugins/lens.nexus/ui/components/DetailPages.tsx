@@ -73,6 +73,7 @@ import "./detailPages.css";
 const NO_SUB = () => () => {};
 
 function openView(ui: NexusUi, params: Record<string, string>) {
+  if (params.view === "settings" && !params.model && ui.ctx.nav.openSettings?.("settings", params.section)) return;
   ui.ctx.nav.openSurface("nexus", params, { title: "Nexus" });
 }
 

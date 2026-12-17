@@ -121,6 +121,7 @@ export interface ProjectMeta {
   status_revision?: number;
   color?: string | null;
   icon?: string | null;
+  appearance?: Record<string, unknown> | null;
 }
 
 export interface ProjectListResult {
@@ -1878,6 +1879,21 @@ export async function openProjectWorkspaceFolder(
   });
 }
 
+/** T-1747: a project's own mock-ups folder (`<project home>/mockups`). Read-only; creates nothing. */
+export interface ProjectMockupsPathResult {
+  project_id: string;
+  path: string;
+  exists: boolean;
+}
+
+export async function readProjectMockupsPath(
+  project_id: string,
+): Promise<ProjectMockupsPathResult> {
+  return invokeBackend<ProjectMockupsPathResult>("projects.project_mockups_path", {
+    project_id,
+  });
+}
+
 export async function projectGitChanges(input: {
   project_id?: string | null;
   resource_id?: string | null;
@@ -1994,6 +2010,44 @@ export async function resolveProjectPlanComment(
 
 export async function listActionItems(): Promise<ActionItemsListResult> {
   return invokeBackend<ActionItemsListResult>("board.items_list", { projection: "lens" });
+}
+
+export interface BoardSearchMatch {
+  itemId: string;
+  ref?: string | null;
+  title?: string;
+  status?: string;
+  priority?: string;
+  projectId?: string;
+  score?: number;
+  denseScore?: number;
+  lexicalScore?: number;
+  matchKind?: "exact_ref" | "hybrid" | "semantic" | "lexical";
+  passage: string;
+  highlight?: string;
+}
+
+export interface BoardSearchResult {
+  matches: BoardSearchMatch[];
+  mode?: "exact_ref" | "hybrid" | "lexical_fallback";
+  modelId?: string;
+  total?: number;
+  elapsedMs?: number;
+}
+
+export async function searchBoardItems(args: {
+  query: string;
+  projectId?: string;
+  limit: number;
+}): Promise<BoardSearchResult> {
+  return invokeBackend<BoardSearchResult>("projects.action_items_search", {
+    query: args.query,
+    ...(args.projectId !== undefined ? { project_id: args.projectId } : {}),
+    include_closed: true,
+    include_ideas: true,
+    include_archived: false,
+    limit: args.limit,
+  });
 }
 
 export async function actionBoardChangesSince(afterSeq: number): Promise<ActionBoardChangesSinceResult> {
@@ -2209,6 +2263,272 @@ export function getClosePolicy(projectId: string) {
 }
 export function setClosePolicy(projectId: string, policy: ProjectClosePolicy) {
   return invokeBackend<BoardResult<{ projectId: string; policy: ProjectClosePolicy }>>("board.close_policy_set", { projectId, policy });
+}
+
+/**
+ * T-1733: Action Board <-> Jira, one connection per Lens project
+ * (`projectId` = egregoreProjectId; "" = the default board). Times are epoch
+ * ms. The status read NEVER carries the API token; only `jira_connect` sends
+ * one, and nothing here logs or keeps it.
+ */
+export type JiraAuthState = "ok" | "token_rejected";
+export interface JiraWorkflowStatus {
+  id: string;
+  name: string;
+  category: "new" | "indeterminate" | "done" | string;
+}
+export interface JiraStatusMappingError {
+  lensStatus: string;
+  jiraStatusId: string;
+}
+export interface JiraStatus {
+  ok: boolean;
+  connected: boolean;
+  connectionId?: string;
+  label?: string;
+  tokenSet: boolean;
+  siteUrl?: string;
+  email?: string;
+  accountName?: string;
+  projectKey?: string;
+  projectName?: string;
+  lastSyncAt?: number;
+  lastError?: string;
+  polling: boolean;
+  authState?: JiraAuthState;
+  tokenRejected?: boolean;
+  authError?: string;
+  statusMapping?: Record<string, string>;
+  statusMappingErrors?: JiraStatusMappingError[];
+  pushedCount?: number;
+  pulledCount?: number;
+  lastPushedCount?: number;
+  lastPulledCount?: number;
+  linkedCount?: number;
+  error?: string;
+}
+export interface JiraConnectionSummary {
+  connectionId: string;
+  label: string;
+  siteUrl: string;
+  email: string;
+  accountName?: string;
+  tokenSet: boolean;
+  authState: JiraAuthState;
+  tokenRejected: boolean;
+  authError?: string;
+  polling: boolean;
+  lastSyncAt?: number;
+  lastCheckAt?: number;
+  lastSuccessfulCheckAt?: number;
+  lastError?: string;
+  linkedProjectsCount: number;
+  pushedCount: number;
+  pulledCount: number;
+  linkedCount: number;
+}
+export interface JiraConnectionsResult {
+  ok: boolean;
+  connections: JiraConnectionSummary[];
+  error?: string;
+}
+export interface JiraConnectInput {
+  projectId?: string;
+  connectionId?: string;
+  label?: string;
+  siteUrl?: string;
+  email?: string;
+  token?: string;
+}
+export interface JiraConnectResult {
+  ok: boolean;
+  connectionId?: string;
+  label?: string;
+  accountName?: string;
+  siteUrl?: string;
+  email?: string;
+  error?: string;
+}
+export interface JiraProjectSummary { key: string; name: string }
+export interface JiraListProjectsInput { projectId?: string; connectionId?: string }
+export interface JiraListProjectsResult { ok: boolean; projects: JiraProjectSummary[]; error?: string }
+export interface JiraProjectLinkRow {
+  projectId: string;
+  projectName: string;
+  connectionId: string | null;
+  connectionLabel: string | null;
+  siteUrl: string | null;
+  email: string | null;
+  accountName: string | null;
+  authState: JiraAuthState | null;
+  tokenRejected: boolean;
+  jiraProjectKey: string | null;
+  jiraProjectName: string | null;
+  statusMapping: Record<string, string>;
+  statusMappingErrors: JiraStatusMappingError[];
+  lastSyncAt: number | null;
+  lastError: string | null;
+  pushedCount: number;
+  pulledCount: number;
+  linkedCount: number;
+  sharedJiraProjectWarning: boolean;
+  sharedWithProjectIds: string[];
+}
+export interface JiraProjectLinksResult {
+  ok: boolean;
+  links: JiraProjectLinkRow[];
+  error?: string;
+}
+export interface JiraLinkProjectInput {
+  projectId: string;
+  connectionId: string | null;
+  jiraProjectKey: string | null;
+  jiraProjectName?: string;
+}
+export interface JiraLinkProjectResult {
+  ok: boolean;
+  projectId?: string;
+  linked?: boolean;
+  connectionId?: string;
+  jiraProjectKey?: string;
+  jiraProjectName?: string;
+  sharedJiraProjectWarning?: boolean;
+  sharedWithProjectIds?: string[];
+  error?: string;
+}
+export type JiraListStatusesInput =
+  | { projectId: string; connectionId?: undefined; jiraProjectKey?: undefined }
+  | { connectionId: string; jiraProjectKey: string; projectId?: undefined };
+export interface JiraListStatusesResult { ok: boolean; statuses: JiraWorkflowStatus[]; error?: string }
+export interface JiraSetProjectInput { projectId: string; projectKey: string; projectName?: string }
+export interface JiraSetProjectResult { ok: boolean; connectionId?: string; projectKey?: string; projectName?: string; error?: string }
+export interface JiraSetStatusMappingInput { projectId: string; statusMapping: Record<string, string> }
+export interface JiraSetStatusMappingResult {
+  ok: boolean;
+  statusMapping?: Record<string, string>;
+  statusMappingErrors?: JiraStatusMappingError[];
+  error?: string;
+}
+export interface JiraDisconnectImpactResult {
+  ok: boolean;
+  connectionId?: string;
+  projectIds?: string[];
+  linkedTicketCount?: number;
+  error?: string;
+}
+export interface JiraDisconnectInput { projectId?: string; connectionId?: string }
+export interface JiraDisconnectResult {
+  ok: boolean;
+  connectionId?: string;
+  unlinkedProjectIds?: string[];
+  removedIssueLinks?: number;
+  error?: string;
+}
+export interface JiraSyncNowInput {
+  connectionId?: string;
+  projectId?: string;
+  itemId?: string;
+  includeDone?: boolean;
+}
+export interface JiraSyncNowResult {
+  ok: boolean;
+  pushed: number;
+  pulled: number;
+  errors: number;
+  errorCount?: number;
+  lastSyncAt?: number;
+  perProject?: Array<JiraSyncNowResult & { projectId: string }>;
+  error?: string;
+}
+/** `item.metadata.jira`; absent when the ticket is not linked. */
+export interface JiraIssueLink {
+  issueKey: string;
+  url: string;
+  syncState: "synced" | "pending" | "error";
+  lastSyncedAt?: number;
+  error?: string;
+}
+
+export function listJiraConnections() {
+  return invokeBackend<JiraConnectionsResult>("board.jira_connections", {});
+}
+export function getJiraStatus(input: { projectId: string }) {
+  return invokeBackend<JiraStatus>("board.jira_status", { projectId: input.projectId });
+}
+export function connectJira(input: JiraConnectInput) {
+  const { projectId, connectionId, label, siteUrl, email, token } = input;
+  return invokeBackend<JiraConnectResult>("board.jira_connect", {
+    ...(projectId !== undefined ? { projectId } : {}),
+    ...(connectionId !== undefined ? { connectionId } : {}),
+    ...(label !== undefined ? { label } : {}),
+    ...(siteUrl !== undefined ? { siteUrl } : {}),
+    ...(email !== undefined ? { email } : {}),
+    ...(token !== undefined ? { token } : {}),
+  });
+}
+export function listJiraProjects(input: JiraListProjectsInput) {
+  const { projectId, connectionId } = input;
+  return invokeBackend<JiraListProjectsResult>("board.jira_list_projects", {
+    ...(connectionId !== undefined ? { connectionId } : {}),
+    ...(projectId !== undefined ? { projectId } : {}),
+  });
+}
+export function listJiraProjectLinks(input: { includeDefault?: boolean } = {}) {
+  return invokeBackend<JiraProjectLinksResult>("board.jira_project_links", {
+    ...(input.includeDefault !== undefined ? { includeDefault: input.includeDefault } : {}),
+  });
+}
+export function linkJiraProject(input: JiraLinkProjectInput) {
+  const { projectId, connectionId, jiraProjectKey, jiraProjectName } = input;
+  return invokeBackend<JiraLinkProjectResult>("board.jira_link_project", {
+    projectId,
+    connectionId,
+    jiraProjectKey,
+    ...(jiraProjectName !== undefined ? { jiraProjectName } : {}),
+  });
+}
+export function listJiraStatuses(input: JiraListStatusesInput) {
+  if ("connectionId" in input && input.connectionId !== undefined) {
+    return invokeBackend<JiraListStatusesResult>("board.jira_list_statuses", {
+      connectionId: input.connectionId,
+      jiraProjectKey: input.jiraProjectKey,
+    });
+  }
+  return invokeBackend<JiraListStatusesResult>("board.jira_list_statuses", { projectId: input.projectId });
+}
+export function setJiraProject(input: JiraSetProjectInput) {
+  const { projectId, projectKey, projectName } = input;
+  return invokeBackend<JiraSetProjectResult>("board.jira_set_project", {
+    projectId, projectKey, ...(projectName !== undefined ? { projectName } : {}),
+  });
+}
+export function setJiraStatusMapping(input: JiraSetStatusMappingInput) {
+  const { projectId, statusMapping } = input;
+  return invokeBackend<JiraSetStatusMappingResult>("board.jira_set_status_mapping", {
+    projectId,
+    statusMapping,
+  });
+}
+export function getJiraDisconnectImpact(input: { connectionId: string }) {
+  return invokeBackend<JiraDisconnectImpactResult>("board.jira_disconnect_impact", {
+    connectionId: input.connectionId,
+  });
+}
+export function disconnectJira(input: JiraDisconnectInput) {
+  const { projectId, connectionId } = input;
+  return invokeBackend<JiraDisconnectResult>("board.jira_disconnect", {
+    ...(connectionId !== undefined ? { connectionId } : {}),
+    ...(projectId !== undefined ? { projectId } : {}),
+  });
+}
+export function syncJiraNow(input: JiraSyncNowInput = {}) {
+  const { connectionId, projectId, itemId, includeDone } = input;
+  return invokeBackend<JiraSyncNowResult>("board.jira_sync_now", {
+    ...(connectionId !== undefined ? { connectionId } : {}),
+    ...(projectId !== undefined ? { projectId } : {}),
+    ...(itemId !== undefined ? { itemId } : {}),
+    ...(includeDone !== undefined ? { includeDone } : {}),
+  });
 }
 
 export function listBoardLinks(itemId: string) {
@@ -4677,6 +4997,29 @@ export interface RuntimeLogAppendRendererEventsResult {
   path: string;
 }
 
+export type RuntimePerfMarkKind = "cold_open" | "chat_switch" | "refresh";
+
+export interface RuntimeLogPerfMarkEntry {
+  schemaVersion: 1;
+  ts_ms: number;
+  kind: RuntimePerfMarkKind;
+  duration_ms: number;
+  target_ms: number;
+  within_target: boolean;
+  source?: string;
+  renderer?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface RuntimeLogAppendPerfMarksInput {
+  entries: RuntimeLogPerfMarkEntry[];
+}
+
+export interface RuntimeLogAppendPerfMarksResult {
+  appended: number;
+  path: string;
+}
+
 export interface RuntimeLogColumnFilters {
   sources?: string[];
   levels?: string[];
@@ -4799,6 +5142,17 @@ export async function appendLogRendererEvents(
 ): Promise<RuntimeLogAppendRendererEventsResult> {
   return invokeBackend<RuntimeLogAppendRendererEventsResult>(
     "logs.append_renderer_events",
+    {
+      entries: input.entries,
+    },
+  );
+}
+
+export async function appendLogPerfMarks(
+  input: RuntimeLogAppendPerfMarksInput,
+): Promise<RuntimeLogAppendPerfMarksResult> {
+  return invokeBackend<RuntimeLogAppendPerfMarksResult>(
+    "logs.append_perf_marks",
     {
       entries: input.entries,
     },

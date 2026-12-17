@@ -1,3 +1,4 @@
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import type { ComponentProps } from "react";
 import { Check, ChevronRight, Circle } from "lucide-react";
 import { ContextMenu as ContextMenuPrimitive } from "radix-ui";
@@ -38,6 +39,7 @@ export function ContextMenuContent({
   return (
     <ContextMenuPrimitive.Portal>
       <ContextMenuPrimitive.Content
+        {...useThemeScopeProps()}
         className={cn("lens-menu-content", className)}
         data-phone-context-menu={phone ? "" : undefined}
         {...props}
@@ -183,6 +185,7 @@ export function ContextMenuSubContent({
 }: ComponentProps<typeof ContextMenuPrimitive.SubContent>) {
   return (
     <ContextMenuPrimitive.SubContent
+      {...useThemeScopeProps()}
       className={cn("lens-menu-content", className)}
       {...props}
     />

@@ -63,6 +63,7 @@ export type {
   TicketAgentBreakdownRow,
   TicketBreakdownRow,
   TrendBucket,
+  UsageSource,
   UsageTotals,
 } from "./implementations/tauriAnalytics";
 export type {

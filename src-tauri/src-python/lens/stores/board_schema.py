@@ -73,7 +73,8 @@ DEFAULT_LINK_KINDS: tuple[tuple[str, str, str, str | None, str], ...] = (
     ("reviewed_by", "association", "reviews", "lens.action-board", '["agent","review_round"]'),
     ("verdict", "association", "verdict_of", "lens.action-board", '["verdict","review_round"]'),
     ("implemented_in", "association", "implements", "lens.git", '["worktree","branch","pin","merge_commit","push","pr"]'),
-    ("documented_by", "association", "documents", "lens.docs", '["document","url"]'),
+    ("documented_by", "association", "documents", "lens.docs", '["document","url","file"]'),
+    ("approved_mockup", "association", "mockup_for", "lens.docs", '["mockup","document","file","url"]'),
     ("built_by", "association", "builds", "lens.build-queue", '["build_run"]'),
     ("tested_by", "association", "tests", "lens.testing", '["test_case","stale_test_report"]'),
     ("evidenced_by", "association", "evidences", "lens.evidence", '["evidence","document","url"]'),
@@ -375,6 +376,86 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         updated_at_ms INTEGER NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS jira_connections (
+        project_id TEXT PRIMARY KEY,
+        site_url TEXT NOT NULL,
+        email TEXT NOT NULL,
+        account_name TEXT NOT NULL DEFAULT '',
+        project_key TEXT NOT NULL DEFAULT '',
+        project_name TEXT NOT NULL DEFAULT '',
+        polling INTEGER NOT NULL DEFAULT 0 CHECK (polling IN (0, 1)),
+        last_sync_at_ms INTEGER,
+        last_error TEXT,
+        status_mapping_json TEXT NOT NULL DEFAULT '{}',
+        cached_statuses_json TEXT NOT NULL DEFAULT '[]',
+        auth_state TEXT NOT NULL DEFAULT 'ok',
+        auth_error TEXT,
+        last_pushed_count INTEGER NOT NULL DEFAULT 0,
+        last_pulled_count INTEGER NOT NULL DEFAULT 0,
+        total_pushed_count INTEGER NOT NULL DEFAULT 0,
+        total_pulled_count INTEGER NOT NULL DEFAULT 0,
+        updated_at_ms INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS jira_configs (
+        connection_id TEXT PRIMARY KEY,
+        label TEXT NOT NULL DEFAULT '',
+        site_url TEXT NOT NULL,
+        email TEXT NOT NULL,
+        account_name TEXT NOT NULL DEFAULT '',
+        auth_state TEXT NOT NULL DEFAULT 'ok',
+        auth_error TEXT,
+        polling INTEGER NOT NULL DEFAULT 1 CHECK (polling IN (0, 1)),
+        last_sync_at_ms INTEGER,
+        last_check_at_ms INTEGER,
+        last_successful_check_at_ms INTEGER,
+        last_error TEXT,
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS jira_project_links (
+        project_id TEXT PRIMARY KEY,
+        connection_id TEXT NOT NULL,
+        jira_project_key TEXT NOT NULL DEFAULT '',
+        jira_project_name TEXT NOT NULL DEFAULT '',
+        status_mapping_json TEXT NOT NULL DEFAULT '{}',
+        cached_statuses_json TEXT NOT NULL DEFAULT '[]',
+        last_sync_at_ms INTEGER,
+        last_error TEXT,
+        last_pushed_count INTEGER NOT NULL DEFAULT 0,
+        last_pulled_count INTEGER NOT NULL DEFAULT 0,
+        total_pushed_count INTEGER NOT NULL DEFAULT 0,
+        total_pulled_count INTEGER NOT NULL DEFAULT 0,
+        updated_at_ms INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_jira_project_links_conn ON jira_project_links (connection_id)",
+    "CREATE INDEX IF NOT EXISTS idx_jira_project_links_key ON jira_project_links (connection_id, jira_project_key)",
+    """
+    CREATE TABLE IF NOT EXISTS jira_issue_links (
+        item_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL DEFAULT '',
+        connection_id TEXT NOT NULL DEFAULT '',
+        issue_key TEXT NOT NULL DEFAULT '',
+        issue_id TEXT NOT NULL DEFAULT '',
+        issue_url TEXT NOT NULL DEFAULT '',
+        sync_state TEXT NOT NULL DEFAULT 'pending' CHECK (sync_state IN ('synced', 'pending', 'error')),
+        pending_push INTEGER NOT NULL DEFAULT 0 CHECK (pending_push IN (0, 1)),
+        remote_status TEXT NOT NULL DEFAULT '',
+        remote_status_id TEXT NOT NULL DEFAULT '',
+        remote_updated TEXT NOT NULL DEFAULT '',
+        last_synced_at_ms INTEGER,
+        last_pushed_hash TEXT NOT NULL DEFAULT '',
+        last_error TEXT,
+        updated_at_ms INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_jira_issue_links_project ON jira_issue_links (project_id, issue_key)",
+    "CREATE INDEX IF NOT EXISTS idx_jira_issue_links_pending ON jira_issue_links (pending_push, updated_at_ms) WHERE pending_push = 1",
 )
 
 
@@ -397,21 +478,23 @@ def _seed_link_kinds(conn: Any, now: float) -> None:
             """,
             (kind, rel_type, inverse, owner_plugin, target_types_json, now, now),
         )
-    # Additive target_types upgrade for existing DBs (e.g. adding "push" to implemented_in).
-    row = conn.execute(
-        "SELECT target_types_json FROM board_link_kinds WHERE kind = 'implemented_in'"
-    ).fetchone()
-    if row is not None:
-        try:
-            existing_types = json.loads(row[0]) if row[0] else []
-        except ValueError:
-            existing_types = []
-        if isinstance(existing_types, list) and "push" not in existing_types:
-            existing_types.append("push")
-            conn.execute(
-                "UPDATE board_link_kinds SET target_types_json = ?, updated_at = ? WHERE kind = 'implemented_in'",
-                (json.dumps(existing_types, ensure_ascii=False), now),
-            )
+    # Additive target_types upgrades for existing DBs.
+    for link_kind, required_target in (("implemented_in", "push"), ("documented_by", "file")):
+        row = conn.execute(
+            "SELECT target_types_json FROM board_link_kinds WHERE kind = ?",
+            (link_kind,),
+        ).fetchone()
+        if row is not None:
+            try:
+                existing_types = json.loads(row[0]) if row[0] else []
+            except ValueError:
+                existing_types = []
+            if isinstance(existing_types, list) and required_target not in existing_types:
+                existing_types.append(required_target)
+                conn.execute(
+                    "UPDATE board_link_kinds SET target_types_json = ?, updated_at = ? WHERE kind = ?",
+                    (json.dumps(existing_types, ensure_ascii=False), now, link_kind),
+                )
 
 
 def _extract_owner(item_obj: dict[str, Any]) -> str:
@@ -944,10 +1027,14 @@ def ensure_board_schema(conn: Any) -> None:
         and _table_exists(conn, "board_reminder_rate_limit")
         and _table_exists(conn, "board_audit_state")
         and _table_exists(conn, "board_pact_git_cursors")
+        and _table_exists(conn, "jira_connections")
+        and _table_exists(conn, "jira_configs")
+        and _table_exists(conn, "jira_project_links")
+        and _table_exists(conn, "jira_issue_links")
     ):
         meta = dict(
             conn.execute(
-                "SELECT key, value FROM board_meta WHERE key IN ('board_v2_migrated', 'board_v2_ts_repaired', 'board_v2_git_provenance', 'board_v2_pact_ext_cursor', 'board_v2_doc_links_synced')"
+                "SELECT key, value FROM board_meta WHERE key IN ('board_v2_migrated', 'board_v2_ts_repaired', 'board_v2_git_provenance', 'board_v2_pact_ext_cursor', 'board_v2_doc_links_synced', 'board_v2_brief_links_backfilled', 'board_v2_jira_v2_cols', 'board_v2_jira_v3_multi', 'board_v2_jira_v4_check_ts')"
             ).fetchall()
         )
         if (
@@ -956,6 +1043,10 @@ def ensure_board_schema(conn: Any) -> None:
             and meta.get("board_v2_git_provenance") == "1"
             and meta.get("board_v2_pact_ext_cursor") == "1"
             and meta.get("board_v2_doc_links_synced") == "1"
+            and meta.get("board_v2_brief_links_backfilled") == "1"
+            and meta.get("board_v2_jira_v2_cols") == "1"
+            and meta.get("board_v2_jira_v3_multi") == "1"
+            and meta.get("board_v2_jira_v4_check_ts") == "1"
         ):
             return
 
@@ -977,9 +1068,51 @@ def ensure_board_schema(conn: Any) -> None:
             conn.execute(
                 "ALTER TABLE board_pact_git_cursors ADD COLUMN pending_inputs_json TEXT NOT NULL DEFAULT '{}'"
             )
+        jira_conn_cols = {row[1] for row in conn.execute("PRAGMA table_info(jira_connections)").fetchall()}
+        for col_name, col_ddl in (
+            ("status_mapping_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("cached_statuses_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("auth_state", "TEXT NOT NULL DEFAULT 'ok'"),
+            ("auth_error", "TEXT"),
+            ("last_pushed_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_pulled_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("total_pushed_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("total_pulled_count", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if col_name not in jira_conn_cols:
+                conn.execute(f"ALTER TABLE jira_connections ADD COLUMN {col_name} {col_ddl}")
+        jira_cfg_cols = {row[1] for row in conn.execute("PRAGMA table_info(jira_configs)").fetchall()}
+        if "last_check_at_ms" not in jira_cfg_cols:
+            conn.execute("ALTER TABLE jira_configs ADD COLUMN last_check_at_ms INTEGER")
+        if "last_successful_check_at_ms" not in jira_cfg_cols:
+            conn.execute("ALTER TABLE jira_configs ADD COLUMN last_successful_check_at_ms INTEGER")
+        conn.execute(
+            """
+            UPDATE jira_configs
+            SET last_successful_check_at_ms = COALESCE(last_successful_check_at_ms, last_sync_at_ms),
+                last_check_at_ms = COALESCE(last_check_at_ms, last_sync_at_ms)
+            WHERE last_sync_at_ms IS NOT NULL
+              AND (last_check_at_ms IS NULL OR last_successful_check_at_ms IS NULL)
+            """
+        )
+        jira_link_cols = {row[1] for row in conn.execute("PRAGMA table_info(jira_issue_links)").fetchall()}
+        if "remote_status_id" not in jira_link_cols:
+            conn.execute("ALTER TABLE jira_issue_links ADD COLUMN remote_status_id TEXT NOT NULL DEFAULT ''")
+        if "connection_id" not in jira_link_cols:
+            conn.execute("ALTER TABLE jira_issue_links ADD COLUMN connection_id TEXT NOT NULL DEFAULT ''")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jira_issue_links_conn ON jira_issue_links (connection_id, project_id)"
+        )
         migrate_legacy_board_schema(conn)
         repair_board_timestamps(conn)
         backfill_action_item_document_links(conn)
+        already_brief_backfilled = conn.execute(
+            "SELECT value FROM board_meta WHERE key = 'board_v2_brief_links_backfilled'"
+        ).fetchone()
+        if not (already_brief_backfilled and str(already_brief_backfilled[0]) == "1"):
+            from lens.domains.board.brief_links import backfill_open_ticket_brief_links
+
+            backfill_open_ticket_brief_links(conn)
         now_ts = time.time()
         conn.execute(
             "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_v2_git_provenance', '1', ?)",
@@ -987,6 +1120,18 @@ def ensure_board_schema(conn: Any) -> None:
         )
         conn.execute(
             "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_v2_pact_ext_cursor', '1', ?)",
+            (now_ts,),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_v2_jira_v2_cols', '1', ?)",
+            (now_ts,),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_v2_jira_v3_multi', '1', ?)",
+            (now_ts,),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_v2_jira_v4_check_ts', '1', ?)",
             (now_ts,),
         )
         if not in_tx:

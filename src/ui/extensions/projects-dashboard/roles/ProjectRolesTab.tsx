@@ -1,5 +1,10 @@
 import { useMemo } from "react";
-import { useRoleAgentDriver } from "@/ui/extensions/host";
+import {
+  resolveEffectiveProjectMemberRole,
+  useProjectRoles,
+  useRoleAgentDriver,
+  type ProjectRolesState,
+} from "@/ui/extensions/host";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 import { useProjectLinkedFleetAndLinks } from "../useProjectLinkedFleet";
 import type { ProjectFleetLinkMember } from "../projectFleet";
@@ -9,11 +14,14 @@ import type { RolesAgent } from "./RolesAgents";
 /**
  * The agents of one project that can hold a role: its linked agents, each
  * pinned to its project link's exact target id and Gateway (the link's
- * source). A link with no source is listed but cannot be switched.
+ * source). Effective role assignment follows three-state project semantics
+ * (T-1770): explicit project assignment (including explicit `null`) overrides
+ * legacy fleet `jobRole`; absent membership falls back to fleet `jobRole`.
  */
 export function rolesAgentsFromFleet(
   members: readonly ProjectFleetLinkMember[],
   links: readonly ProjectRuntimeLink[],
+  rolesState?: ProjectRolesState | null,
 ): RolesAgent[] {
   const byId = new Map(links.map((link) => [link.id, link]));
   const seen = new Set<string>();
@@ -23,11 +31,13 @@ export function rolesAgentsFromFleet(
     const agentId = (link?.target_id ?? member.agentId)?.trim();
     if (!agentId || seen.has(agentId)) continue;
     seen.add(agentId);
+    const resolved = resolveEffectiveProjectMemberRole(rolesState, agentId, member.jobRole);
     out.push({
       agentId,
       name: member.label,
       gatewayUrl: link?.source?.trim() || null,
-      jobRole: member.jobRole?.trim() || null,
+      jobRole: resolved.effectiveRoleId,
+      memberPresent: resolved.memberPresent,
       activity: member.activity ?? null,
       online: member.state === "online",
       harness: member.detail,
@@ -45,7 +55,11 @@ export function rolesAgentsFromFleet(
  */
 export function ProjectRolesTab({ projectId, projectName }: { projectId: string; projectName?: string }) {
   const fleet = useProjectLinkedFleetAndLinks(projectId);
+  const rolesState = useProjectRoles(projectId);
   const driver = useRoleAgentDriver();
-  const agents = useMemo(() => rolesAgentsFromFleet(fleet.members, fleet.links), [fleet.members, fleet.links]);
+  const agents = useMemo(
+    () => rolesAgentsFromFleet(fleet.members, fleet.links, rolesState),
+    [fleet.members, fleet.links, rolesState],
+  );
   return <RolesView projectId={projectId} projectName={projectName ?? "this project"} agents={agents} driver={driver} />;
 }

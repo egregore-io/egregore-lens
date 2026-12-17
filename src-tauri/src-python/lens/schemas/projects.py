@@ -23,6 +23,7 @@ class ProjectMeta(BaseModel):
     status_revision: int = 0
     color: str | None = None
     icon: str | None = None
+    appearance: dict[str, Any] | None = None
 
 
 class ProjectListResult(BaseModel):
@@ -1032,6 +1033,9 @@ class ActionItem(BaseModel):
     # Owned by the store (stamped on create and on every column change);
     # ignored when sent.
     statusChangedAt: int | None = None
+    # Output only: epoch ms of the latest assignee_change (or createdAt if created
+    # assigned with no assignee_change row); None when unassigned. Never stored in item_json.
+    assignedAt: int | None = None
     metadata: dict[str, Any] = {}
     # Output only: derived from action_item_documents and action_item_links.
     blocked: bool = False
@@ -1248,6 +1252,55 @@ class ActionItemsArchivedListArgs(BaseModel):
     query: str = ""
 
 
+class ActionItemSearchMatch(BaseModel):
+    itemId: str
+    ref: str | None = None
+    title: str = ""
+    status: str = ""
+    priority: str = "medium"
+    projectId: str = ""
+    score: float = 0.0
+    denseScore: float = 0.0
+    lexicalScore: float = 0.0
+    matchKind: Literal["exact_ref", "hybrid", "semantic", "lexical"] = "lexical"
+    passage: str = ""
+    highlight: str | None = None
+
+
+class ActionItemsSearchArgs(BaseModel):
+    query: str = ""
+    project_id: str | None = Field(default=None, alias="projectId")
+    include_closed: bool = Field(default=True, alias="includeClosed")
+    include_ideas: bool = Field(default=False, alias="includeIdeas")
+    include_archived: bool = Field(default=False, alias="includeArchived")
+    limit: int = 50
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class ActionItemsSearchResult(BaseModel):
+    matches: list[ActionItemSearchMatch] = []
+    mode: Literal["exact_ref", "hybrid", "lexical_fallback"] = "lexical_fallback"
+    modelId: str = ""
+    total: int = 0
+    elapsedMs: float = 0.0
+
+
+class ActionItemsSearchRebuildArgs(BaseModel):
+    project_id: str | None = Field(default=None, alias="projectId")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class ActionItemsSearchRebuildResult(BaseModel):
+    ok: bool = True
+    indexed: int = 0
+    embedded: int = 0
+    modelId: str = ""
+    mode: str = "lexical_fallback"
+    elapsedMs: float = 0.0
+
+
 class ActionDedupeSweepArgs(BaseModel):
     project_id: str | None = None
     dry_run: bool = False
@@ -1322,6 +1375,18 @@ class ActionItemUpdateArgs(BaseModel):
     expected_parent_project_id: str | None = None
     expected_updated_at: int | None = None
     update_note: str | None = None
+    update_author: str | None = None
+    update_source: str | None = None
+
+
+class ActionItemLabelArgs(BaseModel):
+    """Add or remove a single label on an Action Board ticket (T-1745)."""
+
+    id: str
+    action: Literal["add", "remove"]
+    label: str
+    expected_project_id: str | None = None
+    expected_updated_at: int | None = None
     update_author: str | None = None
     update_source: str | None = None
 

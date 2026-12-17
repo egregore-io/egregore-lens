@@ -173,9 +173,7 @@ vi.mock("./FileViewer", () => ({
             ) : null}
             <div role="region" aria-label="Open file" hidden={filesRail.browsing}>
               <textarea aria-label="Draft text" />
-              {filesRail.showTreeToggle && !treePane ? (
-                <button type="button" onClick={onToggleTree}>Show file tree</button>
-              ) : null}
+
             </div>
           </>
         ) : (
@@ -500,11 +498,11 @@ describe("ExplorerSurface file-owned opens", () => {
     expect(tree()).toBeNull();
   });
 
-  it("desktop keeps one tree beside the draft even when Files is revealed again", () => {
+  it("desktop keeps one drawer over the draft even when Files is revealed again", () => {
     openNotes();
     render(<FaceHarness />);
     expect(screen.queryByRole("region", { name: "File tree" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Show file tree" }));
+    fireEvent.click(screen.getByRole("button", { name: "All files" }));
     const tree = screen.getByRole("region", { name: "Project files" });
     const draft = screen.getByRole("textbox", { name: "Draft text" });
     fireEvent.change(draft, { target: { value: "unsaved" } });
@@ -670,16 +668,39 @@ describe("ExplorerSurface file-owned opens", () => {
     expect(openSurface).not.toHaveBeenCalled();
   });
 
-  it("regression v5a: the tree can sit beside an open file and close again", () => {
+  it("dismisses the drawer on Escape, backdrop and file selection without remounting the reader", () => {
     openNotes();
     render(<FaceHarness />);
-    fireEvent.click(screen.getByRole("button", { name: "Show file tree" }));
+    const reader = screen.getByRole("textbox", { name: "Draft text" });
+    const open = () => fireEvent.click(screen.getByRole("button", { name: "All files" }));
+    const closed = () => {
+      expect(screen.queryByRole("region", { name: "File tree" })).toBeNull();
+      expect(screen.getByRole("textbox", { name: "Draft text" })).toBe(reader);
+    };
+    open();
+    const tree = screen.getByRole("region", { name: "File tree" });
+    expect(tree).toBe(document.activeElement);
+    expect(tree.closest(".explorer-body")?.getAttribute("data-left-pane-open")).toBe("false");
+    fireEvent.keyDown(tree, { key: "Escape" });
+    closed();
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss file tree" }));
+    closed();
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "Project notes" }));
+    closed();
+  });
+
+  it("v5a: the drawer can open over a file and close again", () => {
+    openNotes();
+    render(<FaceHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "All files" }));
     const side = screen.getByRole("region", { name: "File tree" });
     expect(within(side).getByRole("region", { name: "Project files" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "Open file" })).toBeTruthy();
     fireEvent.click(within(side).getByRole("button", { name: "Hide file tree" }));
     expect(screen.queryByRole("region", { name: "File tree" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Show file tree" }));
+    fireEvent.click(screen.getByRole("button", { name: "All files" }));
     expect(screen.getByRole("region", { name: "File tree" })).toBeTruthy();
   });
   it("v5a: a pane saved as \"Editor\" is renamed Files and keeps showing its open file", () => {

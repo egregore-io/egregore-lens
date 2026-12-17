@@ -5,11 +5,12 @@ import { getPluginInteropManagement } from "@/plugin/interop";
 import type { InteropDecision, InteropManagementCatalogEntry, InteropPairDecision } from "@/plugin/interopTypes";
 import { AccessControls, matchesDependency, PluginMark, readInteropPages } from "./pluginInteropPresentation";
 
-export function PluginInterfaces({ consumer, provider, providerId, onBack }: {
+export function PluginInterfaces({ consumer, provider, providerId, onBack, backLabel = "Back to plugins" }: {
   consumer: InteropManagementCatalogEntry;
   provider: InteropManagementCatalogEntry | undefined;
   providerId: string;
   onBack: () => void;
+  backLabel?: string;
 }) {
   const management = useMemo(() => getPluginInteropManagement(), []);
   const [decisions, setDecisions] = useState<InteropPairDecision[]>([]);
@@ -53,7 +54,7 @@ export function PluginInterfaces({ consumer, provider, providerId, onBack }: {
 
   const name = provider?.name ?? providerId;
   return <section className="lens-plugin-interfaces" aria-label={`${consumer.name} uses ${name}`}>
-    <Button size="sm" variant="ghost" onClick={onBack}><ArrowLeft aria-hidden="true" />Back to plugins</Button>
+    <Button size="sm" variant="ghost" onClick={onBack}><ArrowLeft aria-hidden="true" />{backLabel}</Button>
     <header className="lens-plugin-access-heading">
       <PluginMark pluginId={providerId} />
       <div><h2 ref={heading} tabIndex={-1}>{consumer.name} uses {name}</h2>

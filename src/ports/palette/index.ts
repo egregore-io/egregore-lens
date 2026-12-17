@@ -45,6 +45,9 @@ export type PaletteItem = Readonly<{
     label: string;
     tone: PaletteItemTone;
   }>;
+  /** Hide from the empty-query list; the item only appears once the user types
+   * (e.g. the many "Settings: <row>" items). */
+  searchOnly?: boolean;
   /** Millisecond epoch timestamp of last activity or visit (higher = more recent). */
   recentAt?: number | null;
   /** Action invoked when the user presses Enter or clicks this item. */

@@ -129,13 +129,15 @@ def _is_valid_onnx_snapshot(path: Path) -> bool:
 
 
 def resolve_cached_bge_small_snapshot(model_dir: Path | None = None) -> Path | None:
-    """Locate cached Qdrant/bge-small-en-v1.5-onnx-Q snapshot shared with pact-vector-search."""
+    """Locate cached local Qdrant/bge-small-en-v1.5-onnx-Q ONNX model snapshot."""
     candidates: list[Path] = []
     if model_dir is not None:
         candidates.append(model_dir)
-    env_dir = os.getenv("LENS_LOG_EMBEDDING_MODEL_DIR", "").strip()
-    if env_dir:
-        candidates.append(Path(env_dir).expanduser())
+    for env_key in ("LENS_TICKET_SEARCH_MODEL_DIR", "LENS_LOG_EMBEDDING_MODEL_DIR"):
+        env_dir = os.getenv(env_key, "").strip()
+        if env_dir:
+            candidates.append(Path(env_dir).expanduser())
+    candidates.append(Path.home() / ".cache" / "lens" / "models")
     pact_cache = os.getenv("PACT_VECTOR_SEARCH_MODEL_CACHE", "").strip()
     if pact_cache:
         candidates.append(Path(pact_cache).expanduser())

@@ -13,8 +13,10 @@ import {
   effortRequiresReasoningModel,
   ensureActiveProfileMeta,
   forgetRememberedActiveSessionId,
+  isSessionNotFoundError,
   nearestSnapshotForMessageOrdinal,
   rememberActiveSessionId,
+  removeLocalSessionCaches,
 } from "./session";
 import { persistSnapshotCache, snapshotWithScaffolds } from "./scaffolds";
 import { resetLocalSessionState } from "./lifecycle";
@@ -86,6 +88,7 @@ export function useSessionNavigationActions(deps: Deps) {
   } = deps;
 
   const pendingRafIdsRef = useRef<Set<number>>(new Set());
+  const missingSessionIdsRef = useRef<Set<string>>(new Set());
   const unmountedRef = useRef(false);
 
   const scheduleAnimationFrame = useCallback((fn: () => void) => {
@@ -107,6 +110,7 @@ export function useSessionNavigationActions(deps: Deps) {
     const pending = pendingRafIdsRef.current;
     return () => {
       unmountedRef.current = true;
+      clearBackgroundHydrationTimer();
       for (const id of pending) {
         if (typeof window.cancelAnimationFrame === "function") {
           window.cancelAnimationFrame(id);
@@ -114,7 +118,7 @@ export function useSessionNavigationActions(deps: Deps) {
       }
       pending.clear();
     };
-  }, []);
+  }, [clearBackgroundHydrationTimer]);
 
 const listRewindSnapshotsAction = useCallback(async () => {
   const activeSessionId = sessionIdRef.current;
@@ -810,10 +814,12 @@ const loadSessionAction = useCallback(async (id: string) => {
     clearBackgroundHydrationTimer();
     backgroundHydrationTimerRef.current = window.setTimeout(() => {
       backgroundHydrationTimerRef.current = null;
+      if (unmountedRef.current) return;
       if (navigationEpochRef.current !== epoch) return;
       if (sessionIdRef.current !== id) return;
       loadMountedSession(id, epoch)
         .then((init) => {
+          if (unmountedRef.current) return;
           if (navigationEpochRef.current !== epoch) return;
           if (sessionIdRef.current !== id) return;
           // `refreshChatFromPactStream` already loaded the authoritative messages + tool calls
@@ -827,9 +833,39 @@ const loadSessionAction = useCallback(async (id: string) => {
             toolCalls: false,
             runningState: true,
           });
+          missingSessionIdsRef.current.delete(id);
+          rememberActiveSessionId(id);
           setChatHydrationStatus("idle");
         })
         .catch((e) => {
+          if (isSessionNotFoundError(e)) {
+            missingSessionIdsRef.current.add(id);
+            forgetRememberedActiveSessionId(id);
+            removeLocalSessionCaches(id);
+            coldSessionIdsRef.current.delete(id);
+            traceWorkspace("load-session:background-missing", {
+              sessionId: id,
+            });
+            if (navigationEpochRef.current === epoch && sessionIdRef.current === id) {
+              setActiveSessionMeta(null);
+              resetLocalSessionState(localSessionResetDeps, {
+                clearSnapshot: true,
+                clearMessages: true,
+                clearStreaming: true,
+                clearOptimisticUserMessages: true,
+                clearToolCalls: true,
+                clearViewport: true,
+                clearSessionUiState: true,
+                clearActiveTurn: true,
+                inFlight: false,
+                mounted: false,
+                clearBootError: true,
+                chatHydrationStatus: "idle",
+                sessionId: null,
+              });
+            }
+            return;
+          }
           console.error("background load_session failed", e);
           if (navigationEpochRef.current === epoch && sessionIdRef.current === id) {
             setChatHydrationStatus("idle");
@@ -860,14 +896,40 @@ const loadSessionAction = useCallback(async (id: string) => {
   }
   coldSessionIdsRef.current.delete(id);
   setActiveSessionMeta((prev) => (prev?.id === id ? prev : null));
-  rememberActiveSessionId(id);
   let selectedSession: SessionMeta | null = null;
   try {
     const res = await runtime.sessions.list({ fallback: false });
     if (navigationEpochRef.current !== epoch || sessionIdRef.current !== id) {
       return;
     }
-    selectedSession = res.sessions.find((session) => session.id === id) ?? null;
+    if (Array.isArray(res?.sessions)) {
+      selectedSession = res.sessions.find((session) => session.id === id) ?? null;
+    }
+    if (selectedSession) {
+      missingSessionIdsRef.current.delete(id);
+      rememberActiveSessionId(id);
+    } else if (missingSessionIdsRef.current.has(id)) {
+      forgetRememberedActiveSessionId(id);
+      removeLocalSessionCaches(id);
+      setActiveSessionMeta(null);
+      resetLocalSessionState(localSessionResetDeps, {
+        clearSnapshot: true,
+        clearMessages: true,
+        clearStreaming: true,
+        clearOptimisticUserMessages: true,
+        clearToolCalls: true,
+        clearViewport: true,
+        clearSessionUiState: true,
+        clearActiveTurn: true,
+        inFlight: false,
+        mounted: false,
+        clearBootError: true,
+        chatHydrationStatus: "idle",
+        sessionId: null,
+      });
+      traceWorkspace("load-session:missing-cached", { sessionId: id });
+      return;
+    }
     setActiveSessionMeta(selectedSession);
     logInteraction("session", "switch:meta-loaded", {
       id,

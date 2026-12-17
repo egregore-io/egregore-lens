@@ -5,6 +5,7 @@ import {
   addRoleJob,
   addRoleSkill,
   createRoleJob,
+  readProjectJobRoles,
   readProjectRoles,
   resetJobRolesStoreForTest,
   resetProjectRolesStoreForTest,
@@ -196,30 +197,42 @@ describe("Roles tab", () => {
     expect(input.value).toBe("New role");
     fireEvent.change(input, { target: { value: "Scribe" } });
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(readJobRoles().map((r) => r.label)).toContain("Scribe");
-    const scribe = readJobRoles().find((r) => r.label === "Scribe")!;
+    expect(readProjectJobRoles(P).map((r) => r.label)).toContain("Scribe");
+    // T-1769: creating a role in project P must not leak into project B or global defaults.
+    expect(readProjectJobRoles("other-project").map((r) => r.label)).not.toContain("Scribe");
+    expect(readJobRoles().map((r) => r.label)).not.toContain("Scribe");
+    const scribe = readProjectJobRoles(P).find((r) => r.label === "Scribe")!;
     fireEvent.click(screen.getByRole("button", { name: "Change Scribe's icon and colour" }));
     fireEvent.click(await screen.findByRole("button", { name: "Blue colour" }));
     fireEvent.click(screen.getByRole("button", { name: "Wrench icon" }));
-    expect(readJobRoles().find((r) => r.id === scribe.id)).toMatchObject({ color: "blue", icon: "wrench" });
+    expect(readProjectJobRoles(P).find((r) => r.id === scribe.id)).toMatchObject({ color: "blue", icon: "wrench" });
 
-    // Renaming keeps the id.
+    // Renaming keeps the id and preserves project setup without affecting other projects.
+    addRoleSkill(P, "pm", "board-pm");
     fireEvent.click(within(nav()).getByRole("button", { name: /^PM/ }));
     fireEvent.click(screen.getByRole("button", { name: "Rename PM" }));
     const rename = screen.getByLabelText("Role name");
     fireEvent.change(rename, { target: { value: "Lead" } });
     fireEvent.keyDown(rename, { key: "Enter" });
-    expect(readJobRoles().find((r) => r.id === "pm")?.label).toBe("Lead");
+    expect(readProjectJobRoles(P).find((r) => r.id === "pm")?.label).toBe("Lead");
+    expect(readProjectJobRoles("other-project").find((r) => r.id === "pm")?.label).toBe("PM");
+    expect(readProjectRoles(P).roles.pm?.skills).toEqual(["board-pm"]);
 
-    // Deleting a held role leaves its agents with no role.
+    // Deleting a held role leaves its agents with no role in project P while leaving project B intact.
     fireEvent.click(screen.getByRole("button", { name: /Delete/ }));
     await screen.findByText("Deleted Lead. triage now has no role.");
-    expect(driver.setJobRole).toHaveBeenCalledWith({ agentId: "a-triage", name: "triage", gatewayUrl: GW }, null, { expected: "pm" });
+    expect(driver.setJobRole).toHaveBeenCalledWith(
+      { agentId: "a-triage", name: "triage", gatewayUrl: GW },
+      null,
+      { expected: "pm", projectId: P, expectedMemberPresent: false },
+    );
     expect(driver.sendNote).not.toHaveBeenCalled();
-    expect(readJobRoles().some((r) => r.id === "pm")).toBe(false);
+    expect(readProjectJobRoles(P).some((r) => r.id === "pm")).toBe(false);
+    expect(readProjectJobRoles("other-project").some((r) => r.id === "pm")).toBe(true);
+    expect(readProjectRoles(P).roles.pm?.skills).toEqual(["board-pm"]);
 
     fireEvent.click(screen.getByRole("button", { name: "Reset to the nine defaults" }));
-    expect(readJobRoles().map((r) => r.id)).toEqual([
+    expect(readProjectJobRoles(P).map((r) => r.id)).toEqual([
       "pm", "designer", "builder-backend", "builder-ui", "reviewer", "evaluator", "integrator", "researcher", "assistant",
     ]);
   });
@@ -303,7 +316,11 @@ describe("Roles tab", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Switch role" }));
     await screen.findByText("triage is now Reviewer.");
     expect(driver.setJobRole).toHaveBeenCalledTimes(1);
-    expect(driver.setJobRole).toHaveBeenCalledWith({ agentId: "a-triage", name: "triage", gatewayUrl: GW }, "reviewer", { expected: "pm" });
+    expect(driver.setJobRole).toHaveBeenCalledWith(
+      { agentId: "a-triage", name: "triage", gatewayUrl: GW },
+      "reviewer",
+      { expected: "pm", projectId: "lens", expectedMemberPresent: false },
+    );
     expect(driver.sendNote.mock.calls[0][0]).toEqual({ agentId: "a-triage", name: "triage", gatewayUrl: GW });
     expect(driver.sendNote).toHaveBeenCalledTimes(1);
     const recent = screen.getByLabelText("Recent role changes");
@@ -475,5 +492,43 @@ describe("Roles tab", () => {
     });
     fireEvent.click(within(panel).getByRole("button", { name: "Save addendum" }));
     await waitFor(() => expect(scopes["agent:a-triage"]?.instructions).toBe("Extra PM checklist for triage."));
+  });
+
+  it("hydrates authoritative agent_config.projectMembers on Roles mount so switching uses accurate expectedMemberPresent", async () => {
+    const baseDriver = makeDriver();
+    const driver = {
+      ...baseDriver,
+      readAgentConfig: vi.fn(async () => ({
+        harness: "claude",
+        scopes: {},
+        projectMembers: {
+          lens: {
+            "a-triage": { roleId: "reviewer" },
+          },
+        },
+        effective: {
+          skills: {},
+          mcpServers: {},
+          hubGrants: {},
+          settings: {},
+          provenance: { skills: {}, mcpServers: {}, hubGrants: {}, settings: {} },
+        },
+      })) as unknown as RoleAgentDriver["readAgentConfig"],
+    };
+
+    renderView(driver);
+    // Open Agents tab: triage's fleet jobRole is "pm", but authoritative projectMembers says "reviewer" (present=true)
+    fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
+    const roleBtn = await screen.findByRole("button", { name: "Role for triage: Reviewer" });
+    fireEvent.click(roleBtn);
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Builder backend/ }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Switch role" }));
+    await screen.findByText("triage is now Builder backend.");
+    expect(driver.setJobRole).toHaveBeenCalledWith(
+      { agentId: "a-triage", name: "triage", gatewayUrl: GW },
+      "builder-backend",
+      { expected: "reviewer", projectId: "lens", expectedMemberPresent: true },
+    );
   });
 });

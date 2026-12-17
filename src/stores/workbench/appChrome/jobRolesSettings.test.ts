@@ -4,16 +4,34 @@ import {
   DEFAULT_JOB_ROLES,
   STORAGE_KEY,
   addJobRole,
+  addProjectJobRole,
   deleteJobRole,
+  deleteProjectJobRole,
+  hydrateProjectJobRoles,
+  isProjectRetiredJobRoleId,
   isRetiredJobRoleId,
   readJobRoles,
+  readProjectJobRoles,
   resetJobRoles,
   resetJobRolesStoreForTest,
+  resetProjectJobRoles,
   resolveJobRole,
+  resolveProjectJobRole,
   restoreJobRole,
+  restoreProjectJobRole,
   subscribeJobRoles,
   updateJobRole,
+  updateProjectJobRole,
 } from "./jobRolesSettings";
+import {
+  PROJECT_ROLES_MIGRATED_KEY,
+  addRoleSkill,
+  flushProjectRolesSavesForTest,
+  readProjectRoles,
+  registerProjectRolesPersistence,
+  resetProjectRolesStoreForTest,
+  type ProjectRolesPersistenceDoc,
+} from "@/stores/roles/projectRoles";
 
 describe("jobRolesSettings", () => {
   beforeEach(() => {
@@ -247,5 +265,195 @@ describe("jobRolesSettings", () => {
       JSON.stringify([{ id: "ops", label: "Ops", icon: "wrench", color: "green" }]),
     );
     expect(readJobRoles()).toEqual([{ id: "ops", label: "Ops", icon: "wrench", color: "green" }]);
+  });
+
+  it("isolates create, rename, delete, restore, and reset per project without affecting other projects or orphaning setup, and survives reload", async () => {
+    resetProjectRolesStoreForTest();
+    // Seed a custom global role before migrating to prove lossless one-time import.
+    addJobRole({ label: "Release Captain", icon: "terminal", color: "green" });
+    updateJobRole("pm", { label: "Lead PM" });
+
+    const disk = new Map<string, ProjectRolesPersistenceDoc>();
+    const unregister = registerProjectRolesPersistence({
+      read: async (projectId) =>
+        disk.get(projectId) ?? {
+          exists: false,
+          revision: 0,
+          definitionsMigrated: false,
+          baseSkills: ["nexus-bus", "lens-commands"],
+          roles: {},
+          jobs: [],
+          changes: [],
+        },
+      save: async (projectId, state) => {
+        const prev = disk.get(projectId);
+        const doc: ProjectRolesPersistenceDoc = {
+          exists: true,
+          revision: (prev?.revision ?? 0) + 1,
+          definitionsMigrated: true,
+          baseSkills: [...state.baseSkills],
+          definitions: state.definitions ? [...state.definitions] : prev?.definitions,
+          retiredRoleIds: state.retiredRoleIds ? [...state.retiredRoleIds] : prev?.retiredRoleIds,
+          retiredDefinitions: state.retiredDefinitions
+            ? [...state.retiredDefinitions]
+            : prev?.retiredDefinitions,
+          roles: { ...state.roles },
+          jobs: [...state.jobs],
+          changes: [...state.changes],
+        };
+        disk.set(projectId, doc);
+        return doc;
+      },
+      importLegacy: async (projectId, state) => {
+        const existing = disk.get(projectId);
+        if (existing?.exists && existing.definitionsMigrated) return existing;
+        const doc: ProjectRolesPersistenceDoc = {
+          exists: true,
+          revision: (existing?.revision ?? 0) + 1,
+          definitionsMigrated: true,
+          baseSkills: [...state.baseSkills],
+          definitions: state.definitions ? [...state.definitions] : [...DEFAULT_JOB_ROLES],
+          retiredRoleIds: state.retiredRoleIds ? [...state.retiredRoleIds] : [],
+          retiredDefinitions: state.retiredDefinitions ? [...state.retiredDefinitions] : [],
+          roles: { ...state.roles },
+          jobs: [...state.jobs],
+          changes: [...state.changes],
+        };
+        disk.set(projectId, doc);
+        return doc;
+      },
+    });
+
+    try {
+      // Hydrate both projects: lossless migration carries global custom role & renamed PM.
+      const rolesA = await hydrateProjectJobRoles("proj-a");
+      const rolesB = await hydrateProjectJobRoles("proj-b");
+      expect(rolesA.find((r) => r.id === "pm")?.label).toBe("Lead PM");
+      expect(rolesA.some((r) => r.id === "release-captain")).toBe(true);
+      expect(rolesB.find((r) => r.id === "pm")?.label).toBe("Lead PM");
+      expect(rolesB.some((r) => r.id === "release-captain")).toBe(true);
+
+      // Attach role setup to pm in proj-a, then rename & delete in proj-a only.
+      addRoleSkill("proj-a", "pm", "board-pm");
+      const addedA = addProjectJobRole("proj-a", { label: "QA Engineer", icon: "wrench", color: "orange" });
+      expect(addedA.id).toBe("qa-engineer");
+      updateProjectJobRole("proj-a", "pm", { label: "Program Director", color: "purple" });
+      const deletedA = deleteProjectJobRole("proj-a", "pm");
+      expect(deletedA?.label).toBe("Program Director");
+      await flushProjectRolesSavesForTest();
+
+      // Active lookup & legacy fallback exclude retired ID in proj-a, while history keeps it resolvable.
+      expect(isProjectRetiredJobRoleId("proj-a", "pm")).toBe(true);
+      expect(resolveProjectJobRole("proj-a", "pm")).toBeNull();
+      expect(resolveProjectJobRole("proj-a", "pm", { includeRetired: true })).toEqual({
+        id: "pm",
+        label: "Program Director",
+        icon: "compass",
+        color: "purple",
+        custom: false,
+        retired: true,
+      });
+      // Setup for pm in proj-a is NOT orphaned/lost.
+      expect(readProjectRoles("proj-a").roles.pm?.skills).toEqual(["board-pm"]);
+
+      // Project B is 100% untouched.
+      expect(isProjectRetiredJobRoleId("proj-b", "pm")).toBe(false);
+      expect(readProjectJobRoles("proj-b").find((r) => r.id === "pm")?.label).toBe("Lead PM");
+      expect(readProjectJobRoles("proj-b").some((r) => r.id === "qa-engineer")).toBe(false);
+
+      // Simulate full reload: wipe in-memory & localStorage, re-register persistence, re-hydrate.
+      unregister();
+      resetProjectRolesStoreForTest();
+      const unregister2 = registerProjectRolesPersistence({
+        read: async (projectId) => disk.get(projectId)!,
+        save: async (projectId) => disk.get(projectId)!,
+        importLegacy: async (projectId) => disk.get(projectId)!,
+      });
+      try {
+        const reloadedA = await hydrateProjectJobRoles("proj-a");
+        const reloadedB = await hydrateProjectJobRoles("proj-b");
+        expect(reloadedA.some((r) => r.id === "pm")).toBe(false);
+        expect(reloadedA.some((r) => r.id === "qa-engineer")).toBe(true);
+        expect(resolveProjectJobRole("proj-a", "pm", { includeRetired: true })?.label).toBe("Program Director");
+        expect(readProjectRoles("proj-a").roles.pm?.skills).toEqual(["board-pm"]);
+        expect(reloadedB.find((r) => r.id === "pm")?.label).toBe("Lead PM");
+        expect(reloadedB.some((r) => r.id === "qa-engineer")).toBe(false);
+
+        // Restore & reset in proj-a still never affects proj-b.
+        restoreProjectJobRole("proj-a", { id: "pm", label: "Program Director", icon: "compass", color: "purple" });
+        expect(isProjectRetiredJobRoleId("proj-a", "pm")).toBe(false);
+        resetProjectJobRoles("proj-a");
+        expect(readProjectJobRoles("proj-a")).toEqual(DEFAULT_JOB_ROLES);
+        expect(readProjectJobRoles("proj-b").find((r) => r.id === "pm")?.label).toBe("Lead PM");
+      } finally {
+        unregister2();
+      }
+    } finally {
+      unregister();
+      resetProjectRolesStoreForTest();
+    }
+  });
+
+  it("still imports legacy global roles when PROJECT_ROLES_MIGRATED_KEY already contains projectId and doc.exists is false", async () => {
+    resetProjectRolesStoreForTest();
+    addJobRole({ label: "Audit Lead", icon: "shield-check", color: "purple" });
+    updateJobRole("pm", { label: "Staff PM" });
+    deleteJobRole("assistant");
+    // Simulate upgraded profile where project was visited pre-T-1769 without roles.json on disk.
+    window.localStorage.setItem(PROJECT_ROLES_MIGRATED_KEY, JSON.stringify(["proj-upgraded"]));
+
+    const disk = new Map<string, ProjectRolesPersistenceDoc>();
+    const importLegacy = vi.fn(async (projectId: string, state: {
+      baseSkills: readonly string[];
+      definitions?: readonly { id: string; label: string; icon: string; color: string }[];
+      retiredRoleIds?: readonly string[];
+      roles: ProjectRolesPersistenceDoc["roles"];
+      jobs: ProjectRolesPersistenceDoc["jobs"];
+      changes: ProjectRolesPersistenceDoc["changes"];
+    }): Promise<ProjectRolesPersistenceDoc> => {
+      const doc: ProjectRolesPersistenceDoc = {
+        exists: true,
+        revision: 1,
+        definitionsMigrated: true,
+        baseSkills: [...state.baseSkills],
+        definitions: state.definitions as ProjectRolesPersistenceDoc["definitions"],
+        retiredRoleIds: state.retiredRoleIds ? [...state.retiredRoleIds] : [],
+        retiredDefinitions: [],
+        roles: { ...state.roles },
+        jobs: [...state.jobs],
+        changes: [...state.changes],
+      };
+      disk.set(projectId, doc);
+      return doc;
+    });
+    const unregister = registerProjectRolesPersistence({
+      read: async (projectId) =>
+        disk.get(projectId) ?? {
+          exists: false,
+          revision: 0,
+          definitionsMigrated: false,
+          baseSkills: ["nexus-bus", "lens-commands"],
+          definitions: [...DEFAULT_JOB_ROLES],
+          retiredRoleIds: [],
+          retiredDefinitions: [],
+          roles: {},
+          jobs: [],
+          changes: [],
+        },
+      save: async (projectId) => disk.get(projectId)!,
+      importLegacy,
+    });
+    try {
+      const hydrated = await hydrateProjectJobRoles("proj-upgraded");
+      expect(importLegacy).toHaveBeenCalledTimes(1);
+      expect(hydrated.find((r) => r.id === "pm")?.label).toBe("Staff PM");
+      expect(hydrated.some((r) => r.id === "audit-lead")).toBe(true);
+      expect(hydrated.some((r) => r.id === "assistant")).toBe(false);
+      expect(isProjectRetiredJobRoleId("proj-upgraded", "assistant")).toBe(true);
+      expect(resolveProjectJobRole("proj-upgraded", "assistant")).toBeNull();
+    } finally {
+      unregister();
+      resetProjectRolesStoreForTest();
+    }
   });
 });

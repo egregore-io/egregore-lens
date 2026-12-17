@@ -50,6 +50,8 @@ function deliveryHold(event: TerminalOutputEvent): boolean | undefined {
 
 const ATTACH_RETRY_DELAYS_MS = [250, 500, 1000, 1500, 2000, 2500, 2250];
 const ATTACH_RETRY_MAX_MS = 10_000;
+const ATTACH_ATTEMPT_TIMEOUT_MS = 6_000;
+const START_TIMEOUT_MS = 8_000;
 
 export function createNexusTerminalProvider(
   deps: NexusTerminalDeps,
@@ -63,14 +65,17 @@ export function createNexusTerminalProvider(
       // only the current boolean evidence, never another terminal's content.
       const initialHolds = new Set<string>();
       const initialExits = new Map<string, TerminalExit>();
+      const initialErrors = new Map<string, string>();
 
       const outputListeners = new Set<(data: Uint8Array) => void>();
       const sizeListeners = new Set<(size: { cols: number; rows: number }) => void>();
       const exitListeners = new Set<(exit: TerminalExit) => void>();
+      const errorListeners = new Set<(message: string) => void>();
       // The daemon declares the pty's authoritative size on attach (before the screen
       // snapshot). Buffer the latest so a listener subscribing after the frame still sees it.
       let declaredSize: { cols: number; rows: number } | null = null;
       let exited: TerminalExit | null = null;
+      let lastError: string | null = null;
       let releaseHold: (() => void) | undefined;
       const setHeld = (held: boolean) => {
         if (held) {
@@ -94,8 +99,14 @@ export function createNexusTerminalProvider(
         outputListeners.clear();
         sizeListeners.clear();
         exitListeners.clear();
+        errorListeners.clear();
         off();
         for (const listener of pending) listener(exit);
+      };
+      const emitError = (message: string) => {
+        const clean = message.trim() || "Terminal connection error.";
+        lastError = clean;
+        for (const listener of [...errorListeners]) listener(clean);
       };
       off = deps.events.on("terminal", (raw) => {
         if (closed) return;
@@ -105,6 +116,9 @@ export function createNexusTerminalProvider(
         if (attachId === undefined) {
           if (held === true) initialHolds.add(event.attachId);
           if (held === false) initialHolds.delete(event.attachId);
+          if (event.kind === "error" && typeof event.message === "string") {
+            initialErrors.set(event.attachId, event.message);
+          }
           if (event.kind === "exit") initialExits.set(event.attachId, toTerminalExit(event));
           return;
         }
@@ -119,6 +133,8 @@ export function createNexusTerminalProvider(
         ) {
           declaredSize = { cols: event.cols, rows: event.rows };
           for (const listener of sizeListeners) listener(declaredSize);
+        } else if (event.kind === "error") {
+          emitError(typeof event.message === "string" ? event.message : "Terminal connection error.");
         } else if (event.kind === "exit") {
           markExited(toTerminalExit(event));
         }
@@ -127,6 +143,11 @@ export function createNexusTerminalProvider(
       try {
         if (off?.ready) await off.ready;
         ({ attachId } = await attachWithManifestRetry(deps, args));
+        const earlyError = initialErrors.get(attachId);
+        initialErrors.clear();
+        if (earlyError) {
+          lastError = earlyError;
+        }
         const earlyExit = initialExits.get(attachId);
         initialExits.clear();
         if (earlyExit) {
@@ -147,10 +168,14 @@ export function createNexusTerminalProvider(
         // replacement runtime, so it never gains automatic fresh-source restoration authority.
         replayStrategy: "sessionId" in args ? "fresh-connection" : undefined,
         start() {
-          if (closed) return Promise.reject(new Error("Terminal attachment is already closed."));
+          if (closed) return Promise.reject(new Error(lastError || "Terminal attachment is already closed."));
           if (!outputListeners.size || !sizeListeners.size) return Promise.reject(new Error("Terminal output listeners are not ready."));
-          startPromise ??= deps.backend.invoke<{ ok: boolean }>("terminal_start", { attachId }).then((result) => {
-            if (closed) throw new Error("Terminal attachment is already closed.");
+          startPromise ??= withTimeout(
+            deps.backend.invoke<{ ok: boolean }>("terminal_start", { attachId }),
+            START_TIMEOUT_MS,
+            "Timed out waiting for terminal stream to start.",
+          ).then((result) => {
+            if (closed) throw new Error(lastError || "Terminal attachment is already closed.");
             if (result?.ok !== true) throw new Error("Terminal stream readiness was not confirmed.");
           });
           return startPromise;
@@ -176,6 +201,14 @@ export function createNexusTerminalProvider(
           exitListeners.add(listener);
           return () => exitListeners.delete(listener);
         },
+        onError(listener) {
+          if (lastError) {
+            listener(lastError);
+          }
+          if (closed) return () => undefined;
+          errorListeners.add(listener);
+          return () => errorListeners.delete(listener);
+        },
         write(data: string) {
           if (closed) return;
           void deps.backend.invoke("terminal_input", {
@@ -194,6 +227,7 @@ export function createNexusTerminalProvider(
           outputListeners.clear();
           sizeListeners.clear();
           exitListeners.clear();
+          errorListeners.clear();
           off();
           void deps.backend.invoke("terminal_detach", { attachId });
         },
@@ -206,31 +240,81 @@ async function attachWithManifestRetry(
   deps: NexusTerminalDeps,
   args: ReturnType<typeof attachArgs>,
 ): Promise<{ attachId: string }> {
-  let elapsed = 0;
+  const deadline = Date.now() + ATTACH_RETRY_MAX_MS;
   let attempt = 0;
   for (;;) {
+    const attemptTimeout = Math.min(
+      ATTACH_ATTEMPT_TIMEOUT_MS,
+      Math.max(1, deadline - Date.now()),
+    );
     try {
-      return await deps.backend.invoke<{ attachId: string }>("terminal_attach", args);
+      return await withTimeout(
+        deps.backend.invoke<{ attachId: string }>("terminal_attach", args),
+        attemptTimeout,
+        "Timed out attaching to terminal.",
+        (late) => {
+          if (late?.attachId) {
+            void Promise.resolve(
+              deps.backend.invoke("terminal_detach", { attachId: late.attachId }),
+            ).catch(() => undefined);
+          }
+        },
+      );
     } catch (error) {
-      if (!isMissingManifestError(error) || elapsed >= ATTACH_RETRY_MAX_MS) {
+      const remaining = deadline - Date.now();
+      if (!isRetryableAttachError(error) || remaining <= 0) {
         throw error;
       }
       const delay = Math.min(
         ATTACH_RETRY_DELAYS_MS[
           Math.min(attempt, ATTACH_RETRY_DELAYS_MS.length - 1)
         ]!,
-        ATTACH_RETRY_MAX_MS - elapsed,
+        remaining,
       );
       attempt += 1;
-      elapsed += delay;
       await sleep(delay);
     }
   }
 }
 
-function isMissingManifestError(error: unknown): boolean {
+function isRetryableAttachError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /no live terminal|no PTY-backed runtime|manifest/i.test(message);
+  return /no live terminal|no PTY-backed runtime|manifest|not accepting connections|connection refused|restarting/i.test(
+    message,
+  );
+}
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  message: string,
+  onLateResolve?: (value: T) => void,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = globalThis.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(message));
+    }, ms);
+    promise.then(
+      (value) => {
+        globalThis.clearTimeout(timer);
+        if (settled) {
+          onLateResolve?.(value);
+          return;
+        }
+        settled = true;
+        resolve(value);
+      },
+      (err) => {
+        globalThis.clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        reject(err);
+      },
+    );
+  });
 }
 
 function sleep(ms: number): Promise<void> {

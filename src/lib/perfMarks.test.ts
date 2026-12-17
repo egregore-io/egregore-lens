@@ -1,0 +1,89 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as logPersistence from "@/runtime/logPersistence";
+import {
+  LENS_PERF_TARGETS_MS,
+  flushLensPerfMarks,
+  getLensPerfMarks,
+  recordLensPerfMark,
+  resetLensPerfMarksForTest,
+  startLensPerfMark,
+} from "./perfMarks";
+
+afterEach(() => {
+  resetLensPerfMarksForTest();
+  vi.restoreAllMocks();
+});
+
+describe("Lens perf marks (cold_open, chat_switch, refresh)", () => {
+  it("records browser marks, evaluates launch targets, and sanitizes details", () => {
+    const markSpy = vi.spyOn(performance, "mark");
+    const open = recordLensPerfMark("cold_open", 1250.456, {
+      source: "app.mount",
+      details: { mountDeltaMs: 180.5, nested: { ignored: true } },
+    });
+    const sw = recordLensPerfMark("chat_switch", 195.2, {
+      source: "nexus.runtime",
+      details: { mode: "dm", cached: false },
+    });
+    const ref = recordLensPerfMark("refresh", 88.9, {
+      source: "nexus.runtime",
+      details: { trigger: "reveal", ok: true },
+    });
+
+    expect(LENS_PERF_TARGETS_MS).toEqual({
+      cold_open: 2000,
+      chat_switch: 150,
+      refresh: 300,
+    });
+    expect(open).toMatchObject({
+      schemaVersion: 1,
+      kind: "cold_open",
+      duration_ms: 1250.46,
+      target_ms: 2000,
+      within_target: true,
+      details: { mountDeltaMs: 180.5 },
+    });
+    expect(sw).toMatchObject({
+      kind: "chat_switch",
+      duration_ms: 195.2,
+      target_ms: 150,
+      within_target: false,
+    });
+    expect(ref).toMatchObject({
+      kind: "refresh",
+      within_target: true,
+    });
+    expect(markSpy).toHaveBeenCalledWith("lens:cold_open", expect.any(Object));
+    expect(markSpy).toHaveBeenCalledWith("lens:chat_switch", expect.any(Object));
+    expect(markSpy).toHaveBeenCalledWith("lens:refresh", expect.any(Object));
+    expect(getLensPerfMarks()).toHaveLength(3);
+    expect(window.__lensPerfMarks).toHaveLength(3);
+  });
+
+  it("supports single-fire startLensPerfMark handles, cancellation, and backend persistence", async () => {
+    vi.spyOn(logPersistence, "runtimeLogPersistenceAvailable").mockReturnValue(true);
+    const persistSpy = vi
+      .spyOn(logPersistence, "appendRuntimePerfMarks")
+      .mockResolvedValue({ appended: 1, path: "/tmp/perf-marks.jsonl" });
+
+    const cancelled = startLensPerfMark("chat_switch", { source: "nexus.runtime" });
+    cancelled.cancel();
+    expect(cancelled.finish({ cached: true })).toBeNull();
+
+    const active = startLensPerfMark("refresh", {
+      source: "nexus.runtime",
+      details: { trigger: "delta" },
+    });
+    const first = active.finish({ ok: true });
+    const second = active.finish({ ok: false });
+    expect(first).not.toBeNull();
+    expect(second).toBeNull();
+    expect(first?.details).toEqual({ trigger: "delta", ok: true });
+
+    await flushLensPerfMarks();
+    expect(persistSpy).toHaveBeenCalledTimes(1);
+    expect(persistSpy.mock.calls[0]?.[0]).toHaveLength(1);
+    expect(persistSpy.mock.calls[0]?.[0]?.[0]?.kind).toBe("refresh");
+  });
+});

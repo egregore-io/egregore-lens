@@ -9,10 +9,11 @@
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
-import { Check, CheckCircle2, Copy, ExternalLink, MessageSquareWarning, RotateCcw } from "lucide-react";
+import { Check, CheckCircle2, Copy, ExternalLink, MessageSquareWarning, PanelRight, SquareArrowOutUpRight, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { humanDecisionAskerLabel } from "@/lib/humanLabels";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import { ProjectThemeScope } from "@/ui/extensions/projects-dashboard/ProjectThemeScope";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
@@ -58,11 +59,15 @@ import {
 import { AgentMark, ChannelMark, DecisionMark, FileMark, fileMarkType, MessageMark, peerColour, splitPeerAgentName, TicketMark } from "./ReferenceChip";
 import { HarnessIcon } from "./HarnessIcon";
 import { PersonChip } from "./kindChips";
-import { loadDiscussionLatest, type DiscussionLatest, type DiscussionReference } from "./discussionReference";
+import { loadDiscussionRecent, loadDiscussionThreadState, type DiscussionRecent, type DiscussionReference, type DiscussionThreadState } from "./discussionReference";
+import { commentEntryView } from "@/ports/comments/runtimeCommentsPort";
 import { DecisionPeekOptions, DecisionReopen } from "./DecisionPeekOptions";
 import { QuestionPeek } from "./QuestionPeek";
-import { PeekDiscussion } from "./PeekDiscussion";
-import { PeekFoot as Foot } from "./PeekFoot";
+import { DiscussionThreadFoot, PeekCommentRow, PeekDiscussion } from "./PeekDiscussion";
+import "./filePeek.css";
+import { WaveLines } from "@/ui/design/primitives/WaveLines";
+import { PeekScene } from "./PeekScene";
+import { CopyPeekRef, PeekHeaderTools, PeekFoot as Foot } from "./PeekFoot";
 import { PeekShell, revealInPeek } from "./PeekShell";
 import { AgentPeekCard } from "./AgentPeekCard";
 import { ChannelPeekCard } from "./ChannelPeekCard";
@@ -80,7 +85,11 @@ type CardProps = {
 
 export default function PeekCard(props: CardProps) {
   const { target } = props;
-  if (target.kind === "discussion") return <DiscussionPeek {...props} discussion={target.discussion} />;
+  if (target.kind === "discussion") return (
+    <ProjectThemeScope projectId={target.discussion.projectId} tab="threads">
+      <DiscussionPeek {...props} discussion={target.discussion} />
+    </ProjectThemeScope>
+  );
   if (target.kind === "question") return <QuestionPeek {...props} target={target} />;
   if (target.kind === "ticket") return <TicketPeek {...props} alias={target.alias} />;
   if (target.kind === "decision") return <DecisionPeek {...props} alias={target.alias} />;
@@ -137,7 +146,8 @@ function UnavailableFoot({ text }: { text: string }) {
 }
 
 function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: DiscussionReference }) {
-  const [read, setRead] = useState<{ target: DiscussionReference; result: DiscussionLatest }>();
+  const [read, setRead] = useState<{ target: DiscussionReference; result: DiscussionRecent }>();
+  const [threadState, setThreadState] = useState<{ target: DiscussionReference; state: DiscussionThreadState | null }>();
   const comments = useRuntimeCommentsPort();
   useEffect(() => {
     let pending: AbortController;
@@ -145,10 +155,13 @@ function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: Disc
       pending?.abort();
       const controller = new AbortController();
       pending = controller;
-      const settle = (result: DiscussionLatest) => {
+      const settle = (result: DiscussionRecent) => {
         if (!controller.signal.aborted) setRead({ target: discussion, result });
       };
-      void loadDiscussionLatest(discussion, controller.signal).then(settle, () => settle({ status: "unavailable" }));
+      void loadDiscussionRecent(discussion, controller.signal).then(settle, () => settle({ status: "unavailable" }));
+      void loadDiscussionThreadState(discussion, controller.signal).then(state => {
+        if (!controller.signal.aborted) setThreadState({ target: discussion, state });
+      }, () => undefined);
     }
     const unsubscribe = comments?.subscribe(change => {
       if (change.threadId && change.threadId !== discussion.threadId) return;
@@ -163,26 +176,30 @@ function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: Disc
     };
   }, [comments, discussion]);
   const current = read?.target === discussion ? read.result : null;
-  const comment = current?.status === "entry" ? current.entry : null;
+  const recent = current?.status === "entries" ? current : null;
+  const replies = recent?.replies ?? null;
+  const thread = threadState?.target === discussion ? threadState.state : null;
+  const closed = thread ? thread.state === "closed" &&
+    !(discussion.ownerKind === "decision" && thread.closedReason === "decision decided") : null;
   return (
     <PeekShell head={
-      <div className="lens-peek-row">
-        <span className="lens-peek-lead"><MessageMark /></span>
-        <div className="lens-peek-main">
-          <div className="lens-peek-l1">
-            <span className="lens-peek-scope">{discussion.ownerRef}/{discussion.threadRef}</span>
-            {comment && <span className="lens-peek-when">{formatRelativeTime(comment.created_at)}</span>}
-          </div>
-          <div className="lens-peek-who">{discussion.threadTitle || discussion.ownerTitle}</div>
-          {comment?.author?.label && <div className="lens-peek-meta">{comment.author.label}</div>}
+      <div className="lens-peek-v2-header">
+        <div className="lens-peek-v2-bar">
+          <MessageMark /> Discussion
+          {replies !== null && <small className="lens-discussion-count">{replies === 0 ? "No replies" : `${replies} ${replies === 1 ? "reply" : "replies"}`}</small>}
+          <PeekHeaderTools {...props} />
         </div>
+        <div className="lens-peek-title">{discussion.threadTitle || discussion.ownerTitle}</div>
       </div>
-    } foot={<Foot {...props} />}>
-      {comment ? (
-        <div className="lens-peek-row-cont">
-          <div className="lens-peek-text">{props.expanded ? comment.body : firstLines(comment.body)}</div>
-        </div>
-      ) : current && <div className="lens-peek-row-cont"><div className="lens-peek-note">{current.status === "empty" ? "No comments yet." : "Latest comment unavailable."}</div></div>}
+    } foot={<DiscussionThreadFoot discussion={discussion} closed={closed} actions={props.actions} onClose={props.onClose} />}>
+      {recent ? (
+        <ol className="lens-discussion-recent" aria-label="Latest comments">
+          {recent.entries.map(entry => {
+            const view = commentEntryView(entry);
+            return <PeekCommentRow key={view.id} entry={view} text={props.expanded ? view.body : firstLines(view.body)} />;
+          })}
+        </ol>
+      ) : current && <div className="lens-peek-row-cont"><div className="lens-peek-note">{current.status === "empty" ? "No comments yet." : "Latest comments unavailable."}</div></div>}
     </PeekShell>
   );
 }
@@ -319,7 +336,7 @@ function TicketLatestUpdate({ task }: { task: PersistedActionItem }) {
   const ownerDisplay = useTicketOwnerDisplay();
   const rawLatest = direct ?? (fetched?.taskId === task.id ? fetched.entry : null);
   const latest = rawLatest && !isLegacyCliDuplicateNote(rawLatest) ? rawLatest : null;
-  if (!latest) return null;
+  if (!latest) return <div className="lens-peek-updated">Updated {formatRelativeTime(task.updatedAt)}</div>;
   const formatted = formatUpdateSummary(
     latest.kind,
     latest.body,
@@ -342,10 +359,11 @@ function TicketLatestUpdate({ task }: { task: PersistedActionItem }) {
         <Icon aria-hidden="true" className="lens-upd-icon" />
       </span>
       <div className="lens-peek-latest-txt">
+        <div className="lens-peek-update-caption">Latest update · {formatRelativeTime(latest.createdAt)}</div>
         {author ? <><b>{author}</b> </> : null}
         {body}
       </div>
-      <span className="lens-peek-when">{formatRelativeTime(latest.createdAt)}</span>
+
     </div>
   );
 }
@@ -370,25 +388,31 @@ function TicketPeek({ alias, ...props }: CardProps & { alias: string }) {
     return <Plain {...props} lead={<TicketMark status={null} />} title={alias} />;
   }
   const task = state.data.task;
-  if (phone) {
-    const go = props.actions.openMain ?? props.actions.open;
-    return <PeekShell head={
-      <div className="lens-peek-row">
-        <span className="lens-peek-lead"><TicketMark status={task.status} scope={task.egregoreProjectId ?? ""} /></span>
-        <div className="lens-peek-main">
-          <div className="lens-peek-l1">
-            <span className="lens-peek-scope">{task.ref || alias}</span>
-            <span className={`lens-peek-state ${STAGE_CLASS[ticketStage(task)] ?? ""}`}>{ticketStatusLabel(task)}</span>
-          </div>
-          <div className="lens-peek-title lens-peek-title-clamp">{task.title}</div>
-        </div>
+  return (
+    <ProjectThemeScope projectId={task.ref === alias ? task.egregoreProjectId : null} tab="board">
+      {phone ? <PhoneTicket {...props} alias={alias} task={task} /> : <TicketBody {...props} alias={alias} task={task} />}
+    </ProjectThemeScope>
+  );
+}
+
+function PhoneTicket({ alias, task, ...props }: CardProps & { alias: string; task: PersistedActionItem }) {
+  const go = props.actions.openMain ?? props.actions.open;
+  return <PeekShell head={
+    <div className="lens-peek-v2-header">
+      <PeekScene kind="ticket" />
+      <div className="lens-peek-v2-bar">
+        <TicketMark status={task.status} scope={task.egregoreProjectId ?? ""} /> Ticket
+        <CopyPeekRef key={task.id} inline value={task.ref || alias} />
       </div>
-    } foot={go && <button type="button" className="lens-phone-sheet-primary"
-      onClick={() => { props.onClose?.(); go(); }}>Open ticket</button>}>
-      {task.description?.trim() && <p className="lens-peek-note">{descriptionPreviewText(task.description.slice(0, 800)).slice(0, 400)}</p>}
-    </PeekShell>;
-  }
-  return <TicketBody {...props} alias={alias} task={task} />;
+      <div className="lens-peek-title lens-peek-title-clamp">{task.title}</div>
+      <div className="lens-peek-meta">
+        <span className={`lens-peek-state ${STAGE_CLASS[ticketStage(task)] ?? ""}`}>{ticketStatusLabel(task)}</span>
+      </div>
+    </div>
+  } foot={go && <button type="button" className="lens-phone-sheet-primary"
+    onClick={() => { props.onClose?.(); go(); }}>Open ticket</button>}>
+    {task.description?.trim() && <p className="lens-peek-note">{descriptionPreviewText(task.description.slice(0, 800)).slice(0, 400)}</p>}
+  </PeekShell>;
 }
 
 function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task: PersistedActionItem }) {
@@ -447,72 +471,82 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
     if (closeOpen) revealInPeek(closePanel.current);
   }, [closeOpen]);
 
+  const closeControl = closeAction.available ? (
+    closed ? (
+      <button
+        type="button"
+        className="lens-peek-ticket-close-btn"
+        aria-label="Reopen ticket"
+        title="Reopen ticket"
+        disabled={closeAction.busy}
+        onClick={() => void closeAction.reopenTicket()}
+      >
+        <RotateCcw aria-hidden="true" />
+        <span>{closeAction.busy ? "Reopening…" : "Reopen"}</span>
+      </button>
+    ) : (
+      <button
+        ref={closeTriggerRef}
+        type="button"
+        className="lens-peek-ticket-close-btn"
+        aria-label="Close ticket"
+        title="Close or abandon ticket"
+        aria-expanded={closeOpen}
+        disabled={closeAction.busy}
+        onClick={() => {
+          closeAction.clearFeedback();
+          setCloseOpen((open) => !open);
+        }}
+      >
+        <CheckCircle2 aria-hidden="true" />
+        <span>Close</span>
+      </button>
+    )
+  ) : null;
   const head = (
-      <div className="lens-peek-row">
-        <span className="lens-peek-lead"><TicketMark status={task.status} scope={scope} /></span>
-        <div className="lens-peek-main">
-          <div className="lens-peek-l1">
-            <span className="lens-peek-scope">{task.ref || alias}</span>
-            <span className={`lens-peek-state ${STAGE_CLASS[stage] ?? ""}`}>{ticketStatusLabel(task)}</span>
-            <span className="lens-peek-when">{formatRelativeTime(task.updatedAt)}</span>
-            {closeAction.available ? (
-              closed ? (
-                <button
-                  type="button"
-                  className="lens-peek-ticket-close-btn"
-                  aria-label="Reopen ticket"
-                  title="Reopen ticket"
-                  disabled={closeAction.busy}
-                  onClick={() => void closeAction.reopenTicket()}
-                >
-                  <RotateCcw aria-hidden="true" />
-                  <span>{closeAction.busy ? "Reopening…" : "Reopen"}</span>
-                </button>
-              ) : (
-                <button
-                  ref={closeTriggerRef}
-                  type="button"
-                  className="lens-peek-ticket-close-btn"
-                  aria-label="Close ticket"
-                  title="Close or abandon ticket"
-                  aria-expanded={closeOpen}
-                  disabled={closeAction.busy}
-                  onClick={() => {
-                    closeAction.clearFeedback();
-                    setCloseOpen((open) => !open);
-                  }}
-                >
-                  <CheckCircle2 aria-hidden="true" />
-                  <span>Close</span>
-                </button>
-              )
-            ) : null}
-          </div>
-          <div className={props.expanded ? "lens-peek-title" : "lens-peek-title lens-peek-title-clamp"}>
-            {task.title}
-          </div>
-          <div className="lens-peek-meta">
-            <TicketOwnerNamesSource projectIds={[scope]} />
-            {owner && shownOwner.unknown ? (
-              <span className="lens-peek-owner-unknown" title={shownOwner.title}>{shownOwner.name}</span>
-            ) : owner ? (
-              <PersonChip name={shownOwner.name} projectId={scope} agent={task.assignee.type === "profile"} />
-            ) : (
-              <span>Unassigned</span>
-            )}
-            {priority ? (
-              <span className="lens-peek-prio" data-priority={priority}>
-                <PriorityGlyph priority={priority} />
-                <span>{PRIORITY_LABEL[priority]}</span>
-              </span>
-            ) : null}
-            {task.project ? <span>{task.project}</span> : null}
-            {task.dueDate?.trim() ? (
-              <span className="lens-peek-due">{`due ${task.dueDate.trim()}`}</span>
-            ) : null}
-          </div>
-        </div>
+    <div className="lens-peek-v2-header">
+      <PeekScene kind="ticket" />
+      <div className="lens-peek-v2-bar">
+        <TicketMark status={task.status} scope={scope} /> Ticket
+        <CopyPeekRef key={task.id} inline value={task.ref || alias} />
+        <PeekHeaderTools {...props} primaryAction={props.actions.openMain ? (
+          <button
+            type="button"
+            className="lens-peek-action" aria-label="Open" title="Open"
+            onClick={() => {
+              props.onClose?.();
+              props.actions.openMain?.();
+            }}
+          >
+            <SquareArrowOutUpRight aria-hidden="true" />
+          </button>
+        ) : null} />
       </div>
+      <div className={props.expanded ? "lens-peek-title" : "lens-peek-title lens-peek-title-clamp"}>
+        {task.title}
+      </div>
+      <div className="lens-peek-meta">
+        <span className={`lens-peek-state ${STAGE_CLASS[stage] ?? ""}`}>{ticketStatusLabel(task)}</span>
+        <TicketOwnerNamesSource projectIds={[scope]} />
+        {owner && shownOwner.unknown ? (
+          <span className="lens-peek-owner-unknown" title={shownOwner.title}>{shownOwner.name}</span>
+        ) : owner ? (
+          <PersonChip name={shownOwner.name} projectId={scope} agent={task.assignee.type === "profile"} />
+        ) : (
+          <span>Unassigned</span>
+        )}
+        {priority ? (
+          <span className="lens-peek-prio" data-priority={priority}>
+            <PriorityGlyph priority={priority} />
+            <span>{PRIORITY_LABEL[priority]}</span>
+          </span>
+        ) : null}
+        {task.project ? <span>{task.project}</span> : null}
+        {task.dueDate?.trim() ? (
+          <span className="lens-peek-due">{`due ${task.dueDate.trim()}`}</span>
+        ) : null}
+      </div>
+    </div>
   );
 
   const middle = (
@@ -586,32 +620,18 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
   );
 
   // Quick actions sit in the fixed foot (A-107), not the scrolling middle.
-  const quickActions = props.actions.openMain || props.actions.openRail ? (
-    <div className="lens-peek-quick-actions" data-testid="ticket-peek-actions">
-      {props.actions.openMain ? (
-        <button
-          type="button"
-          className="lens-peek-btn lens-peek-btn-primary"
-          onClick={() => {
-            props.onClose?.();
-            props.actions.openMain?.();
-          }}
-        >
-          Open
-        </button>
-      ) : null}
-      {props.actions.openRail ? (
-        <button
-          type="button"
-          className="lens-peek-btn"
-          onClick={() => {
-            props.onClose?.();
-            props.actions.openRail?.();
-          }}
-        >
-          Open in rail
-        </button>
-      ) : null}
+  const quickActions = props.actions.openRail ? (
+    <div className="lens-ticket-peek-links" data-testid="ticket-peek-actions">
+      <button
+        type="button"
+        className="lens-peek-action" aria-label="Open in rail" title="Open in rail"
+        onClick={() => {
+          props.onClose?.();
+          props.actions.openRail?.();
+        }}
+      >
+        <PanelRight aria-hidden="true" />
+      </button>
     </div>
   ) : null;
 
@@ -621,7 +641,11 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
       subject={{ kind: "task", taskId: task.id, alias: task.ref || alias, title: task.title }}
       taskOwner={{ projectId: scope || null, assigneeId: owner || null }}
       alias={task.ref || alias}
-      renderFooter={toggle => <>{quickActions}<Foot {...props} controls={toggle} showClose /></>}
+      renderFooter={toggle => <Foot {...props} hideExpand controls={<>
+        {toggle}
+        {quickActions}
+        {closeControl}
+      </>} />}
       layout={(panel, footer) => <PeekShell head={head} foot={footer}>{middle}{panel}</PeekShell>}
     />
   );
@@ -636,15 +660,19 @@ function DecisionPeek({ alias, ...props }: CardProps & { alias: string }) {
     return <Missing {...props} lead={<DecisionMark state={null} />} title={alias} note={`No decision ${alias} on this board now.`} />;
   }
   if (state.status !== "ready" || state.data.kind !== "decision") return <Plain {...props} lead={<DecisionMark state={null} />} title={alias} />;
-  return <DecisionBody {...props} decision={state.data.decision} />;
+  return (
+    <ProjectThemeScope projectId={state.data.decision.project_id}>
+      <DecisionBody {...props} decision={state.data.decision} />
+    </ProjectThemeScope>
+  );
 }
 
 function DecisionBody({ decision, ...props }: CardProps & { decision: ActionDecision }) {
   return (
     <PeekDiscussion key={decision.id} decisionAsker={decision.asker ?? null} subject={{ kind: "decision", decisionId: decision.id, alias: decision.ref,
       projectId: decision.project_id, title: decision.title }}
-      alias={decision.ref} renderFooter={toggle => <Foot {...props} controls={<><DecisionReopen decision={decision} />{toggle}</>} />}
-      layout={(panel, footer) => <DecisionRows decision={decision} interactive
+      alias={decision.ref} renderFooter={toggle => <Foot {...props} hideExpand controls={<><DecisionReopen decision={decision} />{toggle}<CopyPeekRef value={decision.ref} /></>} />}
+      layout={(panel, footer) => <DecisionRows decision={decision} interactive tools={<PeekHeaderTools {...props} />}
         frame={(head, rest) => <PeekShell head={head} foot={footer}>{rest}{panel}</PeekShell>} />} />
   );
 }
@@ -654,7 +682,8 @@ export function DecisionSummary({ decision }: { decision: ActionDecision }) {
   return <div className="lens-refoverlay-summary"><DecisionRows decision={decision} /></div>;
 }
 
-function DecisionRows({ decision, interactive = false, frame }: {
+function DecisionRows({ decision, interactive = false, frame, tools }: {
+  tools?: JSX.Element;
   decision: ActionDecision;
   interactive?: boolean;
   /** In a peek: the header row, then the context and options for the scrolling middle. */
@@ -719,6 +748,26 @@ function DecisionRows({ decision, interactive = false, frame }: {
   const context = decision.context.trim()
     ? <div className="lens-peek-text" data-lines="3"><ReferenceText text={decision.context.trim()} projectId={decision.project_id} /></div>
     : null;
+  if (frame) {
+    const header = (
+      <div className="lens-peek-v2-header">
+        <PeekScene kind="decision" />
+        <div className="lens-peek-v2-bar">
+          <DecisionMark state={state} /> Decision
+          <span className="lens-peek-scope">{decision.ref}</span>
+          {tools}
+        </div>
+        <div className="lens-peek-meta">
+          {headAsker.label && <PersonChip name={headAsker.label} projectId={decision.project_id} agent={headAsker.isAgent} />}
+          {projectName && <span>{projectName}</span>}
+          <span>{formatRelativeTime(decision.decided_at ?? decision.created_at)}</span>
+          {stateLabel}
+        </div>
+        <div className="lens-peek-title lens-peek-title-clamp">{decision.title}</div>
+      </div>
+    );
+    return frame(header, <>{context && <div className="lens-peek-row-cont">{context}</div>}{body}</>);
+  }
   const head = (
       <div className="lens-peek-row">
         <span className="lens-peek-lead" data-lead="decision"><DecisionMark state={state} /></span>
@@ -729,15 +778,10 @@ function DecisionRows({ decision, interactive = false, frame }: {
             <span className="lens-peek-when">{formatRelativeTime(decision.decided_at ?? decision.created_at)}</span>
           </div>
           <div className="lens-peek-title">{decision.title}</div>
-          {interactive && (headAsker.label || projectName) && <div className="lens-peek-meta">
-            {headAsker.label && <PersonChip name={headAsker.label} projectId={decision.project_id} agent={headAsker.isAgent} />}
-            {projectName && <span>{projectName}</span>}
-          </div>}
-          {frame ? null : context}
+          {context}
         </div>
       </div>
   );
-  if (frame) return frame(head, <>{context ? <div className="lens-peek-row-cont">{context}</div> : null}{body}</>);
   return <>{head}{body}</>;
 }
 
@@ -868,7 +912,7 @@ function FilePeekCard({
   };
   // Open in app, Open external and Copy path stay in the fixed foot (A-107).
   const fileActions = (
-    <div className="lens-peek-quick-actions" data-testid="file-peek-actions">
+    <div className="lens-peek-quick-actions lens-peek-file-actions" data-testid="file-peek-actions">
       {props.actions.open ? (
         <button
           type="button"
@@ -878,52 +922,52 @@ function FilePeekCard({
             props.actions.open?.();
           }}
         >
-          {phone ? "Open file" : "Open in app"}
+          {data?.type === "folder" ? "Open folder" : phone ? "Open file" : "Open in app"}
         </button>
       ) : null}
       {!phone && canOpenExternal ? (
         <button
           type="button"
           className="lens-peek-btn"
+          aria-label="Open external" title="Open external"
           onClick={handleOpenExternal}
         >
           <ExternalLink aria-hidden="true" />
-          <span>Open external</span>
         </button>
       ) : null}
       {!phone && <button
         type="button"
         className="lens-peek-btn"
+        aria-label={copiedPath ? "Copied" : "Copy path"} title={copiedPath ? "Copied" : "Copy path"}
         onClick={handleCopyPath}
       >
         {copiedPath ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-        <span>{copiedPath ? "Copied" : "Copy path"}</span>
       </button>}
     </div>
   );
+  // Only automatic previews prove the path belongs to the captured project.
+  // Explicit expansion also admits files outside linked folders.
+  const verifiedProject = !expanded && !currentReply?.expanded && (data?.type === "text" || data?.type === "image")
+    ? projectId : null;
   return (
-    <PeekShell head={
-      <div className="lens-peek-row">
-        <span className="lens-peek-lead" data-lead="file"><FileMark type={type} /></span>
-        <div className="lens-peek-main">
-          <div className="lens-peek-l1">
-            <span className="lens-peek-who">{name}</span>
-            {line ? <span className="lens-peek-scope">:{line}</span> : null}
-            {!phone && size ? <span className="lens-peek-when">{size}</span> : null}
+    <ProjectThemeScope projectId={verifiedProject} tab="nerve">
+      <PeekShell className="lens-file-peek" head={
+        <div className="lens-peek-v2-header">
+          <div className="lens-peek-v2-bar">
+            <FileMark type={type} />
+            <span className="lens-file-peek-kind" data-testid="file-peek-meta">{language ?? "File"}</span>
+            {!phone && size ? <span className="lens-peek-scope">{size}</span> : null}
+            <PeekHeaderTools {...props} />
           </div>
+          <div className="lens-peek-title" title={name}>{name}{line ? <span>:{line}</span> : null}</div>
           <div className="lens-peek-path" title={path}><bdi>{folder}</bdi></div>
-          {!phone && language ? (
-            <div className="lens-peek-meta" data-testid="file-peek-meta">
-              <span>{language}</span>
-            </div>
-          ) : null}
         </div>
-      </div>
-    } foot={<>{fileActions}{!phone && <Foot {...props} actions={{ ...props.actions, open: undefined }} />}</>}>
-      {currentReply?.expanded !== expanded ? <Loading /> : data
-        ? <FileBody data={data} path={path} line={line} />
-        : <div className="lens-peek-note">Preview unavailable.</div>}
-    </PeekShell>
+      } foot={<>{fileActions}{!phone && props.actions.conversation && <Foot {...props} hideExpand actions={{ ...props.actions, open: undefined }} />}</>}>
+        {currentReply?.expanded !== expanded ? <Loading /> : data
+          ? <FileBody data={data} path={path} line={line} />
+          : <div className="lens-peek-note">Preview unavailable.</div>}
+      </PeekShell>
+    </ProjectThemeScope>
   );
 }
 
@@ -950,7 +994,7 @@ function UnavailableFile({ name, folder, line, state, note }: { name: string; fo
 
 function FileBody({ data, path, line }: { data: FilePeek; path: string; line?: number }) {
   if (data.type === "metadata") return null;
-  if (data.type === "folder") return <div className="lens-peek-note">A folder.</div>;
+  if (data.type === "folder") return null;
   if (data.type === "image") {
     return data.src ? <img className="lens-peek-thumb" src={data.src} alt="" /> : null;
   }
@@ -1101,8 +1145,9 @@ function ScopedPeek(props: CardProps) {
     const last = visibleMessages[visibleMessages.length - 1];
     const senders = [...new Set(visibleMessages.map((message) => message.from))];
     const card = (
-      <PeekShell head={
+      <PeekShell className="lens-channel-peek" head={
         <div className="lens-peek-row">
+          <WaveLines className="lens-peek-wave" />
           <span className="lens-peek-lead" data-lead="channel"><ChannelMark /></span>
           <div className="lens-peek-main">
             <div className="lens-peek-l1">

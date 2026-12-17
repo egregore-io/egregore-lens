@@ -3,9 +3,11 @@ import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 import {
   acquireTerminalSession,
+  retryTerminalConnection,
   subscribeTerminalConnectionVersion,
   terminalConnectionVersion,
   terminalEndpointSessionKey,
+  type TerminalSessionStatus,
 } from "./terminalSessionRegistry";
 import type { TerminalExit } from "./provider/terminalProviderRegistry";
 import { localOperatorShellSessionId } from "./localShell";
@@ -37,6 +39,7 @@ function TerminalPaneView({ pane, sessionId }: { pane: WorkbenchPane; sessionId?
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exit, setExit] = useState<TerminalExit | null>(null);
+  const [status, setStatus] = useState<TerminalSessionStatus>("attaching");
   const binding = pane.terminalBinding;
   const readLayout = useLayoutPortOptional()?.getState;
   const surfaceId = pane.surfaceId ?? pane.id;
@@ -47,12 +50,14 @@ function TerminalPaneView({ pane, sessionId }: { pane: WorkbenchPane; sessionId?
   useLayoutEffect(() => {
     if (!binding) {
       setError("Terminal pane is missing terminalBinding.");
+      setStatus("error");
       return undefined;
     }
     if (!hostRef.current) return undefined;
 
     setError(null);
     setExit(null);
+    setStatus("attaching");
     const session = acquireTerminalSession(binding, hostRef.current, sessionId ? {
       surfaceId,
       // The operator Shell is current only while its tab is the one shown and focused.
@@ -63,10 +68,12 @@ function TerminalPaneView({ pane, sessionId }: { pane: WorkbenchPane; sessionId?
     } : undefined);
     const unsubscribeError = session.onError(setError);
     const unsubscribeExit = session.onExit(setExit);
+    const unsubscribeStatus = session.onStatus(setStatus);
 
     return () => {
       unsubscribeError();
       unsubscribeExit();
+      unsubscribeStatus();
       session.release();
     };
   }, [endpointKey, readLayout, sessionId, surfaceId]);
@@ -74,7 +81,17 @@ function TerminalPaneView({ pane, sessionId }: { pane: WorkbenchPane; sessionId?
   if (error) {
     return (
       <div className="terminal-pane terminal-pane-error" role="alert" title={sessionId ? `Session ID: ${sessionId}` : undefined}>
-        {error}
+        <span className="terminal-pane-error-message">{error}</span>
+        {binding ? (
+          <button
+            type="button"
+            className="terminal-pane-retry"
+            data-testid="terminal-pane-retry"
+            onClick={() => retryTerminalConnection(binding.endpoint)}
+          >
+            Retry
+          </button>
+        ) : null}
       </div>
     );
   }
@@ -88,6 +105,11 @@ function TerminalPaneView({ pane, sessionId }: { pane: WorkbenchPane; sessionId?
       title={sessionId ? `Session ID: ${sessionId}` : undefined}
     >
       <div ref={hostRef} className="terminal-pane-host-slot" data-lens-terminal-input />
+      {status === "attaching" && !exit ? (
+        <div className="terminal-pane-attaching" data-testid="terminal-pane-attaching" role="status">
+          Attaching…
+        </div>
+      ) : null}
       {exit ? (
         <div className="terminal-pane-exit" role="status">
           {exit.signal !== null

@@ -276,6 +276,22 @@ class BoardScheduler:
         from lens.domains.projects import action_dedupe_sweep
 
         dedupe_sweep_res = action_dedupe_sweep.maybe_run_scheduled_dedupe_sweep(now_ms=ts_ms)
+        jira_sync_res: dict[str, Any] = {"pushed": 0, "pulled": 0, "errors": []}
+        try:
+            from lens.domains.board import jira_sync
+
+            jira_sync_res = jira_sync.scheduler_tick(now_ms=ts_ms)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[board.jira.tick_failed] Jira scheduler tick error: %s", exc)
+            jira_sync_res = {"pushed": 0, "pulled": 0, "errors": [str(exc)]}
+        ticket_search_res: dict[str, Any] = {"indexed": 0, "embedded": 0, "remaining": 0, "modelId": ""}
+        try:
+            from lens.domains.projects import ticket_search_index
+
+            ticket_search_res = ticket_search_index.scheduler_tick()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[board.ticket_search.tick_failed] ticket search scheduler tick error: %s", exc)
+            ticket_search_res = {"indexed": 0, "embedded": 0, "remaining": 0, "error": str(exc)}
         with self._mu:
             self._tick_count += 1
             self._last_tick_ms = ts_ms
@@ -288,6 +304,8 @@ class BoardScheduler:
             "pactGit": pact_git_res,
             "audit": audit_res,
             "dedupeSweep": dedupe_sweep_res,
+            "jiraSync": jira_sync_res,
+            "ticketSearch": ticket_search_res,
         }
 
     def _run_loop(self) -> None:

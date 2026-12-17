@@ -10,6 +10,7 @@ import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
 import { isRepeatTicketClick, openTicketOnDoubleClick, ticketTargetOf, type TicketTarget } from "./actionBoardTicketOpen";
 import { ActionItemCardBlockedMark } from "./ActionBoardBlockedMark";
 import { BoardMarks, BoardProgress } from "./BoardProgress";
+import { JiraChip } from "./jira/JiraChip";
 
 export function BoardTicketCard({
   item, library, parent, subtasks, signals, discussion, now, selected, dragProps, onOpen,
@@ -66,6 +67,7 @@ export function BoardTicketCard({
     >
       <div className="lens-abc-top">
         <span className="lens-abl-ref" data-phase={kind}>{item.ref ?? ""}</span>
+        <JiraChip sync={item.jira} compact />
         <BoardMarks item={item} withProgress />
         <ParentCrumb parent={parent} onOpen={onOpen} />
         <span className="lens-abc-rt">

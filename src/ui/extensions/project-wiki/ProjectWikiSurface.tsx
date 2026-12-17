@@ -1,3 +1,5 @@
+import { ProjectThemeScope } from "../projects-dashboard/ProjectThemeScope";
+import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 // The Control Center's Documents panel: the index of a project's plans, docs
 // and reports. Opening a document adds a tab of its own (project-document);
 // the index stays where it is.
@@ -121,13 +123,15 @@ export function ProjectWikiSurface({
   );
 
   return (
-    <ProjectWikiIndex
-      projectId={projectId}
-      kindParam={surfaceParams.kind}
-      slugParam={surfaceParams.slug}
-      onParams={updateParams}
-      onOpenDocument={openDocumentTab}
-    />
+    <ProjectThemeScope projectId={projectId} tab="nerve">
+      <ProjectWikiIndex
+        projectId={projectId}
+        kindParam={surfaceParams.kind}
+        slugParam={surfaceParams.slug}
+        onParams={updateParams}
+        onOpenDocument={openDocumentTab}
+      />
+    </ProjectThemeScope>
   );
 }
 
@@ -312,6 +316,7 @@ export function ProjectWikiIndex({
     [loadIndexes, openDoc, projectId, promotingSlug],
   );
 
+  const themeProps = useThemeScopeProps();
   if (!projectId) {
     return (
       <div className="lens-project-wiki lens-project-wiki-empty">
@@ -322,7 +327,7 @@ export function ProjectWikiIndex({
   }
 
   return (
-    <div className="lens-project-wiki">
+    <div {...themeProps} className="lens-project-wiki">
       <header className="lens-project-wiki-header">
         {heading ?? (
           <div>

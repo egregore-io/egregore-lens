@@ -21,6 +21,10 @@ class MessageSent(WireModel):
 
     message_id: str = Field(alias="messageId")
     fanout: int | None = None
+    # 201 for a DM to an approved peer that is away: the Gateway queued it.
+    queued: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    delivery_status: str | None = Field(default=None, alias="deliveryStatus", exclude_if=lambda value: value is None)
+    waiting_reason: str | None = Field(default=None, alias="waitingReason", exclude_if=lambda value: value is None)
 
 
 class SearchPage(WireModel):

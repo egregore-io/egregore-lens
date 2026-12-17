@@ -33,10 +33,11 @@ export function ProjectModelUsage({
   const api = useAnalyticsApi(apiOverride);
   const window: AnalyticsWindow = days === 14 ? "14d" : "7d";
   const args = { window, timezone, projectId };
-  const summary = useAnalyticsQuery(api, JSON.stringify(args), (a) => a.summary(args));
+  const summary = useAnalyticsQuery(api, "summary:" + JSON.stringify(args), (a) => a.summary(args));
   const data = summary.data;
   const t = data?.totals;
-  const blank = !data || !t || t.requests === 0 || !data.sources.nexusLogsDbAvailable;
+  const hasUsageSource = Boolean(data?.sources.nexusLogsDbAvailable || data?.sources.harnessUsageAvailable);
+  const blank = !data || !t || t.requests === 0 || !hasUsageSource;
   const series = data?.series ?? [];
   const peak = Math.max(1, ...series.map((b) => b.totalTokens));
   const agents = (data?.byAgent ?? []).filter((a) => a.totals.totalTokens > 0).slice(0, 4);
@@ -70,7 +71,7 @@ export function ProjectModelUsage({
         ) : (
           <p role="status">Reading Nexus Proxy usage…</p>
         )
-      ) : !data.sources.nexusLogsDbAvailable ? (
+      ) : !hasUsageSource ? (
         <p role="status">Proxy log unavailable. Lens can't read the Nexus Proxy request log on this machine.</p>
       ) : t && t.requests === 0 ? (
         <p role="status">No proxy requests attributed to {projectName} in this period.</p>

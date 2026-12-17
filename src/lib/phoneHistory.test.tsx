@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { installPhoneHistory, usePhoneHistory, usePhonePreview, usePhonePage } from "./phoneHistory";
 
 let uninstall: () => void;
@@ -164,4 +164,34 @@ it("Files never enters history; Back closes the top layer only", async () => {
   history.back();
   await waitFor(() => expect(screen.queryByText("file")).toBeNull());
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+function DrawerWithSheet() {
+  const [drawer, setDrawer] = useState(true);
+  const [sheet, setSheet] = useState(false);
+  usePhonePage("surface", "workspace", () => {});
+  usePhonePreview(drawer, () => setDrawer(false));
+  return <>
+    {drawer ? <aside>Mock-ups drawer</aside> : null}
+    <button onClick={() => setSheet(true)}>Approve</button>
+    {sheet ? <div role="dialog" aria-label="Review D1"><button onClick={() => setSheet(false)}>Done</button></div> : null}
+  </>;
+}
+
+it("closing a sheet opened inside a drawer goes back over the sheet only and keeps the drawer", async () => {
+  // jsdom lays nothing out; the history only tracks dialogs that are on screen.
+  const rects = vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
+  onTestFinished(() => rects.mockRestore());
+  uninstall = installPhoneHistory();
+  render(<DrawerWithSheet />);
+  await settle();
+  const base = history.state?.at ?? -1;
+  click("Approve");
+  await settle();
+  expect(history.state.at).toBe(base + 1);
+  click("Done");
+  await settle();
+  await waitFor(() => expect(history.state.at).toBe(base));
+  await settle();
+  expect(screen.getByText("Mock-ups drawer")).toBeTruthy();
 });

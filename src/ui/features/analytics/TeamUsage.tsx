@@ -51,10 +51,12 @@ export function useProjectTeamUsage(projectId: string | null | undefined, api?: 
   const resolved = useAnalyticsApi(api);
   const timezone = useMemo(localTimezone, []);
   const args = { window: "7d" as const, timezone, projectId: projectId ?? null };
-  const summary = useAnalyticsQuery(projectId ? resolved : null, JSON.stringify(args), (a) => a.summary(args));
+  const summary = useAnalyticsQuery(projectId ? resolved : null, "summary:" + JSON.stringify(args), (a) => a.summary(args));
   const rows = summary.data?.byAgent;
-  const proxy = summary.data?.sources.nexusLogsDbAvailable ?? false;
-  return useMemo(() => (rows && proxy ? teamUsageFrom(rows) : NONE), [rows, proxy]);
+  const hasUsageSource = Boolean(
+    summary.data?.sources.nexusLogsDbAvailable || summary.data?.sources.harnessUsageAvailable,
+  );
+  return useMemo(() => (rows && hasUsageSource ? teamUsageFrom(rows) : NONE), [rows, hasUsageSource]);
 }
 
 /** "7d tokens · active  Usage >" above the team list. */

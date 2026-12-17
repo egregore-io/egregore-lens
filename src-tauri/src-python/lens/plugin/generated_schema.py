@@ -70,7 +70,7 @@ REFERENCE_KIND_PREFIX_PATTERN = re.compile("^[a-z]{1,8}_$")
 FILE_EDITOR_FIELDS = frozenset(("id", "title", "extensions", "binaryCapable", "maxEditBytes"))
 FILE_EDITOR_EXTENSION_PATTERN = re.compile("^\\.[a-z0-9][a-z0-9._-]{0,31}$")
 FILE_EDITOR_MAX_EDIT_BYTES_MAX = 1073741824
-SETTING_FIELDS = frozenset(("id", "title", "description", "category", "surfaceId", "keywords", "rail", "dataBoundary"))
+SETTING_FIELDS = frozenset(("id", "title", "description", "category", "surfaceId", "keywords", "sections", "rows", "sectionTabs", "rail", "dataBoundary"))
 SETTING_RAIL_FIELDS = frozenset(("label", "icon", "group", "order"))
 BACKEND_PYTHON_FIELDS = frozenset(("kind", "module"))
 BACKEND_PROCESS_FIELDS = frozenset(("kind", "command"))
@@ -341,7 +341,7 @@ GATE_FIXES = {
   },
   "projectIntegrationIdInvalid": {
     "violation": "project integration id is invalid",
-    "fix": "Use \"action-board\", \"nexus\", or \"video\""
+    "fix": "Use \"action-board\" or \"nexus\""
   },
   "projectIntegrationContractInvalid": {
     "violation": "project integration contract is invalid",
@@ -430,6 +430,10 @@ GATE_FIXES = {
   "settingKeywordsInvalid": {
     "violation": "settings keywords must be an array of strings",
     "fix": "Use a JSON array of keyword strings"
+  },
+  "settingSectionsInvalid": {
+    "violation": "invalid settings sections or rows",
+    "fix": "Use unique section keys and row ids, give each row a declared section and use sectionTabs only with sections"
   },
   "settingRailInvalid": {
     "violation": "settings rail must be an object",
@@ -787,8 +791,8 @@ class ProjectIntegrationProjectTab(_Model):
 
 
 class ProjectIntegrationContribution(_Model):
-    id: Literal["action-board", "nexus", "video"]
-    contract: Literal["lens.project-action-board", "lens.project-nexus", "lens.project-video"]
+    id: Literal["action-board", "nexus"]
+    contract: Literal["lens.project-action-board", "lens.project-nexus"]
     version: int = Field(ge=1)
     title: str
     go_to_label: str = Field(alias="goToLabel")
@@ -860,7 +864,23 @@ class SettingsRailContribution(_Model):
     order: float | None = None
 
 
+class SettingSection(_Model):
+    key: str
+    title: str
+    keywords: list[str] = Field(default_factory=list)
+
+
+class SettingRow(_Model):
+    id: str
+    section: str
+    label: str
+    keywords: list[str] = Field(default_factory=list)
+
+
 class SettingContribution(_Model):
+    section_tabs: bool = Field(default=False, alias="sectionTabs")
+    sections: list[SettingSection] = Field(default_factory=list)
+    rows: list[SettingRow] = Field(default_factory=list)
     id: str
     title: str
     description: str | None = None
@@ -1362,7 +1382,7 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             if extra:
                 return _gate(folder, f"{locus}.{extra}", "extraField")
             integration_id = integration_record.get("id")
-            if integration_id not in ("action-board", "nexus", "video"):
+            if integration_id not in ("action-board", "nexus"):
                 return _gate(folder, f"{locus}.id", "projectIntegrationIdInvalid")
             if integration_id in seen_project_integration_ids:
                 return _gate(
@@ -1375,8 +1395,6 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             expected_contract = (
                 "lens.project-action-board"
                 if integration_id == "action-board"
-                else "lens.project-video"
-                if integration_id == "video"
                 else "lens.project-nexus"
             )
             if integration_record.get("contract") != expected_contract:
@@ -1613,6 +1631,30 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             keywords = setting_record.get("keywords")
             if keywords is not None and not _string_list(keywords):
                 return _gate(folder, f"{locus}.keywords", "settingKeywordsInvalid")
+            section_keys: set[str] = set()
+            row_ids: set[str] = set()
+            for kind in ("sections", "rows"):
+                entries = setting_record.get(kind, [])
+                if not isinstance(entries, list):
+                    return _gate(folder, locus, "settingSectionsInvalid")
+                is_row = kind == "rows"
+                fields = frozenset(("id", "section", "label", "keywords")) if is_row else frozenset(("key", "title", "keywords"))
+                seen_keys = row_ids if is_row else section_keys
+                for entry in entries:
+                    part = _record(entry)
+                    if part is None or _extra_key(part, fields):
+                        return _gate(folder, locus, "settingSectionsInvalid")
+                    key = _string(part.get("id" if is_row else "key"))
+                    title = _string(part.get("label" if is_row else "title"))
+                    if (not key or re.search(r"[/?#\s]", key) or key in seen_keys
+                            or not title or not title.strip()
+                            or (is_row and _string(part.get("section")) not in section_keys)
+                            or ("keywords" in part and not _string_list(part["keywords"]))):
+                        return _gate(folder, locus, "settingSectionsInvalid")
+                    seen_keys.add(key)
+            tabs = setting_record.get("sectionTabs", False)
+            if not isinstance(tabs, bool) or (tabs and not section_keys):
+                return _gate(folder, locus, "settingSectionsInvalid")
             rail = setting_record.get("rail")
             if rail is not None:
                 rail_record = _record(rail)

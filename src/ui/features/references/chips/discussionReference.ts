@@ -21,6 +21,10 @@ export type DiscussionReference = Readonly<{
   threadId: string;
   threadRef: string;
   threadTitle: string | null;
+  /** The ticket's assignee id (its owner), for sending a reply; `null`: unassigned or a decision. */
+  assigneeId?: string | null;
+  /** The decision's recorded asker, for sending a reply; `null`: none or a ticket. */
+  decisionAsker?: { kind: string; id: string } | null;
 }>;
 
 // Opaque ids and aliases both belong to the runtime installation that supplied them.
@@ -143,9 +147,12 @@ export async function loadDiscussionReference(
     const record = owner[kind];
     if (!record || record.id !== ownerId || record.ref !== ownerRef) return null;
     const projectId = kind === "task" ? owner.task?.egregoreProjectId : owner.decision?.project_id;
+    const assigneeId = kind === "task" ? owner.task?.assignee?.id?.trim() || null : null;
+    const asker = kind === "decision" ? owner.decision?.asker ?? null : null;
     const target = Object.freeze({
       ownerKind: kind, ownerId, ownerRef, ownerTitle: record.title, projectId: projectId || null,
       threadId: thread.id, threadRef, threadTitle: thread.title,
+      assigneeId, decisionAsker: asker ? { kind: asker.kind, id: asker.id } : null,
     });
     visits.set(target, visit);
     runtimes.set(target, runtime);
@@ -155,35 +162,66 @@ export async function loadDiscussionReference(
   }
 }
 
-export type DiscussionLatest =
-  | { status: "entry"; entry: CommentEntry }
+export type DiscussionRecent =
+  /** `entries`: the newest authored comments, oldest first (at most two).
+   * `replies`: authored comments after the opening post; `null` when not every page could be read. */
+  | { status: "entries"; entries: CommentEntry[]; replies: number | null }
   | { status: "empty" }
   | { status: "unavailable" };
 
-/** The scoped entries reader returns the newest page oldest first. Receipts are
- * attached to entries; lifecycle/system rows do not displace the last comment. */
-export async function loadDiscussionLatest(target: DiscussionReference, signal?: AbortSignal): Promise<DiscussionLatest> {
+const RECENT_PAGE = 50;
+const RECENT_MAX_PAGES = 40;
+
+/** The scoped entries reader returns the newest page oldest first. System
+ * (lifecycle) rows are neither shown nor counted; any other unknown row makes
+ * the read unavailable rather than guessed. */
+export async function loadDiscussionRecent(target: DiscussionReference, signal?: AbortSignal): Promise<DiscussionRecent> {
   const visit = visits.get(target);
   const runtime = runtimes.get(target);
   if (visit === undefined || !runtime || !current(visit, signal)) return { status: "unavailable" };
   try {
     const { comments } = runtime;
+    const newestFirst: CommentEntry[] = [];
     let before: number | undefined;
-    for (;;) {
-      const page = await comments.listEntries(target.threadId, { limit: 8, ...(before === undefined ? {} : { before }) });
+    for (let pages = 0; ; pages++) {
+      if (pages >= RECENT_MAX_PAGES) {
+        // Too long to count here: show what was read, and no count.
+        return newestFirst.length ? { status: "entries", entries: newestFirst.slice(0, 2).reverse(), replies: null } : { status: "unavailable" };
+      }
+      const page = await comments.listEntries(target.threadId, { limit: RECENT_PAGE, ...(before === undefined ? {} : { before }) });
       if (!current(visit, signal) || page?.thread_id !== target.threadId || !Array.isArray(page.entries)) return { status: "unavailable" };
       for (let i = page.entries.length - 1; i >= 0; i--) {
         const row = page.entries[i];
         if (row.thread_id !== target.threadId || row.ref !== `${target.threadRef}#${row.number}`) return { status: "unavailable" };
-        if (row.kind === "note" || row.kind === "ask" || row.kind === "reply") return { status: "entry", entry: row };
-        if (row.kind !== "system") return { status: "unavailable" };
+        if (row.kind === "note" || row.kind === "ask" || row.kind === "reply") newestFirst.push(row);
+        else if (row.kind !== "system") return { status: "unavailable" };
       }
       const cursor = page.before;
-      if (cursor === null) return { status: "empty" };
+      if (cursor === null) break;
       if (!Number.isSafeInteger(cursor) || cursor < 1 || (before !== undefined && cursor >= before)) return { status: "unavailable" };
       before = cursor;
     }
+    if (!newestFirst.length) return { status: "empty" };
+    return { status: "entries", entries: newestFirst.slice(0, 2).reverse(), replies: newestFirst.length - 1 };
   } catch {
     return { status: "unavailable" };
+  }
+}
+
+export type DiscussionThreadState = Readonly<{ state: "open" | "closed"; closedReason: string | null }>;
+
+/** The referenced thread's own open/closed state, read fresh; `null` when it cannot be read here. */
+export async function loadDiscussionThreadState(target: DiscussionReference, signal?: AbortSignal): Promise<DiscussionThreadState | null> {
+  const visit = visits.get(target);
+  const runtime = runtimes.get(target);
+  if (visit === undefined || !runtime || !current(visit, signal)) return null;
+  try {
+    const found = await runtime.projects.lookupRef(target.threadRef);
+    const thread = found?.thread;
+    if (!current(visit, signal) || found?.kind !== "comment_thread" || !thread || thread.id !== target.threadId || thread.ref !== target.threadRef) return null;
+    if (thread.state !== "open" && thread.state !== "closed") return null;
+    return { state: thread.state, closedReason: thread.closed_reason ?? null };
+  } catch {
+    return null;
   }
 }

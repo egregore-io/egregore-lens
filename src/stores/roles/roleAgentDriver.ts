@@ -1,5 +1,13 @@
 import { useSyncExternalStore } from "react";
-import { readProjectRoles, recordRoleChange, type RoleChange, type RoleJobKind } from "./projectRoles";
+import {
+  clearProjectMemberRoleEntry,
+  readProjectRoles,
+  recordRoleChange,
+  resolveEffectiveProjectMemberRole,
+  setProjectMemberRole,
+  type RoleChange,
+  type RoleJobKind,
+} from "./projectRoles";
 import { planRoleSwitch, type RoleSwitchPlan } from "./roleLoads";
 
 /**
@@ -96,6 +104,8 @@ export type RoleAgentConfigSetProjectMemberInput = Readonly<{
   agentId: string;
   roleId?: string | null;
   setDefaultProject?: boolean;
+  expectedMemberPresent?: boolean;
+  expectedRoleId?: string | null;
   remove?: boolean;
   clearOverrides?: boolean;
 }>;
@@ -355,9 +365,19 @@ export type RoleAgentDriver = Readonly<{
   /**
    * Writes the agent's Lens job role on `agent.gatewayUrl` only, and only if
    * the stored value is still `fence.expected` (else RoleChangedElsewhereError,
-   * nothing written).
+   * nothing written). When `fence.projectId` is provided (T-1770), writes the
+   * per-project `(projectId, agentId)` assignment without touching other
+   * projects, global fleet `metadata.role`, or authorization.
    */
-  setJobRole(agent: RoleAgentRef, roleId: string | null, fence: Readonly<{ expected: string | null }>): Promise<void>;
+  setJobRole(
+    agent: RoleAgentRef,
+    roleId: string | null,
+    fence: Readonly<{
+      expected: string | null;
+      projectId?: string;
+      expectedMemberPresent?: boolean;
+    }>,
+  ): Promise<void>;
   /** One message to the agent on `agent.gatewayUrl`. The runtime delivers it
    *  now when the agent is idle, after its current turn when it is working.
    *  Never throws for a delivery answer: the outcome says what happened. */
@@ -465,6 +485,9 @@ export async function switchAgentRole(input: {
   /** The raw stored value the operator saw: the fence for the write and the
    *  value a compensation restores. */
   fromRaw: string | null;
+  /** True when an explicit per-project member record existed before this switch,
+   *  false when membership was absent (legacy fallback). Derived from project store when omitted. */
+  fromMemberPresent?: boolean;
   from: RoleSide;
   to: RoleSide;
   by: string;
@@ -476,6 +499,11 @@ export async function switchAgentRole(input: {
   const agent: RoleAgentRef = Object.freeze({ ...input.agent });
   if (!agent.gatewayUrl) throw new Error(`${agent.name} has no Gateway on its project link; nothing was changed.`);
   const state = readProjectRoles(projectId);
+  const resolvedBefore = resolveEffectiveProjectMemberRole(state, agent.agentId, input.fromRaw);
+  const fromMemberPresent = input.fromMemberPresent ?? resolvedBefore.memberPresent;
+  const expectedBeforeWrite = fromMemberPresent
+    ? (input.fromRaw?.trim() || null)
+    : (input.fromRaw?.trim() || null);
   const plan = planRoleSwitch({
     state,
     fromRoleId: input.from?.id ?? null,
@@ -485,7 +513,12 @@ export async function switchAgentRole(input: {
   });
   const written = input.to?.id ?? null;
   const at = (input.now ?? Date.now)();
-  await driver.setJobRole(agent, written, { expected: input.fromRaw });
+  await driver.setJobRole(agent, written, {
+    expected: expectedBeforeWrite,
+    projectId,
+    expectedMemberPresent: fromMemberPresent,
+  });
+  setProjectMemberRole(projectId, agent.agentId, written);
   let outcome: RoleNoteOutcome;
   try {
     outcome = await driver.sendNote(agent, plan.note, `lens-role-switch:${projectId}:${agent.agentId}:${at}`);
@@ -495,7 +528,29 @@ export async function switchAgentRole(input: {
   }
   if (outcome.status === "refused") {
     try {
-      await driver.setJobRole(agent, input.fromRaw, { expected: written });
+      if (!fromMemberPresent && driver.setProjectMember) {
+        // Restore absent membership cleanly when no explicit per-project record existed before,
+        // fenced on the exact role we just wrote so concurrent edits are never overwritten.
+        await driver.setProjectMember({
+          projectId,
+          agentId: agent.agentId,
+          remove: true,
+          expectedMemberPresent: true,
+          expectedRoleId: written,
+        });
+        clearProjectMemberRoleEntry(projectId, agent.agentId);
+      } else {
+        await driver.setJobRole(agent, input.fromRaw, {
+          expected: written,
+          projectId,
+          expectedMemberPresent: true,
+        });
+        if (fromMemberPresent) {
+          setProjectMemberRole(projectId, agent.agentId, input.fromRaw);
+        } else {
+          clearProjectMemberRoleEntry(projectId, agent.agentId);
+        }
+      }
     } catch (error) {
       throw new Error(
         error instanceof RoleChangedElsewhereError

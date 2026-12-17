@@ -400,6 +400,67 @@ def batch_update_summaries(
     return {item_id: (latest_by_id.get(item_id), counts.get(item_id, 0)) for item_id in keys}
 
 
+def batch_latest_assigned_at(
+    conn: sqlite3.Connection,
+    item_ids: list[str] | None = None,
+) -> dict[str, int]:
+    """Return latest non-unassign ``assignee_change`` timestamp (epoch ms) per item in one SQL query."""
+    if item_ids is not None and not item_ids:
+        return {}
+    if item_ids is None:
+        rows = conn.execute(
+            """
+            SELECT item_id, MAX(created_at)
+            FROM action_item_updates
+            WHERE kind = 'assignee_change' AND lower(trim(body)) != 'unassigned'
+            GROUP BY item_id
+            """
+        ).fetchall()
+    else:
+        placeholders = ",".join("?" for _ in item_ids)
+        rows = conn.execute(
+            f"""
+            SELECT item_id, MAX(created_at)
+            FROM action_item_updates
+            WHERE item_id IN ({placeholders})
+              AND kind = 'assignee_change'
+              AND lower(trim(body)) != 'unassigned'
+            GROUP BY item_id
+            """,
+            item_ids,
+        ).fetchall()
+    return {str(row[0]): int(round(float(row[1]) * 1000)) for row in rows if row[1] is not None}
+
+
+def resolve_assigned_at(
+    item: Any,
+    latest_assignee_change_ms: int | None,
+) -> int | None:
+    """Derive ``assignedAt`` (epoch ms) for an ActionItem or item dict.
+
+    Returns ``None`` when the ticket is currently unassigned. When assigned,
+    returns the latest non-unassign ``assignee_change`` timestamp if present,
+    falling back to ``createdAt`` for tickets created already assigned.
+    """
+    assignee_obj = item.assignee if hasattr(item, "assignee") else item.get("assignee")
+    assignee_id = ""
+    if assignee_obj is not None:
+        raw_id = (
+            assignee_obj.id
+            if hasattr(assignee_obj, "id")
+            else (assignee_obj.get("id") if isinstance(assignee_obj, dict) else "")
+        )
+        assignee_id = str(raw_id or "").strip()
+    owner = str((item.owner if hasattr(item, "owner") else item.get("owner")) or "").strip()
+    is_assigned = bool(assignee_id) or (bool(owner) and owner.lower() != "unassigned")
+    if not is_assigned:
+        return None
+    if latest_assignee_change_ms is not None:
+        return latest_assignee_change_ms
+    created_at = item.createdAt if hasattr(item, "createdAt") else item.get("createdAt")
+    return created_at if isinstance(created_at, int) and not isinstance(created_at, bool) else None
+
+
 def _stage_update_added(conn: sqlite3.Connection, item_id: str, created: ActionItemUpdate) -> None:
     """Queue the new entry's change in the caller's write transaction; the
     entry and its ticket (whose latest update changed) carry the seq."""

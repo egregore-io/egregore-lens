@@ -12,7 +12,11 @@ import re
 from typing import TYPE_CHECKING
 
 from lens.domains.projects.action_decisions import read_decision_by_ref_number
-from lens.domains.projects.action_item_updates import batch_update_summaries
+from lens.domains.projects.action_item_updates import (
+    batch_latest_assigned_at,
+    batch_update_summaries,
+    resolve_assigned_at,
+)
 from lens.domains.projects.action_items import _read_connection, _snapshot, served_item_from_row
 from lens.domains.projects.action_tracks import _TRACK_COLUMNS, _track_from_row
 from lens.schemas import RefLookupArgs, RefLookupResult
@@ -66,10 +70,16 @@ def _ref_lookup_sync(ref: str, prefix: str, number: int, comment_number: int | N
             raise _not_found(ref)
         task = served_item_from_row(conn, row)
         latest, count = batch_update_summaries(conn, [task.id]).get(task.id, (None, 0))
+        assigned_at = resolve_assigned_at(
+            task,
+            batch_latest_assigned_at(conn, [task.id]).get(task.id),
+        )
         updates: dict[str, object] = {}
         if latest is not None or count:
             updates["latestUpdate"] = latest
             updates["updateCount"] = count
+        if assigned_at is not None:
+            updates["assignedAt"] = assigned_at
         if task.canonicalItemId:
             crow = conn.execute(
                 "SELECT ref_number FROM action_items WHERE id = ?",

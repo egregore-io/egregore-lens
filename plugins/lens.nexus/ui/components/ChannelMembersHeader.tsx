@@ -88,12 +88,16 @@ function membersItem(thread: NexusThread, openDialog: (dialog: MemberDialog) => 
 }
 
 /** The channel owns its membership dialog across row/menu transitions. */
-type HeaderProps = Pick<SurfaceRenderProps, "params" | "chatBinding"> & { ui: NexusUi; target: string; framed: boolean };
+type HeaderProps = Pick<SurfaceRenderProps, "params" | "chatBinding"> & {
+  ui: NexusUi; target: string; framed: boolean;
+  /** T-1758: an item the enclosing frame adds (the silenced-banner dot). */
+  extraItem?: SurfaceHeaderItem | null;
+};
 
 const noDeletedSubscription = () => () => undefined;
 const noDeletedVersion = () => 0;
 
-export function ChannelMembersHeader({ ui, target, params, chatBinding, framed }: HeaderProps) {
+export function ChannelMembersHeader({ ui, target, params, chatBinding, framed, extraItem = null }: HeaderProps) {
   const snapshot = useNexusSnapshot(ui.store);
   useSyncExternalStore(
     ui.onDeletedThreadChange ?? noDeletedSubscription,
@@ -164,14 +168,16 @@ export function ChannelMembersHeader({ ui, target, params, chatBinding, framed }
       ui={ui}
       target={target}
       framed={framed}
+      extraItem={extraItem}
       thread={thread}
       source={source}
     />
   );
 }
 
-function ChannelHeaderContents({ ui, target, framed, thread, source }: {
-  ui: NexusUi; target: string; framed: boolean; thread?: NexusThread; source?: ChannelMembershipSource;
+function ChannelHeaderContents({ ui, target, framed, extraItem, thread, source }: {
+  ui: NexusUi; target: string; framed: boolean; extraItem: SurfaceHeaderItem | null;
+  thread?: NexusThread; source?: ChannelMembershipSource;
 }) {
   const [dialog, setDialog] = useState<MemberDialog | null>(null);
   const [roster, setRoster] = useState<{ dialog: MemberDialog; members: NexusMember[] } | null>(null);
@@ -197,9 +203,9 @@ function ChannelHeaderContents({ ui, target, framed, thread, source }: {
   const item = useMemo(() => thread ? membersItem(thread, setDialog) : null, [thread]);
   const decl = useMemo<SurfaceHeaderDeclaration>(() => ({
     identity: { mark: <Hash aria-hidden="true" />, title: target },
-    items: item ? [item] : [],
+    items: [...(item ? [item] : []), ...(extraItem ? [extraItem] : [])],
     link: `#${target}`,
-  }), [item, target]);
+  }), [extraItem, item, target]);
   useSurfaceHeader(framed ? decl : null);
 
   const removing = dialog?.mode === "remove-members";

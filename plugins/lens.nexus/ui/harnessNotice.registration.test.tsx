@@ -96,10 +96,29 @@ function transcriptRow(mode: ConversationMode, body: string, mine: boolean) {
 }
 
 describe("Action Board discussion messages", () => {
+  // T-1732: in a DM lane the comment is the Action Board's relay card.
   it.each([
-    ["dm", envelope, true], ["dm", "\u00a0" + envelope + "\u00a0", true], ["thread", envelope, false], ["session", envelope, false],
-    ["dm", JSON.stringify(instructed), true],
-    ["dm", header + "\nCan you **check**?", false],
+    [envelope, true], ["\u00a0" + envelope + "\u00a0", true],
+    [JSON.stringify(instructed), true],
+    [header + "\nCan you **check**?", false],
+  ] as const)("draws a DM's task comment as the Action Board card (%#)", async (body, mine) => {
+    const ctx = fakeCtx();
+    plugin.activate(ctx);
+    const row = transcriptRow("dm", body, mine);
+    const Renderer = getSpecialChatRowRenderer(row);
+    if (!Renderer) throw new Error("Expected an active card renderer");
+    const { container } = render(<Renderer {...row} />);
+    const sender = mine ? "User" : "Pat";
+    expect(container.querySelector(".nx-abc-title")?.textContent).toBe(`Action Board · comment by ${sender} on T-63`);
+    expect(container.querySelector(".nx-abc-thread")?.textContent).toBe("TH-1");
+    expect((await screen.findByText("check", { selector: "strong" })).closest(".nx-abc-body")).toBeTruthy();
+    expect(container.textContent).not.toMatch(/message-thread|payload|python3|lens_thread|<your reply>/);
+    fireEvent.click(screen.getByRole("button", { name: "Open task T-63, comment thread TH-1" }));
+    expect(ctx.nav.openSurface).toHaveBeenCalledExactlyOnceWith("lens.action-board:action-board-task", { taskRef: "T-63", threadRef: "TH-1" });
+  });
+
+  it.each([
+    ["thread", envelope, false], ["session", envelope, false],
   ] as const)("projects a task tile and its text in %s", async (mode, body, mine) => {
     const ctx = fakeCtx();
     plugin.activate(ctx);

@@ -60,6 +60,42 @@ def test_an_accepted_dm_returns_the_gateway_message_id(monkeypatch):
     }]
 
 
+def test_an_action_board_relay_is_marked_in_metadata_and_its_body_is_unchanged(monkeypatch):
+    """T-1732: the comment still goes as the operator's DM; metadata marks it as the
+    Action Board relaying it. Agents receive exactly the envelope Lens built."""
+    backend = _backend(monkeypatch)
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(201, json={"messageId": "m_43", "fanout": 1})
+
+    _mock_async_client(monkeypatch, handler)
+    relay = {"source": "action-board", "thread": "T-1/TH-1", "author": "Operator"}
+    voice = {"before": "b", "selection": "", "after": "", "cue": "sorry"}
+    _run(backend.dm_agent(_args(metadata={"relay": relay}), object()))
+    _run(backend.dm_agent(_args(metadata={"origin": "voice", "voiceContext": voice, "relay": relay}), object()))
+
+    assert [row["body"] for row in seen] == [_args().message, _args().message]
+    assert seen[0]["metadata"] == {"relay": relay}
+    assert seen[1]["metadata"] == {"relay": relay, "origin": "voice", "voiceContext": voice}
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"relay": {"source": "ci", "thread": "T-1/TH-1", "author": "Owner"}},
+        {"relay": {"source": "action-board", "thread": "TH-1", "author": "Owner"}},
+        {"relay": {"source": "action-board", "thread": "T-1/TH-1", "author": ""}},
+        {"relay": {"source": "action-board", "thread": "T-1/TH-1", "author": "Owner", "kind": "human"}},
+        {"origin": "voice", "relay": {"source": "action-board", "thread": "T-1/TH-1", "author": "Owner"}},
+    ],
+)
+def test_a_malformed_relay_mark_is_rejected(metadata):
+    with pytest.raises(ValueError):
+        _args(metadata=metadata)
+
+
 def test_a_dm_for_another_gateway_is_refused_before_anything_is_sent(monkeypatch):
     backend = _backend(monkeypatch)
     calls = []

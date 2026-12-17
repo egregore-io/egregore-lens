@@ -11,6 +11,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import type { CommentMentionControl } from "@/ui/features/comments/CommentMentions";
 import { ReviewLayer } from "./ReviewLayer";
+import { ReviewNoteDraftContext, type ReviewNoteDraft } from "./reviewDraftContext";
 import type {
   ReviewAnchor,
   ReviewCanvasRenderProps,
@@ -931,4 +932,18 @@ it("restores a filtered-out active thread inline with its floating reply intact 
   ).toBe("Floating reply");
   expect(within(screen.getByTestId("floating-card-slot")).queryByRole("textbox")).toBeNull();
   expect(within(screen.getByTestId("floating-card-slot")).queryByRole("dialog")).toBeNull();
+});
+
+it("C47 R: an unsent note and its text survive the layer remounting (design run view switches)", () => {
+  const box: { saved: ReviewNoteDraft | null } = { saved: null };
+  const store = { get: () => box.saved, set: (next: ReviewNoteDraft | null) => { box.saved = next; } };
+  const props = setup().props;
+  cleanup();
+  const first = render(<ReviewNoteDraftContext.Provider value={store}><ReviewLayer {...props} /></ReviewNoteDraftContext.Provider>);
+  fireEvent.click(button("Select region"));
+  fireEvent.change(screen.getByRole("textbox", { name: /what should change/i }), { target: { value: "Narrow the rail" } });
+  first.unmount();
+  expect(box.saved?.draft?.anchor).toEqual(anchor);
+  render(<ReviewNoteDraftContext.Provider value={store}><ReviewLayer {...props} /></ReviewNoteDraftContext.Provider>);
+  expect((screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement).value).toBe("Narrow the rail");
 });

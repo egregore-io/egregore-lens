@@ -1,0 +1,31 @@
+@layer lens-features {
+  [data-pc-accent=Blue] { --lens-accent: var(--lens-project-blue); }
+  [data-pc-accent=Gold] { --lens-accent: var(--lens-warning); }
+  [data-pc-accent=Green] { --lens-accent: var(--lens-good); }
+  [data-pc-accent=Coral] { --lens-accent: color-mix(in srgb, var(--lens-project-orange), var(--lens-project-red)); }
+  :is(.lens-projects-tab-panel, [data-lens-theme-scope])[data-pc-finish=Glass] {
+    --lens-bg-secondary: color-mix(in srgb, var(--lens-accent) 8%, var(--lens-bg-primary));
+  }
+  :is(.lens-projects-tab-panel, [data-lens-theme-scope])[data-pc-finish=Outline] {
+    --lens-bg-secondary: var(--lens-bg-primary);
+    --lens-border-subtle: color-mix(in srgb, var(--lens-accent) 40%, transparent);
+  }
+  /* Portalled controls use the raised surface rather than the panel background. */
+  [data-lens-theme-scope][data-pc-finish=Glass] {
+    --lens-bg-tertiary: color-mix(in srgb, var(--lens-accent) 8%, var(--lens-bg-primary));
+    --lens-surface-raised: color-mix(in srgb, var(--lens-accent) 8%, var(--lens-bg-hover));
+  }
+}
+@layer lens-features {
+  .lens-peek-shell[data-pc-design=deco] .lens-peek-scene {
+    background: url("../../design/projectDeco.svg#task") right center / contain no-repeat;
+    &[data-scene=decision] { background-image: url("../../design/projectDeco.svg#decision"); }
+    & .pc-scene { display: none; }
+  }
+  /* Hold first paint on a cold appearance miss so a project never flashes an old theme. */
+  .lens-projects-dashboard-inner[data-theme-pending="true"],
+  [data-lens-theme-pending="true"] {
+    opacity: 0;
+    pointer-events: none;
+  }
+}

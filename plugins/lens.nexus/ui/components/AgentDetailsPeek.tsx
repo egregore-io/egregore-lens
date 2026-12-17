@@ -15,6 +15,7 @@ import {
 import { Button } from "@/ui/design/primitives/controls";
 import type { LaneHookRequest } from "../hookRequestTypes";
 import { classifyRuntimeTransport } from "../sessionRuntimeMode";
+import { NexusWave } from "./NexusWave";
 import { HarnessMark } from "./HarnessMark";
 import { ListRow, StatusPill, type StatusPillTone } from "./kit";
 import { humanAgentStatusLabel } from "@/lib/humanLabels";
@@ -44,7 +45,9 @@ import {
   harnessLabel,
   isLivePresence,
   isRemoteMember,
+  isSignInRequiredPresence,
   isUnreachablePresence,
+  SIGN_IN_REQUIRED_LABEL,
   isWaitingPresence,
   memberShortName,
   remoteNodeOf,
@@ -120,6 +123,9 @@ function deriveState(input: {
   if (input.offline) return { tone: "offline", label: "Gateway offline" };
   if (isUnreachablePresence(input.presence)) {
     return { tone: "waiting", label: "Unreachable" };
+  }
+  if (!input.stopped && isSignInRequiredPresence(input.presence)) {
+    return { tone: "waiting", label: SIGN_IN_REQUIRED_LABEL };
   }
   if (input.waitingOnYou || isWaitingPresence(input.presence)) {
     return {
@@ -357,6 +363,7 @@ function AgentDetailsPeekBody({
       aria-label={`${member.name} details`}
     >
       <div className="nx-adp-head">
+        <NexusWave />
         <span className="nx-adp-avatar" aria-hidden="true">
           <Identicon name={avatarSeed ?? member.name} />
         </span>
@@ -517,22 +524,20 @@ function AgentDetailsPeekBody({
 
       {actions ? (
         <div className="nx-adp-actions">
-          {actions.menu ? (
-            <Button variant="outline" onClick={actions.menu}>
-              <MoreHorizontal size={15} aria-hidden="true" />
-              Actions
-            </Button>
-          ) : null}
           {actions.profile ? (
-            <Button variant="outline" onClick={actions.profile}>
+            <Button className="nx-adp-profile" variant="primary" onClick={actions.profile}>
               <UserRound size={15} aria-hidden="true" />
               View profile
             </Button>
           ) : null}
           {actions.message ? (
-            <Button variant="primary" onClick={actions.message}>
+            <Button variant="ghost" title="Message" aria-label="Message" onClick={actions.message}>
               <Send size={15} aria-hidden="true" />
-              Message
+            </Button>
+          ) : null}
+          {actions.menu ? (
+            <Button variant="ghost" title="Actions" aria-label="Actions" onClick={actions.menu}>
+              <MoreHorizontal size={15} aria-hidden="true" />
             </Button>
           ) : null}
         </div>

@@ -11,6 +11,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ThemeScope } from "@/ui/design/ThemeScope";
+import * as phoneBoard from "@/ui/extensions/action-board/usePhoneBoard";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
@@ -387,4 +389,13 @@ describe("Action Board in a project tab", () => {
     view.unmount();
     expect(active()).toBe(0);
   });
+});
+
+it.each([true, false])("renders the Deco project lanes on phone=%s", async phone => {
+  vi.spyOn(phoneBoard, "usePhoneBoard").mockReturnValue(phone);
+  render(<Bridge><ThemeScope value={{ "data-pc-design": "deco", "data-pc-layout": "comfortable" }}><Tab /></ThemeScope></Bridge>);
+  await flush();
+  const lanes = await tab().findByRole("region", { name: "Status columns" });
+  expect(lanes.textContent).toContain("Wire it");
+  expect(lanes.textContent).not.toContain("Other project");
 });

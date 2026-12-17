@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import type { ProjectDocSummary } from "@/ui/extensions/host";
 import { nerveLayouts } from "../projects-dashboard/projectAppearance";
+import { ThemeScope } from "@/ui/design/ThemeScope";
 import { NerveShowcase } from "./NerveShowcase";
 import { SEEDED_SECTIONS } from "./nerveHomeApi";
 import { groupNerveDocsBySection } from "./projectWikiModel";
@@ -64,4 +65,18 @@ it("pairs the Horizon landscape with its library and keeps recent pages above co
   expect(stacks[1].lastElementChild?.classList.contains("lens-nerve-contributors")).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "View details" }));
   expect(onOpenDocument).toHaveBeenCalledWith({ kind: "docs", slug: "scope", title: "Release scope" });
+});
+
+it("uses the Deco shelf with real counts, document targets and contributor totals", () => {
+  const onOpenDocument = vi.fn();
+  const onOpenSection = vi.fn();
+  render(<ThemeScope value={{ "data-pc-design": "deco" }}>
+    <NerveShowcase layout="horizon" docs={docs} groups={groups} sections={SEEDED_SECTIONS}
+      loaded failed={false} onOpenDocument={onOpenDocument} onOpenSection={onOpenSection} onCreate={vi.fn()} />
+  </ThemeScope>);
+  fireEvent.click(screen.getByRole("button", { name: "Open Specs, 1 page" }));
+  expect(onOpenSection).toHaveBeenCalledWith("specs");
+  fireEvent.click(screen.getByRole("button", { name: "Read page" }));
+  expect(onOpenDocument).toHaveBeenCalledWith(expect.objectContaining({ slug: "scope" }));
+  expect(screen.getByLabelText("Who writes here").textContent).toContain("one 2 pages");
 });

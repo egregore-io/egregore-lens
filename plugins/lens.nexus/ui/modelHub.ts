@@ -7,7 +7,8 @@ type Handle = {stream: string};
 export async function dictate(backend: Backend, binding: string, signal: AbortSignal,
   onRecording: (stop: () => void) => void, onFinish: () => void, current: () => boolean,
   context: {before: string; selection: string; after: string; recent: string},
-  trace?: (stage: string) => void) {
+  trace?: (stage: string) => void,
+  onPreview?: (text: string) => void) {
   signal.throwIfAborted();
   const handle = await backend.invoke<Handle>("model_listen", {...JSON.parse(binding), ...context});
   const release = cancellation(backend, handle, signal);
@@ -20,8 +21,14 @@ export async function dictate(backend: Backend, binding: string, signal: AbortSi
     await captureVoice(signal, onRecording, async (audioBase64, mimeType) => {
       signal.throwIfAborted();
       if (!current()) throw Error("Draft changed");
-      await backend.invoke("model_upload", {...handle, audioBase64, mimeType, index: index++});
+      const ack = await backend.invoke<{ stream?: string; preview?: string }>(
+        "model_upload",
+        {...handle, audioBase64, mimeType, index: index++},
+      );
       if (index === 1) trace?.("upload");
+      if (ack?.preview && !signal.aborted && current()) {
+        onPreview?.(ack.preview);
+      }
     });
     signal.throwIfAborted();
     if (!current()) throw Error("Draft changed");

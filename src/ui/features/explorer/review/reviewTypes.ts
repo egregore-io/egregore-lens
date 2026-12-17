@@ -108,6 +108,8 @@ export interface ReviewSendRoute {
 }
 
 export interface ReviewLayerProps {
+  /** Open one note from outside the layer (a design run's Notes panel); a new serial re-opens it. */
+  openNoteRequest?: { id: string; serial: number } | null;
   fileName: string;
   kind: "pdf" | "image" | "html";
   versions: ReviewVersion[];

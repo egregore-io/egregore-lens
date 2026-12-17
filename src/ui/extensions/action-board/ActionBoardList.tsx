@@ -65,6 +65,7 @@ import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "./ticketOwnerName
 import "./action-board-list.css";
 import "./action-board-i2.css";
 import "./boardLibraryList.css";
+import { JiraChip } from "./jira/JiraChip";
 
 export type ListGrouping = "flat" | "status" | "story" | "assignee" | "priority" | "type";
 
@@ -973,7 +974,9 @@ const ListRow = memo(function ListRow({
       <span className="lens-abl-title" title={title}>
         {!library && <ParentCrumb parent={parent} onOpen={onOpen} />}
         <span className="lens-abl-tt">{title}</span>
-        {library && (projectName || parent || trackName || reason || boardTags(item).length > 0) && <span className="abl-context">
+        {!library && <JiraChip sync={item.jira} compact />}
+        {library && (projectName || parent || trackName || reason || item.jira || boardTags(item).length > 0) && <span className="abl-context">
+          <JiraChip sync={item.jira} compact />
           {reason && <span className="lens-abl-you" title={reason === "question" ? `Waiting on you: ${discussion?.from ?? "an agent"} asked` : "Waiting on you"}>YOU</span>}
           {projectName && <span>{projectName}</span>}
           <ParentCrumb parent={parent} onOpen={onOpen} />

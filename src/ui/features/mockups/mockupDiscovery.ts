@@ -1,3 +1,4 @@
+import { readExperimentalSettings } from "@/stores/workbench/appChrome/experimentalSettings";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FileTreeNode } from "@/lib/types";
 import type { ProjectActionItemsSource } from "@/ports/extensions/ProjectIntegrationPort";
@@ -7,6 +8,7 @@ import {
   deriveMockupState,
   normalizeMockupPath,
   approvalForTicket,
+  runApprovalDecisions,
   ticketMockupLinks,
   sameMockupFamily,
   type MockupApprovalRecord,
@@ -28,6 +30,8 @@ export type MockupCatalogEntry = Readonly<{
   ticket: PersistedActionItem | null;
   approval: MockupApprovalRecord | null;
   state: MockupReviewState;
+  /** C47 R6: a run's approved decisions, verified against current scopes by the pane. */
+  runApprovals?: readonly { root: string; revision: string; hash: string }[];
 }>;
 
 const SKIP_DIRS = new Set([
@@ -106,7 +110,11 @@ export function isProjectWorkspaceResource(resource: ProjectResource): boolean {
   );
 }
 
-export function collectMockupFilesFromTree(root: FileTreeNode): string[] {
+export function collectMockupFilesFromTree(
+  root: FileTreeNode,
+  // C47 R6: with the run reader off, a run's boards are listed as ordinary mock-ups.
+  { runs = readExperimentalSettings().designRuns }: { runs?: boolean } = {},
+): string[] {
   const results: string[] = [];
   const seen = new Set<string>();
 
@@ -123,10 +131,34 @@ export function collectMockupFilesFromTree(root: FileTreeNode): string[] {
     }
     if (SKIP_DIRS.has(node.name)) return;
     const children = node.children ?? [];
+    // C47 R (T-1561 6.2): a design run is listed once, by its manifest; its boards are not mock-ups of their own.
+    const manifest = children.find((child) => !child.is_dir && child.name === "design-run.json");
+    if (manifest && runs) {
+      const norm = normalizeMockupPath(manifest.path);
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        results.push(manifest.path);
+      }
+      return;
+    }
     const hasOwnerMarker = children.some((child) => !child.is_dir && child.name === ".mockup-owner");
     const isMockupDir = node.name === "mockups" || /.-mockups$/.test(node.name) || hasOwnerMarker;
     const nextInMockupFolder = ancestorInMockupFolder || isMockupDir;
+    // T-1743: a plain mock-up folder opens as one set of boards (derived at read time), so it is
+    // listed once, by its folder's manifest path; no manifest is written. Subfolders list on their own.
+    const page = runs
+      ? children.find((child) => !child.is_dir && isHtmlPath(child.name) && (nextInMockupFolder || isMockupPath(child.path)))
+      : undefined;
+    if (page) {
+      const folderPath = page.path.slice(0, page.path.length - page.name.length) + "design-run.json";
+      const norm = normalizeMockupPath(folderPath);
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        results.push(folderPath);
+      }
+    }
     for (const child of children) {
+      if (page && !child.is_dir) continue;
       walk(child, nextInMockupFolder);
     }
   };
@@ -143,7 +175,7 @@ export function buildProjectMockupCatalog(params: {
   const uniquePaths = new Map<string, string>();
   const addPath = (rawPath: string) => {
     const trimmed = rawPath.trim();
-    if (!trimmed || !isHtmlPath(trimmed)) return;
+    if (!trimmed || !(isHtmlPath(trimmed) || /(^|[\\/])design-run\.json$/.test(trimmed))) return;
     const norm = normalizeMockupPath(trimmed);
     if (!uniquePaths.has(norm)) {
       uniquePaths.set(norm, trimmed);
@@ -151,8 +183,15 @@ export function buildProjectMockupCatalog(params: {
   };
 
   for (const file of params.files) addPath(file);
+  // T-1743: a folder listed by its manifest path (a design run, or a plain folder read as one)
+  // is one entry; its pages linked from tickets are not listed again on their own.
+  const runFolders = new Set(
+    params.files.filter((file) => /(^|[\\/])design-run\.json$/.test(file.trim()))
+      .map((file) => parentDirOf(normalizeMockupPath(file.trim()))),
+  );
   for (const ticket of params.tickets) {
     for (const ticketPath of ticketMockupPaths(ticket)) {
+      if (runFolders.has(parentDirOf(normalizeMockupPath(ticketPath.trim())))) continue;
       addPath(ticketPath);
     }
   }
@@ -184,14 +223,49 @@ export function buildProjectMockupCatalog(params: {
         (a, b) =>
           a.parsed!.order - b.parsed!.order ||
           a.parsed!.suffix.localeCompare(b.parsed!.suffix) ||
+          a.parsed!.edit - b.parsed!.edit ||
           a.baseName.localeCompare(b.baseName),
       );
     }
-    const primary = group[group.length - 1]!;
-    const name = isSiblingGroup ? primary.parsed!.stem : mockupName(primary.rawPath);
+    // T-1773: an edit sits under its version; the newest version (not an edit of it) leads the group.
+    const primary = [...group].reverse().find((item) => !item.parsed?.edit) ?? group[group.length - 1]!;
+    // A design run is named by its folder (its manifest is the one entry, C47 R).
+    const name = isSiblingGroup ? primary.parsed!.stem
+      : /(^|[\\/])design-run\.json$/.test(primary.rawPath) ? mockupFolder(primary.rawPath) : mockupName(primary.rawPath);
     const siblingPaths = group.map((item) => item.rawPath);
     const normSiblings = new Set(group.map((item) => item.normPath));
 
+    const runRoot = /(^|[\\/])design-run\.json$/.test(primary.rawPath) ? primary.rawPath.replace(/[\\/]design-run\.json$/, "") : null;
+    if (runRoot) {
+      const decided = params.tickets
+        .map((ticket) => ({ ticket, decisions: runApprovalDecisions(ticket, runRoot) }))
+        .find((row) => row.decisions.length > 0);
+      const approved = decided?.decisions.filter((d) => d.approved) ?? [];
+      // T-1743: a plain folder's approvals are on its pages (as a single page's are), not on scopes.
+      const folderRoot = normalizeMockupPath(runRoot);
+      const pageTickets = decided ? [] : params.tickets.filter((ticket) =>
+        ticketMockupPaths(ticket).some((ticketPath) => parentDirOf(normalizeMockupPath(ticketPath)) === folderRoot));
+      const pageApproval = pageTickets.flatMap((ticket) => ticketMockupPaths(ticket)
+        .filter((ticketPath) => parentDirOf(normalizeMockupPath(ticketPath)) === folderRoot)
+        .map((ticketPath) => ({ ticket, approval: approvalForTicket(ticket, ticketPath) }))
+        .filter((row) => row.approval && parentDirOf(normalizeMockupPath(row.approval.path)) === folderRoot))[0] ?? null;
+      entries.push({
+        id: primary.normPath,
+        name,
+        path: primary.rawPath,
+        folder: mockupFolder(primary.rawPath),
+        // The folder, not its manifest file (a plain folder has none on disk, T-1743).
+        relativePath: computeRelativePath(primary.rawPath, params.rootPaths).replace(/[\\/]?design-run\.json$/, "") || mockupFolder(primary.rawPath),
+        versionLabel: "",
+        versionCount: 1,
+        siblingPaths: [primary.rawPath],
+        ticket: decided?.ticket ?? pageApproval?.ticket ?? pageTickets[0] ?? null,
+        approval: pageApproval?.approval ?? null,
+        state: approved.length || pageApproval ? "approved" : "in-review",
+        runApprovals: approved.map((d) => ({ root: runRoot, revision: d.revision, hash: d.hash })),
+      });
+      continue;
+    }
     const matchingTickets = params.tickets.filter((ticket) =>
       ticketMockupPaths(ticket).some(
         (ticketPath) =>
@@ -420,6 +494,7 @@ export function useProjectMockups(
   const runtime = useLensRuntimeOptional();
   const listProjects = runtime?.projects?.list;
   const getProject = runtime?.projects?.get;
+  const readMockupsPath = runtime?.projects?.mockupsPath;
   const readTree = runtime?.workspace?.readTree;
 
   const [projects, setProjects] = useState<readonly ProjectMeta[]>([]);
@@ -470,11 +545,19 @@ export function useProjectMockups(
     let cancelled = false;
     setLoading(true);
     setError("");
-    void getProject(selectedProjectId)
-      .then(async (detail) => {
+    // T-1747: the project's own mock-ups folder is a built-in root: no resource registration needed.
+    const builtInRoot = readMockupsPath
+      ? readMockupsPath(selectedProjectId).then((result) => (result.exists ? result.path : null), () => null)
+      : Promise.resolve(null);
+    void Promise.all([getProject(selectedProjectId), builtInRoot])
+      .then(async ([detail, projectMockupsRoot]) => {
         if (cancelled) return;
         const roots: string[] = [];
         const seenRoots = new Set<string>();
+        if (projectMockupsRoot) {
+          seenRoots.add(normalizeMockupPath(projectMockupsRoot));
+          roots.push(projectMockupsRoot);
+        }
         for (const resource of detail.resources) {
           if (!isProjectWorkspaceResource(resource) || !resource.path) continue;
           const norm = normalizeMockupPath(resource.path);
@@ -519,7 +602,7 @@ export function useProjectMockups(
     return () => {
       cancelled = true;
     };
-  }, [selectedProjectId, getProject, readTree, reloadNonce]);
+  }, [selectedProjectId, getProject, readMockupsPath, readTree, reloadNonce]);
 
   const projectTickets = useMemo(
     () => (selectedProjectId ? tickets.filter((item) => item.egregoreProjectId === selectedProjectId) : tickets),

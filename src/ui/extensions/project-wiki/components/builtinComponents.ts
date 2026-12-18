@@ -1,11 +1,39 @@
+import { createElement, lazy, Suspense, type ComponentType } from "react";
 import {
   PAGE_CORE_PROVIDER,
   pageComponentRegistry,
   type PageComponentDefinition,
   type PageComponentRegistry,
+  type PageComponentRenderProps,
 } from "../pageComponents/registry";
-import { DecisionBlock } from "./DecisionBlock";
-import { CodeTrace, Flowchart, PageDiff, TicketBlock, Timeline } from "./Evidence";
+
+function lazyPageComponent(
+  loader: () => Promise<{ default: ComponentType<PageComponentRenderProps> }>,
+): ComponentType<PageComponentRenderProps> {
+  const Lazy = lazy(loader);
+  return function LazyPageComponent(props: PageComponentRenderProps) {
+    return createElement(Suspense, { fallback: null }, createElement(Lazy, props));
+  };
+}
+
+const DecisionBlock = lazyPageComponent(() =>
+  import("./DecisionBlock").then((m) => ({ default: m.DecisionBlock })),
+);
+const CodeTrace = lazyPageComponent(() =>
+  import("./Evidence").then((m) => ({ default: m.CodeTrace })),
+);
+const Flowchart = lazyPageComponent(() =>
+  import("./Evidence").then((m) => ({ default: m.Flowchart })),
+);
+const PageDiff = lazyPageComponent(() =>
+  import("./Evidence").then((m) => ({ default: m.PageDiff })),
+);
+const TicketBlock = lazyPageComponent(() =>
+  import("./Evidence").then((m) => ({ default: m.TicketBlock })),
+);
+const Timeline = lazyPageComponent(() =>
+  import("./Evidence").then((m) => ({ default: m.Timeline })),
+);
 
 export const BUILTIN_PAGE_COMPONENTS: readonly PageComponentDefinition[] = [
   {

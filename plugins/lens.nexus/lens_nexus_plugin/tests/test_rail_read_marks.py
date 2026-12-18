@@ -522,10 +522,11 @@ def test_an_unchanged_channel_is_not_read_again(monkeypatch, tmp_path):
     _marks(backend)
     _marks(backend)
     assert sum(1 for request in requests if request.url.path.endswith("/history")) == 1
-    # Seeing it again forgets the cached answer.
+    # Seeing it again invalidates the mark cache and recomputes from the kept copy
+    # without issuing another /history request while lastAt is unchanged (T-1825).
     _seen_thread(backend, "Nexus", 7)
     assert _marks(backend)[0]["state"] == "read"
-    assert sum(1 for request in requests if request.url.path.endswith("/history")) == 2
+    assert sum(1 for request in requests if request.url.path.endswith("/history")) == 1
 
 
 def test_a_channel_not_on_the_gateway_is_unknown_and_not_read(monkeypatch, tmp_path):
@@ -747,3 +748,121 @@ def test_rail_unread_batches_thread_topic_subscriptions_once_and_tolerates_subsc
     backend._ensure_fleet_reader = failing_reader
     marks_after_err = _marks(backend, threads=("Alpha", "Beta", "Gamma"))
     assert [m["count"] for m in marks_after_err] == [3, 3, 3]
+
+
+def test_persisted_unread_cache_survives_restart_with_zero_history_reads(monkeypatch, tmp_path):
+    first, _state, req1 = _backend(monkeypatch, tmp_path)
+    _seen_thread(first, "Nexus", 4)
+    assert _marks(first)[0]["count"] == 3
+    assert sum(1 for r in req1 if r.url.path.endswith("/history")) == 1
+
+    # Brand new backend (simulating Lens restart) with unchanged lastAt & anchor:
+    # must answer from rail_unread_cache in SQLite with zero /history requests.
+    restarted, _state2, req2 = _backend(monkeypatch, tmp_path)
+    assert _marks(restarted)[0]["count"] == 3
+    assert sum(1 for r in req2 if r.url.path.endswith("/history")) == 0
+
+
+def test_thread_unread_uses_incremental_after_cursor_when_last_at_advances(monkeypatch, tmp_path):
+    from lens_nexus_plugin.channel_history import ChannelHistoryStore, channel_viewer
+
+    seen_after_params: list[str | None] = []
+    threads_data = [{"name": "Nexus", "members": [_ME], "lastAt": 1_007}]
+    all_messages = [_message(index) for index in range(1, 8)]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/threads":
+            return httpx.Response(200, json={"threads": threads_data})
+        if request.url.path == "/api/v1/threads/Nexus/history":
+            after = request.url.params.get("after")
+            seen_after_params.append(after)
+            if after:
+                # Return only the two new messages strictly after m_007.
+                return httpx.Response(200, json={"entries": [_message(8), _message(9)]})
+            return httpx.Response(200, json={"entries": all_messages})
+        return httpx.Response(404)
+
+    backend, _state, _requests = _backend(monkeypatch, tmp_path)
+    # Replace transport with cursor-aware handler.
+    orig_client = _REAL_CLIENT
+
+    def _patched_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return orig_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _patched_client)
+    _seen_thread(backend, "Nexus", 4)
+    assert _marks(backend)[0]["count"] == 3
+    assert seen_after_params == [None]
+
+    # Advance lastAt on Gateway; backend must pass ?after=<cursor> and merge only delta.
+    threads_data[0]["lastAt"] = 1_009
+    assert _marks(backend)[0]["count"] == 5
+    assert len(seen_after_params) == 2
+    assert isinstance(seen_after_params[1], str) and len(seen_after_params[1]) > 0
+
+    kept = ChannelHistoryStore(tmp_path).read(channel_viewer(_A, _ME, "default"), "Nexus", limit=50)
+    assert [row["messageId"] for row in kept[-2:]] == ["m_008", "m_009"]
+
+
+def test_rail_unread_runs_threads_and_agents_concurrently_and_coalesces_thread_list(
+    monkeypatch, tmp_path
+):
+    import time as _time
+    from lens_nexus_plugin.bridge_models import NexusThreadsArgs
+
+    names = [f"Chan{i}" for i in range(6)]
+    agents = [(f"a_agent_{i}", f"s_{i}") for i in range(6)]
+    threads_payload = [{"name": n, "members": [_ME], "lastAt": 1_007} for n in names]
+    list_calls = 0
+
+    async def slow_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal list_calls
+        await asyncio.sleep(0.05)
+        if request.url.path == "/api/v1/threads":
+            list_calls += 1
+            return httpx.Response(200, json={"threads": threads_payload})
+        for n in names:
+            if request.url.path == f"/api/v1/threads/{n}/history":
+                return httpx.Response(200, json={"entries": [_message(index) for index in range(1, 8)]})
+        return httpx.Response(404)
+
+    backend, _state, _requests = _backend(monkeypatch, tmp_path, threads=threads_payload)
+    orig_client = _REAL_CLIENT
+
+    def _patched_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(slow_handler)
+        return orig_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _patched_client)
+
+    async def slow_transcript(body):
+        await asyncio.sleep(0.05)
+        return _page([_hook(3, 0, "text"), _hook(4, 0, "text")], 4)
+
+    backend._gateway_session_transcript = slow_transcript
+    for n in names:
+        _seen_thread(backend, n, 4)
+
+    async def run_concurrent():
+        t0 = _time.perf_counter()
+        res_threads, res_unread = await asyncio.gather(
+            backend.threads(NexusThreadsArgs(expectedGatewayUrl=_A), None),
+            backend.rail_unread(
+                NexusRailUnreadArgs(
+                    expectedGatewayUrl=_A,
+                    threads=names,
+                    agents=[{"agentId": a, "sessionId": s} for a, s in agents],
+                ),
+                None,
+            ),
+        )
+        return (_time.perf_counter() - t0) * 1000.0, res_threads, res_unread
+
+    elapsed_ms, res_threads, res_unread = _run(run_concurrent())
+    assert len(res_threads.threads) == 6
+    assert len(res_unread.marks) == 12
+    # Single-flight coalesced GET /api/v1/threads across concurrent threads() + rail_unread().
+    assert list_calls == 1
+    # 12 slow (50ms) reads + 1 list (50ms) would take >= 650ms sequentially; concurrent is < 350ms.
+    assert elapsed_ms < 350.0, f"expected concurrent fan-out < 350ms, took {elapsed_ms:.1f}ms"

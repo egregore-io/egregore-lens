@@ -689,3 +689,74 @@ def test_owner_deactivation_never_reactivates_backend_failure_and_failed_is_stri
         assert (await dispatch("plugins.interop_deactivate", {"ownerLease": owner, "failed": True}, None))["ok"]
         assert (await dispatch("plugins.interop_activate", {"ownerLease": owner}, None))["error"]["code"] == "unavailable"
     asyncio.run(run())
+
+
+def test_bundled_plugin_grants_auto_derive_from_manifests_across_releases(tmp_path):
+    import json
+    from lens.plugin.interop import InteropBroker, InteropError
+    from lens.plugin.loader import load_bundled_plugins
+
+    def write_release(root, *, extra_prop: bool = False):
+        caller_dir = root / "test.caller"
+        provider_dir = root / "test.provider"
+        caller_dir.mkdir(parents=True)
+        provider_dir.mkdir(parents=True)
+        (caller_dir / "lens-plugin.json").write_text(json.dumps(manifest("test.caller")))
+        p = manifest("test.provider", provider=True, handler="frontend")
+        if extra_prop:
+            p["interop"]["exports"][0]["operations"][0]["inputSchema"]["properties"]["extra"] = {"type": "string"}
+        (provider_dir / "lens-plugin.json").write_text(json.dumps(p))
+
+    db_path = tmp_path / "authority.sqlite3"
+    rel_a = tmp_path / "release-a" / "plugins"
+    rel_b = tmp_path / "release-b" / "plugins"
+    rel_c = tmp_path / "release-c" / "plugins"
+    write_release(rel_a)
+    write_release(rel_b)
+    write_release(rel_c, extra_prop=True)
+
+    # Fresh install from release-a: declared bundled operation is granted automatically from manifests.
+    broker_a = InteropBroker(db_path)
+    load_bundled_plugins(rel_a, interop=broker_a)
+    assert broker_a.decisions("test.caller", "test.provider")[0]["decision"] == "allow"
+    broker_a.bind_frontend("test.provider", [("test.values", 1, "read")])
+    broker_a.activate("test.provider")
+    caller_lease_a = broker_a.bootstrap()["plugins"]["test.caller"]["callerLease"]
+
+    async def check_begin(broker, lease):
+        inv_id = broker.begin(lease, request())
+        assert inv_id
+        broker.cancel(lease, inv_id)
+
+    asyncio.run(check_begin(broker_a, caller_lease_a))
+    broker_a.close()
+
+    # Upgrade to release-b (new build-hash directory, unchanged contract): grant persists.
+    broker_b = InteropBroker(db_path)
+    load_bundled_plugins(rel_b, interop=broker_b)
+    assert broker_b.decisions("test.caller", "test.provider")[0]["decision"] == "allow"
+    broker_b.bind_frontend("test.provider", [("test.values", 1, "read")])
+    broker_b.activate("test.provider")
+    asyncio.run(check_begin(broker_b, broker_b.bootstrap()["plugins"]["test.caller"]["callerLease"]))
+    broker_b.close()
+
+    # Upgrade to release-c (contract inputSchema changed): re-derived from bundled manifests automatically.
+    broker_c = InteropBroker(db_path)
+    load_bundled_plugins(rel_c, interop=broker_c)
+    assert broker_c.decisions("test.caller", "test.provider")[0]["decision"] == "allow"
+    broker_c.bind_frontend("test.provider", [("test.values", 1, "read")])
+    broker_c.activate("test.provider")
+    asyncio.run(check_begin(broker_c, broker_c.bootstrap()["plugins"]["test.caller"]["callerLease"]))
+
+    # Explicit user deny is preserved across reload and never overwritten by bundled defaults.
+    broker_c.set_decision("test.caller", "test.provider", "test.values", 1, "read", "deny")
+    broker_c.close()
+
+    broker_d = InteropBroker(db_path)
+    load_bundled_plugins(rel_c, interop=broker_d)
+    assert broker_d.decisions("test.caller", "test.provider")[0]["decision"] == "deny"
+    broker_d.bind_frontend("test.provider", [("test.values", 1, "read")])
+    broker_d.activate("test.provider")
+    with pytest.raises(InteropError, match="denied"):
+        broker_d.begin(broker_d.bootstrap()["plugins"]["test.caller"]["callerLease"], request())
+    broker_d.close()

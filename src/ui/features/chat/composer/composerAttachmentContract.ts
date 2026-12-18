@@ -1,15 +1,12 @@
 import type { ClipboardEvent, DragEvent } from "react";
 import type { ChatMediaAttachment, SendMode } from "@/ports/chat/ChatPort";
-import {
-  SUPPORTED_IMAGE_ACCEPT,
-  type ComposerImageAttachment,
-} from "@/ui/features/chat/attachments/useImageAttachment";
+import type { ComposerImageAttachment } from "@/ui/features/chat/attachments/useImageAttachment";
 
-export type ComposerAttachmentKind = "image";
+export type ComposerAttachmentKind = "image" | "file";
 
 export type ComposerAttachmentCapability = {
   kinds: readonly ComposerAttachmentKind[];
-  accept: typeof SUPPORTED_IMAGE_ACCEPT;
+  accept?: string;
   modelCanAttachImages: boolean | null;
   runtimeAvailable: boolean;
   surfaceAvailable: boolean;

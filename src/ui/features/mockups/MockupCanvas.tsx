@@ -233,12 +233,65 @@ export function MockupCanvas(props: MockupCanvasProps) {
   );
   const textsSpec = JSON.stringify(boardTexts);
   const editSpec = props.edit ? JSON.stringify(props.edit) : "";
+  // T-1727: pass resolved Lens accent, contrast, and UI scale to the picker overlay only
+  // (never to document art), and re-arm when Appearance or theme styles change.
+  const [pickerThemeSpec, setPickerThemeSpec] = useState(() => readPickerThemeSpec());
+  useEffect(() => {
+    const sync = () => setPickerThemeSpec(readPickerThemeSpec());
+    sync();
+    window.addEventListener("lens:appearance-changed", sync);
+    const THEME_STYLE_IDS = new Set(["lens-appearance-css", "lens-theme-css", "lens-user-css"]);
+    const touchesThemeStyle = (records: MutationRecord[]) =>
+      records.some((record) => {
+        if (record.target instanceof Element && THEME_STYLE_IDS.has(record.target.id)) return true;
+        if (record.target.parentElement && THEME_STYLE_IDS.has(record.target.parentElement.id)) return true;
+        for (const node of [...record.addedNodes, ...record.removedNodes]) {
+          if (node instanceof Element && THEME_STYLE_IDS.has(node.id)) return true;
+        }
+        return false;
+      });
+    let rootObserver: MutationObserver | null = null;
+    let headObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== "undefined") {
+      rootObserver = new MutationObserver(sync);
+      rootObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["style", "data-theme", "class"],
+      });
+      if (document.head) {
+        headObserver = new MutationObserver((records) => {
+          if (touchesThemeStyle(records)) sync();
+        });
+        headObserver.observe(document.head, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+        });
+      }
+    }
+    return () => {
+      window.removeEventListener("lens:appearance-changed", sync);
+      rootObserver?.disconnect();
+      headObserver?.disconnect();
+    };
+  }, []);
   useEffect(() => {
     const bridge = window.lensElectron;
     if (guestId === null || !bridge?.mockupPick) return;
     const texts = JSON.parse(textsSpec) as { key: string; text: string }[];
     const edit = editSpec ? (JSON.parse(editSpec) as MockupEditSpec) : null;
-    void bridge.mockupPick({ webContentsId: guestId, picking, targets, focusKey, ...(texts.length ? { texts } : {}), ...(edit ? { edit } : {}) })
+    const theme = pickerThemeSpec
+      ? (JSON.parse(pickerThemeSpec) as { accent: string; onAccent: string; scale: number })
+      : null;
+    void bridge.mockupPick({
+      webContentsId: guestId,
+      picking,
+      targets,
+      focusKey,
+      ...(texts.length ? { texts } : {}),
+      ...(edit ? { edit } : {}),
+      ...(theme ? { theme } : {}),
+    })
       .then(() => {
         // The picker is armed: replay the tap that made this board live, at the same point.
         const at = latest.current.pickAt;
@@ -254,7 +307,7 @@ export function MockupCanvas(props: MockupCanvasProps) {
         latest.current.onPickAtDone?.();
       })
       .catch(() => undefined);
-  }, [guestId, picking, targets, focusKey, jumpTo?.serial, reveal?.serial, textsSpec, props.pickAt?.serial, editSpec]);
+  }, [guestId, picking, targets, focusKey, jumpTo?.serial, reveal?.serial, textsSpec, props.pickAt?.serial, editSpec, pickerThemeSpec]);
 
   const textEditActive = Boolean(editing && picking && props.tool === "edit");
   useEffect(() => {
@@ -431,4 +484,41 @@ export function MockupCanvas(props: MockupCanvasProps) {
       )}
     </div>
   );
+}
+
+const DEFAULT_PICKER_UI_PX = 17;
+const PLAIN_COLOR_RE = /^(?:#[0-9a-f]{3,8}|rgba?\(\s*[\d.\s,%\/]+\)|hsla?\(\s*[\d.\s,%\/deg]+\))$/i;
+
+function resolvePickerCssColor(raw: string, fallback: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  if (PLAIN_COLOR_RE.test(trimmed)) return trimmed;
+  if (typeof document !== "undefined" && document.body) {
+    const probe = document.createElement("span");
+    probe.style.display = "none";
+    probe.style.color = trimmed;
+    document.body.appendChild(probe);
+    const resolved = getComputedStyle(probe).color.trim();
+    probe.remove();
+    if (resolved && PLAIN_COLOR_RE.test(resolved)) return resolved;
+  }
+  return trimmed;
+}
+
+function readPickerThemeSpec(): string {
+  if (typeof document === "undefined" || typeof getComputedStyle !== "function") return "";
+  const style = getComputedStyle(document.documentElement);
+  const accent = style.getPropertyValue("--lens-accent").trim();
+  const onAccent = style.getPropertyValue("--lens-text-on-accent").trim();
+  const uiRaw = style.getPropertyValue("--lens-font-ui-size").trim();
+  if (!accent && !onAccent && !uiRaw) return "";
+  const uiPx = Number.parseFloat(uiRaw);
+  const scale = Number.isFinite(uiPx) && uiPx > 0
+    ? Math.round(Math.min(1.6, Math.max(0.75, uiPx / DEFAULT_PICKER_UI_PX)) * 1000) / 1000
+    : 1;
+  return JSON.stringify({
+    accent: resolvePickerCssColor(accent, "#2563eb"),
+    onAccent: resolvePickerCssColor(onAccent, "#ffffff"),
+    scale,
+  });
 }

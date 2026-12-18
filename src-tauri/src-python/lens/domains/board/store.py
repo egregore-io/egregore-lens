@@ -15,7 +15,7 @@ import re
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Sequence
 
 from lens.domains.projects import board_lane
 from lens.stores.board_schema import (
@@ -569,6 +569,44 @@ def _stage_board_event(
     }
 
 
+def _batch_primary_aliases_conn(
+    conn: Any,
+    item_ids: Sequence[str] | None = None,
+) -> dict[str, str]:
+    """Fetch primary alias per item in O(1) SQL queries (parity with ``_primary_alias``)."""
+    out: dict[str, str] = {}
+    if item_ids is not None:
+        unique = list(dict.fromkeys(str(i) for i in item_ids if i))
+        if not unique:
+            return out
+        for offset in range(0, len(unique), 500):
+            chunk = unique[offset : offset + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                SELECT item_id, alias
+                FROM board_aliases
+                WHERE item_id IN ({placeholders})
+                ORDER BY is_primary DESC, created_at ASC
+                """,
+                chunk,
+            ).fetchall()
+            for iid, alias in rows:
+                key = str(iid)
+                if key not in out:
+                    out[key] = str(alias)
+        return out
+
+    rows = conn.execute(
+        "SELECT item_id, alias FROM board_aliases ORDER BY is_primary DESC, created_at ASC"
+    ).fetchall()
+    for iid, alias in rows:
+        key = str(iid)
+        if key not in out:
+            out[key] = str(alias)
+    return out
+
+
 def _primary_alias(conn: Any, item_id: str) -> str | None:
     row = conn.execute(
         "SELECT alias FROM board_aliases WHERE item_id = ? ORDER BY is_primary DESC, created_at ASC LIMIT 1",
@@ -703,18 +741,42 @@ def _project_active_review_from_rounds(rounds: list[dict[str, Any]]) -> dict[str
     return chosen
 
 
-def batch_project_active_reviews_conn(conn: Any) -> dict[str, dict[str, Any]]:
-    """Project active review summaries for every item in one SQL pass (parity with
+def batch_project_active_reviews_conn(
+    conn: Any,
+    item_ids: Sequence[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Project active review summaries for items in O(1) SQL passes (parity with
     ``project_active_review_conn`` without N+1 queries per ticket)."""
+    rows: list[tuple[Any, ...]] = []
     try:
-        rows = conn.execute(
-            """
-            SELECT from_id, kind, id, to_type, to_ref, to_version, state, metadata_json, created_at, updated_at
-            FROM board_links
-            WHERE kind IN ('review_round', 'reviewed_by', 'verdict')
-            ORDER BY created_at ASC, rowid ASC
-            """
-        ).fetchall()
+        if item_ids is not None:
+            unique = list(dict.fromkeys(str(i) for i in item_ids if i))
+            if not unique:
+                return {}
+            for offset in range(0, len(unique), 500):
+                chunk = unique[offset : offset + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows.extend(
+                    conn.execute(
+                        f"""
+                        SELECT from_id, kind, id, to_type, to_ref, to_version, state, metadata_json, created_at, updated_at
+                        FROM board_links
+                        WHERE from_id IN ({placeholders})
+                          AND kind IN ('review_round', 'reviewed_by', 'verdict')
+                        ORDER BY created_at ASC, rowid ASC
+                        """,
+                        chunk,
+                    ).fetchall()
+                )
+        else:
+            rows = conn.execute(
+                """
+                SELECT from_id, kind, id, to_type, to_ref, to_version, state, metadata_json, created_at, updated_at
+                FROM board_links
+                WHERE kind IN ('review_round', 'reviewed_by', 'verdict')
+                ORDER BY created_at ASC, rowid ASC
+                """
+            ).fetchall()
     except Exception as exc:
         logger.error("[board.reviews.batch_project_failed] batch_project_active_reviews_conn failed: %s", exc)
         return {}
@@ -819,7 +881,7 @@ def _project_item_links_conn(conn: Any, item_id: str) -> dict[str, Any]:
     linked_docs: list[dict[str, Any]] = []
     parent_id: str | None = None
     for lid, kind, to_type, to_ref, to_ver, state, meta_json, c_at, u_at in out_rows:
-        meta = json.loads(meta_json) if meta_json else {}
+        meta = {} if not meta_json or meta_json == "{}" else json.loads(meta_json)
         entry = {
             "id": str(lid),
             "fromId": item_id,
@@ -888,7 +950,146 @@ def _project_item_links_conn(conn: Any, item_id: str) -> dict[str, Any]:
     }
 
 
-def _row_to_item(conn: Any, row: tuple[Any, ...]) -> dict[str, Any]:
+def _empty_link_projection() -> dict[str, Any]:
+    return {
+        "links": [],
+        "boardLinks": [],
+        "parentId": None,
+        "childIds": [],
+        "linkedDocs": [],
+    }
+
+
+def _batch_project_item_links_conn(
+    conn: Any,
+    item_ids: Sequence[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Batch-project outgoing + incoming parent_of links (parity with ``_project_item_links_conn``)."""
+    out_rows: list[tuple[Any, ...]] = []
+    in_parent_rows: list[tuple[Any, ...]] = []
+
+    if item_ids is not None:
+        unique = list(dict.fromkeys(str(i) for i in item_ids if i))
+        if not unique:
+            return {}
+        for offset in range(0, len(unique), 500):
+            chunk = unique[offset : offset + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            out_rows.extend(
+                conn.execute(
+                    f"""
+                    SELECT from_id, id, kind, to_type, to_ref, to_version, state, metadata_json, created_at, updated_at
+                    FROM board_links
+                    WHERE from_id IN ({placeholders}) AND state NOT IN ('removed', 'pruned')
+                    ORDER BY created_at ASC, id ASC
+                    """,
+                    chunk,
+                ).fetchall()
+            )
+            in_parent_rows.extend(
+                conn.execute(
+                    f"""
+                    SELECT to_ref, id, from_id, kind, to_type, to_version, state, metadata_json, created_at, updated_at
+                    FROM board_links
+                    WHERE kind = 'parent_of' AND to_type = 'item' AND to_ref IN ({placeholders})
+                      AND state NOT IN ('removed', 'pruned')
+                    ORDER BY created_at DESC, id DESC
+                    """,
+                    chunk,
+                ).fetchall()
+            )
+    else:
+        out_rows = conn.execute(
+            """
+            SELECT from_id, id, kind, to_type, to_ref, to_version, state, metadata_json, created_at, updated_at
+            FROM board_links
+            WHERE state NOT IN ('removed', 'pruned')
+            ORDER BY created_at ASC, id ASC
+            """
+        ).fetchall()
+        in_parent_rows = conn.execute(
+            """
+            SELECT to_ref, id, from_id, kind, to_type, to_version, state, metadata_json, created_at, updated_at
+            FROM board_links
+            WHERE kind = 'parent_of' AND to_type = 'item' AND state NOT IN ('removed', 'pruned')
+            ORDER BY created_at DESC, id DESC
+            """
+        ).fetchall()
+
+    projected: dict[str, dict[str, Any]] = {}
+    for from_id, lid, kind, to_type, to_ref, to_ver, state, meta_json, c_at, u_at in out_rows:
+        iid = str(from_id)
+        bucket = projected.get(iid)
+        if bucket is None:
+            bucket = _empty_link_projection()
+            projected[iid] = bucket
+        meta = {} if not meta_json or meta_json == "{}" else json.loads(meta_json)
+        entry = {
+            "id": str(lid),
+            "fromId": iid,
+            "kind": str(kind),
+            "toType": str(to_type),
+            "toRef": str(to_ref),
+            "toVersion": str(to_ver) if to_ver else None,
+            "state": str(state),
+            "origin": str(meta.get("origin") or "manual"),
+            "metadata": meta,
+            "createdAt": coerce_epoch_seconds_required(c_at, 0.0),
+            "updatedAt": coerce_epoch_seconds_required(u_at, 0.0),
+        }
+        bucket["links"].append(entry)
+        bucket["boardLinks"].append(entry)
+        k_low = str(kind).lower()
+        if k_low == "parent_of" and str(to_type) == "item":
+            bucket["childIds"].append(str(to_ref))
+        elif k_low == "sub_task_of" and str(to_type) == "item" and bucket["parentId"] is None:
+            bucket["parentId"] = str(to_ref)
+        if k_low in _DOC_LINK_KINDS or str(to_type).lower() in ("doc", "file", "mockup", "document"):
+            bucket["linkedDocs"].append(
+                {
+                    "linkId": str(lid),
+                    "kind": str(kind),
+                    "docKind": str(meta.get("docKind") or meta.get("doc_kind") or kind),
+                    "path": str(to_ref),
+                    "state": str(state),
+                    "origin": str(meta.get("origin") or "manual"),
+                }
+            )
+
+    for target_ref, lid, from_id, kind, to_type, to_ver, state, meta_json, c_at, u_at in in_parent_rows:
+        iid = str(target_ref)
+        bucket = projected.get(iid)
+        if bucket is None:
+            bucket = _empty_link_projection()
+            projected[iid] = bucket
+        if bucket["parentId"] is None:
+            bucket["parentId"] = str(from_id)
+        meta = {} if not meta_json or meta_json == "{}" else json.loads(meta_json)
+        bucket["boardLinks"].append(
+            {
+                "id": str(lid),
+                "fromId": str(from_id),
+                "kind": str(kind),
+                "toType": str(to_type),
+                "toRef": iid,
+                "toVersion": str(to_ver) if to_ver else None,
+                "state": str(state),
+                "origin": str(meta.get("origin") or "manual"),
+                "metadata": meta,
+                "createdAt": coerce_epoch_seconds_required(c_at, 0.0),
+                "updatedAt": coerce_epoch_seconds_required(u_at, 0.0),
+            }
+        )
+    return projected
+
+
+def _row_to_item_with_maps(
+    row: tuple[Any, ...],
+    *,
+    alias: str | None,
+    active_review: dict[str, Any] | None,
+    link_proj: dict[str, Any],
+) -> dict[str, Any]:
     (
         item_id,
         item_type,
@@ -913,10 +1114,7 @@ def _row_to_item(conn: Any, row: tuple[Any, ...]) -> dict[str, Any]:
         created_at,
         updated_at,
     ) = row
-    alias = _primary_alias(conn, str(item_id))
-    active_review = project_active_review_conn(conn, str(item_id))
-    meta = json.loads(meta_json) if meta_json else {}
-    link_proj = _project_item_links_conn(conn, str(item_id))
+    meta = json.loads(meta_json) if meta_json and meta_json != "{}" else {}
     return {
         "id": str(item_id),
         "ref": alias,
@@ -930,8 +1128,8 @@ def _row_to_item(conn: Any, row: tuple[Any, ...]) -> dict[str, Any]:
         "requiredRole": str(required_role or ""),
         "projectId": str(project_id) if project_id else None,
         "trackId": str(track_id) if track_id else None,
-        "turnOverWhen": json.loads(tow_json) if tow_json else [],
-        "labels": json.loads(labels_json) if labels_json else [],
+        "turnOverWhen": json.loads(tow_json) if tow_json and tow_json != "[]" else [],
+        "labels": json.loads(labels_json) if labels_json and labels_json != "[]" else [],
         "metadata": meta,
         "sortOrder": meta.get("sortOrder") if isinstance(meta.get("sortOrder"), (int, float)) else None,
         "currentStep": meta.get("currentStep") if isinstance(meta.get("currentStep"), str) else None,
@@ -941,7 +1139,7 @@ def _row_to_item(conn: Any, row: tuple[Any, ...]) -> dict[str, Any]:
         "links": link_proj["links"],
         "boardLinks": link_proj["boardLinks"],
         "linkedDocs": link_proj["linkedDocs"],
-        "decision": json.loads(dec_json) if dec_json else None,
+        "decision": json.loads(dec_json) if dec_json and dec_json != "null" else None,
         "activeReview": active_review,
         "statusChangedAt": coerce_epoch_seconds(status_changed_at, default=None),
         "completedAt": coerce_epoch_seconds(completed_at, default=None),
@@ -950,6 +1148,48 @@ def _row_to_item(conn: Any, row: tuple[Any, ...]) -> dict[str, Any]:
         "createdAt": coerce_epoch_seconds_required(created_at, 0.0),
         "updatedAt": coerce_epoch_seconds_required(updated_at, 0.0),
     }
+
+
+def _rows_to_items_batch(
+    conn: Any,
+    rows: Sequence[tuple[Any, ...]],
+    *,
+    full_board: bool = False,
+    active_reviews: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Materialize many ``board_items`` rows with O(1) SQL queries instead of N+1."""
+    if not rows:
+        return []
+    item_ids = None if full_board else [str(r[0]) for r in rows]
+    aliases = _batch_primary_aliases_conn(conn, item_ids)
+    resolved_reviews = (
+        active_reviews
+        if active_reviews is not None
+        else batch_project_active_reviews_conn(conn, item_ids)
+    )
+    links_by_item = _batch_project_item_links_conn(conn, item_ids)
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        iid = str(row[0])
+        out.append(
+            _row_to_item_with_maps(
+                row,
+                alias=aliases.get(iid),
+                active_review=resolved_reviews.get(iid),
+                link_proj=links_by_item.get(iid) or _empty_link_projection(),
+            )
+        )
+    return out
+
+
+def _row_to_item(conn: Any, row: tuple[Any, ...]) -> dict[str, Any]:
+    item_id = str(row[0])
+    return _row_to_item_with_maps(
+        row,
+        alias=_primary_alias(conn, item_id),
+        active_review=project_active_review_conn(conn, item_id),
+        link_proj=_project_item_links_conn(conn, item_id),
+    )
 
 
 def _select_item_row(conn: Any, item_id: str) -> tuple[Any, ...] | None:
@@ -1013,7 +1253,7 @@ def list_items(
             """,
             params,
         ).fetchall()
-        return [_row_to_item(conn, r) for r in rows]
+        return _rows_to_items_batch(conn, rows, full_board=(not clauses))
     finally:
         conn.close()
 

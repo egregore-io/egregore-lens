@@ -88,106 +88,108 @@ export function ProfilesCatalog({
         />
       ) : null}
 
-      <CatalogSection
-        title="Egregore profiles"
-        icon={<EgregoreLogo small />}
-        size="base"
-        action={
-          <SectionPlusButton
-            ariaLabel="Add Egregore profile"
-            loading={creatingAgent}
-            onClick={onCreateAgent}
-          />
-        }
-      >
-        <AsyncListBoundary
-          loading={loading}
-          isEmpty={profiles.length === 0}
-          loadingFallback={<SkeletonList rows={6} leading rowHeight={56} />}
-          contentClassName="lens-market-row-grid"
-        >
-          {visibleProfiles.map((profile) => (
-            <ProfileCatalogRow
-              key={profile.id}
-              title={profile.name || "Default"}
-              description={profile.provider || "Agent profile"}
-              current={false}
-              icon={
-                isDefaultAgentProfile(profile) ? (
-                  <EgregoreLogo />
-                ) : profile.provider ? (
-                  <ProviderLogo providerKey={profile.provider} size={24} />
-                ) : (
-                  <EgregoreLogo />
-                )
-              }
-              onOpen={() => onOpenAgent(profile.id)}
-              onDelete={
-                isDefaultAgentProfile(profile)
-                  ? undefined
-                  : () => onDeleteAgent(profile)
-              }
-              deleting={deletingProfileId === profile.id}
-              onSelect={() => onSwitchAgent(profile.id)}
-              selecting={switchingProfileId === profile.id}
+      <div className="lens-market-results">
+        <CatalogSection
+          title="Egregore profiles"
+          icon={<EgregoreLogo small />}
+          size="base"
+          action={
+            <SectionPlusButton
+              ariaLabel="Add Egregore profile"
+              loading={creatingAgent}
+              onClick={onCreateAgent}
             />
-          ))}
-        </AsyncListBoundary>
-      </CatalogSection>
-
-      <CatalogSection
-        title="Scaffold profiles"
-        icon={<Wrench className="lens-market-catalog-btn-glyph-sm" />}
-        size="base"
-        action={
-          <SectionPlusButton
-            ariaLabel="Add scaffold profile"
-            loading={creatingScaffold}
-            onClick={onCreateScaffoldProfile}
-          />
-        }
-      >
-        <AsyncListBoundary
-          loading={loading}
-          isEmpty={scaffoldProfiles.length === 0}
-          loadingFallback={<SkeletonList rows={6} leading rowHeight={56} />}
-          contentClassName="lens-market-row-grid"
+          }
         >
-          {scaffoldProfiles.map((profile) => {
-            const attachedProfiles =
-              profileByScaffoldProfileId.get(profile.id) ?? [];
-            const summary =
-              attachedProfiles.length > 0
-                ? `Used by ${attachedProfiles.join(", ")}`
-                : `${profile.scaffolds.length} scaffold${
-                    profile.scaffolds.length === 1 ? "" : "s"
-                  }`;
-            return (
+          <AsyncListBoundary
+            loading={loading}
+            isEmpty={profiles.length === 0}
+            loadingFallback={<SkeletonList rows={6} leading rowHeight={56} />}
+            contentClassName="lens-market-row-grid"
+          >
+            {visibleProfiles.map((profile) => (
               <ProfileCatalogRow
                 key={profile.id}
-                title={profile.name || "default"}
-                description={summary}
-                current={profile.id === activeScaffoldProfileId}
+                title={profile.name || "Default"}
+                description={profile.provider || "Agent profile"}
+                current={false}
                 icon={
-                  isDefaultScaffoldProfile(profile) ? (
+                  isDefaultAgentProfile(profile) ? (
                     <EgregoreLogo />
+                  ) : profile.provider ? (
+                    <ProviderLogo providerKey={profile.provider} size={24} />
                   ) : (
-                    <Wrench className="lens-market-header-icon-glyph" />
+                    <EgregoreLogo />
                   )
                 }
-                onOpen={() => onOpenScaffoldProfile(profile.id)}
+                onOpen={() => onOpenAgent(profile.id)}
                 onDelete={
-                  isDefaultScaffoldProfile(profile)
+                  isDefaultAgentProfile(profile)
                     ? undefined
-                    : () => onDeleteScaffoldProfile(profile)
+                    : () => onDeleteAgent(profile)
                 }
                 deleting={deletingProfileId === profile.id}
-                selecting={false}
+                onSelect={() => onSwitchAgent(profile.id)}
+                selecting={switchingProfileId === profile.id}
               />
-            );
-          })}
-        </AsyncListBoundary>
-      </CatalogSection>
+            ))}
+          </AsyncListBoundary>
+        </CatalogSection>
+
+        <CatalogSection
+          title="Scaffold profiles"
+          icon={<Wrench className="lens-market-catalog-btn-glyph-sm" />}
+          size="base"
+          action={
+            <SectionPlusButton
+              ariaLabel="Add scaffold profile"
+              loading={creatingScaffold}
+              onClick={onCreateScaffoldProfile}
+            />
+          }
+        >
+          <AsyncListBoundary
+            loading={loading}
+            isEmpty={scaffoldProfiles.length === 0}
+            loadingFallback={<SkeletonList rows={6} leading rowHeight={56} />}
+            contentClassName="lens-market-row-grid"
+          >
+            {scaffoldProfiles.map((profile) => {
+              const attachedProfiles =
+                profileByScaffoldProfileId.get(profile.id) ?? [];
+              const summary =
+                attachedProfiles.length > 0
+                  ? `Used by ${attachedProfiles.join(", ")}`
+                  : `${profile.scaffolds.length} scaffold${
+                      profile.scaffolds.length === 1 ? "" : "s"
+                    }`;
+              return (
+                <ProfileCatalogRow
+                  key={profile.id}
+                  title={profile.name || "default"}
+                  description={summary}
+                  current={profile.id === activeScaffoldProfileId}
+                  icon={
+                    isDefaultScaffoldProfile(profile) ? (
+                      <EgregoreLogo />
+                    ) : (
+                      <Wrench className="lens-market-header-icon-glyph" />
+                    )
+                  }
+                  onOpen={() => onOpenScaffoldProfile(profile.id)}
+                  onDelete={
+                    isDefaultScaffoldProfile(profile)
+                      ? undefined
+                      : () => onDeleteScaffoldProfile(profile)
+                  }
+                  deleting={deletingProfileId === profile.id}
+                  selecting={false}
+                />
+              );
+            })}
+          </AsyncListBoundary>
+        </CatalogSection>
+      </div>
     </>
   );
 }

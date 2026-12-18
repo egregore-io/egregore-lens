@@ -366,11 +366,47 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
   // The ONLY writer for appearance styling; inline setProperty theming is
   // banned (it beats every cascade layer and silently defeats themes).
   injectCascadeLayerCss(APPEARANCE_STYLE_ID, "lens-appearance", css || null);
+  syncShellAppearance(resolved.themeMode === "light" ? "light" : "dark", resolved.background);
 
   if (typeof window !== "undefined") {
     window.dispatchEvent(
       new CustomEvent("lens:appearance-changed", { detail: settings }),
     );
+  }
+}
+
+/**
+ * T-1726: synchronize shell/host surfaces (PWA theme-color, Electron window
+ * background, Android WebView system bars) when Appearance resolves.
+ */
+function syncShellAppearance(theme: "light" | "dark", background: string): void {
+  if (typeof document !== "undefined" && document.head) {
+    for (const fallback of document.head.querySelectorAll('meta[name="theme-color"][data-lens-system-fallback]')) {
+      fallback.remove();
+    }
+    let meta = document.head.querySelector('meta[name="theme-color"][data-lens-runtime="true"]');
+    if (!meta) {
+      meta = document.createElement("meta");
+      meta.setAttribute("name", "theme-color");
+      meta.setAttribute("data-lens-runtime", "true");
+      document.head.appendChild(meta);
+    }
+    meta.setAttribute("content", background);
+  }
+  if (typeof window !== "undefined") {
+    try {
+      void window.lensElectron?.setWindowAppearance?.({
+        theme,
+        backgroundColor: background,
+      })?.catch(() => undefined);
+    } catch {
+      // Ignore host bridge errors; web styling still applies.
+    }
+    try {
+      window.lensAppearance?.postMessage(JSON.stringify({ theme, background }));
+    } catch {
+      // Ignore Android bridge errors outside the native shell.
+    }
   }
 }
 

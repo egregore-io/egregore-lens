@@ -22,6 +22,9 @@ import type {
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { Button, Spinner } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
+import "./projects-dashboard.css";
+import "./project-sections.css";
+import "./projectDeco.css";
 import {
   CodeMirrorViewer,
   createExtensionStorage,

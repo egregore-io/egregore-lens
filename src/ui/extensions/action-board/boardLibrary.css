@@ -211,3 +211,48 @@
   }
   & + .ab-command { margin-top: .8em; }
 }
+
+/* Keep the view controls in the pane. Lists scroll below them and Kanban
+   keeps its own lane scroll areas. Narrow stacked lanes retain page scroll. */
+@container projects-dashboard (width > 62.5rem) {
+  .lens-board-project-view:has(.ab-library) {
+    height: 100%;
+    & .ab-library, & .ab-library main > div > section:has(> .lens-board-scroll) { height: 100%; }
+  }
+}
+@container board-library (width > 56rem) {
+  .ab-library .lens-board-scroll:has(> :is(.ab-library-board,.ab-library-list)) {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    padding-block-end: var(--lens-space-3);
+    overflow: auto;
+    & > * { flex: none; }
+    & > :is(.ab-library-board,.ab-library-list) {
+      flex: 1;
+      min-height: 10rem;
+      overflow: auto;
+    }
+    & .ab-frame {
+      font-size: var(--lens-text-sm);
+      padding-block-start: .75em;
+      & .ab-cover { margin-bottom: .8em; }
+      & .ab-cover h2.lens-board-project-heading { font-size: 2rem; }
+      & .ab-mast button[data-stage] { block-size: clamp(4.75rem, 7cqi, 7rem); }
+      & .ab-command { margin-top: .85em; }
+    }
+  }
+}
+@container board-library (width > 56rem) {
+  .ab-library .lens-board-scroll > .ab-library-board {
+    min-height: 10rem;
+    & :is(.lens-board-columns-row,.lens-board-columns-frame,.lens-board-kanban-scroll,.lens-board-column-track,.lens-board-kanban-col) {
+      height: 100%;
+      min-height: 0;
+    }
+    & .lens-board-kanban-col { display: flex; flex-direction: column; }
+    & .lens-board-kanban-col .lens-board-kanban-col-header { flex: none; min-height: auto; }
+    & .lens-board-kanban-col .lens-board-kanban-col-body { flex: 1; max-height: none; }
+  }
+}

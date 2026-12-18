@@ -12,6 +12,7 @@ import { Identicon } from "@/ui/design/primitives/display/Identicon";
 import { Chip, EmptyState, PanelSurface, SectionHeaderCount, StyledRow, activityTone } from "@/ui/design/patterns";
 import { Button } from "@/ui/design/primitives";
 import { useActionColumns } from "@/ui/extensions/host";
+import { getCachedProjectManagerSafe, readProjectManagerCachedSafe } from "./projectReadCacheAccess";
 import { officialProjectIntegration, type OwnedProjectIntegration } from "./projectDependencyState";
 import { useProjectLinkedFleet } from "./useProjectLinkedFleet";
 import { projectTrackers } from "./overviewTrackers";
@@ -55,11 +56,15 @@ export function useOverviewFleet({ projectId, detail, sessions, onOpenSession }:
   const project = detail?.project.id === projectId ? detail : null;
   const links = project?.runtime_links ?? NO_LINKS;
   const { members, open, hasFleetProvider } = useProjectLinkedFleet({ projectId, links });
-  const [designation, setDesignation] = useState<{ links: readonly ProjectRuntimeLink[]; state: ProjectManagerState } | null>(null);
+  const [designation, setDesignation] = useState<{ links: readonly ProjectRuntimeLink[]; state: ProjectManagerState } | null>(() => {
+    if (!runtime || !links.length) return null;
+    const cached = getCachedProjectManagerSafe(runtime.projects, projectId);
+    return cached ? { links, state: cached } : null;
+  });
   useEffect(() => {
     if (!runtime || !links.length) return;
     let live = true;
-    runtime.projects.getManager(projectId).then(
+    readProjectManagerCachedSafe(runtime.projects, projectId).then(
       state => { if (live) setDesignation({ state, links }); },
       () => { if (live) setDesignation(null); },
     );

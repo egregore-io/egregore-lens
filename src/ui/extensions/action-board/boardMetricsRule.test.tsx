@@ -109,6 +109,18 @@ describe("the board's columns: Count in metrics", () => {
     installLensRuntime(createTestRuntime({ actionItems: { ...domainActionItemsRuntime(), ...verbs } }));
   });
 
+  it("an uncounted column still counts the tickets it holds, not their subtasks", async () => {
+    const child = ticket("in_review", { parent_id: uncounted.id });
+    render(<KanbanBoard scope="p1" items={[uncounted, child, counted]} allItems={[uncounted, child, counted]} selectedId={null}
+      onMove={vi.fn()} onSelect={vi.fn()} onOpenDetail={vi.fn()} onOpenTicket={vi.fn()} />);
+    const head = await waitFor(() => {
+      const heading = screen.getByRole("heading", { name: "In Review" }).closest("section")!;
+      expect(within(heading).getByText("not counted")).toBeTruthy();
+      return heading;
+    });
+    expect(head.querySelector(".lens-board-kanban-col-count")?.textContent).toBe("1");
+  });
+
   it("marks an uncounted column on the board and its menu switches it back on", async () => {
     render(<KanbanBoard scope="p1" items={[uncounted, counted]} selectedId={null} onMove={vi.fn()} onSelect={vi.fn()} onOpenDetail={vi.fn()} />);
     const head = await waitFor(() => {

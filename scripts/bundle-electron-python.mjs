@@ -415,10 +415,11 @@ export async function verifyBundledPythonImports({ pythonBin, destDir, appDir })
   ].join(path.delimiter);
 
   const script = `
-import pathlib, sys, tomllib
+import pathlib, sys, tempfile, tomllib
 import pydantic, aiohttp, anyio, PIL, markdown_it, mcp, dotenv, ag_ui, pactree, egregore
 import lens.electron_bridge
 import lens_nexus_plugin.backend
+from pactree import ContextTree, file as pact_file, pactree_engine
 
 assert sys.version_info >= (${MIN_PYTHON_MAJOR}, ${MIN_PYTHON_MINOR}), f"python too old: {sys.version}"
 expected_root = pathlib.Path(sys.argv[1]).resolve()
@@ -427,10 +428,40 @@ assert actual_prefix == expected_root, f"prefix mismatch: {actual_prefix} != {ex
 for mod in (pydantic, aiohttp, anyio, pactree, egregore):
     mod_path = pathlib.Path(mod.__file__).resolve()
     assert expected_root in mod_path.parents, f"{mod.__name__} loaded outside bundle: {mod_path}"
-if hasattr(pactree, "pactree_engine") and getattr(pactree.pactree_engine, "__file__", None):
-    eng_path = pathlib.Path(pactree.pactree_engine.__file__).resolve()
-    assert expected_root in eng_path.parents, f"pactree_engine loaded outside bundle: {eng_path}"
-print(f"OK {sys.version.split()[0]} prefix={actual_prefix}")
+eng_file = getattr(pactree_engine, "__file__", None)
+assert eng_file, "pactree_engine.__file__ missing"
+eng_path = pathlib.Path(eng_file).resolve()
+assert expected_root in eng_path.parents, f"pactree_engine loaded outside bundle: {eng_path}"
+assert b"PXR1" in eng_path.read_bytes(), (
+    f"bundled pactree_engine lacks T-1049 PXR1 extension index support: {eng_path}"
+)
+with tempfile.TemporaryDirectory() as tmp_dir:
+    smoke_pact = pathlib.Path(tmp_dir) / "pxr1-smoke.pact"
+    tree = ContextTree.with_id("lens_bundle_pxr1_smoke")
+    tree.save_file(str(smoke_pact))
+    del tree
+    writer = pactree_engine.ExtensionWriter.open(str(smoke_pact))
+    writer.append([{
+        "schema": "lens.bundle.smoke.v1",
+        "kind": "lens.bundle.smoke.v1",
+        "record_id": "pxr1-smoke-1",
+        "payload": {"ok": True},
+    }])
+    del writer
+    handle = pact_file.open_handle(smoke_pact)
+    try:
+        for direction in ("after", "before"):
+            page = handle.extensions(kind="lens.bundle.smoke.v1", direction=direction, limit=5)
+            rows = page.get("rows") if isinstance(page, dict) else None
+            assert isinstance(rows, list) and len(rows) == 1, f"unexpected extensions({direction}) rows: {rows!r}"
+            row = rows[0]
+            assert row.get("record", {}).get("record_id") == "pxr1-smoke-1", f"unexpected record_id: {row!r}"
+            ts_ns = row.get("created_at_ns")
+            assert isinstance(ts_ns, int) and ts_ns > 0, f"missing created_at_ns on extension row: {row!r}"
+            assert row.get("record", {}).get("created_at_ns") == ts_ns, f"record created_at_ns mismatch: {row!r}"
+    finally:
+        handle.close()
+print(f"OK {sys.version.split()[0]} prefix={actual_prefix} pactree=PXR1")
 `.trim();
 
   try {

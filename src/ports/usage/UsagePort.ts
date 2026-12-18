@@ -4,6 +4,13 @@ import { UsageStore } from "@/stores/usage/usageStore";
 import type { UsageTransport } from "@/runtime/types/usage";
 export { parseActiveProviderAgentsResult } from "@/runtime/types/usage";
 export type { ActiveProviderAgent, ActiveProviderAgentsResult, UsageWindow, UsageAccount, UsageProvider, OAuthProvider, KeyProvider, SignInAttempt, ResetOutcome } from "@/runtime/types/usage";
+export {
+  USAGE_STRIP_STORAGE_KEY,
+  saveUsageStripPreference,
+  subscribeUsageStripPreference,
+  useUsageStripPreference,
+  type UsageStripAccountKey,
+} from "@/stores/usage/usageStripPreferenceStore";
 
 const stores = new WeakMap<UsageTransport, UsageStore>();
 const unavailable = new UsageStore(null);

@@ -8,6 +8,9 @@ import {
   type ReactNode,
 } from "react";
 import { SessionRuntimeContext } from "./sessionRuntimeContext";
+import { registerTabStateCarrier } from "@/stores/workbench/windows/tabStateCarriers";
+import { egregoreSessionIdFromTargetBinding } from "@/ui/workbench/protocol/chatPaneBinding";
+import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
 import {
   type ActiveProfileResult,
   type ProfileMeta,
@@ -210,6 +213,36 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     );
   }
   const sessionQueues = sessionQueuesRef.current;
+  // T-1806 (T-910 story 4): a native chat tab moving to another OS window takes its session's
+  // queued follow-ups; this window's queue for that session goes (one window drains it).
+  useEffect(
+    () =>
+      registerTabStateCarrier({
+        id: "native-queue",
+        export(surface) {
+          const sessionId = nativeQueueSessionId(surface);
+          const rows = sessionId ? sessionQueues.get(sessionId) : [];
+          return rows.length > 0 ? rows : undefined;
+        },
+        import(surface, value) {
+          const sessionId = nativeQueueSessionId(surface);
+          if (!sessionId || !Array.isArray(value) || value.length === 0) return;
+          const rows = value.filter(
+            (row): row is PendingMessage =>
+              Boolean(row) && typeof row === "object" && typeof (row as { id?: unknown }).id === "string",
+          );
+          sessionQueues.update(sessionId, (prev) => [
+            ...prev,
+            ...rows.filter((row) => !prev.some((held) => held.id === row.id)),
+          ]);
+        },
+        release(surface) {
+          const sessionId = nativeQueueSessionId(surface);
+          if (sessionId) sessionQueues.drop(sessionId);
+        },
+      }),
+    [sessionQueues],
+  );
   const [optimisticUserMessages, setOptimisticUserMessages] = useState<
     OptimisticUserMessage[]
   >([]);
@@ -1535,4 +1568,9 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       {children}
     </SessionRuntimeContext.Provider>
   );
+}
+
+/** The exact native session a chat tab shows (its queue's key), if any. */
+function nativeQueueSessionId(surface: SurfaceInstance): string | null {
+  return surface.sessionId?.trim() || egregoreSessionIdFromTargetBinding(surface.chatBinding) || null;
 }

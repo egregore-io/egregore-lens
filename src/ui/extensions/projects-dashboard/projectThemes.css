@@ -242,3 +242,25 @@
     &[data-current] { border-color: var(--lens-text-primary); }
   }
 }
+
+@layer lens-features {
+  @container projects-dashboard (width > 62.5rem) and (height >= 36rem) {
+    .pc-themes[data-mode=gallery] {
+      font-size: var(--lens-text-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      & > * { flex: none; }
+      & > .pc-theme-results {
+        flex: 1;
+        min-height: 12rem;
+        overflow: auto;
+      }
+      & > header {
+        margin-block: 0 var(--lens-space-2);
+        padding-block: var(--lens-space-4);
+      }
+      & h1 { font-size: 2rem; }
+    }
+  }
+}

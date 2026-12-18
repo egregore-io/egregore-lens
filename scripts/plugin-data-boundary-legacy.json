@@ -1,22 +1,84 @@
 {
-  "description": "Frozen legacy allowlist for direct sqlite3 usage outside src-tauri/src-python/lens/plugin/data/engine.py (C24 / T-1326). Only shrinks as legacy stores migrate to BackendHost.data.",
+  "description": "Categorized SQLite ownership registry and frozen legacy allowlist outside src-tauri/src-python/lens/plugin/data/engine.py (C24 / T-1326 / T-1729). New plugin stores must use BackendHost.data.",
+  "exceptionAndTypeImports": [
+    {
+      "file": "plugins/lens.nexus/lens_nexus_plugin/hook_rule_commands.py",
+      "reason": "Catches sqlite3.Error from legacy rule storage helpers; zero sqlite3.connect or SQL."
+    },
+    {
+      "file": "src-tauri/src-python/lens/bus/bus.py",
+      "reason": "C48 event bus coordinator; catches sqlite3.OperationalError and reads PRAGMA database_list on bound store connections owned by lens/bus/queue.py."
+    },
+    {
+      "file": "src-tauri/src-python/lens/domains/projects/_read_cache.py",
+      "reason": "T-1828 read-only DB stamp helper; reads PRAGMA database_list and catches sqlite3.Error; zero connections or writes."
+    },
+    {
+      "file": "src-tauri/src-python/lens/domains/projects/project_overview_activity.py",
+      "reason": "Type annotation (sqlite3.Connection) only; zero connections or SQL."
+    }
+  ],
+  "readOnlyExternalSources": [
+    {
+      "file": "src-tauri/src-python/lens/domains/analytics/harness_sources.py",
+      "contract": "Core analytics read-only Codex binding reader via sources._open_readonly on external Nexus gateway.db / nexus.db."
+    },
+    {
+      "file": "src-tauri/src-python/lens/domains/analytics/sources.py",
+      "contract": "Core analytics strictly ?mode=ro reader of external proxy, PACT, Nexus, and host SQLite sources."
+    },
+    {
+      "file": "src-tauri/src-python/lens/domains/logs/nexus/source.py",
+      "contract": "Core logs strictly ?mode=ro reader of external Nexus SQLite log store."
+    }
+  ],
+  "hostOwnedSqliteStores": [
+    {
+      "file": "src-tauri/src-python/lens/bus/queue.py",
+      "contract": "C48 I3 (docs/contracts/lens-event-bus.md)",
+      "store": "Transient atomic event-bus queue tables in owning store / <data>/bus/stores/<plugin>.sqlite3"
+    },
+    {
+      "file": "src-tauri/src-python/lens/domains/analytics/cache.py",
+      "contract": "Core analytics domain derived cache (non-plugin)",
+      "store": "<data>/analytics-cache.sqlite3 (rebuildable body-free derived source cache)"
+    },
+    {
+      "file": "src-tauri/src-python/lens/domains/analytics/rollups.py",
+      "contract": "Core analytics domain rollup cache (non-plugin)",
+      "store": "<data>/analytics-rollups.sqlite3 (compact per-day aggregate rollups)"
+    },
+    {
+      "file": "src-tauri/src-python/lens/domains/projects/action_dedupe.py",
+      "contract": "Core projects domain derived dedupe index (non-plugin)",
+      "store": "<data>/cache/ticket-dedupe-index.sqlite3 (rebuildable duplicate-detection cache)"
+    },
+    {
+      "file": "src-tauri/src-python/lens/domains/projects/action_dedupe_sweep.py",
+      "contract": "Core projects domain dedupe sweep writer (non-plugin)",
+      "store": "Transactional sweep decision & schedule writes on host ui-cache/action_items connection"
+    },
+    {
+      "file": "src-tauri/src-python/lens/domains/projects/ticket_search_index.py",
+      "contract": "Core projects domain derived search index (non-plugin)",
+      "store": "<data>/cache/ticket-search-index.sqlite3 (rebuildable FTS5 + embedding index)"
+    }
+  ],
   "allowedLegacyFiles": [
     "plugins/lens.nexus/lens_nexus_plugin/approval_rules.py",
     "plugins/lens.nexus/lens_nexus_plugin/asks.py",
     "plugins/lens.nexus/lens_nexus_plugin/backend.py",
     "plugins/lens.nexus/lens_nexus_plugin/channel_history.py",
-    "plugins/lens.nexus/lens_nexus_plugin/hook_rule_commands.py",
+    "plugins/lens.nexus/lens_nexus_plugin/chat_cache.py",
     "plugins/lens.nexus/lens_nexus_plugin/lane_history.py",
     "plugins/lens.nexus/lens_nexus_plugin/loop_companion.py",
     "plugins/lens.nexus/lens_nexus_plugin/nexus_loops_fallback.py",
     "plugins/lens.nexus/lens_nexus_plugin/read_marks.py",
     "plugins/lens.nexus/lens_nexus_plugin/submission_recovery.py",
-    "src-tauri/src-python/lens/bus/queue.py",
     "src-tauri/src-python/lens/domains/comments/capabilities.py",
     "src-tauri/src-python/lens/domains/comments/file_ownership.py",
     "src-tauri/src-python/lens/domains/comments/lens_thread.py",
     "src-tauri/src-python/lens/domains/comments/threads.py",
-    "src-tauri/src-python/lens/domains/logs/nexus/source.py",
     "src-tauri/src-python/lens/domains/projects/action_item_updates.py",
     "src-tauri/src-python/lens/domains/projects/action_items.py",
     "src-tauri/src-python/lens/domains/projects/coverage_sources.py",
@@ -28,7 +90,6 @@
     "src-tauri/src-python/lens/domains/projects/passage_search.py",
     "src-tauri/src-python/lens/domains/projects/project_activity.py",
     "src-tauri/src-python/lens/domains/projects/project_manager.py",
-    "src-tauri/src-python/lens/domains/projects/project_overview_activity.py",
     "src-tauri/src-python/lens/domains/projects/repo_branches.py",
     "src-tauri/src-python/lens/domains/usage/credential_store.py",
     "src-tauri/src-python/lens/domains/usage/monitor.py",

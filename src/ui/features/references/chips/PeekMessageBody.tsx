@@ -5,11 +5,11 @@ import {
   stripNexusAttachmentBlock,
 } from "@/ui/features/chat/attachments/NexusAttachmentBlock";
 import {
-  ChatMessageQuotes,
+  ChatMessageSegments,
   ChatQuoteNavigationContext,
   type ChatQuoteNavigation,
 } from "@/ui/features/chat/quotes/ChatQuoteCards";
-import { parseQuotedMessage } from "@/ui/features/chat/quotes/chatQuotes";
+import { layoutQuotedMessage } from "@/ui/features/chat/quotes/chatQuotes";
 import {
   AssistantMarkdown,
   type AssistantMarkdownComponents,
@@ -101,10 +101,9 @@ export function PeekMessageBody({
   if (!decoded || !decoded.trim()) return null;
 
   const attachmentRefs = parseNexusAttachmentRefs(decoded);
-  const { quotes, body: visibleContent } = parseQuotedMessage(
-    stripNexusAttachmentBlock(decoded),
-  );
-  const trimmedVisible = visibleContent.trim();
+  const { segments } = layoutQuotedMessage(stripNexusAttachmentBlock(decoded));
+  const texts = segments.filter((segment) => segment.kind === "text" && segment.text.trim()).length;
+  const caret = streaming ? <span className="lens-agent-peek-caret" aria-hidden="true" /> : null;
 
   const handleCopy = () => {
     void navigator.clipboard?.writeText(decoded).then(
@@ -124,35 +123,37 @@ export function PeekMessageBody({
         data-mine={mine ? "true" : undefined}
       >
         <ReferenceBudget>
-          {quotes.length > 0 ? (
-            <ChatQuoteNavigationContext.Provider value={INERT_PEEK_QUOTE_NAVIGATION}>
-              <ChatMessageQuotes quotes={quotes} />
-            </ChatQuoteNavigationContext.Provider>
-          ) : null}
-          {trimmedVisible ? (
-            mine ? (
-              <div className="lens-peek-user-text">
-                <ReferenceText code text={visibleContent} />
-                {streaming ? <span className="lens-agent-peek-caret" aria-hidden="true" /> : null}
-              </div>
-            ) : (
-              <div
-                className="markdown-body lens-peek-markdown"
-                data-compact={compact ? "true" : undefined}
-              >
-                <AssistantMarkdown
-                  content={visibleContent}
-                  components={PEEK_MARKDOWN_COMPONENTS}
-                  mode={peekMarkdownMode(streaming)}
-                  parseIncompleteMarkdown={streaming}
-                  htmlAsText
-                />
-                {streaming ? <span className="lens-agent-peek-caret" aria-hidden="true" /> : null}
-              </div>
-            )
-          ) : streaming ? (
-            <span className="lens-agent-peek-caret" aria-hidden="true" />
-          ) : null}
+          <ChatQuoteNavigationContext.Provider value={INERT_PEEK_QUOTE_NAVIGATION}>
+            <ChatMessageSegments
+              segments={segments}
+              renderText={(text, index) => {
+                if (!text.trim()) return null;
+                // The live caret follows the last stretch of the author's words.
+                const last = index === texts - 1;
+                return mine ? (
+                  <div className="lens-peek-user-text lens-chat-segment-text">
+                    <ReferenceText code text={text} />
+                    {last ? caret : null}
+                  </div>
+                ) : (
+                  <div
+                    className="markdown-body lens-peek-markdown lens-chat-segment-text"
+                    data-compact={compact ? "true" : undefined}
+                  >
+                    <AssistantMarkdown
+                      content={text}
+                      components={PEEK_MARKDOWN_COMPONENTS}
+                      mode={peekMarkdownMode(streaming)}
+                      parseIncompleteMarkdown={streaming}
+                      htmlAsText
+                    />
+                    {last ? caret : null}
+                  </div>
+                );
+              }}
+            />
+          </ChatQuoteNavigationContext.Provider>
+          {texts === 0 ? caret : null}
           {attachmentRefs.length > 0 ? (
             <div className="lens-peek-attachments" role="list" aria-label="Attachments">
               {attachmentRefs.map((attachment, index) => (

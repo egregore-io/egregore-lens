@@ -16,15 +16,18 @@ import {
   type JobRoleIconId,
 } from "@/ui/design/patterns/badges/jobRoleVisuals";
 import {
-  addJobRole,
-  deleteJobRole,
-  resetJobRoles,
-  restoreJobRole,
-  updateJobRole,
-  useJobRoles,
+  addProjectJobRole,
+  deleteProjectJobRole,
+  hydrateProjectJobRoles,
+  resetProjectJobRoles,
+  restoreProjectJobRole,
+  updateProjectJobRole,
+  useProjectJobRoles,
   type JobRoleDefinition,
 } from "@/stores/workbench/appChrome/jobRolesSettings";
 import { SettingsGroup } from "./controls";
+import { JOB_ROLES_ROWS, jobRoleRowId } from "./jobRolesSettingsIds";
+import type { NativeSettingsRenderProps } from "./nativeSettingsTypes";
 
 function StylePickerPopoverContent({
   selectedIcon,
@@ -133,7 +136,11 @@ function JobRoleRow({
   };
 
   return (
-    <div className="lens-job-role-row" data-testid={`job-role-row-${role.id}`}>
+    <div
+      className="lens-job-role-row"
+      data-testid={`job-role-row-${role.id}`}
+      data-settings-row={jobRoleRowId(role.id)}
+    >
       <div className="lens-job-role-row-main">
         <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
           <PopoverTrigger asChild>
@@ -230,8 +237,74 @@ function JobRoleRow({
   );
 }
 
-export function JobRolesPage() {
-  const roles = useJobRoles();
+type HydrationState = Readonly<{ projectId: string; status: "loading" | "ready" | "error" }>;
+
+/**
+ * T-1768 (Unified Settings v9): Settings > Job roles for the project picked in
+ * the host Project picker. Loads only that project's roles; every edit writes
+ * to that project alone.
+ */
+export function ProjectJobRolesPage({ projectId }: NativeSettingsRenderProps) {
+  const [hydration, setHydration] = useState<HydrationState | null>(null);
+
+  useEffect(() => {
+    if (!projectId) return;
+    let live = true;
+    setHydration({ projectId, status: "loading" });
+    hydrateProjectJobRoles(projectId).then(
+      () => {
+        if (live) setHydration({ projectId, status: "ready" });
+      },
+      () => {
+        if (live) setHydration({ projectId, status: "error" });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
+
+  if (!projectId) {
+    return (
+      <div className="lens-settings-stack">
+        <SettingsGroup title="Role library" rowId={JOB_ROLES_ROWS.library}>
+          <div className="lens-job-role-empty">
+            Choose a project to see and edit its job roles.
+          </div>
+        </SettingsGroup>
+      </div>
+    );
+  }
+  const status = hydration?.projectId === projectId ? hydration.status : "loading";
+  if (status === "loading") {
+    return (
+      <div className="lens-settings-stack">
+        <SettingsGroup title="Role library" rowId={JOB_ROLES_ROWS.library}>
+          <div className="lens-job-role-empty" role="status">
+            Loading this project&rsquo;s roles…
+          </div>
+        </SettingsGroup>
+      </div>
+    );
+  }
+  // Keyed by project: rename drafts and Undo never carry over to another project.
+  return (
+    <ProjectJobRolesEditor
+      key={projectId}
+      projectId={projectId}
+      loadFailed={status === "error"}
+    />
+  );
+}
+
+function ProjectJobRolesEditor({
+  projectId,
+  loadFailed,
+}: {
+  projectId: string;
+  loadFailed: boolean;
+}) {
+  const roles = useProjectJobRoles(projectId);
   const [newLabel, setNewLabel] = useState("");
   const [newIcon, setNewIcon] = useState<JobRoleIconId>("tag");
   const [newColor, setNewColor] = useState<JobRoleColorToken>("blue");
@@ -259,7 +332,7 @@ export function JobRolesPage() {
   const handleAdd = (event: FormEvent) => {
     event.preventDefault();
     try {
-      addJobRole({ label: newLabel, icon: newIcon, color: newColor });
+      addProjectJobRole(projectId, { label: newLabel, icon: newIcon, color: newColor });
       setNewLabel("");
       setAddError(null);
       setNewPickerOpen(false);
@@ -276,7 +349,7 @@ export function JobRolesPage() {
 
   const saveRename = (id: string) => {
     try {
-      updateJobRole(id, { label: renameValue });
+      updateProjectJobRole(projectId, id, { label: renameValue });
       pendingFocusRoleIdRef.current = id;
       setEditingId(null);
       setRenameError(null);
@@ -296,7 +369,7 @@ export function JobRolesPage() {
 
   const handleDelete = (id: string) => {
     const index = roles.findIndex((role) => role.id === id);
-    const deleted = deleteJobRole(id);
+    const deleted = deleteProjectJobRole(projectId, id);
     if (deleted) {
       setLastDeleted({ role: deleted, index: Math.max(0, index) });
     }
@@ -308,7 +381,7 @@ export function JobRolesPage() {
   const handleUndoDelete = () => {
     if (!lastDeleted) return;
     try {
-      restoreJobRole(lastDeleted.role, lastDeleted.index);
+      restoreProjectJobRole(projectId, lastDeleted.role, lastDeleted.index);
       setLastDeleted(null);
       setAddError(null);
     } catch (error) {
@@ -317,7 +390,7 @@ export function JobRolesPage() {
   };
 
   const handleReset = () => {
-    resetJobRoles();
+    resetProjectJobRoles(projectId);
     setAddError(null);
     setLastDeleted(null);
     cancelRename(false);
@@ -325,23 +398,28 @@ export function JobRolesPage() {
 
   return (
     <div className="lens-settings-stack">
+      {loadFailed ? (
+        <p className="lens-job-role-error" role="alert">
+          Couldn&rsquo;t load this project&rsquo;s saved roles. Showing the copy on this device.
+        </p>
+      ) : null}
       <SettingsGroup
-        title="Job roles"
-        rowId="job-roles"
-        hint="Skills and Jobs for a role are set per project, in Control Center → Roles."
+        title="Role library"
+        rowId={JOB_ROLES_ROWS.library}
+        hint="Only this project uses these roles. Skills and Jobs for a role are set in the project's Control Center → Roles."
         actions={
           <div className="lens-job-role-group-actions">
             <span className="lens-job-role-count-tag">
               {roles.length} {roles.length === 1 ? "role" : "roles"}
             </span>
-            <Button type="button" variant="ghost" size="sm" onClick={handleReset} data-settings-row="reset-defaults">
+            <Button type="button" variant="ghost" size="sm" onClick={handleReset} data-settings-row={JOB_ROLES_ROWS.reset}>
               <RotateCcw size={13} aria-hidden="true" />
-              <span>Reset defaults</span>
+              <span>Reset to defaults</span>
             </Button>
           </div>
         }
       >
-        <form className="lens-job-role-add-bar" onSubmit={handleAdd} noValidate data-settings-row="new-role">
+        <form className="lens-job-role-add-bar" onSubmit={handleAdd} noValidate data-settings-row={JOB_ROLES_ROWS.add}>
           <div className="lens-job-role-add-controls">
             <Popover open={newPickerOpen} onOpenChange={setNewPickerOpen}>
               <PopoverTrigger asChild>
@@ -394,7 +472,7 @@ export function JobRolesPage() {
         {lastDeleted ? (
           <div className="lens-job-role-undo-banner" role="status">
             <span className="lens-job-role-undo-text">
-              Deleted &ldquo;{lastDeleted.role.label}&rdquo; — agents with this role now show as Unassigned.
+              Deleted &ldquo;{lastDeleted.role.label}&rdquo; from this project. Members with this role now show as Unassigned.
             </span>
             <Button type="button" variant="ghost" size="sm" onClick={handleUndoDelete}>
               <Undo2 size={13} aria-hidden="true" />
@@ -405,7 +483,7 @@ export function JobRolesPage() {
 
         {roles.length === 0 ? (
           <div className="lens-job-role-empty">
-            No job roles configured. Add one above or reset defaults.
+            This project has no job roles. Add one above or reset to defaults.
           </div>
         ) : (
           roles.map((role) => (
@@ -423,8 +501,8 @@ export function JobRolesPage() {
               onSaveRename={() => saveRename(role.id)}
               onCancelRename={() => cancelRename(true)}
               onDelete={() => handleDelete(role.id)}
-              onChangeIcon={(icon) => updateJobRole(role.id, { icon })}
-              onChangeColor={(color) => updateJobRole(role.id, { color })}
+              onChangeIcon={(icon) => updateProjectJobRole(projectId, role.id, { icon })}
+              onChangeColor={(color) => updateProjectJobRole(projectId, role.id, { color })}
               renameButtonRef={(el) => {
                 if (el) {
                   renameButtonRefs.current.set(role.id, el);

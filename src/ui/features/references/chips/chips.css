@@ -1015,7 +1015,7 @@ code .lens-refchip .lens-refchip-avatar {
   border-radius: var(--lens-radius-xs);
   color: var(--lens-text-secondary);
   font-family: var(--lens-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-style: normal;
 }
 
@@ -1368,7 +1368,7 @@ code .lens-refchip .lens-refchip-avatar {
   margin-left: auto;
   color: var(--lens-text-muted);
   font-family: var(--lens-font-mono);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .lens-refoverlay-message-text {
@@ -1426,7 +1426,7 @@ code .lens-refchip .lens-refchip-avatar {
 .lens-agent-peek-head .lens-peek-who.lens-agent-lane-trigger {
   display: block;
   color: var(--lens-text-primary);
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 600;
   text-align: left;
 }
@@ -1542,7 +1542,7 @@ code .lens-refchip .lens-refchip-avatar {
   min-width: 0;
   color: var(--lens-text-muted);
   font-family: var(--lens-font-mono);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
 }
 
 .lens-agent-peek-live-icon {
@@ -1611,7 +1611,7 @@ code .lens-refchip .lens-refchip-avatar {
   margin-top: 2px;
   color: var(--lens-text-faint);
   font-family: var(--lens-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   white-space: nowrap;
 }
 
@@ -1660,7 +1660,7 @@ code .lens-refchip .lens-refchip-avatar {
 
 .lens-agent-peek-req-ttl.is-mono {
   font-family: var(--lens-font-mono);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .lens-agent-peek-list {
@@ -1818,7 +1818,7 @@ code .lens-refchip .lens-refchip-avatar {
 
 .lens-agent-peek-empty {
   color: var(--lens-text-faint);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
 }
 
 .lens-agent-peek-rq {
@@ -1865,7 +1865,7 @@ code .lens-refchip .lens-refchip-avatar {
   background: var(--lens-bg-primary);
   color: var(--lens-text-secondary);
   font-family: var(--lens-font-mono);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1888,7 +1888,7 @@ code .lens-refchip .lens-refchip-avatar {
   border-radius: var(--lens-radius-xs);
   color: var(--lens-text-muted);
   font-family: var(--lens-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1928,7 +1928,7 @@ code .lens-refchip .lens-refchip-avatar {
   background: none;
   color: var(--lens-text-secondary);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -1972,7 +1972,7 @@ code .lens-refchip .lens-refchip-avatar {
   min-width: 0;
   overflow: hidden;
   font-family: var(--lens-font-mono);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   text-overflow: ellipsis;
 }
 
@@ -1994,7 +1994,7 @@ code .lens-refchip .lens-refchip-avatar {
   background: var(--lens-bg-secondary);
   color: var(--lens-text-primary);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 550;
   text-align: left;
   cursor: pointer;
@@ -2026,7 +2026,7 @@ code .lens-refchip .lens-refchip-avatar {
   border-radius: var(--lens-radius-xs);
   color: var(--lens-text-muted);
   font-family: var(--lens-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-style: normal;
 }
 
@@ -2120,7 +2120,7 @@ code .lens-refchip .lens-refchip-avatar {
 .lens-agent-peek-error {
   margin: 2px 6px 4px;
   color: var(--lens-danger);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .lens-agent-peek-comp {
@@ -2284,7 +2284,7 @@ code .lens-refchip .lens-refchip-avatar {
   align-items: center;
   gap: 4px;
   color: var(--lens-text-secondary);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .lens-peek-prio[data-priority="urgent"] {
@@ -2333,7 +2333,7 @@ code .lens-refchip .lens-refchip-avatar {
   border-radius: var(--lens-radius-xs);
   background: var(--lens-danger);
   color: var(--lens-bg-primary);
-  font-size: 9.5px;
+  font-size: 0.59375rem;
   font-weight: 800;
   line-height: 1;
 }
@@ -2356,14 +2356,14 @@ code .lens-refchip .lens-refchip-avatar {
   grid-template-columns: 38px minmax(0, 1fr);
   gap: 6px;
   align-items: baseline;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   line-height: 1.45;
   color: var(--lens-text-secondary);
 }
 
 .lens-peek-part > .lens-peek-part-label {
   color: var(--lens-text-faint);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -2390,7 +2390,7 @@ code .lens-refchip .lens-refchip-avatar {
   list-style: none;
   margin-left: -14px;
   color: var(--lens-text-faint);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
 }
 
 .lens-peek-latest {
@@ -2400,7 +2400,7 @@ code .lens-refchip .lens-refchip-avatar {
   margin: 0 6px 2px;
   padding: 7px 4px 4px;
   border-top: 1px solid var(--lens-border-default);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.4;
   color: var(--lens-text-muted);
 }
@@ -2427,7 +2427,7 @@ code .lens-refchip .lens-refchip-avatar {
 
 .lens-peek-latest .lens-peek-when {
   flex: none;
-  font-size: 11px;
+  font-size: 0.6875rem;
 }
 
 .lens-peek-attachments {
@@ -2737,7 +2737,7 @@ html[data-lens-phone] {
     flex: none;
     width: 100%; min-width: 0; max-width: 100%; max-height: var(--peek-max-height);
     border: 0; padding: 0; border-radius: 0; background: transparent;
-    box-shadow: none; animation: none; font-size: 15px;
+    box-shadow: none; animation: none; font-size: 0.9375rem;
   }
   & .lens-phone-sheet:has(.lens-peek-shell) .lens-phone-sheet-head {
     position: absolute; top: 28px; right: 16px; z-index: 1;
@@ -2760,13 +2760,13 @@ html[data-lens-phone] {
     min-height: 44px; min-width: 44px;
   }
   & .lens-phone-sheet .lens-discussion-reply { padding: 4px 4px 4px 16px; }
-  & .lens-phone-sheet .lens-discussion-reply input { height: 44px; font-size: 15px; }
+  & .lens-phone-sheet .lens-discussion-reply input { height: 44px; font-size: max(15px, 0.9375rem); }
   & .lens-phone-sheet .lens-discussion-reply button { width: 44px; height: 44px; }
   & .lens-phone-sheet .lens-peek-quick-actions {
     flex-wrap: wrap; padding-inline: 0;
   }
   & .lens-phone-sheet :is(.lens-peek-btn,.lens-peek-action,.lens-agent-peek-icb) {
-    min-height: 44px; min-width: 44px; font-size: 14px;
+    min-height: 44px; min-width: 44px; font-size: 0.875rem;
   }
   & .lens-phone-sheet .lens-peek-btn-primary { flex: 1 0 100%; }
   & .lens-phone-sheet .lens-peek-shell :is(.lens-phone-sheet-primary, .lens-peek-btn-primary) {
@@ -2847,7 +2847,7 @@ html[data-lens-phone] {
 }
 
 .lens-refoverlay-commit-counts [data-sign="-"] {
-  color: var(--lens-bad);
+  color: var(--lens-danger);
 }
 
 .lens-refoverlay-commit-files {
@@ -2892,7 +2892,7 @@ html[data-lens-phone] {
 }
 
 .lens-refoverlay-commit-diff [data-sign="-"] {
-  color: var(--lens-bad);
+  color: var(--lens-danger);
 }
 
 .lens-refoverlay-commit-diff [data-sign="@"] {

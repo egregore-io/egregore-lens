@@ -79,7 +79,7 @@ export function chatPortToContract(
     addOns: {
       attachments: {
         available: true,
-        kinds: ["image"],
+        kinds: ["image", "file"],
       },
       auxiliaries: {
         available: true,

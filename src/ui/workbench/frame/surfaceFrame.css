@@ -416,7 +416,7 @@
 .lens-surface-frame-general:hover,
 .lens-surface-frame-general:focus-within,
 .lens-surface-frame-general[data-menu-open="true"],
-.lens-surface-frame-row[data-general-visible="true"] > .lens-surface-frame-general {
+.lens-surface-frame-general[data-always-visible="true"] {
   max-width: 200px;
   height: 28px;
   padding: 0 2px;
@@ -430,7 +430,7 @@
 .lens-surface-frame-general:hover::before,
 .lens-surface-frame-general:focus-within::before,
 .lens-surface-frame-general[data-menu-open="true"]::before,
-.lens-surface-frame-row[data-general-visible="true"] > .lens-surface-frame-general::before {
+.lens-surface-frame-general[data-always-visible="true"]::before {
   opacity: 0;
   transform: scaleX(2.4);
 }
@@ -438,7 +438,7 @@
 .lens-surface-frame-general:hover > *,
 .lens-surface-frame-general:focus-within > *,
 .lens-surface-frame-general[data-menu-open="true"] > *,
-.lens-surface-frame-row[data-general-visible="true"] > .lens-surface-frame-general > * {
+.lens-surface-frame-general[data-always-visible="true"] > * {
   opacity: 1;
   transform: none;
 }
@@ -448,6 +448,31 @@
 .lens-surface-frame-general:hover > :nth-child(3) { transition-delay: 130ms; }
 .lens-surface-frame-general:hover > :nth-child(4) { transition-delay: 165ms; }
 .lens-surface-frame-general:hover > :nth-child(5) { transition-delay: 200ms; }
+
+/* A pop-out's capsule is marked on itself, not through the row, so the
+   centre zone's wrapper cannot hide its × (T-1799). On a phone it stays at
+   the end of the scrolling row and its controls are 44 px targets. */
+html[data-lens-phone] .lens-surface-frame-row[data-general-visible="true"] {
+  height: auto;
+  min-height: 44px;
+}
+
+html[data-lens-phone] .lens-surface-frame-general[data-always-visible="true"] {
+  position: sticky;
+  inset-inline-end: 0;
+  height: 44px;
+  max-width: none;
+}
+
+html[data-lens-phone] .lens-surface-frame-general[data-always-visible="true"] > .lens-surface-frame-action {
+  width: 44px;
+  height: 44px;
+}
+
+html[data-lens-phone] .lens-surface-frame-general[data-always-visible="true"] .lens-surface-frame-action-icon {
+  width: 20px;
+  height: 20px;
+}
 
 /* Touch has no hover: keep the capsule open. */
 @media (hover: none), (pointer: coarse) {
@@ -516,6 +541,10 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
+}
+
+.lens-surface-frame-body-warm {
+  display: none;
 }
 
 /* Menus */

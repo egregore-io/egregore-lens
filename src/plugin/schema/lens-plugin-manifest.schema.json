@@ -407,7 +407,24 @@
           "type": "array",
           "items": { "$ref": "#/$defs/fileEditor" },
           "default": []
+        },
+        "peeks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/peek" },
+          "default": []
         }
+      }
+    },
+    "peek": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "mode"],
+      "description": "A component peek contributed by this plugin under the shared peek protocol (T-1739).",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+        "version": { "type": "integer", "const": 1 },
+        "mode": { "type": "string", "enum": ["description", "custom"] },
+        "referenceKind": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" }
       }
     },
     "fileEditor": {

@@ -114,6 +114,25 @@ describe("SettingsPage contribution shell", () => {
     ).toBeTruthy();
   });
 
+  it("keeps the Lens brand as the back action and uses named icons before native fallback glyphs", () => {
+    registerSettingsContribution({
+      id: "core.appearance",
+      owner: "core",
+      title: "Appearance",
+      category: "core",
+      route: { pageId: "appearance" },
+      rail: { label: "Appearance", icon: "Palette", glyph: "▦", order: 10 },
+      dataBoundary: { kind: "local" },
+      render: { componentId: "appearance" },
+    });
+    render(<SettingsRailPane />);
+    const item = screen.getByRole("button", { name: "Appearance" });
+    expect(item.querySelector("svg")).toBeTruthy();
+    expect(item.textContent).toBe("Appearance");
+    fireEvent.click(screen.getByRole("button", { name: "Back to app" }));
+    expect(closeSettingsSpy).toHaveBeenCalledOnce();
+  });
+
   it("renders the selected settings content from its contribution render ref", () => {
     render(<SettingsContentPane />);
 
@@ -143,36 +162,37 @@ describe("SettingsPage contribution shell", () => {
 
   it("renders the native Job roles settings section when registered", () => {
     clearSettingsContributionsForTest();
-    settingsState.section = "job-roles";
+    settingsState.section = "project-job-roles";
     registerSettingsContribution({
-      id: "core.job-roles",
+      id: "core.project-job-roles",
       owner: "core",
       title: "Job roles",
       category: "core",
-      route: { pageId: "job-roles" },
+      route: { pageId: "project-job-roles" },
       rail: { label: "Job roles", icon: "job-roles", order: 32 },
       dataBoundary: { kind: "local" },
-      render: { componentId: "job-roles" },
+      render: { componentId: "project-job-roles" },
     });
 
     render(<SettingsRailPane />);
-    expect(screen.getByTestId("settings-nav-job-roles")).toBeTruthy();
+    expect(screen.getByTestId("settings-nav-project-job-roles")).toBeTruthy();
 
     render(<SettingsContentPane />);
     expect(screen.getByRole("heading", { level: 1, name: /^job roles$/i })).toBeTruthy();
-    expect(screen.getByLabelText("New job role name")).toBeTruthy();
+    // No project picked: the project-scoped page asks for one.
+    expect(screen.getByText(/Choose a project to see and edit its job roles/)).toBeTruthy();
   });
 
   it("renders the phone Settings bar whose drawer switches pages and goes Back to app", async () => {
     registerSettingsContribution({
-      id: "core.job-roles",
+      id: "core.project-job-roles",
       owner: "core",
       title: "Job roles",
       category: "core",
-      route: { pageId: "job-roles" },
+      route: { pageId: "project-job-roles" },
       rail: { label: "Job roles", icon: "job-roles", order: 32 },
       dataBoundary: { kind: "local" },
-      render: { componentId: "job-roles" },
+      render: { componentId: "project-job-roles" },
     });
 
     render(<SettingsContentPane />);
@@ -186,22 +206,22 @@ describe("SettingsPage contribution shell", () => {
     expect(closeSettingsSpy).toHaveBeenCalledTimes(1);
 
     fireEvent.click(switcher);
-    fireEvent.click(await screen.findByTestId("settings-drawer-job-roles"));
-    expect(setSectionSpy).toHaveBeenCalledWith("job-roles");
+    fireEvent.click(await screen.findByTestId("settings-drawer-project-job-roles"));
+    expect(setSectionSpy).toHaveBeenCalledWith("project-job-roles");
   });
 
   it("keeps settings_nav rail items visible >= 900px in TiledLayout without triggering the narrow container query", () => {
     clearSettingsContributionsForTest();
-    settingsState.section = "job-roles";
+    settingsState.section = "project-job-roles";
     registerSettingsContribution({
-      id: "core.job-roles",
+      id: "core.project-job-roles",
       owner: "core",
       title: "Job roles",
       category: "core",
-      route: { pageId: "job-roles" },
+      route: { pageId: "project-job-roles" },
       rail: { label: "Job roles", icon: "job-roles", order: 32 },
       dataBoundary: { kind: "local" },
-      render: { componentId: "job-roles" },
+      render: { componentId: "project-job-roles" },
     });
 
     const css = readFileSync(resolve(__dirname, "./app-pages.css"), "utf8");
@@ -286,7 +306,7 @@ describe("SettingsPage contribution shell", () => {
 
       const rail = tiled.container.querySelector(".lens-tiled-rail");
       expect(rail).not.toBeNull();
-      const railNavJobRoles = rail?.querySelector('[data-testid="settings-nav-job-roles"]');
+      const railNavJobRoles = rail?.querySelector('[data-testid="settings-nav-project-job-roles"]');
       expect(railNavJobRoles).not.toBeNull();
 
       const railSettingsPage = rail?.querySelector(".lens-settings-page");

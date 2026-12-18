@@ -161,6 +161,13 @@ The global Board list uses one status strip with a
 fixed Search button. Search replaces the strip without changing the chosen
 status, including when no rows match. The other Board views remain available
 at the end of the strip. Project tabs retain their own controls.
+While requests are pending, the phone host reserves one 44px Needs you row
+below the header, separate from the composer. Tap opens the existing oldest-first
+sheet on the displayed request. Live prompts lead, followed by the soonest
+expiring question, then the oldest remaining request. The border sweeps once
+on appearance unless reduced motion is enabled.
+Desktop retains the corner pill.
+
 The phone header shows the active chat identity once. Transcript, banners
 and composer occupy separate rows so typing and resizing never cover the
 last message. The single phone composer pill shows +, text, an optional
@@ -301,3 +308,17 @@ can request a long-press haptic or reopen the native node picker. Hardware Back
 offers a cancelable `lens:android-back` event to the phone trail; outside
 the workbench Android may background the task. It never walks login history.
 Android consumes the system, cutout and IME insets outside the WebView.
+
+### Phone agent switcher (T-1817)
+
+Order the human operator’s conversations by the latest DM in either direction
+on the selected Gateway. The first five contacted peers lead. Uncontacted
+agents follow contacted agents alphabetically. Service identities are omitted.
+Presence never changes order. Use the phone’s own recent list only if the
+Gateway cannot answer and there is no current-source cached result.
+
+The read-only `dm_recency` command calls `GET /api/v1/dms/recency` once.
+Never request individual histories or acknowledge a message to establish order.
+Reuse the current store, Gateway and authority epoch’s result for up to a minute
+between opens. DM revision or roster changes refresh the result. Older
+Gateways may lack this endpoint.

@@ -75,7 +75,9 @@
 }
 .lens-an-tabs { display: flex; min-width: 0; flex-wrap: wrap; gap: var(--lens-space-1); }
 .lens-an-tab {
-  padding: 0.5625rem 0.875rem;
+  padding: var(--lens-space-1) var(--lens-space-3);
+  min-height: var(--lens-space-8);
+  @media (pointer: coarse) { min-height: 44px; }
   border: 0;
   border-radius: var(--lens-radius-lg);
   background: none;
@@ -192,7 +194,7 @@
 .lens-an-chart { width: 100%; }
 .lens-an-chart svg { display: block; }
 .lens-an-grid { stroke: var(--lens-border-default); stroke-width: 1; }
-.lens-an-axis { fill: var(--lens-text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.lens-an-axis { fill: var(--lens-text-muted); font-size: 0.6875rem; font-variant-numeric: tabular-nums; }
 .lens-an-hit { fill: transparent; }
 .lens-an-chart g:hover > .lens-an-hit { fill: color-mix(in srgb, var(--lens-bg-hover) 40%, transparent); }
 .lens-an-spark { display: block; overflow: visible; }

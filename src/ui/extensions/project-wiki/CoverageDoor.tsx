@@ -3,6 +3,7 @@ import type { CoverageScope } from "@/ui/extensions/host";
 import { Button } from "@/ui/design/primitives";
 import { DialogFrame } from "@/ui/design/patterns/frames";
 import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
+import "./DocumentationCoverage.css";
 
 const Coverage = lazy(() => import("./DocumentationCoverage"));
 

@@ -4,9 +4,9 @@
   --rail-caption: color-mix(in srgb, var(--rail-ink) 70%, transparent);
   --rail-selection: color-mix(in srgb, var(--rail-ink) 7%, transparent);
   --rail-line: color-mix(in srgb, var(--rail-ink) 9%, transparent);
-  --rail-row: 2.5rem;
+  --rail-row: var(--lens-space-8);
   --rail-caption-font: 500 .8125rem/1.4 var(--lens-font-ui);
-  --rail-row-font: 500 .875rem/1.4 var(--lens-font-ui);
+  --rail-row-font: 500 var(--lens-text-xs)/1.4 var(--lens-font-ui);
   --rail-radius: 11px;
 }
 .lens-rail-merged .lens-dock-tab:focus:not(:focus-visible) {
@@ -35,7 +35,7 @@
     box-shadow: none;
   }
   & .lens-rl-row.is-active::before, & .lens-styled-row[data-selected]::before { content: none; }
-  & .lens-rl-row > svg, & .lens-rl-row.is-active > svg { color: var(--lens-text-secondary); width: 16px; height: 16px; }
+  & .lens-rl-row > svg, & .lens-rl-row.is-active > svg { color: var(--lens-text-secondary); width: 1rem; height: 1rem; }
   & .lens-projects-home-rail-row strong { color: var(--rail-ink); font-weight: 500; }
   & .lens-home-rail-search-head { padding: 4px 0 14px; border: 0; }
   & .lens-home-rail-search-head > strong, & .lens-rail-panel-title { display: none; }

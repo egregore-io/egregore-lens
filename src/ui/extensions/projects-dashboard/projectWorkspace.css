@@ -162,3 +162,23 @@
     padding: .62em 1.12em; border-radius: var(--lens-radius-lg); font-size: .92em; height: auto;
   }
 }
+
+@layer lens-features {
+  @container projects-dashboard (width > 62.5rem) and (height >= 36rem) {
+    .project-sections.pc-settings:has(> .pc-settings-body) {
+      height: 100%;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      font-size: var(--lens-text-sm);
+      & > header { margin-block: var(--lens-space-4); }
+      & > header h1 { font-size: 2rem; }
+      & .pc-settings-body {
+        min-height: 0;
+        grid-template-rows: minmax(0, 1fr);
+        & > :is(nav,section) { overflow: auto; }
+      }
+      & .pc-banner { height: clamp(7rem, 15cqb, 11rem); }
+    }
+  }
+}

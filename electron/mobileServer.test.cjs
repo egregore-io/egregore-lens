@@ -690,3 +690,103 @@ test("clears a dead-PID recovery lockfile, rejects a symlinked lockfile, and cle
   assert.equal(closedCalls, 1);
   assert.equal(quitCalls, 1);
 });
+
+test("chunked mobile uploads stream an 18 MiB .m4a and a PDF, reject >100 MiB, and clean up on disconnect", async t => {
+  const { createHash } = require("node:crypto");
+  const { connect, options } = await launch(t);
+  const ws = await connect();
+
+  // 1) Real 18 MiB .m4a streamed in chunks
+  const m4aSize = 18 * 1024 * 1024;
+  const m4a = Buffer.alloc(m4aSize);
+  for (let i = 0; i < m4a.length; i += 4096) {
+    m4a.writeUInt32BE(i, i);
+  }
+  const expectedM4aHash = createHash("sha256").update(m4a).digest("hex");
+
+  const started = await request(ws, "uploadAttachmentStart", {
+    name: "voice-memo.m4a",
+    mimeType: "audio/mp4",
+    size: m4aSize,
+    image: false,
+  }, "desktop");
+  assert.equal(started.__lensInvokeResult, true);
+  assert.ok(started.value.uploadId);
+  const chunkSize = started.value.chunkSize;
+  assert.equal(started.value.maxBytes, 100 * 1024 * 1024);
+
+  let offset = 0;
+  let chunkCount = 0;
+  while (offset < m4aSize) {
+    const end = Math.min(m4aSize, offset + chunkSize);
+    const chunkReply = await request(ws, "uploadAttachmentChunk", {
+      uploadId: started.value.uploadId,
+      offset,
+      base64: m4a.subarray(offset, end).toString("base64"),
+    }, "desktop");
+    assert.equal(chunkReply.__lensInvokeResult, true);
+    assert.equal(chunkReply.value.received, end);
+    offset = end;
+    chunkCount += 1;
+  }
+  assert.ok(chunkCount >= 9, `expected multiple chunks, got ${chunkCount}`);
+
+  const finished = await request(ws, "uploadAttachmentFinish", {
+    uploadId: started.value.uploadId,
+  }, "desktop");
+  assert.equal(finished.__lensInvokeResult, true);
+  assert.ok(finished.value.endsWith("voice-memo.m4a"));
+  assert.equal(fs.lstatSync(finished.value).mode & 0o777, 0o600);
+  const storedM4aHash = createHash("sha256").update(fs.readFileSync(finished.value)).digest("hex");
+  assert.equal(storedM4aHash, expectedM4aHash);
+
+  // 2) Real PDF streamed in chunks
+  const pdf = Buffer.from("%PDF-1.7\n" + "x".repeat(1_500_000) + "\n%%EOF\n");
+  const pdfStart = await request(ws, "uploadAttachmentStart", {
+    name: "proposal.pdf",
+    mimeType: "application/pdf",
+    size: pdf.length,
+    image: false,
+  }, "desktop");
+  assert.equal(pdfStart.__lensInvokeResult, true);
+  for (let pos = 0; pos < pdf.length; pos += pdfStart.value.chunkSize) {
+    const end = Math.min(pdf.length, pos + pdfStart.value.chunkSize);
+    const reply = await request(ws, "uploadAttachmentChunk", {
+      uploadId: pdfStart.value.uploadId,
+      offset: pos,
+      base64: pdf.subarray(pos, end).toString("base64"),
+    }, "desktop");
+    assert.equal(reply.__lensInvokeResult, true);
+  }
+  const pdfDone = await request(ws, "uploadAttachmentFinish", {
+    uploadId: pdfStart.value.uploadId,
+  }, "desktop");
+  assert.equal(pdfDone.__lensInvokeResult, true);
+  assert.ok(pdfDone.value.endsWith("proposal.pdf"));
+  assert.deepEqual(fs.readFileSync(pdfDone.value), pdf);
+
+  // 3) Reject > 100 MiB with a clear message
+  const tooBig = await request(ws, "uploadAttachmentStart", {
+    name: "huge.m4a",
+    mimeType: "audio/mp4",
+    size: 101 * 1024 * 1024,
+    image: false,
+  }, "desktop");
+  assert.equal(tooBig.__lensInvokeResult, false);
+  assert.match(tooBig.message, /100 MB/);
+
+  // 4) Mid-upload disconnect cleans up the partial .part-* file
+  const mobileDir = path.join(options.tempRoot, "attachments", "mobile");
+  const partialStart = await request(ws, "uploadAttachmentStart", {
+    name: "aborted.m4a",
+    mimeType: "audio/mp4",
+    size: 2 * 1024 * 1024,
+    image: false,
+  }, "desktop");
+  assert.equal(partialStart.__lensInvokeResult, true);
+  assert.ok(fs.readdirSync(mobileDir).some(name => name.startsWith(".part-")));
+  ws.close();
+  await once(ws, "close");
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(fs.readdirSync(mobileDir).some(name => name.startsWith(".part-")), false);
+});

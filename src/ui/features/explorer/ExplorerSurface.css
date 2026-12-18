@@ -1115,7 +1115,7 @@
   display: inline-flex;
   flex: 0 0 auto;
   min-width: 0;
-  max-width: 164px;
+  max-width: 10.25rem;
   align-items: center;
   border-radius: var(--lens-radius-sm) var(--lens-radius-sm) 0 0;
   background: transparent;
@@ -1168,7 +1168,7 @@
   gap: var(--lens-space-1);
   justify-content: start;
   min-width: 0;
-  max-width: 164px;
+  max-width: 10.25rem;
   min-height: var(--explorer-head-control-height);
   border: 0;
   border-radius: var(--lens-radius-sm)
@@ -1817,7 +1817,8 @@
   display: none;
 }
 
-.files-rail-head {
+.files-rail-head,
+.files-pane-head {
   position: relative;
   z-index: 6;
 }
@@ -1978,6 +1979,23 @@
   opacity: 1;
   pointer-events: auto;
   transition-delay: 0ms;
+}
+
+.files-pane-path-strip {
+  transform: translateY(-4px);
+  transition:
+    opacity var(--lens-duration-fast) ease,
+    transform var(--lens-duration-fast) ease;
+}
+
+.files-pane-head:hover .files-pane-path-strip,
+.lens-surface-frame:has(> .lens-surface-frame-row:hover) .files-pane-path-strip,
+.files-pane-head:has(:focus-visible) .files-pane-path-strip,
+.files-pane-path-strip:focus-within,
+.files-pane-path-strip[data-revealed="true"] {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
 }
 
 .files-path-strip[data-pinned="true"] {

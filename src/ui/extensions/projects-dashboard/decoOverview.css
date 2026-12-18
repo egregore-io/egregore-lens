@@ -112,3 +112,52 @@
     & p { font-size: .88rem; }
   }
 }
+
+/* The dock leaves a definite height for the overview. Keep the width-based
+   illustration, but budget vertical space against the actual pane. */
+@container projects-dashboard (width > 62.5rem) {
+  .deco-overview {
+    --g: clamp(.6rem, 1.5cqb, 1.25rem);
+    --p: clamp(.8rem, 1.9cqb, 1.55rem);
+    & .deco-main > section.deco-lead {
+      min-height: clamp(13rem, 31cqb, 24rem);
+      padding-block: clamp(.85rem, 2cqb, 2rem);
+      & h2 { font-size: clamp(2rem, min(4.4cqi, 5.5cqb), 4rem); margin-block: .2em; }
+      & p { margin-bottom: .65em; max-width: min(42ch, 60%); }
+      & button { padding-block: .57em; }
+    }
+    & :is(.deco-main,.deco-side,.deco-two) > section:not(.deco-lead) {
+      & h2 { margin-block-end: clamp(.5rem, 1.2cqb, 1rem); }
+      & .deco-row { padding-block: clamp(.3em, .8cqb, .75em); }
+    }
+    & .deco-main > section:not(.deco-lead) .deco-task {
+      display: flex; align-items: center; gap: .75em;
+      & small { flex: none; margin: 0 0 0 auto; }
+      & b { -webkit-line-clamp: 1; }
+    }
+    & .deco-bars { height: clamp(2em, 4cqb, 3.6em); }
+  }
+}
+
+@container projects-dashboard (width > 62.5rem) and (max-height: 49rem) {
+  .deco-overview {
+    --p: .65rem;
+    --g: .5rem;
+    & .deco-main > section.deco-lead {
+      min-height: 0;
+      padding-block: .6rem;
+      & h2 { font-size: 2rem; margin-block: .12em; }
+      & p { -webkit-line-clamp: 1; margin-bottom: .4em; }
+    }
+    & :is(.deco-main,.deco-side,.deco-two) > section:not(.deco-lead) {
+      & h2 { margin-bottom: .25rem; }
+      & .deco-row { padding-block: .22em; }
+      & .deco-task b { -webkit-line-clamp: 1; }
+    }
+  }
+}
+
+@container projects-dashboard (width > 62.5rem) and (max-height: 58rem) {
+  .deco-overview .deco-two > section .deco-row .deco-task b { -webkit-line-clamp: 1; }
+  .deco-overview .deco-main > section.deco-lead p { -webkit-line-clamp: 1; }
+}

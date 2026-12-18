@@ -8,13 +8,46 @@ import type { BoardLink, BoardEvent, BoardReviewRound, BoardActivityEvent } from
 const ACTIVITY_POLL_MS = 5000;
 const activityKey = (row: BoardActivityEvent) => row.eventId;
 
+type CachedBoardRows = {
+  rows: unknown[];
+  cursor?: string | null;
+};
+
+const MAX_CACHED_TICKETS_PER_READER = 64;
+const boardRowsCache = new WeakMap<object, Map<string, CachedBoardRows>>();
+
+function readCachedBoardRows<Row>(owner: object | undefined, key: string): { rows: Row[]; cursor?: string | null } | undefined {
+  if (!owner || !key) return undefined;
+  const hit = boardRowsCache.get(owner)?.get(key);
+  if (!hit) return undefined;
+  return { rows: hit.rows as Row[], cursor: hit.cursor };
+}
+
+function writeCachedBoardRows<Row>(owner: object | undefined, key: string, rows: Row[], cursor?: string | null): void {
+  if (!owner || !key) return;
+  let map = boardRowsCache.get(owner);
+  if (!map) {
+    map = new Map();
+    boardRowsCache.set(owner, map);
+  }
+  if (map.has(key)) map.delete(key);
+  map.set(key, { rows, cursor });
+  while (map.size > MAX_CACHED_TICKETS_PER_READER) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 function useBoardRows<Row, Field extends string>(
   itemId: string,
   read: ((id: string, cursor?: string) => Promise<Record<Field, Row[]> & { nextCursor?: string | null }>) | undefined,
   field: Field,
   label: string = field,
   liveKey?: (row: Row) => string,
+  cacheOwner: object | undefined = read,
 ) {
+  const cacheKey = itemId ? `${field}:${itemId}` : "";
   const [result, setResult] = useState<{
     itemId: string;
     read: typeof read;
@@ -23,7 +56,13 @@ function useBoardRows<Row, Field extends string>(
     paging?: boolean;
     headFailed?: boolean;
     error: string | null;
-  }>();
+  }>(() => {
+    const cached = readCachedBoardRows<Row>(cacheOwner, cacheKey);
+    if (cached && read && itemId) {
+      return { itemId, read, rows: cached.rows, cursor: cached.cursor ?? null, error: null };
+    }
+    return undefined as never;
+  });
   const nextPage = useRef<(() => void) | null>(null);
   const requestRefresh = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -35,8 +74,9 @@ function useBoardRows<Row, Field extends string>(
     let timer: number | undefined;
     let delay = ACTIVITY_POLL_MS;
     const paused = () => !!liveKey && document.visibilityState !== "visible";
-    let rows: Row[] = [];
-    let cursor: string | null = null;
+    const initialCached = readCachedBoardRows<Row>(cacheOwner, `${field}:${itemId}`);
+    let rows: Row[] = initialCached ? [...initialCached.rows] : [];
+    let cursor: string | null = initialCached?.cursor ?? null;
     const load = async (append: boolean) => {
       if (stopped || paused()) return;
       if (reading) {
@@ -73,6 +113,7 @@ function useBoardRows<Row, Field extends string>(
             }
           }
           delay = ACTIVITY_POLL_MS;
+          writeCachedBoardRows(cacheOwner, `${field}:${itemId}`, rows, cursor);
           if (!stopped) setResult({ itemId, read, rows, cursor, error: null });
         } catch {
           pending = olderRequested = false;
@@ -105,8 +146,10 @@ function useBoardRows<Row, Field extends string>(
       window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, refresh);
       window.removeEventListener("focus", refresh);
     };
-  }, [itemId, read, field, label, liveKey]);
-  const current = result?.itemId === itemId && read && read === result.read ? result : undefined;
+  }, [itemId, read, field, label, liveKey, cacheOwner]);
+  const liveCurrent = result?.itemId === itemId && read && read === result.read ? result : undefined;
+  const cachedFallback = !liveCurrent && itemId && read ? readCachedBoardRows<Row>(cacheOwner, cacheKey) : undefined;
+  const current = liveCurrent ?? (cachedFallback ? { rows: cachedFallback.rows, cursor: cachedFallback.cursor ?? null, error: null, paging: false, headFailed: false } : undefined);
   return {
     rows: current?.rows ?? [],
     loading: Boolean(itemId && read && !current),
@@ -133,5 +176,5 @@ export function useBoardActivity(itemId: string) {
   const list = useLensRuntimeOptional()?.actionItems?.listBoardActivity;
   const read = useMemo(() => list && ((id: string, cursor?: string) =>
     list({ itemId: id, limit: 30, ...(cursor ? { cursor } : {}) })), [list]);
-  return useBoardRows<BoardActivityEvent, "events">(itemId, read, "events", "activity", activityKey);
+  return useBoardRows<BoardActivityEvent, "events">(itemId, read, "events", "activity", activityKey, list);
 }

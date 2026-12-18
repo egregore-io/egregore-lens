@@ -5,6 +5,7 @@ import { Button, Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { humanDecisionAskerLabel, PeekFor, ReferenceText, TicketChip, useTicketOwnerDisplay } from "@/ui/extensions/host";
 import "./DecisionPage.css";
+import "../project-wiki/components/documentDecision.css";
 import {
   fullTime,
   isoTime,

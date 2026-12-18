@@ -1,0 +1,7 @@
+<resources>
+    <style name="AppTheme.NoActionBar" parent="LensBase">
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/lens</item>
+        <item name="android:windowSplashScreenBackground">@color/lens_surface</item>
+    </style>
+</resources>

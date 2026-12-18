@@ -6,7 +6,8 @@ import { useLibrary } from "./library";
 import { Previous, Output, useRender, type Job } from "./Jobs";
 import { ImportMedia, useMedia, type Media } from "./media";
 import type { SpeechModelOption, VideoStorage } from "./storage";
-import { Handoff, Send } from "./Handoff";
+import { buildEditorMentionControl, Handoff, Send, useEditors } from "./Handoff";
+import { useCommentMentions } from "@/ui/features/comments/CommentMentions";
 import { committed, replaceNote } from "./composition";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, Clapperboard, SlidersHorizontal, Plus } from "lucide-react";
@@ -233,6 +234,7 @@ function Editor({
   speechModel,
   speechModels,
   onSpeechModel,
+  projectScope,
   loop = true,
 }: Props & {
   jobs: ReturnType<typeof useRender>;
@@ -280,6 +282,19 @@ function Editor({
   const [pending, setPending] = useState<{ next: Cut; count: number }>();
   const video = useRef<HTMLVideoElement>(null);
   const side = useRef<HTMLElement>(null);
+  const rangeFieldRef = useRef<HTMLTextAreaElement>(null);
+  const activePlugins = store && !error ? plugins : undefined;
+  const { editors, accessDenied, setAccessDenied } = useEditors(activePlugins, selectedAgentId, onAgent);
+  const mentionControl = useMemo(
+    () => buildEditorMentionControl(editors, projectScope),
+    [editors, projectScope],
+  );
+  const mentions = useCommentMentions({
+    control: mentionControl,
+    value: body,
+    onChange: (text) => patch({ body: text }),
+    fieldRef: rangeFieldRef,
+  });
   useLayoutEffect(() => { if (side.current) side.current.scrollTop = 0; }, [tab, selected, tool]);
   const total = lengthOf(sequence);
   const duration = range.end - range.start;
@@ -630,12 +645,29 @@ function Editor({
               {current?.anchor && current.status === "Open" && !previous && <button onClick={editInstruction}>Edit instruction</button>}
               {current?.replies?.map((r, i) => <p key={i}>{r}</p>)}
               <div className="lv-draft">
-                <textarea aria-label="Range comment" rows={3} maxLength={2000} value={body}
-                  onChange={(e) => patch({ body: e.target.value })} />
+                {mentions.list(
+                  <textarea
+                    ref={rangeFieldRef}
+                    aria-label="Range comment"
+                    rows={3}
+                    maxLength={2000}
+                    value={body}
+                    {...mentions.fieldProps}
+                    onKeyDown={(e) => { mentions.handleKeyDown(e); }}
+                    onChange={(e) => {
+                      patch({ body: e.target.value });
+                      mentions.handleChange(e);
+                    }}
+                  />,
+                )}
                 <div className="lv-actions"><small>Selection only</small>
+                  {mentions.button}
                   <Send
                     memory={project}
-                    plugins={store && !error ? plugins : undefined}
+                    plugins={activePlugins}
+                    editors={editors}
+                    accessDenied={accessDenied}
+                    onAccessDenied={setAccessDenied}
                     skills={skills}
                     selectedSkill={selectedSkill}
                     onSkill={onSkill}

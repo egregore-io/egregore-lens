@@ -551,17 +551,15 @@
   white-space: nowrap;
   cursor: pointer;
 }
-/* Three tabs in a narrow lane: tighter, and they may shrink. */
+/* Keep labels and unread counts reachable at large text sizes. */
 .nx-inbox[data-narrow="true"] .nx-inbox-tabs {
   flex: 1 1 auto;
+  overflow-x: auto;
 }
 .nx-inbox[data-narrow="true"] .nx-inbox-ptab {
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: none;
   gap: var(--lens-space-1);
   padding-inline: var(--lens-space-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .nx-inbox-ptab[aria-selected="true"] {
   border-bottom-color: var(--lens-text-primary);
@@ -980,4 +978,43 @@
 }
 .nx-inbox-header-dot[data-tone="danger"] {
   background: var(--lens-danger);
+}
+
+/* T-391: Distinct job/watcher/routine notification chip & structured payload details */
+.nx-inbox-job-chip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 0 var(--lens-space-1);
+  border-radius: var(--lens-radius-xs);
+  border: var(--lens-border-width) solid var(--lens-border-default);
+  background: var(--lens-bg-tertiary);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.nx-inbox-job-chip[data-job-kind="watcher"] {
+  border-color: color-mix(in srgb, var(--lens-warning) 36%, var(--lens-border-default));
+  color: var(--lens-warning);
+}
+.nx-inbox-job-chip[data-job-kind="routine"] {
+  border-color: color-mix(in srgb, var(--lens-accent) 36%, var(--lens-border-default));
+  color: var(--lens-accent);
+}
+.nx-inbox-job-chip[data-job-kind="reminder"] {
+  border-color: color-mix(in srgb, var(--lens-text-secondary) 32%, var(--lens-border-default));
+  color: var(--lens-text-primary);
+}
+.nx-inbox-fact-row {
+  display: contents;
+}
+.nx-inbox-raw-details {
+  margin-top: var(--lens-space-2);
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-muted);
+}
+.nx-inbox-raw-details summary {
+  cursor: pointer;
 }

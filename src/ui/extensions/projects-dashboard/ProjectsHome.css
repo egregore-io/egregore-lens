@@ -72,3 +72,29 @@
   }
 }
 html[data-lens-phone] .lens-surface-frame:has(> .lens-surface-frame-body .lens-projects-home) > .lens-surface-frame-row { display: none; }
+
+@layer lens-features {
+  .lens-projects-dashboard-home:has(.ph-cards-section) {
+    height: 100%;
+    container-type: size;
+  }
+  @container projects-dashboard (min-width: 60rem) and (min-height: 36rem) {
+    .lens-projects-dashboard-home > .lens-projects-dashboard-inner:has(.ph-cards-section) {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      & > .lens-projects-home {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        font-size: var(--lens-text-sm);
+        padding-bottom: var(--lens-space-3);
+        & > :not(.ph-cards-section) { flex: none; }
+        & .ph-header { padding-block: var(--lens-space-4); }
+        & .ph-heading { font-size: 2rem; }
+        & .ph-cards-section { overflow: auto; min-height: 10rem; }
+      }
+    }
+  }
+}

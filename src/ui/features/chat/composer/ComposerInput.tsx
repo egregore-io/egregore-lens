@@ -5,6 +5,7 @@ import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { usePhoneTitleSlot, type PhoneTitle } from "@/ui/workbench/frame/phoneTitleSlot";
 import { getMobileConnectionStatus, subscribeMobileConnection } from "@/runtime/mobile";
 import { AuxNoticeStrip } from "./AuxNoticeStrip";
+import { MobileDisconnect } from "@/lib/mobileDisconnect";
 import { useSharedComposerStop } from "./composerStopContext";
 import {
   cloneElement,
@@ -38,6 +39,7 @@ import {
   ChevronsDownUp,
   Cpu,
   Eraser,
+  FileAudio,
   FileText,
   Hash,
   Image as ImageIcon,
@@ -131,7 +133,11 @@ import {
   type ComposerEventTargetDetail,
 } from "./composerRouting";
 import {
+  attachmentTypeBadge,
+  formatAttachmentSize,
+  isAudioAttachment,
   MODEL_CANNOT_READ_IMAGES,
+  SUPPORTED_ATTACHMENT_TOOLTIP,
   SUPPORTED_IMAGE_ACCEPT,
   SUPPORTED_IMAGE_TOOLTIP,
   type ComposerImageAttachment,
@@ -299,6 +305,9 @@ export function ComposerInput({
   const surfaceAcceptsImages =
     surfaceAttachmentCapability.available &&
     surfaceAttachmentCapability.kinds.includes("image");
+  const surfaceAcceptsFiles =
+    surfaceAttachmentCapability.available &&
+    surfaceAttachmentCapability.kinds.includes("file");
   const imageAttachmentUnavailableReason = !surfaceAcceptsImages
     ? surfaceAttachmentCapability.available
       ? "This conversation cannot send image attachments."
@@ -314,6 +323,7 @@ export function ComposerInput({
       : null;
   const canAttachImages =
     surfaceAcceptsImages && modelAcceptsAttachments !== false;
+  const canAttachFiles = surfaceAcceptsFiles;
   const attachTitle = "Add content";
   const controlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState(defaultValue);
@@ -341,6 +351,7 @@ export function ComposerInput({
   } = useImageAttachment({
     draftStore,
     canAttachImages,
+    canAttachFiles,
     unsupportedActionReason: imageAttachmentActionReason,
     unavailableReason: imageAttachmentUnavailableReason,
     onAttached: () =>
@@ -360,6 +371,11 @@ export function ComposerInput({
     !!document.documentElement.dataset.lensMobile && connection !== "connected";
   const submissionUnavailable =
     disconnected || disabled || (!onSubmit && (!ready || contract.core.composer.readonly));
+  // T-1810: while the phone reconnects on its own (not refused or signed out),
+  // Send holds the draft instead of refusing it. It goes out once, through the
+  // normal send path, when this chat can send again.
+  const transportHold = disconnected && connection !== "disconnected" && !onSubmit && Boolean(draftStore) && !disabled;
+  const heldSend = held?.held === true;
   const commandCatalog = contract.addOns.commands;
   const commandMenuId = useId();
   const commandHintId = `${commandMenuId}-hint`;
@@ -631,12 +647,12 @@ export function ComposerInput({
   }, [registrationId, setDraft]);
 
   const handlePickImage = useCallback(() => {
-    if (!canAttachImages) {
+    if (!canAttachImages && !canAttachFiles) {
       discardUnsupportedAttachments();
       return;
     }
     fileInputRef.current?.click();
-  }, [canAttachImages, discardUnsupportedAttachments]);
+  }, [canAttachFiles, canAttachImages, discardUnsupportedAttachments]);
 
   const handleImageFileSelected = useCallback(
     (file: File | null) => {
@@ -665,6 +681,12 @@ export function ComposerInput({
       customSubmit: Boolean(onSubmit),
       followUpMode: inFlight ? requestedMode : null,
     });
+    if (transportHold && draftStore && !submitBusy()) {
+      if (text || outgoingAttachments.length > 0) draftStore.setHeld(true);
+      return;
+    }
+    // A direct Send takes over a held draft: it must not also go out on flush.
+    if (draftStore?.getSnapshot().held && !submissionUnavailable) draftStore.setHeld(false);
     if (
       submissionUnavailable ||
       busySendBlocked ||
@@ -680,7 +702,13 @@ export function ComposerInput({
         command.name === commandName &&
         command.acceptsAttachments === false,
     );
-    if (outgoingAttachments.length > 0 && !canAttachImages && !textOnlyCommand) {
+    const hasUnsupportedImages =
+      !canAttachImages &&
+      outgoingAttachments.some((attachment) => attachment.media_kind === "image");
+    const hasUnsupportedFiles =
+      !canAttachFiles &&
+      outgoingAttachments.some((attachment) => attachment.media_kind === "file");
+    if ((hasUnsupportedImages || hasUnsupportedFiles) && !textOnlyCommand) {
       discardUnsupportedAttachments();
       return;
     }
@@ -737,9 +765,16 @@ export function ComposerInput({
       }
       submittedAttachmentIds.forEach(removeAttachment);
     } catch (error) {
-      if (text && currentRevision() === clearedDraftRevision) {
+      const restored = Boolean(text) && currentRevision() === clearedDraftRevision;
+      if (restored) {
         setDraft(submittedDraft);
         if (draftStore && draftStore.getSnapshot().text === submittedDraft) draftStore.voiceContext = voiceContext;
+      }
+      // T-1810: the link dropped before this send left the phone. Nothing was
+      // sent, so hold it again; it goes out once after the reconnect.
+      if (restored && draftStore && error instanceof MobileDisconnect && !error.sent) {
+        draftStore.setHeld(true);
+        return;
       }
       surfaceUserActionError(error, {
         action:
@@ -760,6 +795,21 @@ export function ComposerInput({
       setSubmitting(false);
     }
   };
+
+  // T-1810: a held send goes out exactly once when the chat can send again.
+  // The flag clears before the send starts, so a remount or a second composer
+  // on the same draft cannot send it twice.
+  useEffect(() => {
+    if (!heldSend || !draftStore) return;
+    if (!hasDraftContent) {
+      draftStore.setHeld(false);
+      return;
+    }
+    if (submissionUnavailable || busySendBlocked || submitBusy() || stopCoordinator.isStopping()) return;
+    draftStore.setHeld(false);
+    void submit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [heldSend, hasDraftContent, submissionUnavailable, busySendBlocked, submitting, draftStore]);
 
   const stop = async () => {
     // T-963 (7.1 Unified Stop): Stop stays clickable while a follow-up send is in flight.
@@ -849,7 +899,8 @@ export function ComposerInput({
           : "Type to queue for after current turn…"
       : "Message Lens…");
   const submitDisabled =
-    submissionUnavailable ||
+    (submissionUnavailable && !transportHold) ||
+    heldSend ||
     busySendBlocked ||
     submitting ||
     stopping ||
@@ -1063,8 +1114,14 @@ export function ComposerInput({
   const imageFileInput = (
     <input
       ref={fileInputRef}
-      aria-label="Choose image attachment"
-      accept={SUPPORTED_IMAGE_ACCEPT}
+      aria-label={surfaceAcceptsFiles ? "Choose attachment" : "Choose image attachment"}
+      accept={
+        surfaceAcceptsFiles
+          ? surfaceAttachmentCapability.available
+            ? surfaceAttachmentCapability.accept
+            : undefined
+          : SUPPORTED_IMAGE_ACCEPT
+      }
       className="lens-composer-file-input"
       onChange={(event) => {
         const file = event.currentTarget.files?.[0] ?? null;
@@ -1315,6 +1372,24 @@ export function ComposerInput({
           {preview}
         </div>
       ) : null}
+      {heldSend ? (
+        <AuxNoticeStrip
+          tone="warn"
+          className="lens-composer-plan-bar lens-composer-held"
+          data-testid="composer-held-send"
+          label="Queued"
+          detail="Sends when reconnected"
+          action={
+            <button
+              type="button"
+              className="lens-composer-plan-bar-exit"
+              onClick={() => draftStore?.setHeld(false)}
+            >
+              Cancel
+            </button>
+          }
+        />
+      ) : null}
       {mentions.status}
       {attachmentPreview}
       {attachmentErrorRow}
@@ -1326,6 +1401,8 @@ export function ComposerInput({
       >
         <AttachmentMenu
           attachmentCount={attachments.length}
+          acceptsFiles={surfaceAcceptsFiles}
+          canAttachImages={canAttachImages}
           unavailableReason={imageAttachmentUnavailableReason}
           onPickImage={handlePickImage}
           showMentionItem={allowMentions}
@@ -1709,6 +1786,8 @@ function traceComposer(message: string, details?: Record<string, unknown>) {
 function AttachmentMenu({
   phoneControls,
   attachmentCount = 0,
+  acceptsFiles = false,
+  canAttachImages = true,
   unavailableReason,
   onPickImage,
   showMentionItem = true,
@@ -1719,6 +1798,8 @@ function AttachmentMenu({
 }: {
   phoneControls: ReactElement | null;
   attachmentCount?: number;
+  acceptsFiles?: boolean;
+  canAttachImages?: boolean;
   unavailableReason?: string | null;
   onPickImage: () => void | Promise<void>;
   showMentionItem?: boolean;
@@ -1728,8 +1809,14 @@ function AttachmentMenu({
   title: string;
 }) {
   const pendingFocusAction = useRef<(() => void) | null>(null);
-  const attachmentNote = unavailableReason ?? "PNG, JPEG, WebP, or GIF";
-  const attachmentTitle = unavailableReason ?? SUPPORTED_IMAGE_TOOLTIP;
+  const attachmentNote = acceptsFiles
+    ? canAttachImages
+      ? "Images, audio, PDFs, or any file (up to 100 MB)"
+      : "Any file (up to 100 MB); this model can't read images"
+    : (unavailableReason ?? "PNG, JPEG, WebP, or GIF");
+  const attachmentTitle = acceptsFiles
+    ? SUPPORTED_ATTACHMENT_TOOLTIP
+    : (unavailableReason ?? SUPPORTED_IMAGE_TOOLTIP);
 
   return (
     <DropdownMenu>
@@ -1765,7 +1852,11 @@ function AttachmentMenu({
             void onPickImage();
           }}
         >
-          <ImageIcon className="lens-composer-menu-icon" />
+          {acceptsFiles ? (
+            <Paperclip className="lens-composer-menu-icon" />
+          ) : (
+            <ImageIcon className="lens-composer-menu-icon" />
+          )}
           <span className="lens-composer-menu-copy">
             <span>
               Add attachment
@@ -1825,33 +1916,59 @@ function AttachmentPreview({
   attachments: ComposerImageAttachment[];
   onRemove: (id: string) => void;
 }) {
+  const hasFiles = attachments.some((attachment) => attachment.media_kind === "file");
   return (
-    <div className="lens-composer-attachments" aria-label="Attached images">
-      {attachments.map((attachment) => (
-        <span className="lens-composer-attachment-chip" key={attachment.id}>
-          {attachment.previewUrl ? (
-            <img
-              alt=""
-              className="lens-composer-attachment-thumb"
-              src={attachment.previewUrl}
-            />
-          ) : (
-            <ImageIcon className="lens-composer-icon-sm" />
-          )}
-          <span className="lens-composer-attachment-label">
-            {attachment.label ?? attachment.path}
-          </span>
-          <button
-            aria-label={`Remove ${attachment.label ?? attachment.path}`}
-            className="lens-composer-attachment-remove"
-            onClick={() => onRemove(attachment.id)}
-            title="Remove attachment"
-            type="button"
+    <div
+      className="lens-composer-attachments"
+      aria-label={hasFiles ? "Attachments" : "Attached images"}
+    >
+      {attachments.map((attachment) => {
+        const isFile = attachment.media_kind === "file";
+        const fileSize =
+          isFile && typeof attachment.bytes === "number" && attachment.bytes > 0
+            ? formatAttachmentSize(attachment.bytes)
+            : "";
+        const fileType = isFile ? attachmentTypeBadge(attachment) : "";
+        const fileMeta = [fileSize, fileType].filter(Boolean).join(" · ");
+        return (
+          <span
+            className="lens-composer-attachment-chip"
+            data-attachment-kind={attachment.media_kind}
+            key={attachment.id}
           >
-            <X className="lens-composer-icon-sm" />
-          </button>
-        </span>
-      ))}
+            {attachment.previewUrl ? (
+              <img
+                alt=""
+                className="lens-composer-attachment-thumb"
+                src={attachment.previewUrl}
+              />
+            ) : isFile ? (
+              isAudioAttachment(attachment) ? (
+                <FileAudio className="lens-composer-icon-sm u-shrink-0" aria-hidden="true" />
+              ) : (
+                <FileText className="lens-composer-icon-sm u-shrink-0" aria-hidden="true" />
+              )
+            ) : (
+              <ImageIcon className="lens-composer-icon-sm u-shrink-0" aria-hidden="true" />
+            )}
+            <span className="lens-composer-attachment-label">
+              {attachment.label ?? attachment.path}
+            </span>
+            {fileMeta ? (
+              <span className="lens-composer-attachment-meta">{fileMeta}</span>
+            ) : null}
+            <button
+              aria-label={`Remove ${attachment.label ?? attachment.path}`}
+              className="lens-composer-attachment-remove"
+              onClick={() => onRemove(attachment.id)}
+              title="Remove attachment"
+              type="button"
+            >
+              <X className="lens-composer-icon-sm" />
+            </button>
+          </span>
+        );
+      })}
     </div>
   );
 }

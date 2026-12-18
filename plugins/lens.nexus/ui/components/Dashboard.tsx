@@ -10,6 +10,7 @@ import {
   MessagesSquare,
   Network,
   Repeat,
+  ShieldCheck,
   SlidersHorizontal,
   Smartphone,
   SquareTerminal,
@@ -39,6 +40,7 @@ import {
   type RunningSubagentItem,
 } from "../model";
 import { HARNESS_DESCRIPTORS } from "../harnesses";
+import { signInHostFromUi } from "../accountSignIn";
 import { LoopsPage } from "../LoopsPage";
 import "../loops.css";
 import {
@@ -56,6 +58,10 @@ import {
   sessionRows,
 } from "./NexusDirectory";
 import { jobTargetMember } from "../JobParts";
+import {
+  McpAccessView,
+  normalizeMcpAccessTab,
+} from "./McpAccessView";
 import {
   AgentsView,
   HarnessStatusView,
@@ -119,7 +125,7 @@ export function makeNexusSettings(ui: NexusUi) {
 }
 
 export function makeDashboard(ui: NexusUi) {
-  return function NexusDashboard({ params }: SurfaceRenderProps) {
+  return function NexusDashboard({ params, updateParams }: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
     const jobRoles = useJobRoles();
     useIdentityVersion(ui); // re-render when first-boot completes
@@ -166,6 +172,7 @@ export function makeDashboard(ui: NexusUi) {
       return (
         <LoopsPage
           backend={ui.ctx.backend}
+          initialQuery={typeof params.job === "string" ? params.job : undefined}
           targets={
             gateway
               ? [
@@ -238,6 +245,9 @@ export function makeDashboard(ui: NexusUi) {
       return (
         <NexusManagerView
           backend={ui.ctx.backend}
+          signIn={signInHostFromUi(ui) ?? undefined}
+          addAccountRequest={typeof params.addAccountRequest === "string" ? params.addAccountRequest : undefined}
+          onAccountRequestHandled={() => updateParams({ addAccountRequest: "" })}
           initialSection={normalizeNexusManagerSection(params.section)}
           availableIdentities={availableIdentities}
           runtimes={snapshot.runtimes}
@@ -253,6 +263,18 @@ export function makeDashboard(ui: NexusUi) {
             const member = members.find((m) => m.agentId === agentId);
             if (member) openProfile(ui, member);
           }}
+        />
+      );
+    }
+    if (view === "mcp-access") {
+      return (
+        <McpAccessView
+          ui={ui}
+          snapshot={snapshot}
+          initialAgentId={typeof params.agentId === "string" ? params.agentId : undefined}
+          initialTab={normalizeMcpAccessTab(params.tab)}
+          initialProvider={typeof params.provider === "string" ? params.provider : undefined}
+          onBack={() => openDashboardView({})}
         />
       );
     }
@@ -354,7 +376,7 @@ export function makeDashboard(ui: NexusUi) {
       );
 
     return (
-      <DetailPage data-testid="nexus-dashboard">
+      <DetailPage className="nx-landing" data-testid="nexus-dashboard">
         {wizard}
         <StatusBanner
           snapshot={snapshot}
@@ -434,6 +456,7 @@ function DashboardNavigation({
   ];
   const doorways = [
     { id: "manager", label: "Manager", sub: "Accounts & usage", Icon: Gauge },
+    { id: "mcp-access", label: "MCP access", sub: "Hub grants & history", Icon: ShieldCheck, testId: "nexus-dashboard-mcp-access-card" },
     { id: "links", label: "Machines", sub: "Links & invitations", Icon: Network, testId: "nexus-dashboard-links-card" },
     { id: "devices", label: "Devices", sub: "Remote access", Icon: Smartphone, testId: "nexus-dashboard-devices-card" },
     { id: "settings", section: "memory", label: "Settings", sub: "Memory & voice", Icon: SlidersHorizontal },

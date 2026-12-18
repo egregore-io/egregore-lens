@@ -20,11 +20,22 @@
     align-items: center;
     justify-content: flex-end;
     gap: var(--lens-space-2);
+    min-inline-size: 0;
+    max-inline-size: 100%;
     padding-block: var(--lens-space-1);
   }
 
   .lens-chat-assistant-bounds {
+    min-inline-size: 0;
+    max-inline-size: 100%;
     line-height: 1.625;
+    overflow-wrap: anywhere;
+  }
+
+  .lens-chat-assistant-bounds a:not(.lens-markdown-link-web):not(.lens-refchip),
+  .lens-chat-user-bubble a:not(.lens-markdown-link-web):not(.lens-refchip) {
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .lens-chat-assistant-status {
@@ -39,6 +50,7 @@
   }
 
   .lens-chat-user-bubble {
+    flex: 0 1 auto;
     inline-size: fit-content;
     min-inline-size: 0;
     max-inline-size: min(85%, 42rem);
@@ -47,11 +59,20 @@
     padding: var(--lens-space-2) var(--lens-space-4);
     line-height: 1.625;
     white-space: pre-wrap;
-    overflow-wrap: break-word;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    overflow-x: hidden;
+  }
+
+  .lens-chat-user-text {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
   }
 
   .lens-chat-user-column {
     display: flex;
+    flex: 0 1 auto;
     flex-direction: column;
     align-items: flex-end;
     gap: var(--lens-space-1);
@@ -1018,6 +1039,12 @@
 }
 .lens-chat-item-bubble-end > .lens-chat-item-body {
   inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.lens-chat-item-body {
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 .lens-chat-item-head {
   display: flex;

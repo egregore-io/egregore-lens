@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   actionItemKind, countedActionItems, createExtensionStorage, flushExtensionStorage, updateProject,
   type PersistedActionItem, type ProjectMeta,
@@ -17,14 +17,14 @@ const readPins = () => {
 
 export function useHomePins() {
   const snapshot = useSyncExternalStore(subscribePins, readPins, readPins);
-  const pins = new Set<string>(JSON.parse(snapshot));
-  function togglePin(id: string) {
+  const pins = useMemo(() => new Set<string>(JSON.parse(snapshot)), [snapshot]);
+  const togglePin = useCallback((id: string) => {
     const next = new Set<string>(JSON.parse(readPins()));
     if (next.has(id)) next.delete(id);
     else next.add(id);
     storage.writeJson(pinsKey, [...next]);
     flushExtensionStorage();
-  }
+  }, []);
   return { pins, togglePin };
 }
 
@@ -128,14 +128,27 @@ export function projectCardMetrics(projectId: string, tickets: readonly Persiste
 // Retain only numeric aggregates across visits. The rolling window moves
 // when a completion crosses its next day boundary, even without a Board edit.
 const aggregates = new Map<string, {
-  version: string; from: number; until: number; result: ReturnType<typeof projectCardMetrics>;
+  ticketsRef: readonly PersistedActionItem[];
+  columns: string;
+  version: string;
+  from: number;
+  until: number;
+  result: ReturnType<typeof projectCardMetrics>;
 }>();
 
 export function portfolioMetrics(id: string, tickets: readonly PersistedActionItem[], now: number, columns: string) {
+  const hit = aggregates.get(id);
+  // O(1) fast-path when the bucket reference and column policy are unchanged.
+  if (hit && hit.ticketsRef === tickets && hit.columns === columns && now >= hit.from && now < hit.until) {
+    return hit.result;
+  }
   const version = JSON.stringify([columns, tickets.map(t =>
     [t.id, t.egregoreProjectId, t.status, t.blocked, t.idea, t.parent_id, t.completedAt])]);
-  const hit = aggregates.get(id);
-  if (hit?.version === version && now >= hit.from && now < hit.until) return hit.result;
+  if (hit?.version === version && now >= hit.from && now < hit.until) {
+    hit.ticketsRef = tickets;
+    hit.columns = columns;
+    return hit.result;
+  }
   const result = projectCardMetrics(id, tickets, now);
   let until = Infinity;
   for (const { completedAt: at } of tickets) {
@@ -143,7 +156,7 @@ export function portfolioMetrics(id: string, tickets: readonly PersistedActionIt
     until = Math.min(until, at > now ? at : at + (Math.floor((now - at) / DAY) + 1) * DAY);
   }
   aggregates.delete(id);
-  aggregates.set(id, { version, from: now, until, result });
+  aggregates.set(id, { ticketsRef: tickets, columns, version, from: now, until, result });
   if (aggregates.size > 128) aggregates.delete(aggregates.keys().next().value!);
   return result;
 }

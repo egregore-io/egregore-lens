@@ -481,6 +481,114 @@ def _hook_entry(entry: dict, payload: dict, binding: dict) -> dict:
     return event
 
 
+def _ns_to_ms(value: object) -> int | None:
+    if type(value) is int and value > 0:
+        return max(1, value // 1_000_000)
+    if type(value) is str and value.isascii() and value.isdigit():
+        parsed = int(value)
+        if parsed > 0:
+            return max(1, parsed // 1_000_000)
+    return None
+
+
+def _safe_ms(value: object) -> int | None:
+    if type(value) is int and 0 < value <= 2**53 - 1:
+        return value
+    return None
+
+
+def _coerce_epoch_ms(value: object) -> int | None:
+    if type(value) is int and value > 0:
+        # Treat Unix-seconds values (< 1e11) as seconds, >= 1e11 as epoch ms.
+        return value * 1000 if value < 100_000_000_000 else value
+    if type(value) is float and math.isfinite(value) and value > 0:
+        return int(value * 1000) if value < 100_000_000_000 else int(value)
+    return None
+
+
+def _document_data(event: dict) -> dict | None:
+    document = event.get("document")
+    if type(document) is dict and type(document.get("data")) is dict:
+        return document["data"]
+    prepared = event.get("prepared")
+    if type(prepared) is dict:
+        original = prepared.get("originalDocument")
+        if type(original) is dict and type(original.get("data")) is dict:
+            return original["data"]
+    data = event.get("data")
+    if type(data) is dict:
+        return data
+    return None
+
+
+def _extract_legacy_data_ts_ms(data: dict | None) -> int | None:
+    if type(data) is not dict:
+        return None
+    native_pos = data.get("nativePosition")
+    if type(native_pos) is dict:
+        ts_ms = _coerce_epoch_ms(native_pos.get("tsMs"))
+        if ts_ms is not None:
+            return ts_ms
+    for key in ("ts", "timestampMs", "timestamp_ms", "when"):
+        ts_ms = _coerce_epoch_ms(data.get(key))
+        if ts_ms is not None:
+            return ts_ms
+    return None
+
+
+def _collect_legacy_delivery_timestamps(records: list[dict]) -> dict[str, int]:
+    """Correlate delivery_status ts/nativePosition.tsMs by clientMessageId for legacy records without created_at_ns."""
+    by_client_id: dict[str, int] = {}
+    for entry in records:
+        if type(entry) is not dict:
+            continue
+        record = entry.get("record")
+        if type(record) is not dict:
+            continue
+        payload = record.get("payload")
+        if type(payload) is not dict:
+            continue
+        ev = payload.get("event") if type(payload.get("event")) is dict else entry.get("hook")
+        if type(ev) is not dict:
+            continue
+        doc = ev.get("document")
+        if type(doc) is not dict or doc.get("kind") != "delivery_status":
+            continue
+        data = doc.get("data")
+        if type(data) is not dict:
+            continue
+        client_id = data.get("clientMessageId")
+        if type(client_id) is not str or not client_id:
+            continue
+        ts_ms = _extract_legacy_data_ts_ms(data)
+        if ts_ms is not None and client_id not in by_client_id:
+            by_client_id[client_id] = ts_ms
+    return by_client_id
+
+
+def _record_when_ms(entry: dict, record: dict, event: dict, legacy_delivery_ts: dict[str, int]) -> int | None:
+    # 1. Authoritative PACT timestamp: prefer wire-safe created_at_ms (int) or
+    #    exact created_at_ns (decimal string from 8.3.53.1+ recorder, or legacy int).
+    for candidate in (
+        _safe_ms(entry.get("created_at_ms")),
+        _safe_ms(record.get("created_at_ms")),
+        _ns_to_ms(entry.get("created_at_ns")),
+        _ns_to_ms(record.get("created_at_ns")),
+    ):
+        if candidate is not None:
+            return candidate
+    # 2. Legacy pre-created_at_ns records only: fall back to delivery_status ts / nativePosition.tsMs.
+    data = _document_data(event)
+    data_ms = _extract_legacy_data_ts_ms(data)
+    if data_ms is not None:
+        return data_ms
+    if type(data) is dict:
+        client_id = data.get("clientMessageId")
+        if type(client_id) is str and client_id in legacy_delivery_ts:
+            return legacy_delivery_ts[client_id]
+    return None
+
+
 def project_history(page: dict, binding: dict) -> dict:
     _require(type(page) is dict, "history page must be a JSON object")
     _require(
@@ -511,6 +619,7 @@ def project_history(page: dict, binding: dict) -> dict:
         )
     for key in ("has_before", "has_after"):
         _require(type(page.get(key)) is bool, f"invalid '{key}' pagination flag")
+    legacy_delivery_ts = _collect_legacy_delivery_timestamps(records)
     events, identities, previous = [], set(), None
     for entry in records:
         _require(type(entry) is dict and entry.get("branch_id") == "main", "entry missing branch_id='main'")
@@ -605,8 +714,9 @@ def project_history(page: dict, binding: dict) -> dict:
         digest = hashlib.sha256(json.dumps([binding, native["fileIdentity"], identity],
                                             sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         row_id = namespace + digest
+        when_ms = _record_when_ms(entry, record, event, legacy_delivery_ts)
         events.append({"id": row_id, "occurrenceId": row_id, "messageId": None,
-                       "role": "evidence", "when": 0, "tool": None,
+                       "role": "evidence", "when": when_ms, "source": "pact", "tool": None,
                        "text": f"Saved evidence · {kind} · {label}\n" + json.dumps(event, ensure_ascii=False),
                        "evidence": {"binding": binding, "recordingId": page["recordingId"],
                                     "nativeVersion": native, "entry": entry, "kind": kind, "label": label}})

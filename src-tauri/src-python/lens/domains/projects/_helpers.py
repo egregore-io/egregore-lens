@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import threading
 import time
 import uuid
 from contextlib import closing
@@ -12,9 +14,13 @@ from typing import Any
 
 from lens.appspace import LENS_DATA_HOME
 from lens.schemas import Project, ProjectTrustPolicy
-from lens.stores.scaffold_cache import _connect_ui_cache_db
+from lens.stores.scaffold_cache import UI_CACHE_DB_PATH, _connect_ui_cache_db, _ui_cache_file_key
 
 logger = logging.getLogger(__name__)
+
+_ENSURED_WORKSPACES_LOCK = threading.Lock()
+_ENSURED_WORKSPACES: set[tuple[str, str, str, tuple[int, int]]] = set()
+_ENSURED_WORKSPACES_MAX = 256
 
 _PROJECT_INTERNAL_SUBDIRS = (
     "artifacts",
@@ -78,6 +84,14 @@ def _ensure_project_internal_workspace(project_id: str, name: str) -> None:
     """Create the Lens-owned project home and attach it as an internal resource."""
     project_id = _validate_project_id(project_id)
     project_dir = _project_internal_workspace_dir(project_id)
+    project_name = _normalize_project_name(name) or "Project"
+    db_key = _ui_cache_file_key(UI_CACHE_DB_PATH)
+    cache_key = (project_id, str(project_dir), project_name, db_key) if db_key is not None else None
+    if cache_key is not None:
+        with _ENSURED_WORKSPACES_LOCK:
+            already = cache_key in _ENSURED_WORKSPACES
+        if already and project_dir.is_dir():
+            return
     try:
         project_dir.mkdir(parents=True, exist_ok=True)
         for child in _PROJECT_INTERNAL_SUBDIRS:
@@ -93,7 +107,6 @@ def _ensure_project_internal_workspace(project_id: str, name: str) -> None:
     now = time.time()
     path_text = str(project_dir.resolve(strict=False))
     uri = project_dir.resolve(strict=False).as_uri()
-    project_name = _normalize_project_name(name) or "Project"
     label = f"{project_name} home"
     metadata = {
         "lens_internal": True,
@@ -168,6 +181,11 @@ def _ensure_project_internal_workspace(project_id: str, name: str) -> None:
                     and str(existing_trust or "") == "trusted"
                     and _json_object(existing_metadata_json) == metadata
                 ):
+                    if cache_key is not None:
+                        with _ENSURED_WORKSPACES_LOCK:
+                            if len(_ENSURED_WORKSPACES) >= _ENSURED_WORKSPACES_MAX:
+                                _ENSURED_WORKSPACES.clear()
+                            _ENSURED_WORKSPACES.add(cache_key)
                     return
                 conn.execute(
                     """
@@ -191,6 +209,11 @@ def _ensure_project_internal_workspace(project_id: str, name: str) -> None:
                         str(existing_id),
                     ),
                 )
+        if cache_key is not None:
+            with _ENSURED_WORKSPACES_LOCK:
+                if len(_ENSURED_WORKSPACES) >= _ENSURED_WORKSPACES_MAX:
+                    _ENSURED_WORKSPACES.clear()
+                _ENSURED_WORKSPACES.add(cache_key)
     except Exception:
         logger.exception(
             "[projects] failed to attach internal workspace resource for %s",

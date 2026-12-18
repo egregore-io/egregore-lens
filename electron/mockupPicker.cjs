@@ -9,7 +9,14 @@ const PICKER_WORLD = 1003;
 const { mockupEditEngine } = require("./mockupEditEngine.cjs");
 
 // Runs in the guest's isolated world. Keep it self-contained.
-function mockupPicker(nonce, picking, targets = [], focusKey, texts = [], edit = null) {
+function mockupPicker(nonce, picking, targets = [], focusKey, texts = [], edit = null, theme = null) {
+  const pickerTheme = {
+    accent: (theme && typeof theme.accent === "string" && theme.accent) || "#2563eb",
+    onAccent: (theme && typeof theme.onAccent === "string" && theme.onAccent) || "#ffffff",
+    scale: (theme && typeof theme.scale === "number" && Number.isFinite(theme.scale))
+      ? Math.min(1.6, Math.max(0.75, theme.scale))
+      : 1,
+  };
   const state = (globalThis.__lensMockupPicker ||= {});
   if (state.cleanup) state.cleanup();
   state.cleanup = null;
@@ -109,7 +116,7 @@ function mockupPicker(nonce, picking, targets = [], focusKey, texts = [], edit =
     }
     state.selected = selected;
     let hover = null;
-    const draw = () => engine.drawOverlay({ selected: state.selected, hover, hot: edit.hot, marks: edit.marks });
+    const draw = () => engine.drawOverlay({ selected: state.selected, hover, hot: edit.hot, marks: edit.marks, theme: pickerTheme });
     const tell = () => report({ type: "inspect", info: state.selected ? engine.inspect(state.selected) : null, failed });
     if (moved && selected) {
       const r = selected.getBoundingClientRect();
@@ -204,13 +211,25 @@ function mockupPicker(nonce, picking, targets = [], focusKey, texts = [], edit =
     return label.slice(0, 80);
   };
   // The outline lives under <html>, outside <body>, so it never shifts a review key.
+  // T-1727: apply resolved Lens accent, contrast, and scale ONLY to the picker overlay
+  // so authored document art stays completely isolated.
   const outline = document.createElement("div");
   const tag = document.createElement("span");
   outline.appendChild(tag);
   outline.style.cssText =
-    "position:fixed;z-index:2147483647;pointer-events:none;display:none;outline:1.5px solid #2563eb;outline-offset:2px;border-radius:3px";
+    "position:fixed;z-index:2147483647;pointer-events:none;display:none;outline-style:solid;outline-width:1.5px;outline-offset:2px;border-radius:3px";
+  outline.style.outlineColor = pickerTheme.accent;
+  const tagFontPx = Math.round(10 * pickerTheme.scale * 10) / 10;
+  const tagLinePx = Math.round(16 * pickerTheme.scale * 10) / 10;
+  const tagPadY = Math.round(1 * pickerTheme.scale * 10) / 10;
+  const tagPadX = Math.round(6 * pickerTheme.scale * 10) / 10;
   tag.style.cssText =
-    "position:absolute;left:-3px;bottom:calc(100% + 4px);padding:1px 6px;border-radius:4px;background:#2563eb;color:#fff;font:500 10px/16px ui-monospace,monospace;white-space:nowrap";
+    "position:absolute;left:-3px;bottom:calc(100% + 4px);border-radius:4px;font-weight:500;font-family:ui-monospace,monospace;white-space:nowrap";
+  tag.style.padding = `${tagPadY}px ${tagPadX}px`;
+  tag.style.backgroundColor = pickerTheme.accent;
+  tag.style.color = pickerTheme.onAccent;
+  tag.style.fontSize = `${tagFontPx}px`;
+  tag.style.lineHeight = `${tagLinePx}px`;
   document.documentElement.appendChild(outline);
   const onMove = (event) => {
     const el = target(event);
@@ -416,6 +435,25 @@ function sanitizeEditSpec(edit) {
   return { on: true, ops: ops.map((op) => JSON.parse(JSON.stringify(op))), select, marks, hot: str(edit.hot, 2000) };
 }
 
+// T-1727: bounded, injection-safe Lens theme for the picker overlay only.
+const DEFAULT_PICKER_THEME = Object.freeze({ accent: "#2563eb", onAccent: "#ffffff", scale: 1 });
+const SAFE_PICKER_COLOR_RE = /^(?:#[0-9a-f]{3,8}|rgba?\(\s*[\d.\s,%\/]+\)|hsla?\(\s*[\d.\s,%\/deg]+\)|(?:ok)?(?:lch|lab)\(\s*[\d.\s,%\/deg-]+\)|color\(\s*[a-z0-9-]+\s+[\d.\s,%\/-]+\))$/i;
+function sanitizePickerColor(value, fallback) {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 64 || !SAFE_PICKER_COLOR_RE.test(trimmed)) return fallback;
+  return trimmed;
+}
+function sanitizePickerTheme(theme) {
+  if (!theme || typeof theme !== "object") return { ...DEFAULT_PICKER_THEME };
+  const rawScale = typeof theme.scale === "number" && Number.isFinite(theme.scale) ? theme.scale : 1;
+  return {
+    accent: sanitizePickerColor(theme.accent, DEFAULT_PICKER_THEME.accent),
+    onAccent: sanitizePickerColor(theme.onAccent, DEFAULT_PICKER_THEME.onAccent),
+    scale: Math.round(Math.min(1.6, Math.max(0.75, rawScale)) * 1000) / 1000,
+  };
+}
+
 function consoleText(levelOrDetails, maybeMessage) {
   if (typeof maybeMessage === "string") return maybeMessage;
   return (levelOrDetails && typeof levelOrDetails.message === "string" && levelOrDetails.message) || "";
@@ -427,7 +465,7 @@ function createMockupPicking({ randomNonce }) {
 
   function arm(guest, entry) {
     entry.nonce = "lens-pick:" + randomNonce() + ":";
-    const args = JSON.stringify([entry.nonce, entry.picking, entry.targets, entry.focusKey, entry.texts ?? [], entry.edit ?? null]);
+    const args = JSON.stringify([entry.nonce, entry.picking, entry.targets, entry.focusKey, entry.texts ?? [], entry.edit ?? null, entry.theme ?? DEFAULT_PICKER_THEME]);
     return guest
       .executeJavaScriptInIsolatedWorld(PICKER_WORLD, [
         { code: `${mockupEditEngine.toString()}\n(${mockupPicker.toString()})(...${args})` },
@@ -435,7 +473,7 @@ function createMockupPicking({ randomNonce }) {
       .catch(() => false);
   }
 
-  function set(guest, picking, onReport, targets, focusKey, texts, edit) {
+  function set(guest, picking, onReport, targets, focusKey, texts, edit, theme) {
     let entry = guests.get(guest.id);
     if (!entry) {
       entry = {};
@@ -471,6 +509,7 @@ function createMockupPicking({ randomNonce }) {
       .filter(t => validKey(t?.key) && typeof t.text === "string" && t.text.length <= 4000)
       .map(t => ({ key: t.key, text: t.text })) : [];
     entry.edit = sanitizeEditSpec(edit);
+    entry.theme = sanitizePickerTheme(theme);
     entry.onReport = onReport;
     return arm(guest, entry);
   }
@@ -478,4 +517,4 @@ function createMockupPicking({ randomNonce }) {
   return { set, size: () => guests.size };
 }
 
-module.exports = { PICKER_WORLD, mockupPicker, parseReport, createMockupPicking, sanitizeEditSpec, sanitizeInspect };
+module.exports = { PICKER_WORLD, mockupPicker, parseReport, createMockupPicking, sanitizeEditSpec, sanitizeInspect, sanitizePickerTheme };

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import fixture from "../tests/fixtures/runtime.telemetry.json";
 import { createRuntimeSnapshotState, reduceRuntimeSnapshotState } from "./runtimeSnapshotState";
-import { buildComposerTelemetry } from "./telemetryBrief";
+import { buildComposerTelemetry, buildTelemetrySummary } from "./telemetryBrief";
+import { normalizeFleetModelReport } from "./runtimeTelemetry";
 
 function ready(row = structuredClone(fixture)) {
   let state = createRuntimeSnapshotState({ gatewayUrl: "http://gateway", agentId: row.agentId, runtimeId: row.runtimeId });
@@ -154,5 +155,138 @@ describe("composer context and usage-limit projection", () => {
     expect(buildComposerTelemetry(ready(), false).usageVendor).toBeUndefined();
     expect(buildComposerTelemetry({ ...ready(), phase: "awaitingSnapshot" }, true).usageVendor).toBeUndefined();
     expect(buildComposerTelemetry({ ...ready(), runtime: undefined }, true).usageVendor).toBeUndefined();
+  });
+
+  it("renders plain used-token state without throwing when raw fleet telemetry carries null optional fields", () => {
+    const rawFleetState = {
+      ...ready(),
+      runtime: {
+        ...ready().runtime!,
+        harness: "agy",
+        transport: "pty",
+        modelReport: {
+          backend: "antigravity.transcript",
+          observerActive: true,
+          reportRevision: 6761,
+          configured: { status: "unknown", capability: "supported", reason: "awaitingNativeMetadata" },
+          turnSelected: { status: "unknown", capability: "unverified", reason: "awaitingNativeMetadata" },
+          responseReported: {
+            status: "observed",
+            capability: "supported",
+            observation: {
+              modelId: "gemini-4-neon-medium",
+              providerId: null,
+              source: "antigravity.transcript.planner",
+              observedAt: 1797528006374,
+            },
+          },
+          telemetry: {
+            usage: { status: "unknown", capability: "unverified", observation: null },
+            context: {
+              status: "observed",
+              capability: "supported",
+              observation: {
+                metadata: {
+                  nativeSessionId: "bf915df3-9d31-4f26-b092-f85e43b24be0",
+                  source: "antigravity.transcript.planner.context",
+                  observedAt: 1797528006374,
+                  nativeReportedAt: null,
+                },
+                model: null,
+                effectiveCapacityTokens: null,
+                usedTokens: {
+                  value: 468910,
+                  provenance: "estimated",
+                  basis: "antigravity.transcript:last-planner-input-and-cache-read",
+                },
+                remainingTokens: null,
+                usedPercent: null,
+                remainingPercent: null,
+                outputReserveTokens: null,
+                compactionCount: null,
+                resetId: null,
+              },
+            },
+            quota: {
+              status: "observed",
+              capability: "supported",
+              observation: {
+                metadata: {
+                  nativeSessionId: "bf915df3-9d31-4f26-b092-f85e43b24be0",
+                  source: "nexus.proxy.quota",
+                  observedAt: 1797528006374,
+                  nativeReportedAt: null,
+                },
+                providerId: "google",
+                accountId: "acc_01TEST",
+                windows: [
+                  {
+                    windowId: "5h-3",
+                    units: "percent",
+                    used: null,
+                    remaining: null,
+                    limit: null,
+                    usedPercent: 0,
+                    remainingPercent: 100,
+                    resetsAt: null,
+                    windowSeconds: null,
+                  },
+                ],
+              },
+            },
+          },
+        } as unknown as NonNullable<ReturnType<typeof ready>["runtime"]>["modelReport"],
+      },
+    };
+    const display = buildComposerTelemetry(rawFleetState, true);
+    expect(display.context.state).toBe("Estimated");
+    expect(display.context.remainingPercent).toBeUndefined();
+    expect(display.context.summary).toBe("468,910 tokens used · estimated");
+    expect(display.usage.state).toBe("Live");
+    expect(display.usage.windows).toEqual([
+      {
+        id: "5h-3",
+        label: "5h-3",
+        summary: "100% remaining",
+        remainingPercent: 100,
+        usedPercent: 0,
+      },
+    ]);
+
+    const summary = buildTelemetrySummary(
+      rawFleetState.runtime.modelReport!.telemetry,
+      "connected",
+    );
+    expect(summary.rows.find((r) => r.id === "context")?.summary).toBe("468,910 tokens used · estimated");
+    expect(summary.rows.find((r) => r.id === "quota")?.summary).toBe("5h-3: 100% remaining");
+  });
+
+  it("normalizeFleetModelReport preserves partial fleet telemetry while stripping JSON nulls", () => {
+    const partial = normalizeFleetModelReport({
+      observerActive: true,
+      telemetry: {
+        context: {
+          status: "observed",
+          capability: "supported",
+          observation: {
+            remainingPercent: { value: 64, provenance: "native" },
+            usedPercent: null,
+            effectiveCapacityTokens: null,
+            metadata: { source: "codex/status", observedAt: 1765200000000 },
+          },
+        },
+        usage: { status: "observed", capability: "supported", observation: null },
+        quota: { status: "unknown", capability: "unverified", observation: null },
+      },
+    });
+    expect(partial).toBeDefined();
+    expect(partial?.telemetry?.context.status).toBe("observed");
+    if (partial?.telemetry?.context.status === "observed") {
+      expect(partial.telemetry.context.observation.remainingPercent?.value).toBe(64);
+      expect(partial.telemetry.context.observation.usedPercent).toBeUndefined();
+    }
+    // An observed slot with null observation is downgraded safely instead of crashing consumers.
+    expect(partial?.telemetry?.usage.status).toBe("unknown");
+    expect(normalizeFleetModelReport(null)).toBeUndefined();
   });
 });

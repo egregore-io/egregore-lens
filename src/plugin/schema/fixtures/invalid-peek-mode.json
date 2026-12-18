@@ -1,0 +1,22 @@
+{
+  "name": "invalid-peek-mode",
+  "folder": "lens.badpeekmode",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badpeekmode",
+    "contributes.peeks[0].mode",
+    "peek mode must be \"description\" or \"custom\""
+  ],
+  "raw": {
+    "id": "lens.badpeekmode",
+    "name": "Bad peek mode",
+    "version": "0.1.0",
+    "frontend": { "entry": "ui/index.js" },
+    "contributes": {
+      "peeks": [
+        { "id": "ticket", "version": 1, "mode": "html" }
+      ]
+    },
+    "capabilities": []
+  }
+}

@@ -9,7 +9,7 @@
   .lens-projects-dashboard-inner[data-project] > .lens-projects-tab-row.pc-dock {
     position: sticky; inset-block-start: 0; z-index: 14; background: var(--lens-bg-primary);
     padding: 1.05em var(--pc-gutter); gap: clamp(16px,2cqi,44px); justify-content: space-between;
-    font: clamp(14px,.81cqi,18px)/1.47 var(--lens-font-ui); border: 0; margin: 0;
+    font: var(--lens-text-xs)/1.47 var(--lens-font-ui); border: 0; margin: 0;
     --pc-blue: color-mix(in srgb,var(--lens-project-blue) 64%, var(--lens-text-primary));
   }
   .pc-dock :is(.pc-crumbs,.pc-quick,button,summary) {
@@ -34,7 +34,7 @@
     gap: 4px; overflow: auto; scrollbar-width: none; flex: 0 1 auto;
   }
   .pc-dock .lens-projects-tabs > button {
-    flex: none; justify-content: center; padding: .64em .94em; border-radius: calc(var(--lens-radius-lg) + 1px); height: 2.76em;
+    flex: none; justify-content: center; padding: .4em .85em; border-radius: calc(var(--lens-radius-lg) + 1px); height: auto;
   }
   .pc-dock .lens-projects-tabs > button[aria-selected=true]::after { content: none; }
   .pc-dock .lens-projects-tabs > button[data-highlight], .pc-dock .pc-quick button[aria-pressed=true] {
@@ -134,5 +134,24 @@
     .lens-projects-tab-panel[data-threads-layout=focus] .pc-thread-grid aside { grid-column: 2; display: flex; gap: 1em; align-items: start; }
     .lens-projects-tab-panel[data-threads-layout=focus] .pc-thread-grid aside section { flex: 1; min-width: 0; }
     .lens-projects-tab-panel[data-threads-layout=compact] .pc-thread-grid { grid-template-columns: 32% minmax(0,1fr) 20%; gap: 1.4%; }
+  }
+}
+
+@layer lens-features {
+  .lens-projects-dashboard:has(> .lens-projects-dashboard-inner[data-project]) {
+    container-type: size;
+  }
+  @container projects-dashboard (width > 62.5rem) {
+    .lens-projects-dashboard-inner[data-project] > .lens-projects-tab-row.pc-dock {
+      font-size: var(--lens-text-sm);
+      padding-block: clamp(.5rem, 1.1cqb, 1rem);
+    }
+    .pc-dock + .lens-projects-tab-panel[data-control-layout] {
+      padding-block-start: clamp(.5rem, 1.2cqb, 1rem);
+    }
+    .lens-glance.pc-workspace:has(> :is(.deco-overview,.pc-horizon)) {
+      padding-block-end: .75rem;
+      font-size: var(--lens-text-sm);
+    }
   }
 }

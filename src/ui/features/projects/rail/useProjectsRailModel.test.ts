@@ -27,6 +27,18 @@ const extensionSpies = vi.hoisted(() => ({
 const overlaySpies = vi.hoisted(() => ({
   openOverlay: vi.fn(),
 }));
+const layoutSpies = vi.hoisted(() => ({
+  state: {
+    regions: { main: { activeSurfaceId: null as string | null } },
+    surfaces: {} as Record<string, { id: string; kind: string; params?: Record<string, unknown> }>,
+  },
+  replaceRegionSurface: vi.fn(),
+  openSurface: vi.fn(),
+  focusSurface: vi.fn(),
+}));
+const paneNavSpies = vi.hoisted(() => ({
+  closeActivePaneIfContributionId: vi.fn(),
+}));
 
 // ── mock all port/store hooks ──────────────────────────────────────────────────
 
@@ -51,13 +63,10 @@ vi.mock("@/stores/workbench/appChrome", () => ({
 
 vi.mock("@/stores/workbench/layout", () => ({
   useLayoutPort: () => ({
-    state: {
-      regions: { main: { activeSurfaceId: null } },
-      surfaces: {},
-    },
-    replaceRegionSurface: vi.fn(),
-    openSurface: vi.fn(),
-    focusSurface: vi.fn(),
+    state: layoutSpies.state,
+    replaceRegionSurface: layoutSpies.replaceRegionSurface,
+    openSurface: layoutSpies.openSurface,
+    focusSurface: layoutSpies.focusSurface,
   }),
 }));
 
@@ -65,7 +74,7 @@ const mockOpenContributionPane = vi.fn();
 
 vi.mock("@/stores/workbench/windows", () => ({
   usePaneNavigation: () => ({
-    closeActivePaneIfContributionId: vi.fn(),
+    closeActivePaneIfContributionId: paneNavSpies.closeActivePaneIfContributionId,
     openContributionPane: mockOpenContributionPane,
     closeActivePane: vi.fn(),
     activePane: null,
@@ -134,19 +143,6 @@ vi.mock("./useProjectRailData", () => ({
     setSessions: railDataSpies.setSessions,
     setSessionsError: vi.fn(),
   }),
-}));
-
-vi.mock("./extensionSurfaceClaim", () => ({
-  surfaceContributionIsExclusive: () => false,
-  runRailSurfaceOpen: (opts: {
-    isExclusive: boolean;
-    openExtensionSurface: () => string | null;
-    closePage: () => void;
-  }) => {
-    const paneId = opts.openExtensionSurface();
-    if (!opts.isExclusive) opts.closePage();
-    return paneId;
-  },
 }));
 
 vi.mock("../projectRailUtils", () => ({
@@ -339,6 +335,10 @@ describe("useProjectsRailModel app-page navigation", () => {
 describe("useProjectsRailModel extension-surface navigation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    layoutSpies.state = {
+      regions: { main: { activeSurfaceId: null } },
+      surfaces: {},
+    };
     extensionSpies.getExtensionSurface.mockReturnValue({
       surface: {
         preferredChrome: "main",
@@ -404,6 +404,114 @@ describe("useProjectsRailModel extension-surface navigation", () => {
       extensionSurfaceId: "projects-dashboard",
       params: { projectId: "p1" },
     });
+  });
+
+  it("keeps Settings and navigation history unchanged when a non-exclusive rail surface refuses placement", () => {
+    layoutSpies.state = {
+      regions: { main: { activeSurfaceId: "settings-page" } },
+      surfaces: {
+        "settings-page": {
+          id: "settings-page",
+          kind: "page",
+          params: { contributionId: "settings" },
+        },
+      },
+    };
+    extensionSpies.getExtensionSurface.mockReturnValue({
+      surface: {
+        preferredChrome: "inspector",
+        preferredSlot: "right",
+        regionClaim: "shared",
+      },
+    });
+    extensionSpies.openExtensionSurface.mockReturnValue(null);
+    const { result } = renderHook(() => useProjectsRailModel());
+
+    let paneId: string | null = "unexpected";
+    act(() => {
+      paneId = result.current.openRailSurface("lens.nexus", "nexus-side");
+    });
+
+    expect(paneId).toBeNull();
+    expect(extensionSpies.openExtensionSurface).toHaveBeenCalledOnce();
+    expect(paneNavSpies.closeActivePaneIfContributionId).not.toHaveBeenCalled();
+    expect(layoutSpies.replaceRegionSurface).not.toHaveBeenCalled();
+    expect(mockTo).not.toHaveBeenCalled();
+    expect(mockRecord).not.toHaveBeenCalled();
+  });
+
+  it("keeps Settings and navigation history unchanged when a transient-param main rail surface refuses placement", () => {
+    layoutSpies.state = {
+      regions: { main: { activeSurfaceId: "settings-page" } },
+      surfaces: {
+        "settings-page": {
+          id: "settings-page",
+          kind: "page",
+          params: { contributionId: "settings" },
+        },
+      },
+    };
+    extensionSpies.getExtensionSurface.mockReturnValue({
+      surface: {
+        preferredChrome: "main",
+        preferredSlot: "main",
+        regionClaim: "shared",
+        restorableParams: ["projectId"],
+      },
+    });
+    extensionSpies.openExtensionSurface.mockReturnValue(null);
+    const { result } = renderHook(() => useProjectsRailModel());
+
+    let paneId: string | null = "unexpected";
+    act(() => {
+      paneId = result.current.openRailSurface(
+        "lens.projects",
+        "projects-dashboard",
+        { edit: "1", projectId: "p1" },
+        { chrome: "main", slot: "main", title: "Control Center" },
+      );
+    });
+
+    expect(paneId).toBeNull();
+    expect(extensionSpies.openExtensionSurface).toHaveBeenCalledOnce();
+    expect(paneNavSpies.closeActivePaneIfContributionId).not.toHaveBeenCalled();
+    expect(layoutSpies.replaceRegionSurface).not.toHaveBeenCalled();
+    expect(mockTo).not.toHaveBeenCalled();
+    expect(mockRecord).not.toHaveBeenCalled();
+  });
+
+  it("still closes Settings when a non-exclusive rail surface opens successfully", () => {
+    layoutSpies.state = {
+      regions: { main: { activeSurfaceId: "settings-page" } },
+      surfaces: {
+        "settings-page": {
+          id: "settings-page",
+          kind: "page",
+          params: { contributionId: "settings" },
+        },
+      },
+    };
+    extensionSpies.getExtensionSurface.mockReturnValue({
+      surface: {
+        preferredChrome: "inspector",
+        preferredSlot: "right",
+        regionClaim: "shared",
+      },
+    });
+    extensionSpies.openExtensionSurface.mockReturnValue("pane-right-1");
+    const { result } = renderHook(() => useProjectsRailModel());
+
+    let paneId: string | null = null;
+    act(() => {
+      paneId = result.current.openRailSurface("lens.nexus", "nexus-side");
+    });
+
+    expect(paneId).toBe("pane-right-1");
+    expect(paneNavSpies.closeActivePaneIfContributionId).toHaveBeenCalledOnce();
+    expect(layoutSpies.replaceRegionSurface).toHaveBeenCalledWith(
+      "main",
+      expect.objectContaining({ kind: "chat" }),
+    );
   });
 });
 

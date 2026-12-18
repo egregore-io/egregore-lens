@@ -9,7 +9,7 @@ const read = (file: string) => readFileSync(join(process.cwd(), "src/ui/extensio
 
 describe("the Action Board rail's project names", () => {
   it("start at one indent", () => {
-    const css = read("action-board.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    const css = read("action-board-rail.css").replace(/\/\*[\s\S]*?\*\//g, "");
     const rule = css.match(/\.lens-board-rail-project-row \.lens-board-rail-project-open\s*\{([^}]*)\}/);
     expect(rule, "a rule for the project row's open button").toBeTruthy();
     expect(rule![1]).toMatch(/justify-content:\s*flex-start/);

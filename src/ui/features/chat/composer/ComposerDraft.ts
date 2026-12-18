@@ -4,6 +4,9 @@ import {
   revokeAttachmentPreview,
   type ComposerImageAttachment,
 } from "../attachments/useImageAttachment";
+import { registerTabStateCarrier } from "@/stores/workbench/windows/tabStateCarriers";
+import { egregoreSessionIdFromTargetBinding } from "@/ui/workbench/protocol/chatPaneBinding";
+import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
 
 let nextDraftId = 0;
 
@@ -26,6 +29,9 @@ export class ComposerDraft {
     submitting: false,
     /** T-969: an attachment error belongs to the draft (session) it was raised for. */
     attachmentError: null as string | null,
+    /** T-1810: Send was pressed while the phone was reconnecting; the draft
+     *  goes out once, through the normal send path, when the chat is back. */
+    held: false,
   };
 
   getSnapshot = () => this.state;
@@ -65,6 +71,11 @@ export class ComposerDraft {
     this.update({ attachmentError });
   }
 
+  setHeld(held: boolean) {
+    if (this.state.held === held) return;
+    this.update({ held });
+  }
+
   setSubmitting(submitting: boolean) {
     if (!submitting) this.attemptId = null;
     this.update({ submitting });
@@ -82,7 +93,7 @@ export class ComposerDraft {
     this.voiceContext = undefined;
     this.retired = true;
     this.state.attachments.forEach(revokeAttachmentPreview);
-    this.state = { text: "", attachments: [], textRevision: this.state.textRevision + 1, submitting: false, attachmentError: null };
+    this.state = { text: "", attachments: [], textRevision: this.state.textRevision + 1, submitting: false, attachmentError: null, held: false };
     this.listeners.clear();
   }
 }
@@ -153,6 +164,7 @@ const NATIVE_DRAFT_SCOPE = {};
 
 function nativeDrafts(): ComposerDraftRegistry<NativeSeat, ComposerDraft> {
   installDetachedHandOff();
+  installWindowCarrier();
   return composerDraftRegistry<NativeSeat, ComposerDraft>(NATIVE_DRAFT_SCOPE, {
     evict: (draft) => draft.dispose(),
   });
@@ -211,6 +223,67 @@ function installDetachedHandOff(): void {
   };
   window.addEventListener("lens:new-chat-created", onMinted);
   window.addEventListener("lens:draft-session-minted", onMinted);
+}
+
+/** The exact session a native chat tab shows, if any. */
+function nativeTabSessionId(surface: SurfaceInstance): string | null {
+  const sessionId = surface.sessionId?.trim() || egregoreSessionIdFromTargetBinding(surface.chatBinding) || "";
+  return sessionId || null;
+}
+
+function draftKeysOf(registry: ComposerDraftRegistry<NativeSeat, ComposerDraft>, surface: SurfaceInstance): string[] {
+  const sessionId = nativeTabSessionId(surface);
+  if (!sessionId) return [];
+  const suffix = `\u0000session:${sessionId}`;
+  return [...new Set([...registry.seats.keys(), ...registry.retained.keys()])].filter((key) => key.endsWith(suffix));
+}
+
+let windowCarrierInstalled = false;
+
+/**
+ * T-1806 (T-910 story 4): a native chat tab moving to another OS window takes its draft. The
+ * session-keyed draft text travels; the destination retains it under the same key (the
+ * chat's composer there picks it up), and the source lets go of its copy. Images stay
+ * behind: their previews belong to this window's renderer.
+ */
+function installWindowCarrier(): void {
+  if (windowCarrierInstalled) return;
+  windowCarrierInstalled = true;
+  registerTabStateCarrier({
+    id: "native-drafts",
+    export(surface) {
+      const registry = nativeDrafts();
+      const drafts = draftKeysOf(registry, surface)
+        .map((key) => {
+          const draft = registry.seats.get(key)?.draft ?? registry.retained.get(key);
+          const text = draft?.getSnapshot().text ?? "";
+          return text ? { key, text } : null;
+        })
+        .filter((entry): entry is { key: string; text: string } => entry !== null);
+      return drafts.length > 0 ? drafts : undefined;
+    },
+    import(_surface, value) {
+      if (!Array.isArray(value)) return;
+      const registry = nativeDrafts();
+      for (const entry of value) {
+        const key = typeof entry?.key === "string" ? entry.key : "";
+        const text = typeof entry?.text === "string" ? entry.text : "";
+        if (!key || !text || registry.seats.has(key)) continue;
+        const draft = new ComposerDraft();
+        draft.setText(text);
+        registry.retain(key, draft);
+      }
+    },
+    release(surface) {
+      const registry = nativeDrafts();
+      for (const key of draftKeysOf(registry, surface)) {
+        registry.seats.delete(key);
+        const retained = registry.retained.get(key);
+        registry.retained.delete(key);
+        retained?.dispose();
+      }
+    },
+  });
 }
 
 let nextHostId = 0;
@@ -339,3 +412,7 @@ export function resetComposerDraftsForTests(): void {
   registry.seats.clear();
   registry.retained.clear();
 }
+
+// Registered with the module, so a window that has not shown a composer yet can still
+// take a draft arriving with a tab from another window.
+installWindowCarrier();

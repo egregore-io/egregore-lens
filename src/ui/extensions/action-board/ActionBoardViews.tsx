@@ -656,6 +656,9 @@ function dueLabel(dueDate: string): string {
  * the global board (`scope` null) keeps the built-in columns and places each
  * ticket by its column's kind (C37 "Columns").
  */
+/** Initial cards mounted per open Kanban column before "Show more" (T-373). */
+export const KANBAN_COLUMN_PAGE_SIZE = 60;
+
 export function KanbanBoard({
   inline,
   items,
@@ -695,6 +698,20 @@ export function KanbanBoard({
   onOpenSubtask?: (id: string) => void;
 }) {
   const [adding, setAdding] = useState<BoardIntent | null>(null);
+  const [columnLimitsState, setColumnLimitsState] = useState<{
+    scope: string | null;
+    limits: Record<string, number>;
+  }>({ scope, limits: {} });
+  const columnLimits = columnLimitsState.scope === scope ? columnLimitsState.limits : {};
+  const showMoreInColumn = (colStatus: string, currentLimit: number) => {
+    setColumnLimitsState((prev) => ({
+      scope,
+      limits: {
+        ...(prev.scope === scope ? prev.limits : {}),
+        [colStatus]: currentLimit + KANBAN_COLUMN_PAGE_SIZE,
+      },
+    }));
+  };
   const board = useActionColumns(scope ?? "", scope !== null);
   const [error, setError] = useState<string | null>(null);
   const admin = useColumnAdminState(scope ?? "", setError);
@@ -771,7 +788,11 @@ export function KanbanBoard({
               : (column?.name ?? label ?? statusLabel(status))}
             titleAs={column && admin.renaming === column.id ? "div" : "h2"}
             titleClassName="lens-board-kanban-col-title"
-            count={columnItems.length}
+            // The board's one counting rule (the stage strip's): a subtask shown as its own card is not a ticket more.
+            // An uncounted column keeps out of metrics but still says how many tickets it holds (List view parity).
+            count={column?.counts_in_metrics === false
+              ? columnItems.filter(item => !item.parent_id || !parents.has(item.parent_id)).length
+              : countedActionItems(columnItems, whole).length}
             countClassName="lens-board-kanban-col-count"
           >
             {column?.counts_in_metrics === false ? <UncountedTag /> : null}
@@ -804,56 +825,83 @@ export function KanbanBoard({
           <div className="lens-board-kanban-col-body">
             {adding?.target === status && onQuickCreate &&
               <QuickAddForm key={status} intent={adding} create={onQuickCreate} onClose={() => setAdding(null)} />}
-            {columnItems.length === 0 ? (
+            {isFolded && columnItems.length > KANBAN_COLUMN_PAGE_SIZE ? null : columnItems.length === 0 ? (
               <div className="lens-board-kanban-empty">
                 Drop actions here
               </div>
-            ) : (
-              columnItems.map((item) => onOpenTicket ? (
-                <article key={item.id} className="lens-board-kanban-card lens-abc-wrap" data-selected={selectedId === item.id ? "true" : "false"}>
-                  <BoardTicketCard item={item} library={!!projectNames} parent={item.parent_id ? parents.get(item.parent_id) : undefined} subtasks={stories.get(item.id) ?? []} signals={signals}
-                    discussion={listCtx.discussions.get(item.id) ?? null} now={listCtx.now} selected={selectedId === item.id}
-                    dragProps={drag.cardProps(item.id)} onOpen={onOpenTicket} />
-                  <span className="lens-board-card-menu">
-                    <BoardRowMenu item={item} onCloseTicket={cardClose.openClose} onReopenTicket={cardClose.openReopen} onMoveToIdeas={cardClose.moveToIdeas} />
-                  </span>
-                </article>
-              ) : (
-                <article
-                  key={item.id}
-                  className="lens-board-kanban-card"
-                  data-selected={selectedId === item.id ? "true" : "false"}
-                  data-open={inline?.openId === item.id ? "true" : undefined}
-                >
-                  <ActionCardFace
-                    library={!!projectNames}
-                    projectName={projectNames?.get(item.egregoreProjectId || item.project || "")}
-                    subtasks={inline?.openId === item.id ? stories.get(item.id) : undefined}
-                    dragProps={drag.cardProps(item.id)}
-                    item={item}
-                    onMove={(next, opened) => move(item.id, next, opened)}
-                    toggleProps={{
-                      "aria-label": `Open ${actionDisplayTitle(item)}`,
-                      ...disclosure(item, inline),
-                      onClick: () => onOpenDetail(item.id),
-                    }}
-                  />
-                  {inline?.openId === item.id ? null : <StorySubtasks
-                    story={item}
-                    subtasks={stories.get(item.id) ?? []}
-                    defaultOpen={revealed.has(item.id)}
-                    onOpen={(id) => {
-                      const subtask = stories.get(item.id)?.find((entry) => entry.id === id);
-                      if (onOpenSubtask) onOpenSubtask(id);
-                      else if (subtask?.ref && openTask) openTask(subtask.ref);
-                      else onOpenDetail(id);
-                    }}
-                    onCreate={onCreateSubtask ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
-                  />}
-                  {inline?.openId === item.id && inline.content}
-                </article>
-              ))
-            )}
+            ) : (() => {
+              const baseLimit = columnLimits[status] ?? KANBAN_COLUMN_PAGE_SIZE;
+              let effectiveLimit = baseLimit;
+              if (columnItems.length > effectiveLimit) {
+                const pinnedId = inline?.openId ?? selectedId;
+                if (pinnedId) {
+                  const pinnedIdx = columnItems.findIndex((row) => row.id === pinnedId);
+                  if (pinnedIdx >= effectiveLimit) effectiveLimit = pinnedIdx + 1;
+                }
+              }
+              const visibleItems = columnItems.length > effectiveLimit
+                ? columnItems.slice(0, effectiveLimit)
+                : columnItems;
+              const remainingCount = columnItems.length - visibleItems.length;
+              return (
+                <>
+                  {visibleItems.map((item) => onOpenTicket ? (
+                    <article key={item.id} className="lens-board-kanban-card lens-abc-wrap" data-selected={selectedId === item.id ? "true" : "false"}>
+                      <BoardTicketCard item={item} library={!!projectNames} parent={item.parent_id ? parents.get(item.parent_id) : undefined} subtasks={stories.get(item.id) ?? []} signals={signals}
+                        discussion={listCtx.discussions.get(item.id) ?? null} now={listCtx.now} selected={selectedId === item.id}
+                        dragProps={drag.cardProps(item.id)} onOpen={onOpenTicket} />
+                      <span className="lens-board-card-menu">
+                        <BoardRowMenu item={item} onCloseTicket={cardClose.openClose} onReopenTicket={cardClose.openReopen} onMoveToIdeas={cardClose.moveToIdeas} />
+                      </span>
+                    </article>
+                  ) : (
+                    <article
+                      key={item.id}
+                      className="lens-board-kanban-card"
+                      data-selected={selectedId === item.id ? "true" : "false"}
+                      data-open={inline?.openId === item.id ? "true" : undefined}
+                    >
+                      <ActionCardFace
+                        library={!!projectNames}
+                        projectName={projectNames?.get(item.egregoreProjectId || item.project || "")}
+                        subtasks={inline?.openId === item.id ? stories.get(item.id) : undefined}
+                        dragProps={drag.cardProps(item.id)}
+                        item={item}
+                        onMove={(next, opened) => move(item.id, next, opened)}
+                        toggleProps={{
+                          "aria-label": `Open ${actionDisplayTitle(item)}`,
+                          ...disclosure(item, inline),
+                          onClick: () => onOpenDetail(item.id),
+                        }}
+                      />
+                      {inline?.openId === item.id ? null : <StorySubtasks
+                        story={item}
+                        subtasks={stories.get(item.id) ?? []}
+                        defaultOpen={revealed.has(item.id)}
+                        onOpen={(id) => {
+                          const subtask = stories.get(item.id)?.find((entry) => entry.id === id);
+                          if (onOpenSubtask) onOpenSubtask(id);
+                          else if (subtask?.ref && openTask) openTask(subtask.ref);
+                          else onOpenDetail(id);
+                        }}
+                        onCreate={onCreateSubtask ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
+                      />}
+                      {inline?.openId === item.id && inline.content}
+                    </article>
+                  ))}
+                  {remainingCount > 0 ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => showMoreInColumn(status, effectiveLimit)}
+                    >
+                      {`Show more (${remainingCount} remaining)`}
+                    </Button>
+                  ) : null}
+                </>
+              );
+            })()}
           </div>
         </>
         );

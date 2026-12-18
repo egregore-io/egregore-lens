@@ -28,6 +28,8 @@ import { ActionablesBlock } from "./ActionablesBlock";
 import { DecisionNoticeLine } from "./ProjectNeedsYouPanel";
 import { DecisionAnswerCard } from "./DecisionAnswerCard";
 import { useDecisionCardSender } from "./DecisionDiscussSlot";
+import "./projects-dashboard.css";
+import "./control-center-tabs.css";
 import type { AdmittedDecision } from "./projectDecisions";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 

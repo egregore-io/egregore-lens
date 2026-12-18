@@ -25,7 +25,7 @@ _EMBED_BATCH_SIZE = 8
 _MAX_EMBED_BATCH_SIZE = 32
 _DEFAULT_WORKER_TIMEOUT_S = 30.0
 _DEFAULT_WORKER_STARTUP_TIMEOUT_S = 45.0
-_DEFAULT_WORKER_IDLE_SHUTDOWN_S = 90.0
+_DEFAULT_WORKER_IDLE_SHUTDOWN_S = 60.0
 _WORKER_SCRIPT = Path(__file__).with_name("onnx_embed_worker.py")
 
 
@@ -60,6 +60,8 @@ def _worker_subprocess_env() -> dict[str, str]:
     env.setdefault("NUMEXPR_NUM_THREADS", "1")
     env.setdefault("TOKENIZERS_PARALLELISM", "false")
     env.setdefault("LENS_LOG_EMBEDDING_THREADS", "1")
+    env.setdefault("MALLOC_ARENA_MAX", "2")
+    env.setdefault("MALLOC_MMAP_THRESHOLD_", "131072")
     return env
 
 
@@ -416,6 +418,13 @@ class LocalOnnxBgeSmallProvider:
                 f"onnxruntime/tokenizers/numpy not available in {self._explicit_worker_python}",
             )
         if _in_process_onnx_available():
+            # T-662: Prefer the idle-reaping subprocess worker over permanently
+            # pinning ~130 MiB of onnxruntime + tokenizers + model weights in the
+            # long-lived Lens Python bridge; allow explicit opt-in via env var.
+            if os.getenv("LENS_LOG_EMBEDDING_IN_PROCESS", "").strip() == "1":
+                return snapshot, "__in_process__", None
+            if sys.executable and Path(sys.executable).is_file():
+                return snapshot, os.path.abspath(sys.executable), None
             return snapshot, "__in_process__", None
         worker_py = _find_worker_python()
         if worker_py is not None:

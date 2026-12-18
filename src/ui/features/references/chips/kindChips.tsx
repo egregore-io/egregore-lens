@@ -477,7 +477,10 @@ export function FileChip({
       else openFileInApp(effectivePath);
     };
     if (navigation && parseProjectDataFilePath(effectivePath)) {
-      void openProjectPageFromFilePath(effectivePath, { navigation }).then((opened) => {
+      void openProjectPageFromFilePath(effectivePath, {
+        navigation,
+        readDoc: runtime?.projects?.readDoc ?? null,
+      }).then((opened) => {
         if (!opened) fallbackOpen();
       });
       return;

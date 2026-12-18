@@ -108,6 +108,9 @@ def construct_services() -> None:
         logging.getLogger(__name__).exception("profile bootstrap failed")
     WorkspaceService()  # Phase 5: file read/tree/edit/export
     ProjectsService()  # Phase 5 + P6a backfill: docs/git/+ CRUD/resources/action_items
+    from lens.domains.projects.phone_push import install_phone_push_notifier
+
+    install_phone_push_notifier()
     BoardService()  # T-1297: unified Action Board v2 items, links, review rounds & hooks
     from lens.domains.board.scheduler import start_board_scheduler
 
@@ -121,6 +124,83 @@ def construct_services() -> None:
     LogsService()  # logs.*: file-backed Lens logs indexed in SQLite, with optional vector support
     AnalyticsService()  # analytics.*: body-free proxy usage, PACT/Board attribution, pricing & budgets
     # Phase 6 seam: the runtime-coupled commands (send/stop/continue/init/inject/invoke/apply/...) on egregore_adapter.
+
+
+def _load_profile_service() -> None:
+    import logging
+    from lens.domains.profiles import ProfileManager
+
+    profiles = ProfileManager()
+    try:
+        profiles.bootstrap.run()
+    except Exception:  # profile seeding must never crash boot
+        logging.getLogger(__name__).exception("profile bootstrap failed")
+
+
+def _load_projects_service() -> None:
+    from lens.domains.projects import ProjectsService
+    from lens.domains.projects.phone_push import install_phone_push_notifier
+
+    ProjectsService()
+    install_phone_push_notifier()
+
+
+def construct_services_fast() -> tuple[list[str], Any]:
+    """Bridge-first minimal boot (T-1824): construct only instant kernel doors
+    and register lazy per-domain / per-plugin loaders so the Electron bridge
+    starts serving stdin RPCs in well under 200 ms.
+
+    Returns ``(warmup_domains, lazy_plugins)`` for background warmup after
+    ``read_stdin`` is already live.
+    """
+    # T-1846: initialize the shared pydantic wire-schema package eagerly before
+    # concurrent RPCs or lazy domain loaders run so no worker thread can observe
+    # a half-initialized lens.schemas or deadlock on lens.schemas.* submodule locks.
+    import lens.schemas  # noqa: F401
+    from lens.bus import default_bus
+    from lens.bus.commands import LanesService
+    from lens.health import Health
+    from lens.plugin.loader import register_lazy_bundled_plugins
+    from lens.runtime.command import register_lazy_domain
+
+    Health()
+    LanesService()
+    default_bus().start()
+
+    lazy_plugins = register_lazy_bundled_plugins()
+
+    def _lazy_ctor(module_path: str, class_name: str):
+        def _load() -> None:
+            mod = __import__(module_path, fromlist=[class_name])
+            getattr(mod, class_name)()
+        return _load
+
+    kernel_loaders: list[tuple[str, Any]] = [
+        ("themes", _lazy_ctor("lens.domains.themes", "ThemesService")),
+        ("profile", _load_profile_service),
+        ("projects", _load_projects_service),
+        ("board", _lazy_ctor("lens.domains.board.service", "BoardService")),
+        ("comments", _lazy_ctor("lens.domains.comments", "CommentsService")),
+        ("workspace", _lazy_ctor("lens.domains.workspace", "WorkspaceService")),
+        ("sessions", _lazy_ctor("lens.domains.sessions", "SessionsService")),
+        ("agents", _lazy_ctor("lens.domains.agents", "AgentsService")),
+        ("scaffolds", _lazy_ctor("lens.domains.scaffolds", "ScaffoldsService")),
+        ("display_shape", _lazy_ctor("lens.domains.display_shape", "DisplayShapeService")),
+        ("bus", _lazy_ctor("lens.runtime.egregore_adapter.bus_endpoint", "BusService")),
+        ("context", _lazy_ctor("lens.domains.context_explorer", "ContextExplorerService")),
+        ("usage", _lazy_ctor("lens.domains.usage", "UsageService")),
+        ("analytics", _lazy_ctor("lens.domains.analytics", "AnalyticsService")),
+        ("logs", _lazy_ctor("lens.domains.logs", "LogsService")),
+    ]
+    for domain, loader in kernel_loaders:
+        register_lazy_domain(domain, loader)
+
+    warmup_domains = (
+        ["plugins"]
+        + [domain for domain, _ in kernel_loaders]
+        + list(lazy_plugins.namespaces)
+    )
+    return warmup_domains, lazy_plugins
 
 
 def build_commands() -> Any:

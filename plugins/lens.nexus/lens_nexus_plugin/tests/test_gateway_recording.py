@@ -596,3 +596,130 @@ def test_remote_node_binding_strips_node_for_wire_validation(monkeypatch):
     assert seen_nodes == ["agent-box", "agent-box"]
     assert res["recording_mode"] == "gateway"
     assert res["recording_warning"] is None
+
+
+def test_project_history_carries_pact_created_at_ns_and_explicit_source():
+    from lens_nexus_plugin.gateway_recording import project_history
+
+    def hook_entry(rev: int, kind: str, data: dict, *, created_at_ns: int | None = None, on_record: bool = False):
+        record = {
+            "schema": "nexus.recording.hook.v1",
+            "kind": "nexus.recording.hook.v1",
+            "record_id": f"hook_{rev}",
+            "content_refs": [],
+            "external_refs": [],
+            "index_keys": ["nexus-hook:test"],
+            "payload": {
+                "version": 1,
+                "binding": copy.deepcopy(BINDING),
+                "generation": "gen-1",
+                "event": {
+                    "protocol": "nexus.agent-hook/v1",
+                    "invocationId": f"inv_{rev}",
+                    "binding": {
+                        "agentId": BINDING["agentId"],
+                        "runtimeId": BINDING["sessionId"],
+                        "sessionId": BINDING["sessionId"],
+                    },
+                    "document": {"kind": kind, "data": data},
+                },
+            },
+        }
+        entry = {"revision": rev, "ordinal": 0, "branch_id": "main", "record": record}
+        if created_at_ns is not None:
+            if on_record:
+                record["created_at_ns"] = created_at_ns
+            else:
+                entry["created_at_ns"] = created_at_ns
+        return entry
+
+    # 1. Records stamped with PACT created_at_ns carry real epoch ms (never 0) and explicit source="pact".
+    raw = {
+        "version": 1,
+        "binding": copy.deepcopy(BINDING),
+        "recordingId": "rec_t1803",
+        "nativeVersion": {"fileIdentity": "pact_file_t1803", "branchId": "main", "revision": 5},
+        "records": [
+            hook_entry(1, "user_input", {"clientMessageId": "cm_1", "text": "hello"}, created_at_ns=1_797_523_185_357_000_000),
+            hook_entry(2, "text", {"itemId": "item_1", "text": "world"}, created_at_ns=1_797_523_186_123_456_789, on_record=True),
+            # 2. Legacy record without created_at_ns correlates delivery_status ts/nativePosition.tsMs by clientMessageId.
+            hook_entry(3, "user_input", {"clientMessageId": "cm_legacy", "text": "old question"}),
+            hook_entry(4, "delivery_status", {
+                "clientMessageId": "cm_legacy",
+                "kind": "transcript_seen",
+                "ts": 1_797_523_100_000,
+                "nativePosition": {"index": 42, "tsMs": 1_797_523_100_500},
+            }),
+            # 3. Truly legacy record with neither created_at_ns nor delivery_status never hardcodes 0 (emits None) and still sets source="pact".
+            hook_entry(5, "text", {"itemId": "item_legacy", "text": "ancient reply"}),
+        ],
+        "before": None,
+        "after": None,
+        "has_before": False,
+        "has_after": False,
+    }
+    projected = project_history(raw, BINDING)
+    events = projected["events"]
+    assert len(events) == 5
+    for ev in events:
+        assert ev["source"] == "pact", f"missing explicit source='pact' on {ev['id']}"
+        assert ev["when"] != 0, f"PACT projection must never hardcode when=0 on {ev['id']}"
+    assert events[0]["when"] == 1_797_523_185_357
+    assert events[1]["when"] == 1_797_523_186_123
+    assert events[2]["when"] == 1_797_523_100_500
+    assert events[3]["when"] == 1_797_523_100_500
+    assert events[4]["when"] is None
+
+
+def test_8353_1_project_history_reads_wire_safe_created_at_ms_and_string_ns():
+    from lens_nexus_plugin.gateway_recording import project_history
+
+    def hook_entry(rev: int, *, rec_extra: dict):
+        record = {
+            "schema": "nexus.recording.hook.v1",
+            "kind": "nexus.recording.hook.v1",
+            "record_id": f"hook_wire_{rev}",
+            "content_refs": [],
+            "external_refs": [],
+            "index_keys": ["nexus-hook:test"],
+            "payload": {
+                "version": 1,
+                "binding": copy.deepcopy(BINDING),
+                "generation": "gen-1",
+                "event": {
+                    "protocol": "nexus.agent-hook/v1",
+                    "invocationId": f"inv_wire_{rev}",
+                    "binding": {
+                        "agentId": BINDING["agentId"],
+                        "runtimeId": BINDING["sessionId"],
+                        "sessionId": BINDING["sessionId"],
+                    },
+                    "document": {"kind": "text", "data": {"text": f"msg {rev}"}},
+                },
+            },
+            **rec_extra,
+        }
+        return {"revision": rev, "ordinal": 0, "branch_id": "main", "record": record}
+
+    raw = {
+        "version": 1,
+        "binding": copy.deepcopy(BINDING),
+        "recordingId": "rec_8353_1",
+        "nativeVersion": {"fileIdentity": "pact_file_8353_1", "branchId": "main", "revision": 3},
+        "records": [
+            # Recorder 8.3.53.1 wire shape: decimal string created_at_ns + safe int created_at_ms.
+            hook_entry(1, rec_extra={"created_at_ns": "1797552352586952924", "created_at_ms": 1_797_552_352_586}),
+            # String created_at_ns alone (without created_at_ms) still converts cleanly.
+            hook_entry(2, rec_extra={"created_at_ns": "1797552353999123456"}),
+            # Explicit created_at_ns=None (pre-timestamp .pact file) yields None, never 0.
+            hook_entry(3, rec_extra={"created_at_ns": None}),
+        ],
+        "before": None,
+        "after": None,
+        "has_before": False,
+        "has_after": False,
+    }
+    projected = project_history(raw, BINDING)
+    events = projected["events"]
+    assert [ev["when"] for ev in events] == [1_797_552_352_586, 1_797_552_353_999, None]
+    assert all(ev["source"] == "pact" for ev in events)

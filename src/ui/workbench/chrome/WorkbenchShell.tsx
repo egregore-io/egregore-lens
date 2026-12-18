@@ -56,6 +56,10 @@ import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionSt
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { WorkbenchTileRowExtras } from "./WorkbenchTileRowExtras";
 import { useChatTabOpeners } from "./chatTabOpeners";
+import { useWorkbenchEngine } from "@/stores/workbench/engine";
+import { MAIN_WINDOW_ID, isPopoutWindowId } from "@/stores/workbench/windows/osWindows";
+import { useOsWindowHost } from "@/ui/workbench/windows/useOsWindowHost";
+import { WindowRail, windowHasRail } from "@/ui/workbench/windows/WindowRail";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { surfaceForDisplay, WORKSPACE_TITLE } from "@/ui/workbench/surfaces/surfaceForDisplay";
 
@@ -64,7 +68,14 @@ function NativeLaneWake() {
   return null;
 }
 
-export function WorkbenchShell({ toasts }: { toasts?: ReactNode }) {
+export function WorkbenchShell({
+  toasts,
+  windowId = MAIN_WINDOW_ID,
+}: {
+  toasts?: ReactNode;
+  /** T-1806: which OS window this is (the main window or a pop-out). */
+  windowId?: string;
+}) {
   const { activeProfileName, sessionCycle, sessionTitle } = useAppChromePort();
 
   return (
@@ -73,6 +84,7 @@ export function WorkbenchShell({ toasts }: { toasts?: ReactNode }) {
       episode={sessionCycle}
       sessionTitle={sessionTitle}
       toasts={toasts}
+      windowId={windowId}
     />
   );
 }
@@ -82,16 +94,18 @@ function WorkbenchShellContent({
   episode,
   sessionTitle,
   toasts,
+  windowId,
 }: {
   activeProfileName: string | null;
   episode: number | null;
   sessionTitle: string | null;
   toasts?: ReactNode;
+  windowId: string;
 }) {
   useEffect(() => registerTransientScrollbarState(), []);
 
   return (
-    <LayoutStoreProvider>
+    <LayoutStoreProvider windowId={windowId}>
       <SettingsProvider>
         <NavigationProvider>
           <PluginNavBridge />
@@ -101,8 +115,9 @@ function WorkbenchShellContent({
             activeProfileName={activeProfileName}
             episode={episode}
             sessionTitle={sessionTitle}
+            mobileNotices={document.documentElement.dataset.lensMobile ? toasts : null}
           />
-          {toasts}
+          {!document.documentElement.dataset.lensMobile && toasts}
         </NavigationProvider>
       </SettingsProvider>
     </LayoutStoreProvider>
@@ -329,12 +344,21 @@ function WorkbenchShellFrame({
   activeProfileName,
   episode,
   sessionTitle,
+  mobileNotices,
 }: {
+  mobileNotices?: ReactNode;
   activeProfileName: string | null;
   episode: number | null;
   sessionTitle: string | null;
 }) {
   const layout = useLayoutPort();
+  const engine = useWorkbenchEngine();
+  const popout = isPopoutWindowId(layout.windowId);
+  // T-1806: this window's part in the window model (tabs in and out, focus from another
+  // window, the window list; a pop-out's ×, Esc and OS close return its tabs).
+  useOsWindowHost(layout, {
+    surfaceSnapshot: (surfaceId) => engine.stores.surfaceState.getState().records[surfaceId]?.snapshot,
+  });
   const slotLocks = useWorkbenchViewSlotLocks();
   const railShell = useRailShell();
   const leftRailLocked = isLeftRailToggleLocked(slotLocks, layout.state);
@@ -356,14 +380,15 @@ function WorkbenchShellFrame({
           ? layout.state.regions.left.mode === "open"
           : layout.state.regions.left.mode === "open" &&
             railShell.mode === "expanded",
-        leftLocked: leftRailLocked,
+        // A pop-out has no main-window rail to toggle (its own slim rail, if any, stays).
+        leftLocked: leftRailLocked || popout,
         rightOpen: layout.state.regions.right.mode === "open",
         session: {
           cycle: egregoreChatEnabled ? episode : null,
           title: egregoreChatEnabled ? sessionTitle : WORKSPACE_TITLE,
         },
       }),
-    [activeContribution, activeProfileName, activeSurface, episode, layout.state, leftRailLocked, railShell.mode, sessionTitle],
+    [activeContribution, activeProfileName, activeSurface, episode, layout.state, leftRailLocked, popout, railShell.mode, sessionTitle],
   );
   const capturedChat = useMemo(
     () =>
@@ -399,7 +424,6 @@ function WorkbenchShellFrame({
   // events (settings and future full-workspace views) are handled here,
   // inside both the layout and window providers.
   useCommandPaletteHotkey();
-  useRailShellHotkey();
   // The surface frame's shortcuts, from the frame's one action list.
   useSurfaceFrameHotkeys(layout);
   useWorkbenchViewActivationEvents();
@@ -493,31 +517,51 @@ function WorkbenchShellFrame({
     resolvedLastChat,
   });
 
+  const work = (
+    <div className="u-relative u-stack u-min-h-0 u-flex-1 lens-window-work">
+      <WorkbenchTileRowExtras>
+        <TiledWorkbench />
+      </WorkbenchTileRowExtras>
+      {/* AppHeader is an absolute-positioned, transparent overlay inside
+          this positioned container. Mounted after the workbench so it
+          stacks on top via DOM order even at the same z-index. */}
+      <AppHeader />
+      {!popout && resolvedLastChat ? (
+        <LastChatCornerButton
+          chatTitle={cornerTitle}
+          hidden={cornerHidden}
+          onOpen={openLastChatTab}
+        />
+      ) : null}
+    </div>
+  );
+
   return (
-    <div className="lens-app-shell">
-      {egregoreChatEnabled && <NativeLaneWake />}
+    <div className="lens-app-shell" data-lens-window={popout ? "popout" : "main"}>
+      {!popout ? <MainWindowOnly /> : null}
       <TitleBar contract={titlebarContract} />
       {document.documentElement.dataset.lensMobile && <MobileHeader />}
-      <div className="u-relative u-stack u-min-h-0 u-flex-1">
-        <WorkbenchTileRowExtras>
-          <TiledWorkbench />
-        </WorkbenchTileRowExtras>
-        {/* AppHeader is an absolute-positioned, transparent overlay inside
-            this positioned container. Mounted after the workbench so it
-            stacks on top via DOM order even at the same z-index. */}
-        <AppHeader />
-        {resolvedLastChat ? (
-          <LastChatCornerButton
-            chatTitle={cornerTitle}
-            hidden={cornerHidden}
-            onOpen={openLastChatTab}
-          />
-        ) : null}
-      </div>
+      {mobileNotices}
+      {popout ? (
+        // T-1806: a pop-out: its own slim rail (window types that have one), then its work area.
+        <div className="lens-window-body">
+          {windowHasRail(layout.state) ? <WindowRail port={layout} /> : null}
+          {work}
+        </div>
+      ) : (
+        work
+      )}
       <OverlayHost />
       {import.meta.env.DEV && isDevInspectorEnabled() && <DevInspector />}
     </div>
   );
+}
+
+/** What only the main window runs (T-1806): the rail hotkey (the main rail) and a waking
+ * agent's lane auto-open (one window opens it, not every pop-out). */
+function MainWindowOnly() {
+  useRailShellHotkey();
+  return egregoreChatEnabled ? <NativeLaneWake /> : null;
 }
 
 function registerTransientScrollbarState() {

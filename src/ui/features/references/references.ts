@@ -7,6 +7,7 @@
 // links through `remarkReferences` (on the parsed Markdown tree, never the
 // source string) or `ReferenceText` (plain text), and opens through
 // `openReference`; nothing else in the app carries its own pattern.
+import type { PeekProvider } from "./peekProtocol";
 import {
   decodeBarePathProvenanceTitle,
   encodeGeneratedTrailingPunct,
@@ -169,6 +170,12 @@ export type ScopedReferenceProvider = {
     entry: ScopedReferenceEntry,
     scope: ReferenceScope,
   ): ChannelPeekSession | null;
+  /**
+   * Shared peek protocol provider (T-1739): when present alongside a manifest
+   * `contributes.peeks` entry, the host dispatches once through this provider
+   * instead of falling back to legacy `peek()`.
+   */
+  peekProvider?: PeekProvider;
 };
 
 /** One message row in an agent peek's conversation. */
@@ -1089,6 +1096,18 @@ export function referenceKindsRevision(): number {
 
 export function referenceKind(id: string): ReferenceKind | null {
   return kinds.get(id) ?? null;
+}
+
+/**
+ * Split a manifest-scoped reference kind id (`"<pluginId>/<kind>"`) into its
+ * owning plugin id and local kind id, or null for non-scoped built-in kinds.
+ */
+export function parseScopedReferenceKindOwner(
+  kindId: string,
+): { pluginId: string; localKind: string } | null {
+  const idx = kindId.indexOf("/");
+  if (idx <= 0 || idx === kindId.length - 1) return null;
+  return { pluginId: kindId.slice(0, idx), localKind: kindId.slice(idx + 1) };
 }
 
 /** The one reference a whole token names, or null. */

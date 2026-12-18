@@ -307,7 +307,15 @@ export type WorkbenchViewActivationOptions = {
   params?: Record<string, unknown>;
 };
 
+// Session-local copy of the restore snapshot. localStorage only carries it
+// across launches: a write can fail (quota, access denied) or a clear can
+// leave an older takeover's snapshot behind, so once this session has
+// recorded a value it wins over whatever storage holds. `undefined` means
+// nothing recorded yet this session (fresh launch or reload) — read storage.
+let sessionRestoreSnapshot: ViewRestoreSnapshot | null | undefined;
+
 function readRestoreSnapshot(): ViewRestoreSnapshot | null {
+  if (sessionRestoreSnapshot !== undefined) return sessionRestoreSnapshot;
   try {
     const raw = window.localStorage.getItem(VIEW_RESTORE_KEY);
     if (!raw) return null;
@@ -330,12 +338,13 @@ function readRestoreSnapshot(): ViewRestoreSnapshot | null {
 }
 
 function writeRestoreSnapshot(snapshot: ViewRestoreSnapshot | null): void {
+  sessionRestoreSnapshot = snapshot;
   try {
     if (snapshot === null) window.localStorage.removeItem(VIEW_RESTORE_KEY);
     else window.localStorage.setItem(VIEW_RESTORE_KEY, JSON.stringify(snapshot));
   } catch {
-    // persistence is best-effort; in-session restore still works via the
-    // snapshot taken at activation time
+    // persistence is best-effort; in-session restore uses
+    // sessionRestoreSnapshot
   }
 }
 

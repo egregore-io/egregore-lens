@@ -97,6 +97,34 @@ describe("Nexus workspace contributions", () => {
     expect(ui.openConversation).toHaveBeenCalledWith("thread", "egregore-lens");
   });
 
+  it.each(["full", "compact"])("keeps a single harness badge on the %s avatar online and offline", (layout) => {
+    const { ui } = makeUi();
+    vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      members: [
+        snapshot.members[0],
+        { ...snapshot.members[0], agentId: "a2", sessionId: "s2", name: "quartz", agent: "antigravity", presence: "busy" },
+        { ...snapshot.members[0], agentId: "a3", sessionId: "s3", name: "sue", agent: "claude", presence: "offline" },
+        { ...snapshot.members[0], agentId: "a4", sessionId: "s4", name: "atlas", agent: "human" },
+      ],
+    });
+    const Rail = makeRailSection(ui);
+    const { container } = render(layout === "compact" ? <Rail params={{ workspaceSection: "agents" }} /> : <Rail />);
+    expect(container.querySelector(".nx-sess-title :is(.nx-av-mark, [data-harness])")).toBeNull();
+    const dexter = screen.getByRole("button", { name: /dexter/ });
+    expect(dexter.querySelectorAll('[data-harness]')).toHaveLength(1);
+    expect(dexter.querySelector('.nx-agent-ident-wrap .nx-av-mark[data-presence="on"] [data-harness="codex"]')).toBeTruthy();
+    expect(dexter.getAttribute("aria-description")).toBe("Codex · Online");
+    const antigravityRow = screen.getByRole("button", { name: /quill/ });
+    expect(antigravityRow.querySelector('.nx-av-mark[data-presence="busy"] [data-harness="agy"]')).toBeTruthy();
+    expect(antigravityRow.getAttribute("aria-description")).toBe("Antigravity · Working");
+    const sue = screen.getByRole("button", { name: /sue/ });
+    expect(sue.querySelectorAll("[data-harness]")).toHaveLength(1);
+    expect(sue.querySelector('.nx-agent-ident-wrap .nx-rail-harness[data-presence="off"] [data-harness="claude"]')).toBeTruthy();
+    expect(sue.getAttribute("aria-description")).toBe("Claude Code · Offline");
+    expect(screen.getByRole("button", { name: /^ann/ }).querySelector("[data-harness]")).toBeNull();
+  });
+
   it("bounds the local roster and allows expansion without changing the full Nexus rail", () => {
     const { ui } = makeUi();
     vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
@@ -468,6 +496,10 @@ describe("NexusRailSection launch affordance", () => {
       expect(localRow.textContent).not.toContain("s_shared");
       expect(localRow.querySelector(".nx-agent-waiting-dot")).toBeTruthy();
       expect(peerRow.querySelector(".nx-agent-waiting-dot")).toBeNull();
+      expect(localRow.querySelector('.nx-av-mark [data-harness="claude"]')).toBeTruthy();
+      expect(peerRow.querySelector('.nx-av-mark [data-harness="other"]')).toBeTruthy();
+      expect(peerRow.querySelector(".nx-remote-avatar-mark")).toBeTruthy();
+      expect(peerRow.querySelector(".nx-on")).toBeNull();
     } finally {
       releaseLocal();
     }
@@ -786,7 +818,7 @@ describe("NexusRailSection launch affordance", () => {
     // 4. Stopped Alpha (even with stale member.presence="busy" and turnActive=true) -> Stopped + off dot (NEVER busy).
     const stoppedRow = screen.getByRole("button", { name: /ada/i });
     expect(screen.getByTestId("nexus-rail-lifecycle-agent-stopped").textContent).toBe("Stopped");
-    expect(stoppedRow.querySelector('.nx-av-mark[data-presence="off"]')).toBeTruthy();
+    expect(stoppedRow.querySelector('.nx-av-mark[data-presence="off"] [data-harness="codex"]')).toBeTruthy();
     expect(stoppedRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
 
     // 5. Offline member (even with stale currentWork and turnActive=true) -> Offline + off dot.
@@ -799,6 +831,7 @@ describe("NexusRailSection launch affordance", () => {
     const rexRow = screen.getByRole("button", { name: /rex/i });
     expect(screen.getByTestId("nexus-rail-unreachable-rex").textContent).toBe("Unreachable");
     expect(rexRow.querySelector('.nx-av-mark[data-presence="off"]')).toBeTruthy();
+    expect(rexRow.querySelector("[data-harness]")).toBeNull();
     expect(rexRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Remote · box2" }));
@@ -832,6 +865,14 @@ describe("NexusRailSection launch affordance", () => {
     expect(vonRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
     expect(vonRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
 
+    // The same harness remains identifiable while the agent goes offline and reconnects.
+    setMemberPresence("agent-von", "offline");
+    expect(vonRow.querySelector('.nx-rail-harness[data-presence="off"] [data-harness="codex"]')).toBeTruthy();
+    expect(vonRow.getAttribute("aria-description")).toBe("Codex · Offline");
+    setMemberPresence("agent-von", "online");
+    expect(vonRow.querySelector('.nx-rail-harness[data-presence="on"] [data-harness="codex"]')).toBeTruthy();
+    expect(vonRow.getAttribute("aria-description")).toBe("Codex · Online");
+
     // Gateway offline precedence shows readOnly fallback (Idle, no presence dot).
     act(() => {
       currentSnapshot = {
@@ -843,6 +884,7 @@ describe("NexusRailSection launch affordance", () => {
     });
     expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
     expect(dexterRow.querySelector(".nx-av-mark")).toBeNull();
+    expect(dexterRow.querySelector("[data-harness]")).toBeNull();
   });
 
   it("Control (4): does not re-arm Working/busy on remount with retained nativeOpen/turnActive until fresh observation arrives", () => {

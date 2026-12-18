@@ -56,6 +56,7 @@ import {
   isStaticWindowTab,
   leafHoldingSurface,
   leafTabIds,
+  mainPaneLeaf,
   treeLeaves,
   resolvePaneTarget,
   type PaneEdge,
@@ -1035,12 +1036,15 @@ export function defaultRegionTree(
   return { tree: placeholder.leaf, surfaces: [placeholder.surface], activeSurfaceId: placeholder.surface.id };
 }
 
+/** The title of the chat a fresh layout starts with. */
+const NEW_CONVERSATION_TITLE = "New conversation";
+
 export function createDefaultLayout(ids: IdFactory): WorkbenchLayoutState {
   const rootChat = materializeSurface(
     {
       kind: "chat",
       navProvenance: EXEMPT_LAYOUT_BOOTSTRAP,
-      title: "New conversation",
+      title: NEW_CONVERSATION_TITLE,
     },
     "main",
     ids,
@@ -1079,6 +1083,19 @@ export function createDefaultLayout(ids: IdFactory): WorkbenchLayoutState {
     surfaces,
     floating: [],
     maximized: null,
+  };
+}
+
+/**
+ * T-1806 (T-910 story 4): a pop-out's first layout. The same layout model as the main
+ * window, one per OS window; its left region stays closed (a pop-out draws its own slim
+ * rail, if its window type has one, instead of the main window's rail).
+ */
+export function createPopoutLayout(ids: IdFactory): WorkbenchLayoutState {
+  const base = createDefaultLayout(ids);
+  return {
+    ...base,
+    regions: { ...base.regions, left: { ...base.regions.left, mode: "closed" } },
   };
 }
 
@@ -2773,6 +2790,67 @@ export function sameThingInLeaf(
   return null;
 }
 
+/**
+ * T-1806 (T-910 story 4): one instance per thing across OS windows. A tab open in another
+ * window matches an open only when they name the same subject: the same tab, the same
+ * chat (binding or session), the same terminal endpoint, the same app page, the same
+ * plugin view (with its dedupe params). Kind-only seats are per window and never match
+ * across windows: each window has its own Files and Browser tabs (static tabs), Settings,
+ * logs and pickers; takeovers and the Brief stay where they are.
+ */
+export function surfaceMatchesOpenInputInAnotherWindow(
+  surface: SurfaceInstance,
+  rawInput: SurfaceOpenInput,
+): boolean {
+  const input = normalizeSurfaceOpenInput(rawInput);
+  if (surface.presentation === "inspector" || surface.regionClaim === "exclusive") return false;
+  if (input.regionClaim === "exclusive") return false;
+  if (input.surfaceId && surface.id === input.surfaceId) return true;
+  if (surface.kind !== input.kind) return false;
+  // A native chat is its exact session, however each side spells it (a bare session id
+  // or its normalized egregore.session binding).
+  const sessionOf = (source: { sessionId?: string; chatBinding?: SurfaceInstance["chatBinding"] }) =>
+    (typeof source.sessionId === "string" && source.sessionId.trim()) ||
+    egregoreSessionIdFromTargetBinding(source.chatBinding) ||
+    "";
+  if (input.kind === "chat") {
+    const a = sessionOf(input);
+    const b = sessionOf(surface);
+    if (a && b) return a === b;
+  }
+  if (input.chatBinding || surface.chatBinding) {
+    return (
+      Boolean(input.chatBinding && surface.chatBinding && chatPaneBindingEquals(input.chatBinding, surface.chatBinding)) ||
+      matchesProvedNameOnlyNexusConversation(surface, input)
+    );
+  }
+  if (input.terminalBinding || surface.terminalBinding) {
+    const a = input.terminalBinding?.endpoint;
+    const b = surface.terminalBinding?.endpoint;
+    return Boolean(a && b && terminalEndpointRefEquals(a, b));
+  }
+  if (input.kind === "chat") return false;
+  const dedupeHolds = !input.dedupeParams?.some(
+    (key) => !sameDurableValue(surface.params?.[key], input.params?.[key]),
+  );
+  if (input.kind === "page") {
+    return (
+      input.params?.contributionId !== undefined &&
+      sameDurableValue(surface.params?.contributionId, input.params?.contributionId) &&
+      dedupeHolds
+    );
+  }
+  if (input.kind === "extension") {
+    return (
+      Boolean(input.extensionId && input.extensionSurfaceId) &&
+      surface.extensionId === input.extensionId &&
+      surface.extensionSurfaceId === input.extensionSurfaceId &&
+      dedupeHolds
+    );
+  }
+  return false;
+}
+
 export type OpenTabLocation =
   | { placement: "tiled"; surface: SurfaceInstance; regionId: RegionId }
   | { placement: "parked"; surface: SurfaceInstance; regionId: RegionId }
@@ -4339,31 +4417,8 @@ export function moveTab(
     return state;
   }
 
-  // Take the tab out of where it is (a floating one leaves its overlay below).
-  let next: WorkbenchLayoutState = state;
-  if (sourceRegionId) {
-    const source = cloneRegion(state.regions[sourceRegionId]);
-    const sourceTree = source.tree ? closeLeaf(source.tree, surfaceId) : null;
-    if (sourceTree === null && isOptionalRegion(sourceRegionId)) {
-      next = withRegion(next, sourceRegionId, {
-        ...source,
-        mode: "closed",
-        tree: null,
-        previousTree: null,
-        activeSurfaceId: null,
-      });
-    } else {
-      next = withRegion(next, sourceRegionId, {
-        ...source,
-        tree: sourceTree,
-        activeSurfaceId: survivingSelection(sourceTree, source.activeSurfaceId),
-      });
-    }
-  }
-  next = {
-    ...next,
-    floating: next.floating.filter((overlay) => overlay.ref.surfaceId !== surfaceId),
-  };
+  // Take the tab out of where it is (a floating one leaves its overlay too).
+  let next = takeTabOut(state, surfaceId, sourceRegionId);
 
   // Put it in the target pane.
   const targetRegion = cloneRegion(next.regions.main);
@@ -4415,6 +4470,152 @@ export function moveTab(
   next = purgeSurfaceFromPreservedTrees(next, surfaceId);
   next = ensureMainInvariant(next, ids);
   return clearOrphanMaximized(removeUnreferencedSurfaces(next));
+}
+
+/** Take a tab out of its region (and any float), keeping nothing of it there: an emptied
+ * optional region closes with no tree to restore. Shared by moveTab and releaseTab. */
+function takeTabOut(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+  sourceRegionId: RegionId | null,
+): WorkbenchLayoutState {
+  let next: WorkbenchLayoutState = state;
+  if (sourceRegionId) {
+    const source = cloneRegion(state.regions[sourceRegionId]);
+    const sourceTree = source.tree ? closeLeaf(source.tree, surfaceId) : null;
+    if (sourceTree === null && isOptionalRegion(sourceRegionId)) {
+      next = withRegion(next, sourceRegionId, {
+        ...source,
+        mode: "closed",
+        tree: null,
+        previousTree: null,
+        activeSurfaceId: null,
+      });
+    } else {
+      next = withRegion(next, sourceRegionId, {
+        ...source,
+        tree: sourceTree,
+        activeSurfaceId: survivingSelection(sourceTree, source.activeSurfaceId),
+      });
+    }
+  }
+  return {
+    ...next,
+    floating: next.floating.filter((overlay) => overlay.ref.surfaceId !== surfaceId),
+  };
+}
+
+/**
+ * Whether a tab may leave this window for another OS window (T-1806, T-910 story 4): the
+ * same tabs that may move between panes (moveTab's rule): not a takeover, not the Brief
+ * or a Brief companion, not a locked tab (the main chat lane, shown as Workspace when the
+ * chat is off), not a left-rail pane. An in-window float may leave too.
+ */
+export function canTabLeaveWindow(state: WorkbenchLayoutState, surfaceId: string): boolean {
+  const surface = state.surfaces[surfaceId];
+  if (!surface) return false;
+  if (surface.regionClaim === "exclusive" || surface.companionOf) return false;
+  if (surface.presentation === "inspector" || surface.closePolicy === "locked") return false;
+  const regionId = findSurfaceRegion(state, surfaceId);
+  if (regionId) return regionId !== "left";
+  return state.floating.some((overlay) => overlay.ref.surfaceId === surfaceId);
+}
+
+/**
+ * T-1806 (T-910 story 4): the tab has moved to another OS window. It leaves this window
+ * entirely: no kept tree restores it here and no surface record stays behind (unlike a
+ * close, which keeps a closed rail's tree to restore). Main is never left empty (its
+ * filler applies).
+ */
+export function releaseTab(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+  ids: IdFactory,
+): WorkbenchLayoutState {
+  const regionId = findSurfaceRegion(state, surfaceId);
+  const floating = state.floating.some((overlay) => overlay.ref.surfaceId === surfaceId);
+  if (!state.surfaces[surfaceId] || (!regionId && !floating)) return state;
+  let next = takeTabOut(state, surfaceId, regionId);
+  if (next.maximized?.surfaceId === surfaceId) next = clearMaximizedState(next);
+  next = purgeSurfaceFromPreservedTrees(next, surfaceId);
+  if (next.activeSurfaceId === surfaceId || !next.surfaces[next.activeSurfaceId]) {
+    const mainActive = next.regions.main.activeSurfaceId;
+    if (mainActive) next = { ...next, activeRegionId: "main", activeSurfaceId: mainActive };
+  }
+  next = ensureMainInvariant(next, ids);
+  const { [surfaceId]: _released, ...surfaces } = next.surfaces;
+  next = { ...next, surfaces };
+  return clearOrphanMaximized(removeUnreferencedSurfaces(next));
+}
+
+/** Main's filler: the fresh "New conversation" a window gets when nothing else is open. */
+export function isPristineFiller(surface: SurfaceInstance | undefined): boolean {
+  return Boolean(
+    surface &&
+      surface.kind === "chat" &&
+      !surface.chatBinding &&
+      !surface.sessionId?.trim() &&
+      !surface.extensionId &&
+      (surface.title === DEFAULT_TITLES.chat || surface.title === NEW_CONVERSATION_TITLE),
+  );
+}
+
+/** The tabs a window really holds: its work-area and rail tabs and its in-window floats,
+ * without main's filler. */
+export function windowTabIds(state: WorkbenchLayoutState): string[] {
+  const ids: string[] = [];
+  for (const regionId of ["main", "bottom", "right"] as const) {
+    const region = state.regions[regionId];
+    for (const id of surfaceIdsInTree(region?.tree ?? null)) {
+      if (!isPristineFiller(state.surfaces[id]) && !ids.includes(id)) ids.push(id);
+    }
+  }
+  for (const overlay of state.floating) {
+    const id = overlay.ref.surfaceId;
+    if (state.surfaces[id] && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * T-1806 (T-910 story 4): a tab arriving from another OS window. It keeps its surface id
+ * (so the state it brought, keyed by that id, is its own) and lands like any open: in its
+ * kind's default pane, or focused where an identical tab already is. In a window that
+ * already holds work (the main window taking tabs back), it tabs in beside main's shown
+ * thing instead of replacing it. With `replaceFiller` (a pop-out), a window whose main
+ * holds only its filler gives that seat to the arrival, whatever its kind.
+ */
+export function adoptTab(
+  state: WorkbenchLayoutState,
+  input: SurfaceOpenInput,
+  ids: IdFactory,
+  options: { replaceFiller?: boolean } = {},
+): OpenTabResult {
+  const fillers = surfaceIdsInTree(state.regions.main.tree).filter((id) => isPristineFiller(state.surfaces[id]));
+  const onlyFiller = Boolean(options.replaceFiller) && fillers.length > 0 && windowTabIds(state).length === 0;
+  const opened = openTab(state, { ...input, navProvenance: EXEMPT_PANE_TAB_OPEN }, ids, onlyFiller ? {} : { asTab: true });
+  if (!opened.surfaceId || !onlyFiller) return opened;
+  let next = opened.state;
+  // A rail kind (Files, Browser) that opened in the rail takes main's seat instead.
+  const mainLeaf = mainPaneLeaf(next);
+  if (mainLeaf && findSurfaceRegion(next, opened.surfaceId) !== "main") {
+    next = moveTab(next, opened.surfaceId, { kind: "tab", leafId: mainLeaf.id }, ids);
+  }
+  for (const filler of fillers) {
+    if (filler === opened.surfaceId || !next.surfaces[filler]) continue;
+    const regionId = findSurfaceRegion(next, filler);
+    if (!regionId) continue;
+    next = takeTabOut(next, filler, regionId);
+    const { [filler]: _filler, ...surfaces } = next.surfaces;
+    next = { ...next, surfaces };
+  }
+  next = ensureMainInvariant(next, ids);
+  next = clearOrphanMaximized(removeUnreferencedSurfaces(next));
+  if (next.surfaces[opened.surfaceId]) {
+    const regionId = findSurfaceRegion(next, opened.surfaceId);
+    if (regionId) next = { ...next, activeRegionId: regionId, activeSurfaceId: opened.surfaceId };
+  }
+  return { ...opened, state: next };
 }
 
 /**

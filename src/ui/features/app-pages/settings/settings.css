@@ -2063,6 +2063,15 @@
     flex: none;
   }
 
+  /* T-1768: on a narrow pane the count and Reset drop below the title and hint. */
+  .lens-settings-group-head:has(> .lens-job-role-group-actions) {
+    flex-wrap: wrap;
+  }
+
+  .lens-settings-group-head:has(> .lens-job-role-group-actions) > :first-child {
+    flex: 1 1 16rem; /* lens-style-allow: wrap point for the Role library head */
+  }
+
   .lens-job-role-count-tag {
     font-family: var(--lens-font-code);
     font-size: var(--lens-text-micro);

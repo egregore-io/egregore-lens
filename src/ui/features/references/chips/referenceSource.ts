@@ -1,5 +1,6 @@
 // The destination named by the chip menu and its peek.
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
+import { openFileInOtherWindow } from "@/stores/workbench/windows/osWindows";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import type { LensRuntimeContract } from "@/runtime";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
@@ -91,6 +92,8 @@ export function openFileInApp(
   line?: number,
 ): void {
   routeFileOpen(path, () => {
+    // T-1806 (T-910 story 4): open only in another window's Files tab: that window comes forward.
+    if (openFileInOtherWindow(path)) return;
     const activatedSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true, filesMode: "edit" });
     const targetSurfaceId =
       activatedSurfaceId ??
@@ -141,7 +144,10 @@ export async function goToSource(target: SourceTarget, context: SourceContext): 
   }
   if (target.kind === "file") {
     if (context.navigation && parseProjectDataFilePath(target.path)) {
-      if (await openProjectPageFromFilePath(target.path, { navigation: context.navigation })) {
+      if (await openProjectPageFromFilePath(target.path, {
+          navigation: context.navigation,
+          readDoc: context.runtime?.projects?.readDoc ?? null,
+        })) {
         return true;
       }
     }

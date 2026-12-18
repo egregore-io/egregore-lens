@@ -24,7 +24,9 @@ describe("a long rail tab title ends in an ellipsis", () => {
   it("lets a tab shrink inside the strip, its title giving way with an ellipsis", () => {
     const tab = declarations('.lens-header-side-tabs .lens-button[role="tab"]:not(.lens-header-brief-tab)');
     expect(tab["flex-shrink"]).toBe("1");
-    expect(tab["min-inline-size"]).toBe("0");
+    // Do not shrink the icon and close control away when several tickets are open.
+    expect(tab["min-inline-size"]).toBe("min(5em, 100%)");
+    expect(declarations(".lens-header-side-tabs")["overflow-x"]).toBe("auto");
     const label = declarations('.lens-header-side-tabs .lens-button[role="tab"] .lens-header-pane-tab-label');
     expect(label["max-inline-size"]).toBe("100%");
     expect(label.overflow).toBe("hidden");

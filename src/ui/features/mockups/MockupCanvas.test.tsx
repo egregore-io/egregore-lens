@@ -223,6 +223,55 @@ describe("MockupCanvas (C47 N1)", () => {
     fireEvent.keyDown(screen.getByDisplayValue("Quiet hours"), { key: "Escape" });
     expect(onTextEditActive).toHaveBeenLastCalledWith(false);
   });
+
+  it("passes resolved Lens accent, contrast, and scale to mockupPick and updates on lens:appearance-changed and theme <style> changes", async () => {
+    const appearanceStyle = document.createElement("style");
+    appearanceStyle.id = "lens-appearance-css";
+    appearanceStyle.textContent = ":root { --lens-accent: #16a34a; --lens-text-on-accent: #111111; --lens-font-ui-size: 24px; }";
+    document.head.appendChild(appearanceStyle);
+    const themeStyle = document.createElement("style");
+    themeStyle.id = "lens-theme-css";
+    document.head.appendChild(themeStyle);
+    try {
+      const p = props({ picking: true });
+      render(<MockupCanvas {...p} />);
+      guestReady();
+      expect(mockupPick).toHaveBeenLastCalledWith({
+        webContentsId: 7,
+        targets: [],
+        picking: true,
+        theme: { accent: "#16a34a", onAccent: "#111111", scale: 1.412 },
+      });
+
+      // Live Appearance update via <style id="lens-appearance-css"> + lens:appearance-changed (no html.style mutation).
+      await act(async () => {
+        appearanceStyle.textContent = ":root { --lens-accent: #d97706; --lens-text-on-accent: #111111; --lens-font-ui-size: 14px; }";
+        window.dispatchEvent(new CustomEvent("lens:appearance-changed"));
+        await Promise.resolve();
+      });
+      expect(mockupPick).toHaveBeenLastCalledWith({
+        webContentsId: 7,
+        targets: [],
+        picking: true,
+        theme: { accent: "#d97706", onAccent: "#111111", scale: 0.824 },
+      });
+
+      // Live theme update via <style id="lens-theme-css"> mutation alone (without lens:appearance-changed or html.style).
+      await act(async () => {
+        themeStyle.textContent = ":root { --lens-accent: #e11d48; --lens-text-on-accent: #ffffff; --lens-font-ui-size: 17px; }";
+        await Promise.resolve();
+      });
+      expect(mockupPick).toHaveBeenLastCalledWith({
+        webContentsId: 7,
+        targets: [],
+        picking: true,
+        theme: { accent: "#e11d48", onAccent: "#ffffff", scale: 1 },
+      });
+    } finally {
+      appearanceStyle.remove();
+      themeStyle.remove();
+    }
+  });
 });
 
 it("lays the mock-up out between phone and desktop widths", () => {

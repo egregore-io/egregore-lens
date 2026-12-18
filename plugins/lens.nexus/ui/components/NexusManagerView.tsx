@@ -4,13 +4,14 @@
  * Talks strictly to Gateway's neutral `/api/v1/accounts*` and
  * `/api/v1/identities/:agentId/accounts/*` contract through `lens.nexus`
  * backend commands. Works with any installed `accounts.provider` plugin,
- * shows "Accounts unavailable" when none is installed, has no login/OAuth UI
- * and never names a third-party accounts plugin. Accounts and agents are
+ * shows "Accounts unavailable" when none is installed and never names a
+ * third-party accounts plugin. Add account / Sign in again start the
+ * harness's own login through Nexus (AccountSignIn); Lens handles no OAuth. Accounts and agents are
  * addressed by id, never by label.
  */
 import { AccessLead, InsetBox } from "./access/AccessKit";
 import { FormField } from "@/ui/design/patterns/forms";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowUpRight,
   Clock,
@@ -19,6 +20,7 @@ import {
   FolderLock,
   Gauge,
   Link2,
+  LogIn,
   Pause,
   Play,
   Plus,
@@ -44,6 +46,8 @@ import {
   type PluginBackend,
 } from "../nexusManagerApi";
 import { HarnessMark } from "./HarnessMark";
+import { AccountSignInDialog, ProxyField, type SignInTarget } from "./AccountSignIn";
+import { displayProxyUrl, parseProxyUrl, type SignInHost } from "../accountSignIn";
 import {
   AllowanceReading,
   accountWindows,
@@ -95,6 +99,9 @@ export interface NexusManagerViewProps {
   initialAgentId?: string;
   initialSection?: NexusManagerSection;
   availableIdentities?: NexusManagerMemberOption[];
+  addAccountRequest?: string;
+  onAccountRequestHandled?: () => void;
+  signIn?: SignInHost;
 }
 
 export function normalizeNexusManagerSection(raw: unknown): NexusManagerSection {
@@ -156,8 +163,9 @@ function agentNames(account: AccountView) {
 }
 
 function accountSubline(account: AccountView) {
-  if (account.status === "pending_signin") return "Open the harness to finish signing in";
   const names = agentNames(account);
+  if (account.status === "pending_signin")
+    return [...names, "Open the harness to finish signing in"].join(" · ");
   return names.length ? names.join(", ") : "No agents yet";
 }
 
@@ -169,6 +177,9 @@ export function NexusManagerView({
   initialAgentId,
   initialSection = "accounts",
   availableIdentities = [],
+  signIn,
+  addAccountRequest,
+  onAccountRequestHandled,
 }: NexusManagerViewProps) {
   const client = useMemo(() => createNexusManagerClient(backend), [backend]);
   const [section, setSection] = useState<NexusManagerSection>(initialSection);
@@ -186,6 +197,27 @@ export function NexusManagerView({
   const [prefs, setPrefs] = useState<NexusManagerPreferences>(() =>
     loadNexusManagerPreferences(),
   );
+  const [signInTarget, setSignInTarget] = useState<SignInTarget | null>(null);
+  const addAccount = signIn ? () => setSignInTarget({}) : undefined;
+  const consumedRequest = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!addAccountRequest || consumedRequest.current === addAccountRequest) return;
+    consumedRequest.current = addAccountRequest;
+    setPage({ kind: "tab" });
+    setSection("accounts");
+    if (signIn) setSignInTarget({});
+    onAccountRequestHandled?.();
+  }, [addAccountRequest, onAccountRequestHandled, signIn]);
+  const signInDialog =
+    signIn && signInTarget ? (
+      <AccountSignInDialog
+        host={signIn}
+        target={signInTarget}
+        onClose={() => setSignInTarget(null)}
+        onSignedIn={() => void refresh()}
+        onAssigned={() => void refresh()}
+      />
+    ) : null;
 
   useEffect(() => {
     setSection(initialSection);
@@ -193,17 +225,20 @@ export function NexusManagerView({
     setError(null);
   }, [initialSection, initialAgentId]);
 
+  const refreshRevision = useRef(0);
   const refresh = useCallback(async () => {
+    const revision = ++refreshRevision.current;
     setLoading(true);
     setLoadError(null);
     try {
       const res = await client.listAccounts();
+      if (revision !== refreshRevision.current) return;
       setProviderAvailable(res.providerAvailable);
       setAccounts(Array.isArray(res.accounts) ? res.accounts : []);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : String(err));
+      if (revision === refreshRevision.current) setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (revision === refreshRevision.current) setLoading(false);
     }
   }, [client]);
 
@@ -332,6 +367,12 @@ export function NexusManagerView({
   const accountPage = page.kind === "account" ? byId.get(page.id) : undefined;
   const providerMissing =
     providerAvailable === false && (section === "accounts" || section === "usage");
+  const addButton = (
+    <Button variant="primary" disabled={!addAccount || providerMissing} onClick={addAccount}>
+      <Plus size={14} aria-hidden="true" />
+      Add account
+    </Button>
+  );
   const header = accountPage
     ? {
         leading: <HarnessMark harness={accountPage.harness} size={22} />,
@@ -339,7 +380,7 @@ export function NexusManagerView({
         subtitle: "This account was discovered on the current machine.",
       }
     : providerMissing
-      ? { title: "Accounts unavailable", subtitle: "No accounts provider is connected." }
+      ? { title: "Accounts unavailable", subtitle: "No accounts provider is connected.", actions: section === "accounts" ? addButton : undefined }
       : page.kind === "strip"
         ? {
             title: "Usage strip",
@@ -348,12 +389,15 @@ export function NexusManagerView({
         : {
             accounts: {
               title: "Accounts",
-              subtitle: "Manage the sign-ins Nexus found on this machine.",
+              subtitle: signIn ? "Manage the sign-ins Nexus found on this machine." : "Sign-in is unavailable here. Open Nexus on the host machine to add an account.",
               actions: (
-                <Button variant="outline" disabled={loading || busy} onClick={() => void refresh()}>
-                  <RefreshCw size={14} aria-hidden="true" />
-                  Check again
-                </Button>
+                <>
+                  <Button variant="outline" disabled={loading || busy} onClick={() => void refresh()}>
+                    <RefreshCw size={14} aria-hidden="true" />
+                    Check again
+                  </Button>
+                  {addButton}
+                </>
               ),
             },
             usage: {
@@ -413,6 +457,7 @@ export function NexusManagerView({
           openAllowance={() => goTab("usage")}
           openAttach={(id) => openAttach(id)}
           openIdentities={() => goTab("identities")}
+          addAccount={addAccount}
         />
       );
     else if (page.kind === "strip")
@@ -459,6 +504,8 @@ export function NexusManagerView({
         openAttach={() => openAttach(accountPage.id)}
         onOpenProfile={onOpenProfile}
         rename={(label) => void run(() => client.renameAccount(accountPage.id, label))}
+        setProxy={(proxyUrl) => void run(() => client.setAccountProxy(accountPage.id, proxyUrl))}
+        signInAgain={signIn ? () => setSignInTarget({ account: accountPage }) : undefined}
         setPaused={(paused) =>
           void run(() =>
             paused ? client.pauseAccount(accountPage.id) : client.resumeAccount(accountPage.id),
@@ -524,6 +571,7 @@ export function NexusManagerView({
       />
       {errorBanner}
       {body}
+      {signInDialog}
     </DetailPage>
   );
 }
@@ -538,6 +586,7 @@ function AccountsTab({
   openAllowance,
   openAttach,
   openIdentities,
+  addAccount,
 }: {
   accounts: AccountView[];
   shared: AccountView[];
@@ -548,13 +597,14 @@ function AccountsTab({
   openAllowance: () => void;
   openAttach: (id: string) => void;
   openIdentities: () => void;
+  addAccount?: () => void;
 }) {
   const [query, setQuery] = useState("");
   if (!accounts.length)
     return (
       <StatePanel
         title="No accounts found on this machine yet"
-        body="Sign in to a harness, then check again."
+        body={addAccount ? "Add an account to sign in to a harness." : "Sign in to a harness, then check again."}
       />
     );
   const term = query.trim().toLowerCase();
@@ -763,6 +813,8 @@ function AccountPage({
   openAttach,
   onOpenProfile,
   rename,
+  setProxy,
+  signInAgain,
   setPaused,
   detach,
   refreshUsage,
@@ -777,16 +829,24 @@ function AccountPage({
   openAttach: () => void;
   onOpenProfile?: (agentId: string) => void;
   rename: (label: string) => void;
+  setProxy: (proxyUrl: string | null) => void;
+  signInAgain?: () => void;
   setPaused: (paused: boolean) => void;
   detach: (agentId: string) => void;
   refreshUsage: () => void;
 }) {
   const [label, setLabel] = useState(account.label);
+  const savedProxy = displayProxyUrl(account.proxyUrl);
+  const [proxy, setProxyDraft] = useState(savedProxy);
+  const [proxyError, setProxyError] = useState<string | null>(null);
   const [confirmPause, setConfirmPause] = useState(false);
   const [detaching, setDetaching] = useState<string | null>(null);
   useEffect(() => setLabel(account.label), [account.label]);
+  useEffect(() => setProxyDraft(savedProxy), [savedProxy]);
   const paused = account.status === "disabled";
   const draft = label.trim();
+  const proxyChanged = proxy.trim() !== savedProxy;
+  const labelChanged = Boolean(draft) && draft !== account.label;
   const checked = agoWords(account.lastVerifiedAt);
   return (
     <div className="nx-split" data-testid="nexus-manager-account" data-account-ref={account.id}>
@@ -796,7 +856,16 @@ function AccountPage({
             className="nx-mgr-form"
             onSubmit={(event) => {
               event.preventDefault();
-              if (draft && draft !== account.label) rename(draft);
+              if (proxyChanged) {
+                const parsed = parseProxyUrl(proxy);
+                if ("error" in parsed) {
+                  setProxyError(parsed.error);
+                  return;
+                }
+                setProxyError(null);
+                setProxy(parsed.value);
+              }
+              if (labelChanged) rename(draft);
             }}
           >
             <FormField className="nx-field" label="Display name">
@@ -807,13 +876,26 @@ function AccountPage({
                 onChange={(event) => setLabel(event.currentTarget.value)}
               />
             </FormField>
+            <ProxyField
+              className="nx-field"
+              value={proxy}
+              onChange={setProxyDraft}
+              error={proxyError}
+              disabled={busy}
+            />
             <p className="nx-panel-note">
               Renaming this account keeps its agents, allowance and pins intact.
             </p>
             <div className="nx-page-actions">
-              <Button type="submit" variant="primary" disabled={busy || !draft || draft === account.label}>
-                Save label
+              <Button type="submit" variant="primary" disabled={busy || !draft || (!labelChanged && !proxyChanged)}>
+                Save
               </Button>
+              {signInAgain ? (
+                <Button type="button" variant="outline" disabled={busy} onClick={signInAgain}>
+                  <LogIn size={14} aria-hidden="true" />
+                  Sign in again
+                </Button>
+              ) : null}
               {paused ? (
                 <Button type="button" variant="outline" disabled={busy} onClick={() => setPaused(false)}>
                   <Play size={14} aria-hidden="true" />

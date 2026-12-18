@@ -31,14 +31,15 @@ const mockUsageState: { value: UsageData } = {
   } as unknown as UsageData,
 };
 
-vi.mock("@/ports/usage/UsagePort", () => ({
-  useUsage: () => mockUsageState.value,
-}));
-
-vi.mock("@/stores/workbench/usageStrip/usageStripStore", () => ({
-  useUsageStripPreference: () => null,
-  saveUsageStripPreference: vi.fn(async () => {}),
-}));
+vi.mock("@/ports/usage/UsagePort", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/ports/usage/UsagePort")>();
+  return {
+    ...actual,
+    useUsage: () => mockUsageState.value,
+    useUsageStripPreference: () => null,
+    saveUsageStripPreference: vi.fn(() => true),
+  };
+});
 
 afterEach(() => {
   cleanup();

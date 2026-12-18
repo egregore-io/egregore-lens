@@ -6,7 +6,15 @@ import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/ui/design/primitives";
 import { ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
-import { listRegisteredProjectIntegrations, surfaceUserActionError } from "@/ui/extensions/host";
+import {
+  listRegisteredProjectIntegrations,
+  surfaceUserActionError,
+} from "@/ui/extensions/host";
+import {
+  getCachedProjectManagerSafe,
+  readProjectManagerCachedSafe,
+  seedProjectManagerCacheSafe,
+} from "./projectReadCacheAccess";
 import { officialProjectIntegration, type ProjectDependencyState } from "./projectDependencyState";
 
 // The plugin receives opaque presentation elements. The Projects host alone
@@ -31,24 +39,27 @@ export function ProjectManagerControl({ projectId, links, provider, children }: 
   provider: Extract<ProjectDependencyState, { status: "ready" }> | null;
 }) {
   const projects = useLensRuntime().projects;
-  const [manager, setManager] = useState<ProjectManagerState | null>(null);
+  const [manager, setManager] = useState<ProjectManagerState | null>(
+    () => getCachedProjectManagerSafe(projects, projectId),
+  );
   const [saving, setSaving] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
   const [retry, setRetry] = useState(0);
 
   const apply = useCallback((state: ProjectManagerState) => {
     if (state.project_id === projectId) {
+      seedProjectManagerCacheSafe(projects, projectId, state);
       setManager(previous => previous && previous.revision > state.revision ? previous : state);
       setReadFailed(false);
     }
-  }, [projectId]);
+  }, [projectId, projects]);
 
   // Every dashboard link read (including a projects_changed refresh) gets
   // the matching designation. A late read cannot undo a newer write.
   useEffect(() => {
     if (!links) return;
     let live = true;
-    Promise.resolve().then(() => projects.getManager(projectId)).then(
+    readProjectManagerCachedSafe(projects, projectId).then(
       state => { if (live) apply(state); },
       () => { if (live) setReadFailed(true); },
     );

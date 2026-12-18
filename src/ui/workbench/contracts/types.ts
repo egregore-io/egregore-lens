@@ -876,7 +876,7 @@ export type ChatToolsAddOnCapability = {
   setToolCallRaw?(id: string, raw: boolean): void;
 };
 
-export type ChatAttachmentKind = "image";
+export type ChatAttachmentKind = "image" | "file";
 
 export type ChatAttachmentsAddOnCapability = {
   kinds: readonly ChatAttachmentKind[];

@@ -1,0 +1,24 @@
+{
+  "name": "valid-peeks",
+  "folder": "lens.validpeeks",
+  "valid": true,
+  "raw": {
+    "id": "lens.validpeeks",
+    "name": "Valid peeks",
+    "version": "0.1.0",
+    "frontend": { "entry": "ui/index.js" },
+    "contributes": {
+      "surfaces": [
+        { "id": "detail", "label": "Detail", "slot": "main", "chrome": "main", "headerInset": "offset" }
+      ],
+      "referenceKinds": [
+        { "id": "agent", "title": "Agent", "grammar": "at-name", "surface": "detail" }
+      ],
+      "peeks": [
+        { "id": "agent", "version": 1, "mode": "custom", "referenceKind": "agent" },
+        { "id": "track", "version": 1, "mode": "description" }
+      ]
+    },
+    "capabilities": []
+  }
+}

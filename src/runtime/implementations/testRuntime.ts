@@ -52,6 +52,7 @@ export function createTestRuntime(
       pickImageFilePath: async () => undefined,
       getPathForFile: () => null,
       writeImageAttachment: async () => undefined,
+      writeFileAttachment: async () => undefined,
       runNativeWindowCommand: async () => {},
     },
     artifacts: {

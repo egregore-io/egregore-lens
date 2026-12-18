@@ -1,10 +1,10 @@
 <resources>
-    <style name="LensBase" parent="Theme.AppCompat.NoActionBar">
+    <style name="LensBase" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="android:windowBackground">@drawable/launch</item>
-        <item name="android:colorBackground">#101014</item>
-        <item name="android:statusBarColor">#101014</item>
-        <item name="android:navigationBarColor">#101014</item>
-        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorBackground">@color/lens_surface</item>
+        <item name="android:statusBarColor">@color/lens_surface</item>
+        <item name="android:navigationBarColor">@color/lens_surface</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
     <style name="AppTheme.NoActionBar" parent="LensBase" />
 </resources>

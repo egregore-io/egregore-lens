@@ -48,6 +48,8 @@ import {
   makeAgentBriefSurface,
   makeConversation,
   makeThreadBriefSurface,
+  registerNexusDraftCarrier,
+  registerNexusQueueTextCarrier,
 } from "./components/Conversation";
 import { makeConversationHeaderRightControls } from "./components/ChannelMembersHeader";
 import { connectBannerSilenceBackend } from "./bannerSilence";
@@ -62,6 +64,7 @@ import { makeRailSection } from "./components/RailSection";
 import { conversationTitle, NexusUi } from "./runtime";
 import { normalizeNexusChatBindingTarget } from "./exactAgentSideChat";
 import { createNexusTerminalProvider } from "./terminalProvider";
+import { SIGNIN_TERMINAL_PROVIDER_ID, createSignInTerminalProvider } from "./accountSignIn";
 import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
 import { bindNexusChat } from "./interop";
 import { createNexusReferenceOwners, loadedMessagesOf } from "./nexusReferences";
@@ -90,6 +93,8 @@ let disconnectBannerSilence: (() => void) | null = null;
 let activeUi: NexusUi | null = null;
 let unregisterRoleDriver: (() => void) | null = null;
 let unregisterCommentVoice: (() => void) | null = null;
+let unregisterDraftCarrier: (() => void) | null = null;
+let unregisterQueueTextCarrier: (() => void) | null = null;
 
 const plugin: LensPlugin = {
   activate(ctx) {
@@ -142,6 +147,11 @@ const plugin: LensPlugin = {
     // The Control Center's Roles tab acts on agents through this seat (T-646).
     unregisterRoleDriver?.();
     unregisterRoleDriver = registerRoleAgentDriver(createNexusRoleDriver(ui));
+    // T-1806 (T-910 story 4): a Nexus chat tab moving to another OS window takes its draft.
+    unregisterDraftCarrier?.();
+    unregisterDraftCarrier = registerNexusDraftCarrier(ui);
+    unregisterQueueTextCarrier?.();
+    unregisterQueueTextCarrier = registerNexusQueueTextCarrier(ui);
     unregisterConversationResolver?.();
     unregisterConversationResolver = ctx.chatPlane.registerResolver({
       id: "lens.nexus.conversation",
@@ -330,6 +340,17 @@ const plugin: LensPlugin = {
           events: ctx.events,
         }),
       );
+      // Account sign-in in a terminal tab: a fresh local shell that types
+      // Nexus's own sign-in command once.
+      const unregisterSignIn = ctx.terminal.registerProvider(
+        SIGNIN_TERMINAL_PROVIDER_ID,
+        createSignInTerminalProvider(),
+      );
+      const unregisterNexus = unregisterTerminalProvider;
+      unregisterTerminalProvider = () => {
+        unregisterNexus?.();
+        unregisterSignIn();
+      };
     }
 
     // Provider seam (session-brief Track D): claim agent-name brief targets
@@ -427,6 +448,10 @@ const plugin: LensPlugin = {
     disposePaletteItems = null;
     unregisterRoleDriver?.();
     unregisterRoleDriver = null;
+    unregisterDraftCarrier?.();
+    unregisterDraftCarrier = null;
+    unregisterQueueTextCarrier?.();
+    unregisterQueueTextCarrier = null;
     activeUi?.dispose();
     activeUi = null;
     disconnectBannerSilence?.();

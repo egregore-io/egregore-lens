@@ -137,6 +137,11 @@ function createMobilePeer(ws, options, budget) {
   const pending = new Map();
   const attachments = new Map();
   const desktop = createMobileDesktop(options, publish);
+  // T-1840: Each mobile peer gets a trusted observer ownership ID so desktop
+  // tab switches/observe_stop cannot kill a chat's live observer while the
+  // phone has it open, and disconnecting the phone cleanly releases its claim.
+  const observerClientId = "mobile-" + randomUUID();
+  let observedSessions = false;
   let opening = 0;
   let closed = false;
   let firstPing = true;
@@ -229,11 +234,32 @@ function createMobilePeer(ws, options, budget) {
 
   async function invoke(command, args, signal) {
     if (command === "nexus.voice_configure") throw new Error("Manage voice settings on desktop.");
+    if (command === "nexus.observe_release_client") throw new Error("Observer client release is host-managed.");
     if (command === "nexus.voice_models") {
       // Legacy mobile builds need only selection metadata, not private routes.
       const { models } = await options.invoke("nexus.model_registry", {}, signal);
       return { models: models.map(({ name, type, enabled }) =>
         ({ name, type, keyRef: enabled ? null : "secret://disabled" })) };
+    }
+    if (
+      (command === "nexus.prompt" || command === "nexus.steer") &&
+      args &&
+      typeof args === "object" &&
+      !Array.isArray(args) &&
+      Object.prototype.hasOwnProperty.call(args, "observerClientId")
+    ) {
+      const cleaned = { ...args };
+      delete cleaned.observerClientId;
+      args = cleaned;
+    } else if (
+      command === "nexus.observe_tail" ||
+      command === "nexus.observe_park" ||
+      command === "nexus.observe_stop"
+    ) {
+      if (command === "nexus.observe_tail") {
+        observedSessions = true;
+      }
+      args = { ...args, observerClientId };
     }
     const [domain, verb] = command.split(".");
     if ((domain === "lanes" || domain === "bus") && (verb === "subscribe" || verb === "unsubscribe")) {
@@ -386,6 +412,13 @@ function createMobilePeer(ws, options, budget) {
     inFlightReads.clear();
     subscriptions.clear();
     for (const event of channels.keys()) void release(event).catch(() => {});
+    if (observedSessions) {
+      observedSessions = false;
+      const released = cleanup.then(() =>
+        options.invoke("nexus.observe_release_client", { observerClientId }),
+      );
+      cleanup = released.catch(() => {});
+    }
     desktop.close();
     for (const [attachId, domain] of attachments) detach(domain, attachId);
     attachments.clear();

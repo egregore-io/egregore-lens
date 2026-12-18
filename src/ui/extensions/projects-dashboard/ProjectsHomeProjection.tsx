@@ -28,8 +28,16 @@ const ProjectReader = memo(function ProjectReader({ project, showCards, tickets,
   const decisions = useProjectOpenDecisions({ kind: "project", projectId: project.id }, true, false);
   const discussions = TaskDiscussionSummaries.useProject(project.id, tickets);
   // Activity is newest first. Both the last-change stamp and the archive
-  // check need only its maximum timestamp, never the full feed.
-  const activity = useProjectActivity(project.id, { limit: 1 });
+  // check need only its maximum timestamp, never the full feed or facets.
+  const activity = useProjectActivity(project.id, { limit: 1, includeFacets: false });
+  const latestActivityAt = useMemo(
+    () =>
+      activity.items.reduce(
+        (latest, entry) => (Number.isFinite(entry.created_at) ? Math.max(latest, entry.created_at) : latest),
+        0,
+      ),
+    [activity.items],
+  );
   const fleet = useProjectsHomeFleet(project.id, showCards);
   const archiveDeferral = useProjectsHomeArchiveDeferral(project.id);
   // Column changes are signalled globally. Ignore other projects' publishes.
@@ -49,7 +57,7 @@ const ProjectReader = memo(function ProjectReader({ project, showCards, tickets,
     });
     const localSessions = sessions;
     const activityTimes = [
-      ...activity.items.map(entry => entry.created_at), ...tickets.map(t => t.updatedAt),
+      ...(latestActivityAt > 0 ? [latestActivityAt] : []), ...tickets.map(t => t.updatedAt),
       ...open.map(d => d.createdAt), ...(localSessions ?? []).map(s => s.updated_at),
     ];
     const sessionActivityKnown = localSessions !== null || project.session_count === 0;
@@ -78,8 +86,8 @@ const ProjectReader = memo(function ProjectReader({ project, showCards, tickets,
       manager: fleet.manager ? <ProjectsHomeManagerAvatar compact fleet={fleet} projectName={project.name} /> : null,
     };
     return { card, rows, partial, fleet };
-  }, [archiveDeferral, activity.error, activity.items, activity.loading, actionsUnavailable, columnPolicy, decisions, discussions.threads,
-    fleet, metrics, now, project, sessions, tickets]);
+  }, [archiveDeferral, activity.error, activity.loading, actionsUnavailable, columnPolicy, decisions, discussions.threads,
+    fleet, latestActivityAt, metrics, now, project, sessions, tickets]);
   useEffect(() => { publish(project.id, projection); }, [project.id, projection, publish]);
   return null;
 });

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nativeListen } from "./nativeEvents";
 import { invokeBackend } from "./nativeBackend";
-import { pickFilePath, writeImageAttachment } from "./nativeDesktop";
+import { pickFilePath, writeFileAttachment, writeImageAttachment } from "./nativeDesktop";
 import { createElectronTerminalProvider } from "@/ui/terminal/provider/electronTerminalProvider";
 
 class Socket {
@@ -37,11 +37,14 @@ beforeEach(async () => {
   Socket.instances = [];
   vi.stubGlobal("WebSocket", Socket);
   vi.stubGlobal("window", { location: new URL("https://owner.example:1234/lens/?q=ignored#ignored"), open: vi.fn() });
+  // Mid-range jitter: retry delays land exactly on 1s, 2s, 4s… (T-1810).
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
   mobile = await import("./mobile");
 });
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 async function connect() {
@@ -538,7 +541,11 @@ describe("mobile transport", () => {
 
   it("shares subscriptions, rejects interrupted mutations, restores only live listeners and ignores stale frames", async () => {
     const changes: string[] = [];
-    const stop = mobile.subscribeMobileConnection(() => changes.push(mobile.getMobileConnectionStatus()));
+    // T-1810: listeners also hear countdown updates; record status changes only.
+    const stop = mobile.subscribeMobileConnection(() => {
+      const next = mobile.getMobileConnectionStatus();
+      if (changes[changes.length - 1] !== next) changes.push(next);
+    });
     const socket = await connect();
     const one = vi.fn();
     const two = vi.fn();
@@ -658,6 +665,62 @@ describe("mobile transport", () => {
     expect(socket.sent).toHaveLength(2);
   });
 
+  it("streams an 18 MiB .m4a in chunks and rejects files over 100 MiB with a clear error", async () => {
+    const socket = await connect();
+    const m4aBytes = new Uint8Array(18 * 1024 * 1024);
+    m4aBytes[0] = 0x00;
+    m4aBytes[4] = 0x66; // ftyp
+    m4aBytes[m4aBytes.length - 1] = 0x7f;
+    const m4aFile = new File([m4aBytes], "interview.m4a", { type: "audio/mp4" });
+
+    // Auto-answer the chunked upload frames as they arrive
+    const receivedFrames: Array<Record<string, unknown>> = [];
+    const origSend = socket.send.bind(socket);
+    socket.send = (data: string) => {
+      origSend(data);
+      const frame = JSON.parse(data) as Record<string, unknown>;
+      receivedFrames.push(frame);
+      if (frame.type !== "desktop") return;
+      queueMicrotask(() => {
+        if (frame.command === "uploadAttachmentStart") {
+          socket.result(frame.id, { uploadId: "u-18m", chunkSize: 2 * 1024 * 1024, maxBytes: 100 * 1024 * 1024 });
+        } else if (frame.command === "uploadAttachmentChunk") {
+          const args = frame.args as { offset: number; base64: string };
+          socket.result(frame.id, { received: args.offset + Math.floor((args.base64.length * 3) / 4) });
+        } else if (frame.command === "uploadAttachmentFinish") {
+          socket.result(frame.id, "/uploads/u-18m-interview.m4a");
+        }
+      });
+    };
+
+    const uploaded = await writeFileAttachment({
+      file: m4aFile,
+      name: "interview.m4a",
+      mimeType: "audio/mp4",
+    });
+
+    expect(uploaded).toBe("/uploads/u-18m-interview.m4a");
+    expect(receivedFrames[0]).toMatchObject({
+      type: "desktop",
+      command: "uploadAttachmentStart",
+      args: { name: "interview.m4a", mimeType: "audio/mp4", size: 18 * 1024 * 1024, image: false },
+    });
+    const chunks = receivedFrames.filter((f) => f.command === "uploadAttachmentChunk");
+    expect(chunks).toHaveLength(9);
+    expect(chunks[0]?.args).toMatchObject({ uploadId: "u-18m", offset: 0 });
+    expect(chunks[8]?.args).toMatchObject({ uploadId: "u-18m", offset: 16 * 1024 * 1024 });
+    expect(receivedFrames.at(-1)).toMatchObject({
+      type: "desktop",
+      command: "uploadAttachmentFinish",
+      args: { uploadId: "u-18m" },
+    });
+
+    const oversized = { size: 105 * 1024 * 1024, slice: () => new Blob([]), arrayBuffer: async () => new ArrayBuffer(0) } as unknown as Blob;
+    await expect(
+      writeFileAttachment({ file: oversized, name: "raw-video.mov", mimeType: "video/quicktime" }),
+    ).rejects.toThrow(/100 MB/);
+  });
+
   it("isolates a retired lane on reconnect and never retries it", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
@@ -774,43 +837,95 @@ describe("mobile transport", () => {
     await expect(call).rejects.toThrow("Title is required");
   });
 
-  it("follows 1s -> 2s -> 4s -> 5.5s capped backoff, recovers within 6s after relay restore, and resets after stable link", async () => {
-    expect(mobile.MOBILE_RETRY_DELAYS_MS).toEqual([1000, 2000, 4000, 5500]);
+  it("backs off 1s -> 2s -> 4s … capped at 30s, recovers when the relay returns, and resets on success", async () => {
+    expect(mobile.MOBILE_RETRY_BASE_MS).toBe(1000);
+    expect(mobile.MOBILE_RETRY_CAP_MS).toBe(30_000);
     const initial = await connect();
 
-    // Drop relay and verify exact backoff schedule: 1s, 2s, 4s, 5.5s, 5.5s.
     initial.close(1006);
     expect(mobile.getMobileConnectionStatus()).toBe("reconnecting");
+    const droppedAt = Date.now();
+    expect(mobile.getMobileConnectionDetail()).toMatchObject({
+      status: "reconnecting", disconnectedAt: droppedAt, nextRetryAt: droppedAt + 1000, offline: false, refused: false,
+    });
 
-    const expectedDelays = [1000, 2000, 4000, 5500, 5500];
+    const expectedDelays = [1000, 2000, 4000, 8000, 16_000, 30_000, 30_000];
     for (let i = 0; i < expectedDelays.length; i++) {
       const delay = expectedDelays[i]!;
       const before = Socket.instances.length;
+      expect(mobile.getMobileConnectionDetail().nextRetryAt).toBe(Date.now() + delay);
       await vi.advanceTimersByTimeAsync(delay - 1);
       expect(Socket.instances).toHaveLength(before);
       await vi.advanceTimersByTimeAsync(1);
       expect(Socket.instances).toHaveLength(before + 1);
-      expect(mobile.getMobileConnectionStatus()).toBe("reconnecting");
-      // Relay still down on attempts 0..3; relay restored on attempt 4.
-      if (i < expectedDelays.length - 1) {
-        Socket.instances[Socket.instances.length - 1]!.close(1006);
-      }
+      // A try is in flight: no countdown, still reconnecting, still the first drop time.
+      expect(mobile.getMobileConnectionDetail()).toMatchObject({ status: "reconnecting", disconnectedAt: droppedAt });
+      expect(mobile.getMobileConnectionDetail().nextRetryAt).toBeUndefined();
+      if (i < expectedDelays.length - 1) Socket.instances[Socket.instances.length - 1]!.close(1006);
     }
 
-    // Relay comes back; within 5.5s (<= 6s) the phone reconnects automatically.
     const recovered = Socket.instances[Socket.instances.length - 1]!;
     recovered.open();
     await vi.advanceTimersByTimeAsync(0);
-    expect(mobile.getMobileConnectionStatus()).toBe("connected");
+    expect(mobile.getMobileConnectionDetail()).toMatchObject({ status: "connected", disconnectedAt: undefined });
 
-    // After staying connected for 10s, backoff resets to 1s on the next drop.
-    await vi.advanceTimersByTimeAsync(10_000);
+    // Reset on success: the very next drop retries after 1s again.
     recovered.close(1006);
     const beforeResetRetry = Socket.instances.length;
     await vi.advanceTimersByTimeAsync(999);
     expect(Socket.instances).toHaveLength(beforeResetRetry);
     await vi.advanceTimersByTimeAsync(1);
     expect(Socket.instances).toHaveLength(beforeResetRetry + 1);
+  });
+
+  it("jitters each delay by at most 20% and never past the 30s cap", () => {
+    for (const attempt of [0, 1, 2, 3, 4, 5, 6, 12, 40]) {
+      const base = Math.min(30_000, 1000 * 2 ** attempt);
+      const low = mobile.mobileRetryDelay(attempt, () => 0);
+      const high = mobile.mobileRetryDelay(attempt, () => 0.999999);
+      expect(low).toBe(Math.round(base * 0.8));
+      expect(high).toBeLessThanOrEqual(Math.min(30_000, Math.round(base * 1.2)));
+      expect(high).toBeGreaterThan(low);
+    }
+    expect(mobile.mobileRetryDelay(0, () => 0.5)).toBe(1000);
+    expect(mobile.mobileRetryDelay(9, () => 0.999999)).toBe(30_000);
+  });
+
+  it("offline shows Disconnected and the online event retries at once, skipping the backoff", async () => {
+    const winEvents = new EventTarget();
+    window.addEventListener = winEvents.addEventListener.bind(winEvents);
+    const first = await connect();
+    // Grow the backoff first so an immediate retry is distinguishable.
+    first.close(1006);
+    await vi.advanceTimersByTimeAsync(1000);
+    Socket.instances[1]!.close(1006);
+    expect(mobile.getMobileConnectionDetail().nextRetryAt).toBe(Date.now() + 2000);
+
+    const seen: boolean[] = [];
+    const stop = mobile.subscribeMobileConnection(() => seen.push(mobile.getMobileConnectionDetail().offline));
+    winEvents.dispatchEvent(new Event("offline"));
+    expect(mobile.getMobileConnectionDetail()).toMatchObject({ status: "reconnecting", offline: true });
+    expect(seen).toContain(true);
+
+    const before = Socket.instances.length;
+    winEvents.dispatchEvent(new Event("online"));
+    expect(Socket.instances).toHaveLength(before + 1);
+    expect(mobile.getMobileConnectionDetail().offline).toBe(false);
+    Socket.instances[before]!.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mobile.getMobileConnectionStatus()).toBe("connected");
+    stop();
+  });
+
+  it("a refused connection is Disconnected with no automatic retry", async () => {
+    const first = await connect();
+    first.close(4401);
+    expect(mobile.getMobileConnectionDetail()).toMatchObject({
+      status: "disconnected", refused: true, nextRetryAt: undefined, disconnectedAt: Date.now(),
+    });
+    const before = Socket.instances.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(Socket.instances).toHaveLength(before);
   });
 
   it("reconnects immediately on foreground, focus, or visible network change and retires a stalled handshake on network change", async () => {

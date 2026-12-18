@@ -74,6 +74,8 @@
   pre {
     font-family: var(--lens-font-code, monospace);
     font-size: 1em;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
   }
 
   small {

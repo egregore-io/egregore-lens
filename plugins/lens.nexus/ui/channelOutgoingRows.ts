@@ -1,4 +1,5 @@
 import type { NexusConversationRow } from "./chatContract";
+import { orderConversationRows } from "./deliveryOrder";
 
 type Status = "sent" | "delivered" | "unconfirmed" | "failed";
 type Receipt = { status?: string; messageId?: string | null; reason?: string };
@@ -101,20 +102,24 @@ class ChannelOutgoingRows {
       const echo = echoes.get(post);
       // The overlay cannot resurrect a row an authoritative window removed.
       if (post.observed && !echo) continue;
-      const row: DisplayRow = echo ? {
+      const baseRow: DisplayRow = echo ? {
         ...post.row,
         messageId: echo.messageId,
         body: echo.body,
         replies: echo.replies,
         outgoingStatus: "delivered", outgoingReason: undefined, outgoingRetryable: false,
       } : post.row;
-      const after = post.after === null ? -1 : rows.findIndex((candidate) => candidate.key === post.after);
-      // Preserve the predecessor while it exists, including if it is another
-      // local send. Only fall back to time if history no longer holds it.
-      const next = after === -1 && post.after !== null ? rows.findIndex((candidate) => candidate.when > row.when) : after + 1;
-      rows.splice(next < 0 ? rows.length : next, 0, row);
+      rows.push({
+        ...baseRow,
+        order: {
+          kind: "arrival",
+          tsMs: baseRow.when,
+          ...(post.after !== null ? { afterAnchors: [post.after] } : { emptyLaneAtSend: true }),
+          placeByOrder: true,
+        },
+      });
     }
-    return rows;
+    return orderConversationRows(rows);
   }
 
   private echoOf(post: Post, canonical: readonly NexusConversationRow[]) {

@@ -215,7 +215,7 @@
     flex: none;
   }
 
-  /* Left rail avatar spinner badge (presence dot untouched) */
+  /* Left rail avatar spinner badge (separate from the harness mark) */
   .nx-agent-ident-wrap {
     position: relative;
     display: inline-flex;

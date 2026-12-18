@@ -1,0 +1,28 @@
+@layer lens-features {
+  .lens-phone-push-opt-in {
+    display: grid;
+    gap: var(--lens-space-1);
+    margin-top: var(--lens-space-2);
+    padding-top: var(--lens-space-2);
+    border-top: var(--lens-border-width) solid var(--lens-border-subtle);
+  }
+
+  .lens-phone-push-opt-in-btn {
+    justify-content: flex-start;
+    width: 100%;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-phone-push-opt-in-btn svg {
+    width: 1rem;
+    height: 1rem;
+    flex: none;
+  }
+
+  .lens-phone-push-opt-in-note {
+    margin: 0;
+    padding-inline: var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-micro);
+  }
+}

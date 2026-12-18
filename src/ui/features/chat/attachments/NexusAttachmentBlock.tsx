@@ -9,7 +9,9 @@ import {
 export type NexusAttachmentRef = {
   label: string;
   path: string;
-  thumbPath: string;
+  thumbPath?: string | null;
+  mimeType?: string | null;
+  sizeLabel?: string | null;
 };
 
 type ParsedNexusAttachmentBlock = {
@@ -29,16 +31,45 @@ export function parseNexusAttachmentBlock(
   let index = 1;
   while (index < trailingLines.length) {
     const itemMatch = /^- ([^:\n]+): (.+)$/.exec(trailingLines[index] ?? "");
-    const thumbnailMatch = /^  thumbnail: (.+)$/.exec(
-      trailingLines[index + 1] ?? "",
-    );
-    if (!itemMatch || !thumbnailMatch) return null;
+    if (!itemMatch) return null;
+    index += 1;
+    let thumbPath: string | null = null;
+    let mimeType: string | null = null;
+    let sizeLabel: string | null = null;
+    let metaCount = 0;
+    while (index < trailingLines.length) {
+      const line = trailingLines[index] ?? "";
+      const thumbnailMatch = /^  thumbnail: (.+)$/.exec(line);
+      if (thumbnailMatch) {
+        thumbPath = thumbnailMatch[1].trim();
+        metaCount += 1;
+        index += 1;
+        continue;
+      }
+      const typeMatch = /^  type: (.+)$/.exec(line);
+      if (typeMatch) {
+        mimeType = typeMatch[1].trim();
+        metaCount += 1;
+        index += 1;
+        continue;
+      }
+      const sizeMatch = /^  size: (.+)$/.exec(line);
+      if (sizeMatch) {
+        sizeLabel = sizeMatch[1].trim();
+        metaCount += 1;
+        index += 1;
+        continue;
+      }
+      break;
+    }
+    if (metaCount === 0) return null;
     attachments.push({
       label: itemMatch[1].trim(),
       path: itemMatch[2].trim(),
-      thumbPath: thumbnailMatch[1].trim(),
+      ...(thumbPath ? { thumbPath } : {}),
+      ...(mimeType ? { mimeType } : {}),
+      ...(sizeLabel ? { sizeLabel } : {}),
     });
-    index += 2;
   }
   if (!attachments.length) return null;
   return {
@@ -69,7 +100,7 @@ export function NexusAttachmentCards({
         <NexusAttachmentCard
           attachment={attachment}
           attachments={attachments}
-          key={`${attachment.path}:${attachment.thumbPath}`}
+          key={`${attachment.path}:${attachment.thumbPath ?? ""}`}
         />
       ))}
     </div>
@@ -89,6 +120,7 @@ function NexusAttachmentCard({
   useEffect(() => {
     let cancelled = false;
     setSrc(null);
+    if (!attachment.thumbPath) return;
     const bridge =
       typeof window !== "undefined" ? window.lensElectron : undefined;
     if (!bridge?.readToolImageThumbnail) return;
@@ -102,6 +134,8 @@ function NexusAttachmentCard({
       cancelled = true;
     };
   }, [attachment.thumbPath]);
+
+  const chipLabel = formatAttachmentChip(attachment);
 
   return (
     <a
@@ -132,9 +166,29 @@ function NexusAttachmentCard({
           src={src}
         />
       ) : (
-        <span className="lens-chat-attachment-file-chip">Attachment</span>
+        <span className="lens-chat-attachment-file-chip">{chipLabel}</span>
       )}
       <span className="lens-chat-attachment-label">{attachment.label}</span>
     </a>
   );
+}
+
+function formatAttachmentChip(attachment: NexusAttachmentRef): string {
+  const dot = attachment.label.lastIndexOf(".");
+  const ext =
+    dot > 0 && dot < attachment.label.length - 1
+      ? attachment.label.slice(dot + 1).toUpperCase()
+      : "";
+  const typeTag =
+    ext && ext.length <= 6
+      ? ext
+      : attachment.mimeType?.startsWith("audio/")
+        ? "AUDIO"
+        : attachment.mimeType === "application/pdf"
+          ? "PDF"
+          : "";
+  if (typeTag && attachment.sizeLabel) return `${typeTag} · ${attachment.sizeLabel}`;
+  if (attachment.sizeLabel) return attachment.sizeLabel;
+  if (typeTag && attachment.mimeType) return typeTag;
+  return "Attachment";
 }

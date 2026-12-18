@@ -1,10 +1,31 @@
 import {
-  getMobileConnectionStatus, hasInterruptedSend, installMobileTransport,
+  getMobileConnectionDetail, hasInterruptedSend, installMobileTransport,
   isMobileAuthRequired, retryMobileConnection, subscribeMobileConnection,
+  type MobileConnectionDetail,
 } from "@/runtime/mobile";
 import "@/ui/design/foundations/tokens.css";
 import "./mobile.css";
 import { installPhoneViewport } from "./phoneViewport";
+
+/** How long "Connected" stays up after the phone recovers on its own. */
+export const CONNECTED_NOTICE_MS = 3000;
+
+function clockTime(at: number): string {
+  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+/** T-1810: the plain connection state the phone shows. */
+export function connectionText(detail: MobileConnectionDetail, now = Date.now()): string {
+  if (detail.status === "connected") return "Connected";
+  const since = detail.disconnectedAt === undefined ? "" : clockTime(detail.disconnectedAt);
+  if (detail.status === "disconnected" || detail.offline) {
+    return since ? `Disconnected since ${since}` : "Disconnected";
+  }
+  if (detail.status === "connecting") return "Connecting…";
+  if (detail.nextRetryAt === undefined) return "Reconnecting (trying now)";
+  const seconds = Math.max(1, Math.ceil((detail.nextRetryAt - now) / 1000));
+  return `Reconnecting (next try in ${seconds}s)`;
+}
 
 function b64urlToBytes(input: string): Uint8Array {
   const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
@@ -153,28 +174,48 @@ export function connectWorkbench() {
   });
   bar.append(dot, message, unlock, retry, enter);
   document.body.prepend(bar);
+  let lastStatus = getMobileConnectionDetail().status;
+  let connectedUntil = 0;
+  let ticker: ReturnType<typeof setInterval> | undefined;
+  let connectedTimer: ReturnType<typeof setTimeout> | undefined;
   function render() {
-    const status = getMobileConnectionStatus();
+    const detail = getMobileConnectionDetail();
+    const status = detail.status;
+    if (status === "connected" && lastStatus !== "connected" && lastStatus !== "connecting") {
+      connectedUntil = Date.now() + CONNECTED_NOTICE_MS;
+      clearTimeout(connectedTimer);
+      connectedTimer = setTimeout(render, CONNECTED_NOTICE_MS);
+    }
+    lastStatus = status;
     const auth = isMobileAuthRequired();
     const stopped = status === "disconnected";
     const reconnecting = status === "reconnecting";
-    bar.hidden = !(stopped || reconnecting);
+    const recovered = status === "connected" && Date.now() < connectedUntil;
+    bar.hidden = !(stopped || reconnecting || recovered);
     bar.dataset.state = status;
+    bar.dataset.offline = String(detail.offline);
+    // The countdown ticks only while it is on screen.
+    if (reconnecting && detail.nextRetryAt !== undefined) {
+      ticker ??= setInterval(render, 1000);
+    } else if (ticker !== undefined) {
+      clearInterval(ticker);
+      ticker = undefined;
+    }
     unlock.hidden = !(stopped && auth);
     retry.hidden = !stopped || auth;
     enter.hidden = !stopped || (auth && !unlockFailed);
     enter.href = auth ? "/login?mode=device&returnTo=%2Flens%2F" : "/lens/";
     enter.textContent = auth ? "Sign in" : "Reopen Lens";
     dot.hidden = stopped;
-    message.hidden = !(stopped || reconnecting);
+    message.hidden = !(stopped || reconnecting || recovered);
     dot.setAttribute("aria-expanded", String(!message.hidden));
-    const detail = auth && stopped
+    const text = auth && stopped
       ? (unlockFailed ? "Passkey unlock failed" : "Session locked")
-      : (stopped ? "Offline" : "Reconnecting…") +
-        (hasInterruptedSend() ? " · Check delivery before resending." : "");
-    message.textContent = detail;
-    dot.title = detail;
-    dot.setAttribute("aria-label", detail);
+      : connectionText(detail) +
+        (!recovered && hasInterruptedSend() ? " · Check delivery before resending." : "");
+    message.textContent = text;
+    dot.title = text;
+    dot.setAttribute("aria-label", text);
   }
   subscribeMobileConnection(render);
   const ready = installMobileTransport();

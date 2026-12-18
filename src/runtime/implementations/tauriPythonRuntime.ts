@@ -22,6 +22,7 @@ import {
   pickImageFilePath,
   pickFolderPath,
   runNativeWindowCommand,
+  writeFileAttachment,
   writeImageAttachment,
 } from "../transports/nativeDesktop";
 import {
@@ -145,6 +146,9 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       statistics: projectDocs.readProjectStatistics,
       pageInventory: projectDocs.readProjectPageInventory,
       enrollPages: projectDocs.enrollProjectPages,
+      pageState: projectDocs.readProjectPageState,
+      capturePendingPages: projectDocs.capturePendingProjectPages,
+      finishPartialPage: projectDocs.finishPartialProjectPage,
       reviewTemplate: projectDocs.reviewProjectPageTemplate,
       decisionBacklinks: projectDocs.readProjectDecisionBacklinks,
       readDashboardLayout: domain.readProjectDashboardLayout,
@@ -266,6 +270,9 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       requestNeedsYou: domain.requestNeedsYou,
       resolveNeedsYou: domain.resolveNeedsYou,
       clearNeedsYouForReply: domain.clearNeedsYouForReply,
+      getNeedsYouPushVapidKey: domain.getNeedsYouPushVapidKey,
+      subscribeNeedsYouPush: domain.subscribeNeedsYouPush,
+      unsubscribeNeedsYouPush: domain.unsubscribeNeedsYouPush,
     },
     comments: {
       review: fileReview,
@@ -381,6 +388,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       pickImageFilePath,
       getPathForFile,
       writeImageAttachment,
+      writeFileAttachment,
       runNativeWindowCommand,
     },
     artifacts: {

@@ -16,11 +16,12 @@ import {
   type ChatItemAuthor,
 } from "@/ui/features/chat/rows/ChatMessageItem";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
-import { ChatMessageQuotes, ChatMessageReplyHeader } from "@/ui/features/chat/quotes/ChatQuoteCards";
+import { ChatMessageReplyHeader, ChatMessageSegments } from "@/ui/features/chat/quotes/ChatQuoteCards";
 import {
   listItemAnswerProof,
+  layoutQuotedMessage,
   listItemRowProof,
-  parseQuotedMessage,
+  messageOwnText,
 } from "@/ui/features/chat/quotes/chatQuotes";
 import {
   ChatRowActionsContext,
@@ -112,8 +113,9 @@ export function ChannelMessageTurn({
   const { reply, body: afterReply } = parseReplyMessage(
     stripNexusAttachmentBlock(content),
   );
-  // A post that opens with quotes shows them as quote cards above its text.
-  const { quotes, body: visibleContent } = parseQuotedMessage(afterReply);
+  // Every quote block shows as its own quote card, in place, with the
+  // author's words between them in order (T-1798).
+  const { segments, body: visibleContent, leadingQuotesOnly } = layoutQuotedMessage(afterReply);
   const controls = useMessageAccessory(visibleContent,
     !streaming && role === "assistant" && author?.kind === "agent", role, author?.kind);
   const accessory = controls?.action;
@@ -123,7 +125,7 @@ export function ChannelMessageTurn({
   // only once its sender is proved by the Gateway-bound roster and the chat
   // has a chat bar and a bound source visit, so none of those arriving
   // redraws the text.
-  const drawProof = listItemRowProof({ role, metadata, streaming });
+  const drawProof = leadingQuotesOnly ? listItemRowProof({ role, metadata, streaming }) : null;
   const replyProof = drawProof ? listItemAnswerProof({ role, metadata, streaming }) : null;
   return (
     <div className="nx-channel-row-shell">
@@ -154,32 +156,35 @@ export function ChannelMessageTurn({
         dataTestId="channel-message"
       >
         <ChatMessageReplyHeader reply={reply} />
-        <ChatMessageQuotes quotes={quotes} />
-        {visibleContent ? (
-          <div className="markdown-body u-min-w-0 nxw-markdown">
-            {drawProof ? (
-              <ListItemReplyScope
-                paragraph={controls?.paragraphs?.p}
-                messageId={replyProof?.messageId ?? ""}
-                original={content}
-                visible={visibleContent}
-              >
-                <AssistantMarkdown
-                  BlockComponent={ListItemReplyBlock}
-                  components={controls?.paragraphs ? { ...controls.paragraphs, ...LIST_ITEM_REPLY_COMPONENTS } : LIST_ITEM_REPLY_COMPONENTS}
-                  content={visibleContent}
-                  layoutWidth={layoutWidth}
-                />
-              </ListItemReplyScope>
-            ) : (
-              <AssistantMarkdown
-                components={controls?.paragraphs}
-                content={visibleContent}
-                layoutWidth={layoutWidth}
-              />
-            )}
-          </div>
-        ) : null}
+        <ChatMessageSegments
+          segments={segments}
+          renderText={(text) =>
+            text ? (
+              <div className="markdown-body u-min-w-0 nxw-markdown lens-chat-segment-text">
+                {drawProof ? (
+                  <ListItemReplyScope
+                    paragraph={controls?.paragraphs?.p}
+                    messageId={replyProof?.messageId ?? ""}
+                    original={content}
+                    visible={text}
+                  >
+                    <AssistantMarkdown
+                      BlockComponent={ListItemReplyBlock}
+                      components={controls?.paragraphs ? { ...controls.paragraphs, ...LIST_ITEM_REPLY_COMPONENTS } : LIST_ITEM_REPLY_COMPONENTS}
+                      content={text}
+                      layoutWidth={layoutWidth}
+                    />
+                  </ListItemReplyScope>
+                ) : (
+                  <AssistantMarkdown
+                    components={controls?.paragraphs}
+                    content={text}
+                    layoutWidth={layoutWidth}
+                  />
+                )}
+              </div>
+            ) : null}
+        />
         <NexusAttachmentCards attachments={attachmentRefs} />
         {outgoingLabel || outgoingIsCheckmark ? (
           <div
@@ -233,7 +238,7 @@ function ChannelMessageSocial({
   const tools = useContext(ConversationTools);
   const root = useRef<HTMLDivElement>(null);
   const rowKey = () => root.current?.closest(`[${CHAT_ROW_ATTRIBUTE}]`)?.getAttribute(CHAT_ROW_ATTRIBUTE);
-  const excerpt = parseQuotedMessage(parseReplyMessage(stripNexusAttachmentBlock(content)).body).body;
+  const excerpt = messageOwnText(parseReplyMessage(stripNexusAttachmentBlock(content)).body);
   const openReplies = producerId && tools?.showReplies ? () => {
     const key = rowKey();
     tools.showReplies?.({ id: producerId, author: author?.name ?? nexus.author, text: excerpt,

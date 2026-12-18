@@ -186,53 +186,55 @@ export function ProjectThemes({ project, active, preview, change, navigate, onSa
           onClick={() => void save(undefined, { ...original, [active]: defaults })}>Use {defaultLabel}</button>}
     </div>
     {notice && <p role="status">{notice}</p>}
-    <div className="pc-layouts pc-designs">
-      {(["deco", "starlight"] as const).map(choice => <div key={choice} data-current={design === choice || undefined}>
-        <button type="button" className="pc-preview-hit" aria-label={`Preview ${designNames[choice]} on ${tabNames[active]}`}
-          disabled={busy} onClick={() => previewDesign(choice)}>
-          {choice === "deco" ? <img alt="" src={decoShots[`./theme-previews/deco-${active}.webp`]} /> :
-            active === "control" || active === "nerve" ?
-              <img alt="" src={thumbnails[`./theme-previews/${active}-h.jpg`]} /> :
-              <TabThumbnail tab={active} layout={defaults.layout} />}
-          <span><Eye size={16} /> Preview</span>
-        </button>
-        <div className="pc-layout-meta">
-          <div><strong>{designNames[choice]}</strong><small>{design === choice ?
-            (saved.design ? "Tab override" : "Inherited") : "Preview on this tab"}</small></div>
-          {design === choice ? <span><Check size={14} /> Active</span> :
-            <button type="button" disabled={busy} onClick={() => void save(undefined, tabDesign(choice))}
-              aria-label={`Use ${designNames[choice]} on ${tabNames[active]}`}>Apply</button>}
-        </div>
-      </div>)}
-      {saved.design && <button disabled={busy} onClick={() => void save(undefined, tabDesign(undefined))}>
-        Inherit project design
-      </button>}
+    <div className="pc-theme-results">
+      <div className="pc-layouts pc-designs">
+        {(["deco", "starlight"] as const).map(choice => <div key={choice} data-current={design === choice || undefined}>
+          <button type="button" className="pc-preview-hit" aria-label={`Preview ${designNames[choice]} on ${tabNames[active]}`}
+            disabled={busy} onClick={() => previewDesign(choice)}>
+            {choice === "deco" ? <img alt="" src={decoShots[`./theme-previews/deco-${active}.webp`]} /> :
+              active === "control" || active === "nerve" ?
+                <img alt="" src={thumbnails[`./theme-previews/${active}-h.jpg`]} /> :
+                <TabThumbnail tab={active} layout={defaults.layout} />}
+            <span><Eye size={16} /> Preview</span>
+          </button>
+          <div className="pc-layout-meta">
+            <div><strong>{designNames[choice]}</strong><small>{design === choice ?
+              (saved.design ? "Tab override" : "Inherited") : "Preview on this tab"}</small></div>
+            {design === choice ? <span><Check size={14} /> Active</span> :
+              <button type="button" disabled={busy} onClick={() => void save(undefined, tabDesign(choice))}
+                aria-label={`Use ${designNames[choice]} on ${tabNames[active]}`}>Apply</button>}
+          </div>
+        </div>)}
+        {saved.design && <button disabled={busy} onClick={() => void save(undefined, tabDesign(undefined))}>
+          Inherit project design
+        </button>}
+      </div>
+      <h2>Layout</h2>
+      <div className="pc-layouts">{ordered.map(key => {
+        const label = layoutLabel(key);
+        const next = { ...original, [active]: { ...saved, layout: key } };
+        const choose = (view: "preview" | "custom") => {
+          change(next);
+          navigate(active);
+          setMode(view);
+        };
+        return <article key={key}>
+          <button type="button" className="pc-preview-hit" aria-label={`Preview ${label}`}
+            disabled={busy} onClick={() => choose("preview")}>
+            {key === "horizon" && design === "deco" ? <img alt="" src={decoShots[`./theme-previews/deco-${active}.webp`]} /> :
+              active !== "control" && active !== "nerve" ? <TabThumbnail tab={active} layout={key} /> :
+              <img alt="" loading="lazy" src={thumbnails[`./theme-previews/${active}-${layoutsByCode[key as keyof typeof layoutsByCode]}.jpg`]} />}
+            <span><Eye size={16} /> Preview</span>
+          </button>
+          <div className="pc-layout-meta">
+            <div><strong>{label}</strong><small>Built in</small></div>
+            {key === selected ? <span><Check size={14} /> Active</span> :
+              <button type="button" disabled={busy} aria-label={`Apply ${label}`} onClick={() => void save(undefined, next)}>Apply</button>}
+            <button type="button" aria-label={`Customize ${label}`} disabled={busy} onClick={() => choose("custom")}><Ellipsis size={16} /></button>
+          </div>
+        </article>;
+      })}</div>
     </div>
-    <h2>Layout</h2>
-    <div className="pc-layouts">{ordered.map(key => {
-      const label = layoutLabel(key);
-      const next = { ...original, [active]: { ...saved, layout: key } };
-      const choose = (view: "preview" | "custom") => {
-        change(next);
-        navigate(active);
-        setMode(view);
-      };
-      return <article key={key}>
-        <button type="button" className="pc-preview-hit" aria-label={`Preview ${label}`}
-          disabled={busy} onClick={() => choose("preview")}>
-          {key === "horizon" && design === "deco" ? <img alt="" src={decoShots[`./theme-previews/deco-${active}.webp`]} /> :
-            active !== "control" && active !== "nerve" ? <TabThumbnail tab={active} layout={key} /> :
-            <img alt="" loading="lazy" src={thumbnails[`./theme-previews/${active}-${layoutsByCode[key as keyof typeof layoutsByCode]}.jpg`]} />}
-          <span><Eye size={16} /> Preview</span>
-        </button>
-        <div className="pc-layout-meta">
-          <div><strong>{label}</strong><small>Built in</small></div>
-          {key === selected ? <span><Check size={14} /> Active</span> :
-            <button type="button" disabled={busy} aria-label={`Apply ${label}`} onClick={() => void save(undefined, next)}>Apply</button>}
-          <button type="button" aria-label={`Customize ${label}`} disabled={busy} onClick={() => choose("custom")}><Ellipsis size={16} /></button>
-        </div>
-      </article>;
-    })}</div>
   </section>;
 
   if (mode === "preview") return <section className="pc-themes" data-mode="preview" aria-label="Theme preview">

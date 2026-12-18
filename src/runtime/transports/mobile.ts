@@ -35,9 +35,17 @@ const tracedCommands = new Set(admission.sendCommands);
 const pendingSends = new Map<string, Pending>();
 let interruptedSend = false;
 export function hasInterruptedSend() { return interruptedSend; }
-export const MOBILE_RETRY_DELAYS_MS = [1000, 2000, 4000, 5500] as const;
+/** T-1810: exponential reconnect backoff, 1s doubling to a 30s cap, with
+ * +/-20% jitter so many phones do not retry in lockstep. Reset on success. */
+export const MOBILE_RETRY_BASE_MS = 1000;
+export const MOBILE_RETRY_CAP_MS = 30_000;
+const RETRY_JITTER = 0.2;
+export function mobileRetryDelay(attempt: number, random: () => number = Math.random): number {
+  const base = Math.min(MOBILE_RETRY_CAP_MS, MOBILE_RETRY_BASE_MS * 2 ** Math.max(0, Math.min(attempt, 16)));
+  const jittered = base * (1 + (random() * 2 - 1) * RETRY_JITTER);
+  return Math.round(Math.min(MOBILE_RETRY_CAP_MS, Math.max(MOBILE_RETRY_BASE_MS * (1 - RETRY_JITTER), jittered)));
+}
 const PROBE_TIMEOUT_MS = 4500;
-const RETRY_DELAYS = MOBILE_RETRY_DELAYS_MS;
 const observers = new Set<() => void>();
 const subscriptions = new Map<string, Set<Listener>>();
 const channels = new Map<string, Channel>();
@@ -60,10 +68,12 @@ let hasConnectedBefore = false;
 let ready: Promise<void> | undefined;
 let connected: () => void;
 let retry: ReturnType<typeof setTimeout> | undefined;
+let nextRetryAt: number | undefined;
+let disconnectedAt: number | undefined;
+let networkOffline = false;
 let attempts = 0;
 let refused = false;
 let authRequired = false;
-let stable: ReturnType<typeof setTimeout> | undefined;
 let probe: ReturnType<typeof setTimeout> | undefined;
 let keepalive: ReturnType<typeof setInterval> | undefined;
 let sequence = 0;
@@ -95,13 +105,33 @@ export function isMobileAuthRequired(): boolean {
   return authRequired;
 }
 
+export type MobileConnectionDetail = {
+  status: MobileConnectionStatus;
+  /** When the scheduled reconnect fires; absent while a try is in flight. */
+  nextRetryAt?: number;
+  /** When the phone lost its last working connection. */
+  disconnectedAt?: number;
+  /** The phone reports no network; a try happens as soon as it returns. */
+  offline: boolean;
+  /** Refused or signed out: no automatic retry. */
+  refused: boolean;
+};
+
+export function getMobileConnectionDetail(): MobileConnectionDetail {
+  return { status, nextRetryAt: retry ? nextRetryAt : undefined, disconnectedAt, offline: networkOffline, refused };
+}
+
 export function subscribeMobileConnection(listener: () => void): () => void {
   observers.add(listener);
   return () => observers.delete(listener);
 }
 
-function publish(next: MobileConnectionStatus) {
-  if (status === next) return;
+function publish(next: MobileConnectionStatus, force = false) {
+  if (status === next && !force) return;
+  if (next === "connected") {
+    disconnectedAt = undefined;
+    networkOffline = false;
+  } else if (next !== "connecting") disconnectedAt ??= Date.now();
   status = next;
   for (const listener of observers) listener();
 }
@@ -339,7 +369,8 @@ async function activate(current: WebSocket) {
     }
   }
   if (peer !== current || current.readyState !== WebSocket.OPEN) return;
-  stable = setTimeout(() => { if (socket === current) attempts = 0; }, 10_000);
+  // T-1810: a proved, restored connection is success; the next drop starts at 1s.
+  attempts = 0;
   clearInterval(keepalive);
   keepalive = setInterval(() => {
     if (peer !== current || current.readyState !== WebSocket.OPEN) return;
@@ -443,9 +474,9 @@ function disconnect(code: number, cause: CloseCause = "socket", wasClean = false
   socketTrace = undefined;
   clearTimeout(probe);
   probe = undefined;
-  clearTimeout(stable);
   clearTimeout(retry);
   retry = undefined;
+  nextRetryAt = undefined;
   clearInterval(keepalive);
   keepalive = undefined;
   socket = undefined;
@@ -479,7 +510,7 @@ function disconnect(code: number, cause: CloseCause = "socket", wasClean = false
     publish("disconnected");
     return;
   }
-  const delay = RETRY_DELAYS[Math.min(attempts, RETRY_DELAYS.length - 1)];
+  const delay = mobileRetryDelay(attempts);
   attempts += 1;
   reportRendererFailure(
     "mobile.socket.disconnected",
@@ -487,8 +518,14 @@ function disconnect(code: number, cause: CloseCause = "socket", wasClean = false
     `mobile socket disconnected (code=${code}, cause=${cause}, retryInMs=${delay})`,
     { details: { code, cause, wasClean, attempts, delayMs: delay } },
   );
-  retry = setTimeout(connect, delay);
-  publish("reconnecting");
+  nextRetryAt = Date.now() + delay;
+  retry = setTimeout(() => {
+    retry = undefined;
+    nextRetryAt = undefined;
+    publish("reconnecting", true);
+    connect();
+  }, delay);
+  publish("reconnecting", true);
 }
 
 function connect() {
@@ -578,10 +615,11 @@ export function retryMobileConnection(): void {
   if (!ready || socket) return;
   clearTimeout(retry);
   retry = undefined;
+  nextRetryAt = undefined;
   refused = false;
   authRequired = false;
   attempts = 0;
-  publish(hasConnectedBefore ? "reconnecting" : "connecting");
+  publish(hasConnectedBefore ? "reconnecting" : "connecting", true);
   connect();
 }
 
@@ -610,6 +648,7 @@ export function installMobileTransport(): Promise<void> {
     },
   };
   ready = new Promise<void>((resolve) => { connected = resolve; });
+  networkOffline = (globalThis.navigator as Navigator | undefined)?.onLine === false;
   const resume = () => {
     if (!refused && !socket) retryMobileConnection();
   };
@@ -634,13 +673,13 @@ export function installMobileTransport(): Promise<void> {
     socketTrace = undefined;
     clearTimeout(probe);
     probe = undefined;
-    clearTimeout(stable);
-    clearTimeout(retry);
+      clearTimeout(retry);
     retry = undefined;
+    nextRetryAt = undefined;
     socket = undefined;
     stale.close();
     attempts = 0;
-    publish(hasConnectedBefore ? "reconnecting" : "connecting");
+    publish(hasConnectedBefore ? "reconnecting" : "connecting", true);
     connect();
   };
   const probeLiveSocket = (owner: WebSocket) => {
@@ -688,8 +727,13 @@ export function installMobileTransport(): Promise<void> {
       send({ type: "ping", voice: {id, stage, at} });
     } catch { /* Never queue diagnostics across disconnects. */ }
   });
-  window.addEventListener?.("offline", () => { networkChanged(); retire("offline"); });
-  window.addEventListener?.("online", () => { networkChanged(); wakeOrRecover("online"); });
+  const setOffline = (next: boolean) => {
+    if (networkOffline === next) return;
+    networkOffline = next;
+    if (status !== "connected") publish(status, true);
+  };
+  window.addEventListener?.("offline", () => { setOffline(true); networkChanged(); retire("offline"); });
+  window.addEventListener?.("online", () => { setOffline(false); networkChanged(); wakeOrRecover("online"); });
   window.addEventListener?.("focus", () => {
     if (!pageHidden()) wakeOrRecover("foreground");
   });

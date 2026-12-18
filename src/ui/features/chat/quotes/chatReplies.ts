@@ -15,7 +15,7 @@
 import { createContext } from "react";
 import type { ChatStreamRow } from "@/lib/types";
 import { stripNexusAttachmentBlock } from "@/ui/features/chat/attachments/NexusAttachmentBlock";
-import { quoteExcerpt, parseQuotedMessage } from "./chatQuotes";
+import { messageOwnText, quoteExcerpt } from "./chatQuotes";
 
 /** A whole-message reply target waiting in the composer. */
 export type ChatMessageReplyTarget = {
@@ -156,7 +156,7 @@ export function replyTargetFromRow(
 
   const stripped = stripNexusAttachmentBlock(row.content);
   const withoutReply = parseReplyMessage(stripped).body;
-  const plainBody = parseQuotedMessage(withoutReply).body.trim();
+  const plainBody = messageOwnText(withoutReply).trim();
   const excerpt = firstExcerptLine(plainBody || stripped);
   if (!excerpt) return null;
 

@@ -144,3 +144,44 @@
     .pc-variant .pc-columns .pc-item > .person { max-width: 7em; }
   }
 }
+
+@layer lens-features {
+  /* Keep each desktop stack in the space between the counters and footer. */
+  @container projects-dashboard (width > 62.5rem) and (height >= 36rem) {
+    .lens-glance.pc-workspace:has(> .pc-variant) {
+      box-sizing: border-box;
+      block-size: 100%;
+      display: grid;
+      grid-template-rows: minmax(0, 1fr) auto;
+      padding-block-end: .5rem;
+    }
+    .pc-variant[data-layout] {
+      --gap: clamp(.5rem, 1.3cqb, 1.25rem);
+      --pad: clamp(.75rem, 1.85cqb, 1.5rem);
+      padding-block: 0 var(--gap);
+      font-size: var(--lens-text-sm);
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+    .pc-columns { align-items: stretch; }
+    .pc-columns > div { min-block-size: 0; }
+    .pc-columns [data-card] { overflow: auto; }
+    .pc-queue { padding: var(--pad); }
+    .pc-variant[data-layout=reader] .pc-queue { min-height: min(30cqb, 20rem); }
+
+    /* Avoid moving the last stack below the others on laptop widths. */
+    @container project-glance (min-width: 961px) and (max-width: 1280px) {
+      .pc-variant:is([data-layout=spotlight],[data-layout=library],[data-layout=sections]) .pc-columns {
+        grid-template-columns: 1fr 2fr;
+      }
+      .pc-variant:is([data-layout=focus],[data-layout=team]) .pc-columns {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .pc-variant:is([data-layout=spotlight],[data-layout=library],[data-layout=sections],[data-layout=focus],[data-layout=team]) .pc-columns > div:last-child {
+        grid-column: auto;
+      }
+      .pc-variant:is([data-layout=focus],[data-layout=team]) .pc-columns > div:last-child {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+  }
+}

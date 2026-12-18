@@ -7,6 +7,13 @@ export type RuntimeReportState = {
   phase: "awaitingSnapshot" | "ready" | "disconnected";
   revision: number;
   report?: RuntimeModelReport;
+  /**
+   * T-562: Last accepted immutable model report for the current present runtime,
+   * retained separately from `report` across omitted-report frames so an exact
+   * replay at the same revision can recover without allowing conflicting content.
+   * Cleared when the runtime is absent/retired or the high-water mark advances on error.
+   */
+  lastAcceptedReport?: RuntimeModelReport;
   invalid: boolean;
 };
 type RuntimeRow = { agentId: string; runtimeId: string; modelReport?: unknown };
@@ -33,12 +40,18 @@ export function reduceRuntimeReport(state: RuntimeReportState, action: RuntimeRe
   if (action.generation !== state.generation || state.phase === "disconnected"
       || (action.type === "update" && state.phase !== "ready")) return state;
   const runtime = action.runtime;
-  if (!runtime) return { ...state, phase: "ready", report: undefined, invalid: false };
+  if (!runtime) return { ...state, phase: "ready", report: undefined, lastAcceptedReport: undefined, invalid: false };
   if (runtime.runtimeId !== state.binding.runtimeId || runtime.agentId !== state.binding.agentId) return state;
   const wire = runtime.modelReport;
   if (wire == null) {
     if (action.type === "update" && state.revision > 0) return state;
-    return { ...state, phase: "ready", report: undefined, invalid: state.revision > 0 };
+    return {
+      ...state,
+      phase: "ready",
+      report: undefined,
+      lastAcceptedReport: state.lastAcceptedReport ?? state.report,
+      invalid: state.revision > 0,
+    };
   }
   const rawRevision = typeof wire === "object" ? (wire as Record<string, unknown>).reportRevision : undefined;
   const revision = typeof rawRevision === "number" && Number.isSafeInteger(rawRevision) && rawRevision > 0 ? rawRevision : undefined;
@@ -46,13 +59,30 @@ export function reduceRuntimeReport(state: RuntimeReportState, action: RuntimeRe
   try {
     const report = parseRuntimeModelReport(wire);
     if (report.reportRevision === state.revision) {
-      // Reconnect can re-establish the same immutable snapshot, never replace its contents.
-      if (!state.report || JSON.stringify(report) !== JSON.stringify(state.report)) return state;
-      return { ...state, phase: "ready" };
+      // Reconnect or post-omission snapshot can re-establish the exact same immutable
+      // report for the current present runtime, never replace its contents or resurrect
+      // a runtime after absence.
+      const accepted = state.report ?? state.lastAcceptedReport;
+      if (
+        !accepted ||
+        accepted.reportRevision !== report.reportRevision ||
+        JSON.stringify(report) !== JSON.stringify(accepted)
+      ) {
+        return state;
+      }
+      return { ...state, phase: "ready", report, lastAcceptedReport: report, invalid: false };
     }
-    return { ...state, phase: "ready", revision: report.reportRevision, report, invalid: false };
+    return { ...state, phase: "ready", revision: report.reportRevision, report, lastAcceptedReport: report, invalid: false };
   } catch {
     // Keep the high-water mark; invalid evidence must not revive an older valid snapshot.
-    return { ...state, phase: "ready", revision: Math.max(state.revision, revision ?? 0), report: undefined, invalid: true };
+    const nextRevision = Math.max(state.revision, revision ?? 0);
+    return {
+      ...state,
+      phase: "ready",
+      revision: nextRevision,
+      report: undefined,
+      lastAcceptedReport: nextRevision > state.revision ? undefined : (state.lastAcceptedReport ?? state.report),
+      invalid: true,
+    };
   }
 }

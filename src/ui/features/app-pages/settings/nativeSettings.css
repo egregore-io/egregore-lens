@@ -223,6 +223,7 @@
     }
   }
   @container native-appearance (max-width: 26rem) {
+    .native-live .lens-settings-pv-components { grid-template-columns: minmax(0, 1fr); }
     .lens-settings-identity-advanced .lens-settings-row:has(.lens-settings-card-actions) {
       grid-template-columns: minmax(0, 1fr);
       gap: var(--lens-space-2);
@@ -273,6 +274,66 @@
     .native-select > span {
       min-height: 44px;
       padding-right: 44px;
+    }
+  }
+}
+
+@layer lens-features {
+  /* Reserve the space below the picker for the active controls and sample.
+     Short panes can still scroll, as can the expanded custom theme editor. */
+  .lens-settings-main:has(> .lens-settings-shell-head[data-native-settings="appearance"]) {
+    container-type: size;
+    display: flex;
+    flex-direction: column;
+    & > * { flex: none; }
+    & > .lens-settings-content {
+      flex: 1 0 auto;
+    }
+  }
+
+  @container native-settings (min-width: 60rem) and (min-height: 38rem) {
+    .lens-settings-main:has(> .lens-settings-shell-head[data-native-settings="appearance"]) {
+      & > .lens-settings-shell-head {
+        margin-block-start: clamp(.5rem, 1.6cqb, 2rem);
+        padding-block: clamp(.6rem, 1.9cqb, 1.75rem);
+        & .lens-settings-shell-title { font-size: clamp(1.5rem, 3.6cqb, 2.5rem); }
+      }
+      & > .lens-settings-content {
+        flex: 1 1 0;
+        min-height: 0;
+        padding-block: var(--lens-space-2);
+        & > div { height: 100%; }
+      }
+    }
+    .lens-settings-stack.native-appearance {
+      display: grid;
+      height: 100%;
+      grid-template-rows: auto auto minmax(14rem, 1fr) auto;
+      gap: clamp(.4rem, 1cqb, 1rem);
+    }
+    .native-screens { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .native-settings-columns {
+      min-height: 0;
+      grid-template-rows: minmax(0, 1fr);
+    }
+    .native-appearance .native-settings-columns > .lens-settings-card {
+      max-height: 100%;
+      overflow: auto;
+      padding: clamp(.5rem, 1.4cqb, 1rem);
+    }
+    .native-live:has([data-testid="appearance-workbench-preview"] > svg) {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      & svg { max-height: 100%; }
+    }
+  }
+  @container native-settings (min-width: 60rem) and (38rem <= height <= 46rem) {
+    .native-select > svg { max-height: 14cqb; }
+    .native-appearance .lens-settings-identity-advanced { padding-block: var(--lens-space-1); }
+    .native-appearance .native-knobs { gap: var(--lens-space-2); }
+    .native-knobs .lens-settings-card-rows :is(.lens-settings-row, .lens-settings-surface-row) {
+      min-height: 2rem;
+      padding-block: var(--lens-space-1);
     }
   }
 }

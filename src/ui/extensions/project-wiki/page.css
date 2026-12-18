@@ -527,4 +527,15 @@
     .lens-nerve-tab-page .lens-page-cover:has(.lens-nerve-art) .lens-page-title { max-width: 100%; }
     .lens-nerve-tab-page .lens-page-cover .lens-nerve-art { opacity: .5; }
   }
+  .lens-page-pending-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-surface-subtle);
+    font-size: var(--lens-text-xs);
+  }
 }

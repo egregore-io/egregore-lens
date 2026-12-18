@@ -156,12 +156,22 @@
 
   .lens-markdown-link-web {
     display: inline-flex;
-    align-items: baseline;
+    align-items: center;
     gap: 4px;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    vertical-align: bottom;
     color: var(--lens-md-link);
     text-decoration: underline;
     text-decoration-color: color-mix(in srgb, var(--lens-md-link) 55%, transparent);
     text-underline-offset: 2px;
+  }
+
+  .lens-markdown-link-web > span {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .lens-markdown-link-web:hover {

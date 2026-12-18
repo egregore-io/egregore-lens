@@ -1,23 +1,56 @@
-import type { ComponentType } from "react";
+import { createElement, lazy, Suspense, type ComponentType } from "react";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { PREVIEW_BUILD } from "@/ui/features/editor/vimSettings";
 import { settingsRowId } from "./controls";
 import type { NativeSettingsRenderProps } from "./nativeSettingsTypes";
-import { AppearancePage } from "./AppearancePage";
-import { ArchivedChatsPage } from "./ArchivedChatsPage";
-import { JobRolesPage } from "./JobRolesPage";
 import {
-  ContextExplorerSettingsPage,
-  ExperimentalPage,
-} from "./SettingsPanels";
+  readProjectJobRoles,
+  subscribeProjectJobRoles,
+  type JobRoleDefinition,
+} from "@/stores/workbench/appChrome/jobRolesSettings";
+import { ProjectJobRolesPage } from "./JobRolesPage";
+import {
+  JOB_ROLES_ROWS,
+  JOB_ROLES_SECTION,
+  PROJECT_JOB_ROLES_CONTRIBUTION,
+  PROJECT_JOB_ROLES_PAGE,
+  jobRoleRowId,
+} from "./jobRolesSettingsIds";
+import {
+  readSettingsProjectId,
+  subscribeSettingsShellState,
+} from "./settingsShellStore";
 import {
   getSettingsContributionById,
   registerSettingsContribution,
+  unregisterSettingsContribution,
   type SettingsContribution,
   type SettingsRowDef,
 } from "./settingsContribution";
 
 export type { NativeSettingsRenderProps } from "./nativeSettingsTypes";
+
+function lazySettingsPage(
+  loader: () => Promise<{ default: ComponentType<NativeSettingsRenderProps> }>,
+): ComponentType<NativeSettingsRenderProps> {
+  const Lazy = lazy(loader);
+  return function LazySettingsPage(props: NativeSettingsRenderProps) {
+    return createElement(Suspense, { fallback: null }, createElement(Lazy, props));
+  };
+}
+
+const AppearancePage = lazySettingsPage(() =>
+  import("./AppearancePage").then((m) => ({ default: m.AppearancePage })),
+);
+const ArchivedChatsPage = lazySettingsPage(() =>
+  import("./ArchivedChatsPage").then((m) => ({ default: m.ArchivedChatsPage })),
+);
+const ContextExplorerSettingsPage = lazySettingsPage(() =>
+  import("./SettingsPanels").then((m) => ({ default: m.ContextExplorerSettingsPage })),
+);
+const ExperimentalPage = lazySettingsPage(() =>
+  import("./SettingsPanels").then((m) => ({ default: m.ExperimentalPage })),
+);
 
 export const nativeSettingsRenderers: Readonly<
   Record<string, ComponentType<NativeSettingsRenderProps>>
@@ -26,7 +59,7 @@ export const nativeSettingsRenderers: Readonly<
   archived: ArchivedChatsPage,
   context: ContextExplorerSettingsPage,
   experimental: ExperimentalPage,
-  "job-roles": JobRolesPage,
+  [PROJECT_JOB_ROLES_PAGE]: ProjectJobRolesPage,
 };
 
 /** A searchable native row whose id is the slug its SettingRow renders. */
@@ -40,25 +73,6 @@ function row(
 }
 
 const nativeSettingsContributions: readonly SettingsContribution[] = [
-  {
-    id: "core.job-roles",
-    owner: "core",
-    title: "Job roles",
-    description:
-      "Roles describe what an agent is for. They never limit what it can do.",
-    category: "core",
-    keywords: ["job roles", "roles", "agents", "metadata"],
-    route: { pageId: "job-roles" },
-    rail: { label: "Job roles", icon: "job-roles", order: 32 },
-    dataBoundary: { kind: "local" },
-    render: { componentId: "job-roles" },
-    sections: [{ key: "roles", title: "Role library" }],
-    rows: [
-      row("Job roles", "roles", ["role library", "labels"]),
-      row("New role", "roles", ["add role", "create role"]),
-      row("Reset defaults", "roles", ["reset roles", "restore roles"]),
-    ],
-  },
   {
     id: "core.appearance",
     owner: "core",
@@ -168,10 +182,71 @@ const nativeSettingsContributions: readonly SettingsContribution[] = [
   },
 ];
 
+// A role id becomes a deep-link path segment.
+const ROLE_ROW_SEGMENT = /^[^/\s?#]+$/;
+
+/**
+ * T-1768 (v9): Job roles belong to each project. The page is project-scoped;
+ * the host Project picker chooses the project. Its rows list the picked
+ * project's roles (`role-<id>`), so search finds a role by name and its deep
+ * link lands on it.
+ */
+export function projectJobRolesContribution(
+  roles: readonly JobRoleDefinition[],
+): SettingsContribution {
+  const roleRows = roles
+    .map((role) => ({ role, id: jobRoleRowId(role.id) }))
+    .filter(({ id }) => ROLE_ROW_SEGMENT.test(id))
+    .map(({ role, id }) => row(role.label, JOB_ROLES_SECTION, ["job role", "role"], id));
+  return {
+    id: PROJECT_JOB_ROLES_CONTRIBUTION,
+    owner: "core",
+    title: "Job roles",
+    description:
+      "Each project keeps its own roles. Roles describe what an agent is for; they never limit what it can do.",
+    category: "core",
+    keywords: ["job roles", "roles", "agents", "project roles"],
+    route: { pageId: PROJECT_JOB_ROLES_PAGE },
+    rail: { label: "Job roles", icon: "job-roles", order: 32 },
+    dataBoundary: { kind: "runtime" },
+    render: { componentId: PROJECT_JOB_ROLES_PAGE },
+    scope: "project",
+    sections: [{ key: JOB_ROLES_SECTION, title: "Role library", keywords: ["job roles"] }],
+    rows: [
+      row("Role library", JOB_ROLES_SECTION, ["job roles", "labels"], JOB_ROLES_ROWS.library),
+      row("New role", JOB_ROLES_SECTION, ["add role", "create role"], JOB_ROLES_ROWS.add),
+      row("Reset to defaults", JOB_ROLES_SECTION, ["reset roles", "restore roles"], JOB_ROLES_ROWS.reset),
+      ...roleRows,
+    ],
+  };
+}
+
+let jobRolesRowsKey: string | null = null;
+let jobRolesSyncBound = false;
+
+/** Re-register the Job roles page when the picked project or its roles change.
+ * Reads only the picked project's cached roles; never loads other projects. */
+function syncProjectJobRolesContribution(): void {
+  const roles = readProjectJobRoles(readSettingsProjectId());
+  const key = roles.map((role) => `${role.id}\u0000${role.label}`).join("\u0001");
+  if (key === jobRolesRowsKey && getSettingsContributionById(PROJECT_JOB_ROLES_CONTRIBUTION)) {
+    return;
+  }
+  jobRolesRowsKey = key;
+  unregisterSettingsContribution(PROJECT_JOB_ROLES_CONTRIBUTION);
+  registerSettingsContribution(projectJobRolesContribution(roles));
+}
+
 export function registerNativeSettingsContributions(): void {
   for (const contribution of nativeSettingsContributions) {
     if (!egregoreChatEnabled && contribution.id === "core.archived") continue;
     if (getSettingsContributionById(contribution.id)) continue;
     registerSettingsContribution(contribution);
+  }
+  syncProjectJobRolesContribution();
+  if (!jobRolesSyncBound) {
+    jobRolesSyncBound = true;
+    subscribeProjectJobRoles(syncProjectJobRolesContribution);
+    subscribeSettingsShellState(syncProjectJobRolesContribution);
   }
 }

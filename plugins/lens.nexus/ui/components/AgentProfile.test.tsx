@@ -120,7 +120,11 @@ describe("Agent profile v7", () => {
     const select = (await screen.findByRole("combobox", { name: "Switch account" })) as HTMLSelectElement;
     // The core native chevron, not a plugin copy.
     expect(select.getAttribute("data-chevron")).toBe("native");
-    expect([...select.options].map((o) => o.textContent)).toEqual(["Work account · Max", "Personal account · Pro"]);
+    expect([...select.options].map((o) => o.textContent)).toEqual([
+      "Work account · Max · Current",
+      "Personal account · Pro",
+      "Add account…",
+    ]);
     fireEvent.change(select, { target: { value: "acc_p" } });
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("identity_attach_account", { agentId: "a_tri", accountId: "acc_p", replace: true }),
@@ -485,5 +489,93 @@ describe("Agent profile v7", () => {
     expect((screen.getByLabelText("Filter") as HTMLInputElement).value).toBe("foxtrot");
     expect(within(list).getAllByRole("switch")).toHaveLength(1);
     expect(screen.getByTestId("nexus-skill-warning-foxtrot-github").textContent).toContain("Needs github, not set up");
+  });
+
+  it("resets explicit Hub server and tool overrides to default and shows inline Can X call Y check", async () => {
+    const { driver, ui } = setup(config([], "allow"));
+    (ui.ctx.backend.invoke as ReturnType<typeof vi.fn>).mockImplementation(async (verb: string) => {
+      if (verb === "mcp_grants_effective") {
+        return {
+          revision: 3,
+          agentId: "a_tri",
+          agentName: "triage",
+          origin: "local",
+          defaultPolicy: "allow_local",
+          overrides: [
+            {
+              agentId: "a_tri",
+              agentName: "triage",
+              target: "playwright/browser_click",
+              effect: "deny",
+              updatedAt: 1797600000,
+              updatedBy: "operator:Lens:owner",
+            },
+          ],
+          providers: [
+            {
+              providerId: "playwright",
+              displayName: "Playwright",
+              online: true,
+              allowed: true,
+              effect: "allow",
+              reason: "Allowed by default policy (allow_local)",
+              matchedTarget: null,
+              isOverride: false,
+              tools: [
+                {
+                  toolId: "browser_click",
+                  wireName: "playwright__browser_click",
+                  allowed: false,
+                  effect: "deny",
+                  reason: "Explicit deny override",
+                  matchedTarget: "playwright/browser_click",
+                  isOverride: true,
+                },
+              ],
+            },
+          ],
+        };
+      }
+      return { providerAvailable: true, accounts: [] };
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Skills and tools/ }));
+    const pw = await screen.findByTestId("nexus-mcp-playwright");
+
+    // Reset explicit server override back to default (null)
+    fireEvent.click(within(pw).getByRole("button", { name: "Reset playwright to default" }));
+    await waitFor(() =>
+      expect(driver.setAgentConfigScope).toHaveBeenCalledWith({
+        scope: "agent:a_tri",
+        hubGrants: { playwright: null },
+      }),
+    );
+
+    // Expand tools and reset explicit tool override(s) back to default (null)
+    fireEvent.click(within(pw).getByRole("button", { name: "Tools of playwright" }));
+    fireEvent.click(within(pw).getByRole("button", { name: "Reset tool overrides for playwright" }));
+    await waitFor(() =>
+      expect(driver.setAgentConfigScope).toHaveBeenCalledWith({
+        scope: "agent:a_tri",
+        hubGrants: { "playwright/browser_click": null },
+      }),
+    );
+
+    // Inline live "Can triage call an MCP tool?" check from Nexus mcp_grants_effective
+    const check = await screen.findByTestId("nexus-profile-mcp-check");
+    fireEvent.change(within(check).getByLabelText("MCP tool to check"), {
+      target: { value: "browser_click" },
+    });
+    expect(within(check).getByTestId("nexus-profile-mcp-verdict").textContent).toContain(
+      "No — triage cannot call playwright/browser_click",
+    );
+
+    // Clicking "By tool" opens the dedicated McpAccessView on the By tool tab
+    fireEvent.click(within(check).getByRole("button", { name: "By tool" }));
+    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus",
+      { view: "mcp-access", agentId: "a_tri", tab: "by-tool", gatewayUrl: GW },
+      { title: "Nexus" },
+    );
   });
 });

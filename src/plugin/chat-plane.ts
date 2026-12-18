@@ -115,37 +115,40 @@ export function createChatPlaneContract(
         const preparedInput =
           input.composer.prepareSubmit?.(chatInput) ?? chatInput;
         bindSendTrace(preparedInput.clientMessageId);
-        const unsupportedAttachmentReason = attachmentCapability.available
-          ? "This conversation cannot send image attachments."
-          : (attachmentCapability.reason ??
-            "This conversation cannot send image attachments.");
-        const hasUnsupportedAttachment =
-          preparedInput.attachments?.some(
-            (attachment) =>
-              attachment.media_kind === "image" &&
-              (!attachmentCapability.available ||
-                !attachmentCapability.kinds.includes("image")),
-          ) ?? false;
-        if (hasUnsupportedAttachment) {
-          throw new Error(unsupportedAttachmentReason);
+        const unsupportedAttachment = preparedInput.attachments?.find(
+          (attachment) =>
+            !attachmentCapability.available ||
+            !attachmentCapability.kinds.includes(attachment.media_kind),
+        );
+        if (unsupportedAttachment) {
+          const fallbackReason =
+            unsupportedAttachment.media_kind === "file"
+              ? "This conversation cannot send file attachments."
+              : "This conversation cannot send image attachments.";
+          throw new Error(
+            attachmentCapability.available
+              ? fallbackReason
+              : (attachmentCapability.reason ?? fallbackReason),
+          );
         }
         return input.composer.submit(preparedInput);
       };
       const steer = input.composer.steer
         ? async (chatInput: ChatInput) => {
-            const hasUnsupportedAttachment =
-              chatInput.attachments?.some(
-                (attachment) =>
-                  attachment.media_kind === "image" &&
-                  (!attachmentCapability.available ||
-                    !attachmentCapability.kinds.includes("image")),
-              ) ?? false;
-            if (hasUnsupportedAttachment) {
+            const unsupportedAttachment = chatInput.attachments?.find(
+              (attachment) =>
+                !attachmentCapability.available ||
+                !attachmentCapability.kinds.includes(attachment.media_kind),
+            );
+            if (unsupportedAttachment) {
+              const fallbackReason =
+                unsupportedAttachment.media_kind === "file"
+                  ? "This conversation cannot send file attachments."
+                  : "This conversation cannot send image attachments.";
               throw new Error(
                 attachmentCapability.available
-                  ? "This conversation cannot send image attachments."
-                  : (attachmentCapability.reason ??
-                      "This conversation cannot send image attachments."),
+                  ? fallbackReason
+                  : (attachmentCapability.reason ?? fallbackReason),
               );
             }
             return input.composer.steer!(chatInput);

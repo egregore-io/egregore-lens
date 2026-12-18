@@ -28,7 +28,7 @@
   color: black;
   border: 1px solid var(--lens-border-subtle);
   border-radius: var(--lens-radius-xs);
-  font: 600 11px/1.2 var(--lens-font-code);
+  font: 600 0.6875rem/1.2 var(--lens-font-code);
   cursor: pointer;
 }
 .review-page-thumb[aria-current="page"] {
@@ -131,7 +131,7 @@
   place-items: center;
   background: black;
   color: white;
-  font: 600 11px/1 var(--lens-font-code);
+  font: 600 0.6875rem/1 var(--lens-font-code);
   box-shadow: 0 1px 4px color-mix(in srgb, black 35%, transparent);
 }
 /* T-1128: the mock-up canvas draws these HTML marks too, so a sent screenshot shows them. */
@@ -188,7 +188,7 @@
   border: 1px solid gray;
   outline: 0;
   resize: vertical;
-  font: 14px/1.2 sans-serif;
+  font: 0.875rem/1.2 sans-serif;
 }
 .review-html-edit {
   position: absolute;
@@ -204,7 +204,7 @@
   display: block;
   padding: 12px;
   color: var(--lens-text-secondary);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .review-pin-draft {
   pointer-events: none;

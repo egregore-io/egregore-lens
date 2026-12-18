@@ -4,6 +4,7 @@ import type { ExtensionSurfaceRenderProps } from "@/ports";
 import { Button } from "@/ui/design/primitives";
 import { useNavigation } from "@/ui/extensions/host";
 import { PROJECTS_CENTER_TITLE, projectsDashboardViewRef } from "./projectsDashboardNavigation";
+import "./ProjectsHome.css";
 
 type Seat = { homePaneId: string; itemKey: string; paneId: string; node: HTMLDivElement };
 let seats: readonly Seat[] = [];

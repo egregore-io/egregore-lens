@@ -337,9 +337,21 @@ function expectRailShowsAgentAChat(current: () => Probe) {
     params: AGENT_A_SESSION,
   });
   const rail = rightRegionEl();
-  expect(within(rail).getByTestId("nexus-conversation")).toBeTruthy();
-  expect(within(rail).queryByTestId("nexus-agent-brief")).toBeNull();
-  expect(within(rail).queryByTestId("nexus-agent-brief-surface")).toBeNull();
+  const activePanel = rail.querySelector<HTMLElement>('[data-warm-panel="active"]') ?? rail;
+  expect(within(activePanel).getByTestId("nexus-conversation")).toBeTruthy();
+  expect(within(activePanel).queryByTestId("nexus-agent-brief")).toBeNull();
+  expect(within(activePanel).queryByTestId("nexus-agent-brief-surface")).toBeNull();
+  // T-1827 keeps recently visited background tabs warm in the leaf, so a paired
+  // Brief behind the active chat may remain mounted only inside a hidden, inert panel.
+  for (const hiddenBrief of rail.querySelectorAll<HTMLElement>(
+    '[data-testid="nexus-agent-brief"], [data-testid="nexus-agent-brief-surface"]',
+  )) {
+    const panel = hiddenBrief.closest<HTMLElement>("[data-warm-panel]");
+    expect(panel?.dataset.warmPanel).toBe("warm");
+    expect(panel?.hidden).toBe(true);
+    expect(panel?.getAttribute("aria-hidden")).toBe("true");
+    expect(panel?.inert).toBe(true);
+  }
   // The chat is no longer also in main.
   expect(surfaceIdsInTree(state.regions.main.tree)).not.toContain(railActive);
 }

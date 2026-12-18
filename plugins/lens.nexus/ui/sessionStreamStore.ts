@@ -4,6 +4,11 @@ import {
 } from "./sessionModelState";
 import type { NexusSlashCommandPayload } from "./components/SlashCommandMarker";
 import type { RecordingEvidence } from "./recordingEvidence";
+import {
+  extractNormalizedOrderKey,
+  orderEvidenceRowIds,
+  orderStreamRowsMap,
+} from "./deliveryOrder";
 import { emitChatStreamLog } from "./chatStreamLog";
 
 export type NexusStreamTool = {
@@ -42,6 +47,8 @@ export type NexusCompactionEpisode = Readonly<{
   source?: string | null;
   trigger?: NexusCompactionTrigger | null;
   vendorVersion?: string | null;
+  /** Optional producer request witness correlating a manual compaction to a specific `/compact` send (T-650 / T-841). */
+  clientMessageId?: string | null;
   startedAt?: number | null;
   endedAt?: number | null;
   durationMs?: number | null;
@@ -128,6 +135,8 @@ export type NexusToolOriginBase = {
 
 export type NexusStreamRow = {
   evidence?: RecordingEvidence;
+  /** Explicit origin marker for the row (e.g. `"pact"` from gateway_recording.py). */
+  source?: "pact" | "live" | "cache" | "channel" | "dm" | "peek";
   id?: string | null;
   /** Validated native aux on a saved row, never live receipt authority. */
   recordingGap?: unknown;
@@ -665,7 +674,13 @@ export type NexusDeliveryStatusEvent = {
   state: "sent" | "in_context" | "failed";
   confirmed?: boolean;
   confirmedBy?: "proxy" | "transcript";
+  proxyRouted?: boolean;
   nativePosition?: {
+    index?: number;
+    tsMs?: number;
+  };
+  orderKey?: {
+    source: "proxy" | "transcript";
     index?: number;
     tsMs?: number;
   };
@@ -1734,13 +1749,16 @@ export class NexusSessionStreamStore {
           observedOrder.rowIds.filter((id) => current.rows.has(id)),
           batchLiveIds,
         );
-        const rows = orderRowsByIds(
-          current.rows,
-          mergeHistoryRowOrder(
-            [...(this.canonicalRows.get(observedOrder.session) ?? [])],
-            previousOrder.filter((id) => current.rows.has(id)),
-            effectiveOrder,
+        const rows = orderStreamRowsMap(
+          orderRowsByIds(
+            current.rows,
+            mergeHistoryRowOrder(
+              [...(this.canonicalRows.get(observedOrder.session) ?? [])],
+              previousOrder.filter((id) => current.rows.has(id)),
+              effectiveOrder,
+            ),
           ),
+          current.deliveryEvents,
         );
         this.commit(observedOrder.session, { ...current, rows });
       }
@@ -1940,7 +1958,14 @@ export class NexusSessionStreamStore {
           (hasContinuationProvenance(row) ||
             hasContinuationProvenance(snapshot)),
       );
+      // T-1823: when PACT catches up and delivers an authoritative recorded row
+      // for a live-only tail message sharing the same identity, let the PACT
+      // snapshot replace the unrecorded live row in place.
+      const snapshotUpgradesToPact = Boolean(
+        snapshot?.evidence && !row.evidence && !row.tool,
+      );
       if (
+        !snapshotUpgradesToPact &&
         !continuationMergeCandidate &&
         (((!replaceSettledRows || uncommitted) && sameLedger) ||
           changedDuringBootstrap ||
@@ -2029,7 +2054,7 @@ export class NexusSessionStreamStore {
         canonicalIds.add(id);
       }
     }
-    orderEvidenceIds(canonicalIds, nextRows);
+    orderEvidenceRowIds(canonicalIds, nextRows);
     this.canonicalRows.set(session, canonicalIds);
     if (page) {
       this.rememberCanonicalContent(
@@ -2073,13 +2098,16 @@ export class NexusSessionStreamStore {
         if (known.has(retainedIds[index])) retainedIds[index] = shared[next++];
       }
     }
-    const orderedRows = orderRowsByIds(
-      nextRows,
-      mergeHistoryRowOrder(
-        [...canonicalIds],
-        retainedIds,
-        effectiveObservedOrder,
+    const orderedRows = orderStreamRowsMap(
+      orderRowsByIds(
+        nextRows,
+        mergeHistoryRowOrder(
+          [...canonicalIds],
+          retainedIds,
+          effectiveObservedOrder,
+        ),
       ),
+      current.deliveryEvents,
     );
     if (!sameLedger || resetSavedWindow) this.historyGaps.delete(session);
     // One page is one contiguous stretch; whether it joins the saved rows the
@@ -2240,7 +2268,7 @@ export class NexusSessionStreamStore {
       ...rows.map(rowIdentity).filter((id) => !currentCanonical.has(id)),
       ...currentCanonical,
     ]);
-    orderEvidenceIds(canonicalIds, combined);
+    orderEvidenceRowIds(canonicalIds, combined);
     this.canonicalRows.set(session, canonicalIds);
     this.rememberCanonicalContent(
       session,
@@ -2256,9 +2284,12 @@ export class NexusSessionStreamStore {
         false,
       );
     }
-    const orderedRows = orderRowsByIds(
-      combined,
-      mergeHistoryRowOrder([...canonicalIds], [...current.rows.keys()]),
+    const orderedRows = orderStreamRowsMap(
+      orderRowsByIds(
+        combined,
+        mergeHistoryRowOrder([...canonicalIds], [...current.rows.keys()]),
+      ),
+      current.deliveryEvents,
     );
     // A backward page ends where the window it was read before begins.
     this.recordHistoryPage(session, orderedRows, (id) => current.rows.has(id), rows.map(rowIdentity), true);
@@ -2355,7 +2386,7 @@ export class NexusSessionStreamStore {
       ...(this.canonicalRows.get(session) ?? []),
       ...rows.map(rowIdentity),
     ]);
-    orderEvidenceIds(canonicalIds, combined);
+    orderEvidenceRowIds(canonicalIds, combined);
     this.canonicalRows.set(session, canonicalIds);
     this.rememberCanonicalContent(session, rows);
     const cut = page.pageCut;
@@ -2368,9 +2399,12 @@ export class NexusSessionStreamStore {
         false,
       );
     }
-    const orderedRows = orderRowsByIds(
-      combined,
-      mergeHistoryRowOrder([...canonicalIds], [...current.rows.keys()]),
+    const orderedRows = orderStreamRowsMap(
+      orderRowsByIds(
+        combined,
+        mergeHistoryRowOrder([...canonicalIds], [...current.rows.keys()]),
+      ),
+      current.deliveryEvents,
     );
     // A forward page starts where the saved rows it was read after end.
     this.recordHistoryPage(session, orderedRows, () => true, rows.map(rowIdentity), false);
@@ -2777,6 +2811,7 @@ export class NexusSessionStreamStore {
           phase: "ended",
           trigger: episode.trigger ?? active.trigger ?? null,
           vendorVersion: episode.vendorVersion ?? active.vendorVersion ?? null,
+          clientMessageId: episode.clientMessageId ?? active.clientMessageId ?? null,
           startedAt: episode.startedAt ?? active.startedAt ?? null,
           observedAtMs: Date.now(),
         };
@@ -2840,8 +2875,12 @@ export class NexusSessionStreamStore {
           }
         }
       }
+      const nextRows = extractNormalizedOrderKey(delivery)
+        ? orderStreamRowsMap(current.rows, nextDelivery)
+        : current.rows;
       this.commit(mutation.session, {
         ...current,
+        rows: nextRows,
         deliveryEvents: nextDelivery,
         ...(nextQueueCommands !== current.queueCommands ? { queueCommands: nextQueueCommands } : {}),
       });
@@ -4275,11 +4314,12 @@ export class NexusSessionStreamStore {
       clearLiveCeiling(evicted);
       this.retireCanonicalRow(mutation.session, evicted);
     });
+    const orderedRows = orderStreamRowsMap(rows, current.deliveryEvents);
     if (artifactsChanged) this.bumpArtifactRevision(mutation.session);
     this.commit(mutation.session, {
       ...current,
       seenSourceEvents: commitSeen(),
-      rows,
+      rows: orderedRows,
       nativeSubmissions,
       rowRevisions,
       settledRowRevisions,
@@ -4738,7 +4778,10 @@ export class NexusSessionStreamStore {
   }
 }
 
-export const SESSION_STREAM_ROW_LIMIT = 5_000;
+// T-662: Bound per-open-chat in-memory transcript rows (~30+ screens of instant
+// scrollback) so 10 concurrent open chats stay well within the ~750 MB total
+// Lens memory budget; older turns page cleanly from PACT / lane-history on scroll.
+export const SESSION_STREAM_ROW_LIMIT = 600;
 export const SESSION_QUEUE_COMMAND_LIMIT = 128;
 export const SESSION_INTERRUPTED_PROMPT_LIMIT = 256;
 
@@ -4803,21 +4846,6 @@ function acceptedInterruptionMarks(
     next.delete(next.values().next().value as string);
   }
   return next;
-}
-
-/** Only neutral native entries have this order authority. Live aggregates
- * retain their independent sequence and are never aliased to these records. */
-function orderEvidenceIds(ids: Set<string>, rows: ReadonlyMap<string, NexusStreamRow>): void {
-  const keys = [...ids];
-  const file = rows.get(keys[0])?.evidence?.nativeVersion.fileIdentity;
-  if (!file || !keys.every(id => rows.get(id)?.evidence?.nativeVersion.fileIdentity === file)) return;
-  keys.sort((a, b) => {
-    const first = rows.get(a)!.evidence!.entry;
-    const second = rows.get(b)!.evidence!.entry;
-    return first.revision - second.revision || first.ordinal - second.ordinal;
-  });
-  ids.clear();
-  for (const id of keys) ids.add(id);
 }
 
 /** A saved record's place in its native file: (revision, ordinal). */
@@ -4903,6 +4931,20 @@ function normalizeCompactionEpisode(value: unknown): NexusCompactionEpisode | nu
     typeof raw.vendorVersion === "string" && raw.vendorVersion.trim()
       ? raw.vendorVersion.trim()
       : null;
+  const rawClientMessageId =
+    typeof raw.clientMessageId === "string"
+      ? raw.clientMessageId
+      : typeof raw.client_message_id === "string"
+        ? raw.client_message_id
+        : typeof raw.requestId === "string"
+          ? raw.requestId
+          : typeof raw.request_id === "string"
+            ? raw.request_id
+            : "";
+  const clientMessageId =
+    rawClientMessageId.trim() && rawClientMessageId.trim().length <= 256
+      ? rawClientMessageId.trim()
+      : null;
   const startedAt =
     typeof raw.startedAt === "number" && Number.isFinite(raw.startedAt) && raw.startedAt >= 0
       ? Math.trunc(raw.startedAt)
@@ -4921,6 +4963,7 @@ function normalizeCompactionEpisode(value: unknown): NexusCompactionEpisode | nu
     ...(source ? { source } : {}),
     ...(trigger ? { trigger } : {}),
     ...(vendorVersion ? { vendorVersion } : {}),
+    ...(clientMessageId ? { clientMessageId } : {}),
     ...(startedAt !== null ? { startedAt } : {}),
     ...(endedAt !== null ? { endedAt } : {}),
     ...(durationMs !== null ? { durationMs } : {}),

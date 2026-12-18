@@ -14,6 +14,7 @@ import { findSurfaceRegion, type SurfaceInstance } from "@/ui/workbench/protocol
 import { revealPhoneFiles } from "@/ui/workbench/routing/openWorkspaceFilesPane";
 import { useBriefButtonSeat } from "./WorkbenchTileRowExtras";
 import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
+import { PhoneNotificationOptIn } from "@/ui/features/notifications/phoneWebPush";
 
 const SURFACE_KIND_LABELS: Record<string, string> = {
   chat: "Chat",
@@ -247,6 +248,7 @@ export function MobileHeader() {
                   onClick={() => show(surface.id)}>{display.title?.trim() || surfaceFallbackTitle(display)}</button>
               );
             })}
+            <PhoneNotificationOptIn />
           </>
         )}
       </dialog>

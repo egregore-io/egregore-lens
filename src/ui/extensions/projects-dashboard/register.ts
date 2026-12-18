@@ -1,22 +1,84 @@
-import { registerSettingsContribution } from "@/ui/extensions/host";
-import { ProjectsPreferencesSurface } from "./ProjectsPreferences";
+import { createElement, lazy, Suspense, type ComponentProps, type ComponentType } from "react";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
+import {
+  getOverlay,
+  registerOverlay,
+  registerSettingsContribution,
+} from "@/ui/extensions/host";
 import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
-import { FolderKanban } from "lucide-react";
+import {
+  Activity,
+  BarChart3,
+  FolderKanban,
+  MessageSquarePlus,
+  Users,
+} from "lucide-react";
 import type { ExtensionHost, ExtensionMeta } from "@/ports";
-import { ProjectDocumentSurface } from "../project-wiki/ProjectDocumentSurface";
-import { ProjectWikiSurface } from "../project-wiki/ProjectWikiSurface";
-import { ProjectCodingFilesSurface } from "./ProjectCodingFilesSurface";
-import { ProjectCodingPanelsSurface } from "./ProjectCodingPanelsSurface";
-import { ProjectCodingHeaderControls, ProjectCodingSurface } from "./ProjectCodingSurface";
-import { registerProjectDashboardWidgets } from "./ProjectDashboardWidgets";
-import { ProjectsHomeItemSurface } from "./ProjectsHomeItem";
-import { ProjectsDashboardSurface } from "./ProjectsDashboardSurface";
-import { registerOverviewDecisionOverlay } from "./OverviewActionables";
 
 import { registerPageComments } from "../project-wiki/pageComments";
 import { registerPageHistoryDoor } from "../project-wiki/pageSlots";
-import { PageHistoryDoor } from "../project-wiki/PageHistory";
 import { registerPageComponents } from "../project-wiki/components/builtinComponents";
+import { ProjectsPreferencesSurface } from "./ProjectsPreferences";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function lazyComponent<C extends ComponentType<any>>(
+  loader: () => Promise<{ default: C }>,
+): ComponentType<ComponentProps<C>> {
+  const Lazy = lazy(loader);
+  return function LazyRegisteredComponent(props: ComponentProps<C>) {
+    return createElement(
+      Suspense,
+      { fallback: null },
+      createElement(Lazy as ComponentType<ComponentProps<C>>, props),
+    );
+  };
+}
+
+const ProjectDocumentSurface = lazyComponent(() =>
+  import("../project-wiki/ProjectDocumentSurface").then((m) => ({ default: m.ProjectDocumentSurface })),
+);
+const ProjectWikiSurface = lazyComponent(() =>
+  import("../project-wiki/ProjectWikiSurface").then((m) => ({ default: m.ProjectWikiSurface })),
+);
+const ProjectCodingFilesSurface = lazyComponent(() =>
+  import("./ProjectCodingFilesSurface").then((m) => ({ default: m.ProjectCodingFilesSurface })),
+);
+const ProjectCodingPanelsSurface = lazyComponent(() =>
+  import("./ProjectCodingPanelsSurface").then((m) => ({ default: m.ProjectCodingPanelsSurface })),
+);
+const ProjectCodingSurface = lazyComponent(() =>
+  import("./ProjectCodingSurface").then((m) => ({ default: m.ProjectCodingSurface })),
+);
+const ProjectCodingHeaderControls = lazyComponent(() =>
+  import("./ProjectCodingSurface").then((m) => ({ default: m.ProjectCodingHeaderControls })),
+);
+const ProjectsHomeItemSurface = lazyComponent(() =>
+  import("./ProjectsHomeItem").then((m) => ({ default: m.ProjectsHomeItemSurface })),
+);
+const ProjectsDashboardSurface = lazyComponent(() =>
+  import("./ProjectsDashboardSurface").then((m) => ({ default: m.ProjectsDashboardSurface })),
+);
+const PageHistoryDoor = lazyComponent(() =>
+  import("../project-wiki/PageHistory").then((m) => ({ default: m.PageHistoryDoor })),
+);
+const OverviewDecisionModal = lazyComponent(() =>
+  import("./OverviewActionables").then((m) => ({ default: m.OverviewDecisionModal })),
+);
+const ProjectsWidget = lazyComponent(() =>
+  import("./ProjectDashboardWidgets").then((m) => ({ default: m.ProjectsWidget })),
+);
+const SessionsWidget = lazyComponent(() =>
+  import("./ProjectDashboardWidgets").then((m) => ({ default: m.SessionsWidget })),
+);
+const FleetWidget = lazyComponent(() =>
+  import("./ProjectDashboardWidgets").then((m) => ({ default: m.FleetWidget })),
+);
+const FleetActivityWidget = lazyComponent(() =>
+  import("./ProjectDashboardWidgets").then((m) => ({ default: m.FleetActivityWidget })),
+);
+const ActivityWidget = lazyComponent(() =>
+  import("./ProjectDashboardWidgets").then((m) => ({ default: m.ActivityWidget })),
+);
 
 export const PROJECTS_EXTENSION_META: ExtensionMeta = {
   id: "lens.projects",
@@ -28,11 +90,54 @@ export const PROJECTS_EXTENSION_META: ExtensionMeta = {
 };
 
 export function registerProjectsExtension(host: ExtensionHost): void {
-  registerOverviewDecisionOverlay();
+  if (getOverlay("overview-decision") === null) {
+    registerOverlay(
+      "overview-decision",
+      OverviewDecisionModal,
+      { escape: true, backdrop: true },
+      { bandClassName: "lens-dialog-frame-overlay", bandPlacement: "center" },
+    );
+  }
   registerPageComments();
   registerPageHistoryDoor(PageHistoryDoor);
   registerPageComponents();
-  registerProjectDashboardWidgets(host);
+  host.dashboardWidgets.register({
+    id: "projects",
+    title: "Projects",
+    defaultSpan: "half",
+    Icon: FolderKanban,
+    Render: ProjectsWidget,
+  });
+  if (egregoreChatEnabled) {
+    host.dashboardWidgets.register({
+      id: "sessions",
+      title: "Sessions",
+      defaultSpan: "half",
+      Icon: MessageSquarePlus,
+      Render: SessionsWidget,
+    });
+  }
+  host.dashboardWidgets.register({
+    id: "fleet",
+    title: "Fleet",
+    defaultSpan: "half",
+    Icon: Users,
+    Render: FleetWidget,
+  });
+  host.dashboardWidgets.register({
+    id: "fleetActivity",
+    title: "Fleet Activity",
+    defaultSpan: "half",
+    Icon: BarChart3,
+    Render: FleetActivityWidget,
+  });
+  host.dashboardWidgets.register({
+    id: "activity",
+    title: "Activity",
+    defaultSpan: "full",
+    Icon: Activity,
+    Render: ActivityWidget,
+  });
   host.surfaces.register({
     id: "projects-dashboard",
     railBehavior: "available",

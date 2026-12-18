@@ -16,6 +16,7 @@ import {
   type BoardIntent,
 } from "./actionBoardColumns";
 import { useFilteredActionItems } from "./useBoardFilter";
+import "./action-board-rail.css";
 import "./action-board.css";
 import "./projectBoard.css";
 import "./boardLibrary.css";

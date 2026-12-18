@@ -556,6 +556,84 @@ def delete_item_associations(conn: Any, item_id: str) -> None:
     )
 
 
+def attach_item_association_summaries_dicts(
+    conn: Any,
+    columns: ColumnsCache,
+    items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """In-place dict equivalent of ``attach_item_association_summaries`` (zero Pydantic copies)."""
+    if not items:
+        return items
+
+    doc_counts: dict[str, int] = {
+        str(row[0]): int(row[1])
+        for row in conn.execute(
+            "SELECT item_id, COUNT(*) FROM action_item_documents GROUP BY item_id"
+        ).fetchall()
+    }
+
+    item_kind_by_id: dict[str, str] = {}
+    item_ref_by_id: dict[str, str | None] = {}
+    for it in items:
+        iid = str(it.get("id") or "")
+        scope = columns.get(str(it.get("egregoreProjectId") or ""))
+        item_kind_by_id[iid] = scope.kind_of(str(it.get("status") or ""))
+        item_ref_by_id[iid] = it.get("ref")
+
+    link_rows = list(
+        conn.execute(
+            "SELECT source_item_id, target_item_id, kind FROM action_item_links"
+        ).fetchall()
+    )
+    for _lid, src_id, tgt_id, kind, _ts, _by in _extended_link_rows(conn):
+        link_rows.append((src_id, tgt_id, kind))
+
+    missing_blockers = {
+        str(src)
+        for src, tgt, kind in link_rows
+        if str(kind) == "blocks" and str(tgt) in item_kind_by_id and str(src) not in item_kind_by_id
+    }
+    if missing_blockers:
+        placeholders = ",".join("?" for _ in missing_blockers)
+        for row in conn.execute(
+            f"SELECT id, item_json, ref_number FROM action_items WHERE id IN ({placeholders})",
+            tuple(missing_blockers),
+        ).fetchall():
+            bid = str(row[0])
+            try:
+                payload = json.loads(str(row[1] or "{}"))
+            except Exception:
+                payload = {}
+            scope = columns.get(item_scope(payload))
+            served = scope.serve(payload.get("status"))
+            item_kind_by_id[bid] = scope.kind_of(served)
+            item_ref_by_id[bid] = task_ref(row[2])
+
+    link_counts: dict[str, int] = {}
+    blockers_by_item: dict[str, list[str]] = {}
+    for src_raw, tgt_raw, kind_raw in link_rows:
+        src = str(src_raw)
+        tgt = str(tgt_raw)
+        kind = str(kind_raw)
+        link_counts[src] = link_counts.get(src, 0) + 1
+        link_counts[tgt] = link_counts.get(tgt, 0) + 1
+        if kind == "blocks" and tgt in item_kind_by_id:
+            blocker_kind = item_kind_by_id.get(src)
+            if blocker_kind is not None and blocker_kind not in TERMINAL_COLUMN_KINDS:
+                ref = item_ref_by_id.get(src) or src
+                blockers_by_item.setdefault(tgt, []).append(ref)
+
+    for it in items:
+        iid = str(it.get("id") or "")
+        refs = blockers_by_item.get(iid, [])
+        it["blocked"] = bool(refs)
+        it["blockedByCount"] = len(refs)
+        it["blockedByRefs"] = refs
+        it["documentCount"] = doc_counts.get(iid, 0)
+        it["linkCount"] = link_counts.get(iid, 0)
+    return items
+
+
 def attach_item_association_summaries(
     conn: Any,
     columns: ColumnsCache,

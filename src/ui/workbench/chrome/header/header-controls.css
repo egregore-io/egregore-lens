@@ -11,16 +11,14 @@
 
   .lens-header-model-group {
     pointer-events: auto;
-    display: flex;
+    display: grid;
     margin-right: var(--lens-space-3);
     min-width: 0;
     align-items: center;
-    gap: var(--lens-space-1);
+    gap: 2px;
     overflow: hidden;
   }
 
-  /* shell-base forces `display: grid !important` on the model group, so this
-     loses there exactly as the `hidden` utility did pre-migration. */
   .lens-header-model-group[data-hidden="true"] {
     display: none;
   }

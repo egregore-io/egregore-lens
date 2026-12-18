@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { MessageSquare } from "lucide-react";
 import { isAnySurfaceDragActive } from "@/ui/workbench/routing/panelDragSignals";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
+import "./chat-shell-chrome.css";
 
 const CORNER_PROXIMITY_X_PX = 140;
 const CORNER_PROXIMITY_Y_PX = 120;

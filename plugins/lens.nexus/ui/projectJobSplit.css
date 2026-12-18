@@ -181,3 +181,28 @@
     & .nxj-filters { grid-template-columns: minmax(0,1fr); }
   }
 }
+
+@container projects-dashboard (width > 62.5rem) and (height >= 36rem) {
+  [data-jobs-layout] .nxl-shell:has(.nxjf, .nxj-table) {
+    height: 100%;
+    & .nxj-page {
+      height: 100%;
+      gap: var(--lens-space-3);
+      padding-block: var(--lens-space-3);
+      --pc-form-title: 2rem;
+      & > .nxj-table { flex: 1; min-height: 10rem; overflow: auto; }
+      & > .nxjf {
+        flex: 1;
+        min-height: 14rem;
+        grid-template-rows: auto minmax(0, 1fr);
+        & .nxjf-split {
+          align-self: stretch;
+          grid-template-rows: minmax(0,1fr);
+          align-items: stretch;
+          & > * { overflow: auto; align-content: start; }
+        }
+        & aside .nxjf-art { height: clamp(7rem, 16cqb, 12rem); }
+      }
+    }
+  }
+}

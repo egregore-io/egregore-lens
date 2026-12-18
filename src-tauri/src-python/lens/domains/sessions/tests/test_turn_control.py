@@ -197,10 +197,59 @@ def test_media_attachment_preserves_storage_metadata(tmp_path: Path):
         "media_kind": "image",
         "mime_type": "image/png",
         "label": "chart",
+        "bytes": None,
         "original_path": str(image_path),
         "copied_path": None,
         "thumb_path": str(thumb_path),
     }
+
+
+def test_turn_content_from_send_args_accepts_file_attachments(tmp_path: Path):
+    from lens.domains.sessions.service import _turn_content_from_send_args
+
+    audio_path = tmp_path / "voice-note.m4a"
+    pdf_path = tmp_path / "brief.pdf"
+
+    content = _turn_content_from_send_args(
+        SendArgs(
+            session_id="s-files",
+            content="Please review these attachments.",
+            attachments=[
+                MediaAttachment(
+                    path=str(audio_path),
+                    media_kind="file",
+                    mime_type="audio/mp4",
+                    label="voice-note.m4a",
+                    bytes=18 * 1024 * 1024,
+                ),
+                MediaAttachment(
+                    path=str(pdf_path),
+                    media_kind="file",
+                    mime_type="application/pdf",
+                    label="brief.pdf",
+                    bytes=2_516_582,
+                ),
+            ],
+        ),
+        "s-files",
+    )
+
+    assert isinstance(content, str)
+    assert "Please review these attachments." in content
+    assert f"Attached file: voice-note.m4a (audio/mp4, 18 MB) at {audio_path}" in content
+    assert f"Attached file: brief.pdf (application/pdf, 2.4 MB) at {pdf_path}" in content
+
+    with pytest.raises(RuntimeError, match="unsupported attachment media_kind"):
+        _turn_content_from_send_args(
+            SendArgs(
+                session_id="s-files",
+                content="bad",
+                attachments=[
+                    MediaAttachment(path=str(audio_path), media_kind="executable")
+                ],
+            ),
+            "s-files",
+        )
 
 
 def test_send_message_emits_run_error_when_background_turn_raises(monkeypatch):

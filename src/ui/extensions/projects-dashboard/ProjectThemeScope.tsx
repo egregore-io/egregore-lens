@@ -3,6 +3,7 @@ import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional, type LensProjectsRuntime, type LensRuntimeContract } from "@/runtime";
 import { ThemeScope, type ThemeAttributes } from "@/ui/design/ThemeScope";
+import { evictProjectDetailCacheSafe, readProjectDetailCachedSafe } from "./projectReadCacheAccess";
 import { projectThemeScope, readAppearance, type Appearance, type ThemeTab } from "./projectAppearance";
 
 export type ProjectAppearanceState = Readonly<{
@@ -284,12 +285,15 @@ function createSource(projects: LensProjectsRuntime, id: string): SourceRecord {
     const changed = (event as CustomEvent | undefined)?.detail?.id;
     if (changed && changed !== id) return;
     if (typeof projects.get !== "function") return;
+    if (event) {
+      evictProjectDetailCacheSafe(projects, id, event);
+    }
     const request = ++sequence;
     let next: Appearance | null = null;
     let valid = false;
     let mismatched = false;
     try {
-      const { project } = await projects.get(id);
+      const { project } = await readProjectDetailCachedSafe(projects, id);
       if (project.id === id) {
         valid = true;
         next = project.metadata?.appearance ? readAppearance(project.metadata.appearance) : null;

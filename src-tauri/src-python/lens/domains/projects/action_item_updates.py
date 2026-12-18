@@ -336,6 +336,61 @@ def record_auto_updates(
     return created
 
 
+def batch_update_summaries_dicts(
+    conn: sqlite3.Connection,
+    item_ids: list[str] | None = None,
+) -> dict[str, tuple[dict[str, Any] | None, int]]:
+    """Fetch ``(latestUpdate_dict, updateCount)`` in one unsorted SQLite scan (zero window sort / zero Pydantic)."""
+    if item_ids is not None and not item_ids:
+        return {}
+    if item_ids is None:
+        rows = conn.execute(
+            f"""
+            SELECT item_id, rowid, created_at, id, kind, body, author, auto
+            FROM action_item_updates
+            WHERE {_LEGACY_CLI_DUP_FILTER}
+            """
+        ).fetchall()
+    else:
+        placeholders = ",".join("?" for _ in item_ids)
+        rows = conn.execute(
+            f"""
+            SELECT item_id, rowid, created_at, id, kind, body, author, auto
+            FROM action_item_updates
+            WHERE item_id IN ({placeholders}) AND {_LEGACY_CLI_DUP_FILTER}
+            """,
+            item_ids,
+        ).fetchall()
+
+    counts: dict[str, int] = {}
+    best: dict[str, tuple[float, int, Any, Any, Any, Any, Any]] = {}
+    for row in rows:
+        iid = str(row[0])
+        counts[iid] = counts.get(iid, 0) + 1
+        rid = int(row[1])
+        ts = float(row[2])
+        cur = best.get(iid)
+        if cur is None or ts > cur[0] or (ts == cur[0] and rid > cur[1]):
+            best[iid] = (ts, rid, row[3], row[4], row[5], row[6], row[7])
+
+    from lens.domains.projects._agent_identity import resolve_agent_display_names_batch
+
+    resolved_authors = resolve_agent_display_names_batch(conn, (str(v[5]) for v in best.values()))
+    out: dict[str, tuple[dict[str, Any] | None, int]] = {}
+    for iid, (ts, _rid, uid, kind, body, raw_author_val, auto) in best.items():
+        raw_author = str(raw_author_val)
+        latest_dict = {
+            "id": str(uid),
+            "kind": str(kind),
+            "body": str(body),
+            "author": resolved_authors.get(raw_author, raw_author),
+            "auto": bool(auto),
+            "createdAt": int(round(ts * 1000)),
+        }
+        out[iid] = (latest_dict, counts[iid])
+    return out
+
+
 def batch_update_summaries(
     conn: sqlite3.Connection,
     item_ids: list[str] | None = None,

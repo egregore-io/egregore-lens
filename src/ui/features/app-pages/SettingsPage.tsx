@@ -31,6 +31,8 @@ import { Button, Input, Select } from "@/ui/design/primitives";
 import { ModalDialog } from "@/ui/design/patterns";
 import { getExtensionSurface, getRegisteredExtension } from "@/stores/extensions";
 import { useProjectsListReader } from "@/stores/extensions/extensionRuntime";
+import { getCachedProjectsList, seedProjectsListCache } from "@/stores/projects/projectReadCache";
+import { useLensRuntimeOptional } from "@/runtime";
 import { useSettings } from "@/stores/workbench/appChrome";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import {
@@ -53,6 +55,7 @@ import {
   type NativeSettingsRenderProps,
 } from "./settings/nativeSettingsContributions";
 import { applySettingsTarget } from "./settings/settingsNavigation";
+import { currentSettingsPageId } from "./settings/settingsLinks";
 import { openPluginAccessArea } from "./plugin-access/pluginAccessStore";
 import { LEGACY_PLUGINS_SETTINGS_PAGE, showPluginsPage } from "./plugin-access/pluginsPageView";
 import { searchSettings, type SettingsSearchEntry } from "./settings/settingsSearch";
@@ -142,17 +145,13 @@ function SettingsNavigation({
 
   return (
     <aside className="lens-settings-sidebar lens-settings-sidebar-inner">
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        onClick={closeSettings}
-        className="lens-settings-back"
-        style={{ marginBottom: "var(--lens-space-5)" }}
-      >
-        <ArrowLeft style={{ width: 16, height: 16 }} />
-        <span>Back to app</span>
-      </Button>
+      <button type="button" className="lens-settings-back" onClick={closeSettings}
+        aria-label="Back to app" title="Back to app">
+        <span aria-hidden="true" className="lens-settings-brand-mark" />
+        Lens
+        <ArrowLeft aria-hidden="true" size={16} />
+      </button>
+      <div className="lens-settings-rail-title">Settings</div>
 
       <button
         type="button"
@@ -397,9 +396,14 @@ function SettingsContent({
     openPluginAccessArea();
     if (navigation) showPluginsPage((ref) => navigation.to(ref));
   }, [contributions, navigation, section, setSection]);
+  // T-1768: a removed page (the global Job roles page) opens its replacement.
+  useEffect(() => {
+    const current = currentSettingsPageId(section);
+    if (current !== section) setSection(current);
+  }, [section, setSection]);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const contribution =
-    getSettingsContributionByRoute({ pageId: section }) ??
+    getSettingsContributionByRoute({ pageId: currentSettingsPageId(section) }) ??
     contributions[0] ??
     null;
   const pageId = contribution?.route.pageId ?? "";
@@ -494,6 +498,7 @@ function SettingsContent({
             rowId={rowId}
             focusSeq={focus?.seq}
             onSectionChange={changeSection}
+            {...(projectId ? { projectId } : {})}
           />
         ) : surfaceId ? (
           <SettingsExtensionSurface
@@ -572,10 +577,11 @@ function SettingsProjectPicker({
   projectId: string | null;
   onChange: (projectId: string) => void;
 }) {
+  const runtime = useLensRuntimeOptional();
   const readProjects = useProjectsListReader();
   const [projects, setProjects] = useState<
     ReadonlyArray<{ id: string; name: string }> | null
-  >(null);
+  >(() => getCachedProjectsList(runtime?.projects));
   useEffect(() => {
     if (!readProjects) {
       setProjects([]);
@@ -584,15 +590,16 @@ function SettingsProjectPicker({
     let live = true;
     readProjects()
       .then((result) => {
+        seedProjectsListCache(runtime?.projects, result.projects);
         if (live) setProjects(result.projects);
       })
       .catch(() => {
-        if (live) setProjects([]);
+        if (live) setProjects((prev) => prev ?? []);
       });
     return () => {
       live = false;
     };
-  }, [readProjects]);
+  }, [readProjects, runtime?.projects]);
   const first = projects?.[0]?.id;
   const known = projects?.some((item) => item.id === projectId) ?? false;
   useEffect(() => {
@@ -789,6 +796,19 @@ function SettingsNavItem({
 }
 
 function settingsNavGraphic(contribution: SettingsContribution): ReactNode {
+  // A9 marks belong to the bundled owners, not to every page using Layers or ClipboardList.
+  if (contribution.owner === "plugin:lens.projects" || contribution.owner === "plugin:lens.action-board") {
+    return (
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 64 64" fill="currentColor">
+        <path fillRule="evenodd" d={contribution.owner === "plugin:lens.projects"
+          ? "M32 2 58 17 32 32 6 17Z M32 11 21 17 32 23 43 17Z M6 23 32 38 58 23V32L32 47 6 32Z M6 38 32 53 58 38V47L32 62 6 47Z"
+          : "M6 17 32 2 53 14 45 19 32 11.5 14 22V42L32 52.5 50 42V32L58 24V47L32 62 6 47Z M18 31 25 27 32 34 52 14 59 18 32 45Z"} />
+      </svg>
+    );
+  }
+  if (contribution.owner === "core" && contribution.rail.icon && contribution.rail.icon in SETTINGS_ICONS) {
+    return settingsIcon(contribution.rail.icon);
+  }
   if (contribution.rail.icon === "plugin" && contribution.owner.startsWith("plugin:")) {
     const Icon = getRegisteredExtension(contribution.owner.slice("plugin:".length))?.Icon ?? Puzzle;
     return <Icon aria-hidden="true" style={{ width: 16, height: 16 }} />;

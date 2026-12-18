@@ -87,3 +87,34 @@
     }
   }
 }
+
+@container projects-dashboard (width > 62.5rem) and (height >= 36rem) {
+  .lens-nerve-shell .lens-nerve-home:has(.lens-nerve-bento:is(.nerve-deco,[data-style=horizon])) {
+    --spacing: clamp(.5rem, 1.25cqb, 1rem);
+    --pad: clamp(.75rem, 1.6cqb, 1.3rem);
+    padding-block: var(--spacing);
+    font-size: var(--lens-text-sm);
+    & .lens-project-wiki-title { font-size: 2rem; }
+    & .lens-nerve-feature-title { font-size: clamp(1.8rem,4.5cqb,3rem); }
+    & .lens-nerve-recent { max-height: 43cqb; overflow: auto; }
+    & [data-style=horizon] {
+      & .lens-nerve-feature { min-height: clamp(9rem,24cqb,23rem); }
+      & .lens-nerve-art { height: clamp(1.75rem,5cqb,5rem); }
+    }
+    & .nerve-deco {
+      grid-template-columns: minmax(13rem,.82fr) minmax(0,1.62fr) minmax(17rem,1fr);
+      & .lens-nerve-feature { min-height: clamp(19rem,48cqb,33rem); }
+      & .lens-nerve-recent { grid-column: auto; }
+      & .nerve-shelf button { padding-block: clamp(.2rem,.7cqb,.55rem); }
+      & .nerve-shelf i { width: clamp(1.8rem,4cqb,2.5rem); height: auto; aspect-ratio: 1; }
+    }
+  }
+}
+
+@container projects-dashboard (width > 62.5rem) and (height >= 36rem) {
+  .lens-nerve-shell .lens-nerve-bento[data-style=horizon] {
+    & .lens-nerve-tile-open[data-section] { padding: .45em .65em; gap: .35em; }
+    & .lens-nerve-stack:last-child { grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
+    & .lens-nerve-contributors { max-height: 18cqb; overflow: auto; }
+  }
+}

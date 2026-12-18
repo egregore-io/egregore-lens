@@ -134,6 +134,8 @@ export type LoopsPageProps = {
   onOpenAgent?: (target: string) => void;
   /** Agents on this machine a found job can be adopted for (exact agent ids). */
   owners?: readonly { agentId: string; name: string }[];
+  /** Optional initial search filter (e.g., when opened from a notification chip). */
+  initialQuery?: string;
 };
 
 type Inspect = (log?: boolean) => void;
@@ -209,7 +211,7 @@ export function LoopsPage(props: LoopsPageProps) {
   return <LoopsView key={props.projectId ? JSON.stringify([props.projectId, props.gatewayUrl]) : "global"} {...props} />;
 }
 
-function LoopsView({ backend, projectId, projectName, targets = [], targetLabels, wakeTargets = targets, gatewayUrl, onOpenAllJobs, onOpenAgent, owners = [] }: LoopsPageProps) {
+function LoopsView({ backend, projectId, projectName, targets = [], targetLabels, wakeTargets = targets, gatewayUrl, onOpenAllJobs, onOpenAgent, owners = [], initialQuery }: LoopsPageProps) {
   const { data, globalData: listedGlobal, error, refresh } = useLoopsList(backend, projectId, targets, gatewayUrl, !onOpenAllJobs);
   // With an All jobs door, machine-wide jobs live behind it, not in this list.
   const globalData = projectId && onOpenAllJobs ? null : listedGlobal;
@@ -219,7 +221,7 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
   const [folded, setFolded] = useState<FoldChoices>(() => readScopeFolds(foldScope));
   const [filterFolded, setFilterFolded] = useState<FoldChoices>({});
   const [kind, setKind] = useState<LoopKind | null>(null);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(() => initialQuery?.trim() ?? "");
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const [agent, setAgent] = useState<string | null | undefined>(undefined);
   const [attentionOnly, setAttentionOnly] = useState(false);
@@ -228,7 +230,15 @@ function LoopsView({ backend, projectId, projectName, targets = [], targetLabels
   const returnTo = useRef<HTMLElement | null>(null);
   const [editor, setEditor] = useState<LoopRow | "new" | null>(null);
   const [editorSchedule, setEditorSchedule] = useState(false);
-  const [jobFilters, setJobFilters] = useState<JobFilters>(noFilters);
+  const [jobFilters, setJobFilters] = useState<JobFilters>(() =>
+    initialQuery?.trim() ? { ...noFilters, query: initialQuery.trim() } : noFilters,
+  );
+  useEffect(() => {
+    const next = initialQuery?.trim();
+    if (!next) return;
+    setQuery(next);
+    setJobFilters((prev) => ({ ...prev, query: next }));
+  }, [initialQuery]);
   const [adoption, setAdoption] = useState<string | null>(null);
   const [scope, setScope] = useState<string | null>(null);
   const [deletion, setDeletion] = useState<LoopRow | null>(null);

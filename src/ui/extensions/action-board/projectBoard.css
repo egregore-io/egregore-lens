@@ -117,6 +117,8 @@
       }
       & .lens-board-kanban-col {
         padding-inline: 0;
+        /* Stacked lanes scroll with the page, not the lane: no page-follow offset. */
+        & .lens-board-kanban-col-header { top: 0; }
         & .lens-board-kanban-col-body { max-block-size: none; }
         &[data-collapsed=true] .lens-board-kanban-col-header {
           flex-direction: row;
@@ -177,7 +179,9 @@
       border-radius: var(--lens-radius-xl);
     }
     & .lens-board-kanban-col-header {
-      position: relative;
+      /* Sticky like every lane header, but pinned to the top of what really
+         scrolls it: the base page-follow offset slid a tall cover into its cards. */
+      top: 0;
       isolation: isolate;
       overflow: hidden;
       min-height: clamp(9.5rem,12cqi,14rem);
@@ -229,5 +233,15 @@
     flex-direction: row;
     & .lens-board-new-btn { order: -1; }
     & button { min-height: 44px; padding-inline: .55em; }
+  }
+}
+
+@container projects-dashboard (width > 62.5rem) {
+  [data-board-layout][data-pc-design=deco] .ab-library .lens-board-scroll {
+    & .ab-frame .ab-mast:not([data-phone]) button[data-stage] { block-size: auto; }
+    & .lens-board-kanban-col[data-collapsed=false] .lens-board-kanban-col-header {
+      min-height: clamp(4.5rem, 10cqb, 9rem);
+      padding-block: .7rem;
+    }
   }
 }

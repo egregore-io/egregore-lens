@@ -1,15 +1,14 @@
 import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
-import { useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpDown, Plus, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
-import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
-import { openOverlay, SubagentListPopover, useAgentHealthAlerts, useWaitingAgentRequests, type PersistedActionItem, type ProjectMeta } from "@/ui/extensions/host";
+import { openOverlay, requestProjectsHomeRefresh, SubagentListPopover, useAgentHealthAlerts, useWaitingAgentRequests, type PersistedActionItem, type ProjectMeta } from "@/ui/extensions/host";
 import type { ProjectActionItemsSource } from "@/ports/extensions/ProjectIntegrationPort";
 import { isBackendTimeoutError } from "@/lib/backendTimeout";
 import { useLensRuntime } from "@/runtime";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import { ProjectWelcome } from "./ProjectWelcome";
-import { ProjectsHomeCards } from "./ProjectsHomeCards";
+import { ProjectsHomeCards, type ProjectsHomeCardRow } from "./ProjectsHomeCards";
 import { restoreProjectsHomeProject, useHomePins } from "./ProjectsHomeCardsModel";
 import { machineSubagentsFromFleets } from "./ProjectsHomeFleet";
 import {
@@ -33,6 +32,30 @@ type Sort = "attention" | "recent" | "name" | "team";
 type Filter = keyof typeof filters;
 export type ProjectReturn = { query: string; filter: Filter; sort?: Sort; top: number; project: string };
 
+function buildHomeCardRow(
+  card: ProjectsHomeCardRow,
+  cover: string | undefined,
+  count: number,
+  pinned: boolean,
+  togglePin: (id: string) => void,
+) {
+  return {
+    ...card,
+    cover,
+    done: card.completions?.reduce((a, n) => a + n, 0),
+    attention: count * 10000 + (card.blocked ?? 0) * 100 + (card.review ?? 0) * 2 + (card.progress ?? 0),
+    needs: card.needs === null && !count ? null : count,
+    pinned,
+    togglePin: () => togglePin(card.project.id),
+  };
+}
+
+function projectScrollArea(home: HTMLElement | null) {
+  const cards = home?.querySelector(".ph-cards-section");
+  return cards && getComputedStyle(cards).overflowY === "auto"
+    ? cards : home?.closest(".lens-projects-dashboard");
+}
+
 export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, actionItemsSource = null, projectsLoaded, projectsLoading = !projectsLoaded, projectsInventoryWitness, homePaneId, homeActive, onOpenProject, onOpenItem }: {
   returnTo?: { current: ProjectReturn | null };
   projects: readonly ProjectMeta[];
@@ -52,11 +75,26 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
   const [query, setQuery] = useState(returnTo?.current?.query ?? "");
   const [filter, setFilter] = useState<Filter>(returnTo?.current?.filter ?? "all");
   const [sort, setSort] = useState<Sort>(returnTo?.current?.sort ?? "attention");
-  const clear = () => { setQuery(""); setFilter("all"); };
-  function enter(project: string) {
-    if (returnTo) returnTo.current = { query, filter, sort, project, top: home.current?.closest(".lens-projects-dashboard")?.scrollTop ?? 0 };
-    onOpenProject(project, covers);
-  }
+  const clear = useCallback(() => { setQuery(""); setFilter("all"); }, []);
+  const coversRef = useRef<ReadonlyMap<string, string>>(new Map());
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  const filterRef = useRef(filter);
+  filterRef.current = filter;
+  const sortRef = useRef(sort);
+  sortRef.current = sort;
+  const enter = useCallback((project: string) => {
+    if (returnTo) {
+      returnTo.current = {
+        query: queryRef.current,
+        filter: filterRef.current,
+        sort: sortRef.current,
+        project,
+        top: projectScrollArea(home.current)?.scrollTop ?? 0,
+      };
+    }
+    onOpenProject(project, coversRef.current);
+  }, [onOpenProject, returnTo]);
   const [refreshing, setRefreshing] = useState(false);
   const now = useProjectsHomeNow();
   const runtime = useLensRuntime();
@@ -158,48 +196,92 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
   const covers = useMemo(() => portfolioCovers(active.map(project => ({
     id: project.id, cover: results.get(project.id)?.card.cover,
   }))), [active, results]);
-  const cards = projections.map(({ card }) => {
-    const count = allCounts[card.project.id] ?? 0;
-    return { ...card, cover: covers.get(card.project.id), done: card.completions?.reduce((a, n) => a + n, 0),
-      attention: count * 10000 + (card.blocked ?? 0) * 100 + (card.review ?? 0) * 2 + (card.progress ?? 0),
-      needs: card.needs === null && !count ? null : count,
-      pinned: pins.has(card.project.id), togglePin: () => togglePin(card.project.id) };
-  }).sort((a, b) => {
-    const pin = Number(b.pinned) - Number(a.pinned);
-    if (pin) return pin;
-    if (sort === "name") return a.project.name.localeCompare(b.project.name);
-    if (sort === "team") return (b.team ?? 0) - (a.team ?? 0);
-    if (sort === "attention" && b.attention !== a.attention) return b.attention - a.attention;
-    return (b.lastActivity ?? 0) - (a.lastActivity ?? 0);
-  });
+  coversRef.current = covers;
+  const cardRowsByIdRef = useRef<Map<string, {
+    card: (typeof projections)[number]["card"];
+    cover: string | undefined;
+    count: number;
+    pinned: boolean;
+    row: ReturnType<typeof buildHomeCardRow>;
+  }>>(new Map());
+  const cards = useMemo(() => {
+    const cache = cardRowsByIdRef.current;
+    const nextIds = new Set<string>();
+    const list = projections.map(({ card }) => {
+      const id = card.project.id;
+      nextIds.add(id);
+      const count = allCounts[id] ?? 0;
+      const cover = covers.get(id);
+      const pinned = pins.has(id);
+      const prev = cache.get(id);
+      if (prev && prev.card === card && prev.cover === cover && prev.count === count && prev.pinned === pinned) {
+        return prev.row;
+      }
+      const row = buildHomeCardRow(card, cover, count, pinned, togglePin);
+      cache.set(id, { card, cover, count, pinned, row });
+      return row;
+    });
+    for (const id of cache.keys()) {
+      if (!nextIds.has(id)) cache.delete(id);
+    }
+    return list.sort((a, b) => {
+      const pin = Number(b.pinned) - Number(a.pinned);
+      if (pin) return pin;
+      if (sort === "name") return a.project.name.localeCompare(b.project.name);
+      if (sort === "team") return (b.team ?? 0) - (a.team ?? 0);
+      if (sort === "attention" && b.attention !== a.attention) return b.attention - a.attention;
+      return (b.lastActivity ?? 0) - (a.lastActivity ?? 0);
+    });
+  }, [allCounts, covers, pins, projections, sort, togglePin]);
   const needle = query.trim().toLocaleLowerCase();
-  const matches = (project: ProjectMeta) =>
-    !needle || `${project.name} ${project.description ?? ""}`.toLocaleLowerCase().includes(needle);
-  const matching = cards.filter(card => matches(card.project) || card.terms?.toLocaleLowerCase().includes(needle));
-  const byFilter = (key: Filter) => key === "all" ? matching : matching.filter(card => (card[key] ?? 0) > 0);
-  const total = (key: Filter) => pending ? "–" : key === "all" ? matching.length :
-    matching.some(card => card[key] == null) ? "–" : matching.reduce((sum, card) => sum + (card[key] ?? 0), 0);
-  const shownCards = byFilter(filter);
-  const shownArchived = filter === "all" ? archived.filter(matches) : [];
+  const matching = useMemo(() => {
+    if (!needle) return cards;
+    return cards.filter(card =>
+      `${card.project.name} ${card.project.description ?? ""}`.toLocaleLowerCase().includes(needle)
+      || card.terms?.toLocaleLowerCase().includes(needle),
+    );
+  }, [cards, needle]);
+  const shownCards = useMemo(
+    () => (filter === "all" ? matching : matching.filter(card => (card[filter] ?? 0) > 0)),
+    [filter, matching],
+  );
+  const shownArchived = useMemo(() => {
+    if (filter !== "all") return [];
+    if (!needle) return archived;
+    return archived.filter(project =>
+      `${project.name} ${project.description ?? ""}`.toLocaleLowerCase().includes(needle),
+    );
+  }, [archived, filter, needle]);
+  const filterTotals = useMemo(() => {
+    const out: Record<Filter, string | number> = { all: "–", blocked: "–", review: "–", progress: "–", done: "–" };
+    if (pending) return out;
+    out.all = matching.length;
+    for (const key of ["blocked", "review", "progress", "done"] as const) {
+      out[key] = matching.some(card => card[key] == null)
+        ? "–"
+        : matching.reduce((sum, card) => sum + (card[key] ?? 0), 0);
+    }
+    return out;
+  }, [matching, pending]);
+  const total = (key: Filter) => filterTotals[key];
   useLayoutEffect(() => {
     const place = returnTo?.current;
     if (!place || !returnTo || !homeActive || pending || !home.current) return;
     const opener = Array.from(home.current.querySelectorAll<HTMLButtonElement>("[data-project-open]"))
       .find(el => el.dataset.projectOpen === place.project);
     if (!opener && cards.some(card => card.project.id === place.project && !card.terms)) return;
-    const parent = home.current.closest(".lens-projects-dashboard");
+    const parent = projectScrollArea(home.current);
     if (parent) parent.scrollTop = place.top;
     opener?.focus({ preventScroll: true });
     returnTo.current = null;
   }, [cards, homeActive, pending, returnTo]);
   const activeCard = shownCards.some(card => card.project.id === expandedId) ? expandedId : null;
-  // C-125/C-131: Refresh re-reads what the home shows: projects and their
-  // details, sessions, and the tickets.
+  // C-125/C-131 / T-1728: Refresh re-reads what the home shows (projects,
+  // sessions, and tickets) via the owning host invalidation seam and source.
   const refresh = () => {
     if (refreshing) return;
     setRefreshing(true);
-    window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT));
-    window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
+    requestProjectsHomeRefresh();
     void Promise.resolve(actionItemsSource?.refresh())
       .catch(() => undefined)
       .finally(() => setRefreshing(false));

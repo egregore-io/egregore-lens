@@ -32,8 +32,19 @@
   position: relative;
   flex: none;
   min-width: 0;
-  max-width: min(100%, 220px);
+  max-width: min(100%, 13.75rem);
   color: var(--lens-text-secondary);
+}
+
+/* Both locations use Button xs. Let the shared minimum grow with text. */
+.lens-pane-tabs .lens-pane-tab,
+.lens-header-side-tabs .lens-button {
+  min-block-size: var(--lens-right-pane-head-height);
+}
+
+.lens-header-pane-tab-label .lens-shell-glyph-sm {
+  inline-size: min(16px, var(--lens-text-xs));
+  block-size: min(16px, var(--lens-text-xs));
 }
 
 /* The active tab has the same neutral edge in both strips, including Brief. */

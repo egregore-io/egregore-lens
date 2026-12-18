@@ -6,14 +6,14 @@
   }
   .lens-usage-strip-editor h3, .lens-usage-strip-editor h4 {
     margin: 0 0 4px;
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 600;
   }
   .lens-usage-strip-editor h4 { margin-top: 12px; }
   .lens-usage-strip-editor p, .lens-usage-strip-editor small {
     margin: 0 0 8px;
     color: var(--lens-text-muted);
-    font-size: 12px;
+    font-size: 0.75rem;
     line-height: 1.4;
   }
   .lens-usage-strip-editor [role="alert"] { color: var(--lens-danger); }
@@ -29,7 +29,7 @@
     min-height: 32px;
     gap: 8px;
     border-top: 1px solid var(--lens-border-subtle);
-    font-size: 12px;
+    font-size: 0.75rem;
   }
   .lens-usage-strip-editor li > span { min-width: 0; overflow-wrap: anywhere; }
   .lens-usage-strip-editor-actions { display: flex; flex: none; gap: 2px; }

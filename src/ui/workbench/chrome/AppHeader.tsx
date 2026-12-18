@@ -56,6 +56,7 @@ import {
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { newPanePickerOpenInput } from "./newPanePickerOpenInput";
 import "./chrome.css";
+import "./header/header-controls.css";
 import { setBriefButtonSeat } from "./WorkbenchTileRowExtras";
 import { requestNarrowRightRailHide, useNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
 import { notifySurfaceOpenRequested } from "@/stores/workbench/layout/surfaceReveal";
@@ -676,6 +677,7 @@ function HeaderEditorTabs({
               aria-selected={exclusive ? undefined : sessionActive}
               aria-label="Session"
               className="lens-header-brief-tab"
+              size="xs"
               disabled={!sessionAvailable}
               onClick={onOpenSession}
               role={exclusive ? undefined : "tab"}
@@ -694,6 +696,7 @@ function HeaderEditorTabs({
             );
             return (
               <PaneTab
+                size="xs"
                 key={pane.id}
                 pane={pane}
                 surface={surface}

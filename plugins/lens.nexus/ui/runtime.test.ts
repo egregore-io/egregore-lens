@@ -5663,7 +5663,7 @@ describe("NexusUi session runtime contract", () => {
             name: "harbor",
             agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g",
             direction: "before", syncLatest: true,
-            limit: 80,
+            limit: 40,
           }, { read: true });
 
           responses.session_transcript = page([], 4, 2);
@@ -5700,7 +5700,7 @@ describe("NexusUi session runtime contract", () => {
               .at(-1),
           ).toEqual([
             "session_transcript",
-            { name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g", direction: "before", limit: 80, syncLatest: true },
+            { name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g", direction: "before", limit: 40, syncLatest: true },
             { read: true },
           ]);
         } finally {

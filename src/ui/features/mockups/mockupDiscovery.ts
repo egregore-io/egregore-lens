@@ -481,6 +481,14 @@ export function useTicketDocuments(
   return read && read.key === key ? read.documents : EMPTY_DOCUMENTS;
 }
 
+import {
+  getCachedMockupDiscovery,
+  getCachedProjectsList,
+  readProjectDetailCached,
+  readProjectsListCached,
+  seedMockupDiscoveryCache,
+} from "@/stores/projects/projectReadCache";
+
 const EMPTY_TICKETS: readonly PersistedActionItem[] = Object.freeze([]);
 const readEmptyTickets = () => EMPTY_TICKETS;
 const subscribeNever = () => () => {};
@@ -492,12 +500,15 @@ export function useProjectMockups(
   ticketSource?: ProjectActionItemsSource,
 ) {
   const runtime = useLensRuntimeOptional();
-  const listProjects = runtime?.projects?.list;
-  const getProject = runtime?.projects?.get;
-  const readMockupsPath = runtime?.projects?.mockupsPath;
+  const projectsSource = runtime?.projects;
+  const listProjects = projectsSource?.list;
+  const getProject = projectsSource?.get;
+  const readMockupsPath = projectsSource?.mockupsPath;
   const readTree = runtime?.workspace?.readTree;
 
-  const [projects, setProjects] = useState<readonly ProjectMeta[]>([]);
+  const [projects, setProjects] = useState<readonly ProjectMeta[]>(
+    () => getCachedProjectsList(projectsSource) ?? [],
+  );
   const [manualProjectId, setManualProjectId] = useState<string | null>(null);
   const cachedTickets = useSyncExternalStore(
     ticketSource?.subscribe ?? subscribeNever,
@@ -505,13 +516,13 @@ export function useProjectMockups(
     readEmptyTickets,
   );
   const tickets = showTickets ? cachedTickets : EMPTY_TICKETS;
-  const [files, setFiles] = useState<readonly string[]>([]);
-  const [rootPaths, setRootPaths] = useState<readonly string[]>([]);
+  const selectedProjectId = manualProjectId ?? activeProjectId ?? projects[0]?.id ?? null;
+  const initialMockups = getCachedMockupDiscovery(projectsSource, selectedProjectId);
+  const [files, setFiles] = useState<readonly string[]>(() => initialMockups?.files ?? []);
+  const [rootPaths, setRootPaths] = useState<readonly string[]>(() => initialMockups?.rootPaths ?? []);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [reloadNonce, setReloadNonce] = useState(0);
-
-  const selectedProjectId = manualProjectId ?? activeProjectId ?? projects[0]?.id ?? null;
 
   const refresh = useCallback(() => {
     setReloadNonce((n) => n + 1);
@@ -522,34 +533,41 @@ export function useProjectMockups(
   }, [ticketSource, visit, reloadNonce]);
 
   useEffect(() => {
-    if (!listProjects) {
+    if (!projectsSource || !listProjects) {
       setProjects([]);
       return;
     }
     let cancelled = false;
-    void listProjects().then(({ projects: next }) => {
+    void readProjectsListCached(projectsSource).then(({ projects: next }) => {
       if (!cancelled) setProjects(next);
     }).catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [listProjects, reloadNonce]);
+  }, [listProjects, projectsSource, reloadNonce]);
 
   useEffect(() => {
-    if (!selectedProjectId || !getProject) {
+    if (!selectedProjectId || !projectsSource || !getProject) {
       setFiles([]);
       setRootPaths([]);
       setLoading(false);
       return;
     }
     let cancelled = false;
-    setLoading(true);
+    const cached = getCachedMockupDiscovery(projectsSource, selectedProjectId);
+    if (cached) {
+      setFiles(cached.files);
+      setRootPaths(cached.rootPaths);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError("");
     // T-1747: the project's own mock-ups folder is a built-in root: no resource registration needed.
     const builtInRoot = readMockupsPath
       ? readMockupsPath(selectedProjectId).then((result) => (result.exists ? result.path : null), () => null)
       : Promise.resolve(null);
-    void Promise.all([getProject(selectedProjectId), builtInRoot])
+    void Promise.all([readProjectDetailCached(projectsSource, selectedProjectId), builtInRoot])
       .then(async ([detail, projectMockupsRoot]) => {
         if (cancelled) return;
         const roots: string[] = [];
@@ -569,6 +587,7 @@ export function useProjectMockups(
         setRootPaths(roots);
         if (!readTree || roots.length === 0) {
           setFiles([]);
+          seedMockupDiscoveryCache(projectsSource, selectedProjectId, { files: [], rootPaths: roots });
           setLoading(false);
           return;
         }
@@ -586,6 +605,9 @@ export function useProjectMockups(
           }
         }
         setFiles(collected);
+        if (fulfilledCount > 0 || !firstError) {
+          seedMockupDiscoveryCache(projectsSource, selectedProjectId, { files: collected, rootPaths: roots });
+        }
         if (fulfilledCount === 0 && firstError) {
           setError(firstError);
         }
@@ -593,8 +615,10 @@ export function useProjectMockups(
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setFiles([]);
-        setRootPaths([]);
+        if (!cached) {
+          setFiles([]);
+          setRootPaths([]);
+        }
         setError(err instanceof Error ? err.message : String(err));
         setLoading(false);
       });
@@ -602,7 +626,7 @@ export function useProjectMockups(
     return () => {
       cancelled = true;
     };
-  }, [selectedProjectId, getProject, readMockupsPath, readTree, reloadNonce]);
+  }, [selectedProjectId, projectsSource, getProject, readMockupsPath, readTree, reloadNonce]);
 
   const projectTickets = useMemo(
     () => (selectedProjectId ? tickets.filter((item) => item.egregoreProjectId === selectedProjectId) : tickets),

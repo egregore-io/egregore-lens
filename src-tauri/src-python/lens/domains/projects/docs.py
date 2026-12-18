@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -569,7 +570,79 @@ def _project_doc_wikilinks(content: str) -> list[str]:
     return links
 
 
-def _project_doc_summary(project_id: str, kind: str, path: Path, raw: bytes | None = None) -> ProjectDocSummary:
+_DOC_SUMMARY_CACHE_LOCK = threading.Lock()
+_DOC_SUMMARY_CACHE: OrderedDict[tuple[Any, ...], ProjectDocSummary] = OrderedDict()
+_DOC_SUMMARY_CACHE_MAX = 512
+
+
+def _read_plan_open_comment_count_fast(comments_dir: Path, slug: str) -> tuple[int, int, int]:
+    """Read open plan comment count directly from ``<plans>/.comments/<slug>.json``
+    without reopening SQLite or running 11 ``mkdir`` calls per plan (T-373)."""
+    cpath = comments_dir / f"{_slugify_project_doc_slug(slug)}.json"
+    try:
+        st = cpath.stat()
+    except OSError:
+        return 0, 0, 0
+    try:
+        raw = json.loads(cpath.read_text(encoding="utf-8"))
+    except Exception:
+        return 0, int(st.st_mtime_ns), int(st.st_size)
+    comments = raw.get("comments") if isinstance(raw, dict) else None
+    if not isinstance(comments, list):
+        return 0, int(st.st_mtime_ns), int(st.st_size)
+    from lens.schemas import ProjectPlanComment
+
+    open_count = 0
+    for entry in comments:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            validated = ProjectPlanComment.model_validate(entry)
+        except Exception:
+            continue
+        if not validated.resolved:
+            open_count += 1
+    return open_count, int(st.st_mtime_ns), int(st.st_size)
+
+
+def _project_doc_summary(
+    project_id: str,
+    kind: str,
+    path: Path,
+    raw: bytes | None = None,
+    *,
+    comments_dir: Path | None = None,
+) -> ProjectDocSummary:
+    abs_path = str(path.resolve(strict=False))
+    stat = path.stat()
+    can_cache = raw is None
+    comment_mtime_ns = 0
+    comment_size = 0
+    cdir = (comments_dir if comments_dir is not None else (path.parent / ".comments")) if kind == "plans" else None
+    cpath = (cdir / f"{_slugify_project_doc_slug(path.stem)}.json") if cdir is not None else None
+    if can_cache and cpath is not None:
+        try:
+            cst = cpath.stat()
+            comment_mtime_ns = int(cst.st_mtime_ns)
+            comment_size = int(cst.st_size)
+        except OSError:
+            comment_mtime_ns = 0
+            comment_size = 0
+    if can_cache:
+        lookup_key = (
+            abs_path,
+            project_id,
+            kind,
+            int(stat.st_mtime_ns),
+            int(stat.st_size),
+            comment_mtime_ns,
+            comment_size,
+        )
+        with _DOC_SUMMARY_CACHE_LOCK:
+            cached = _DOC_SUMMARY_CACHE.get(lookup_key)
+            if cached is not None:
+                _DOC_SUMMARY_CACHE.move_to_end(lookup_key)
+                return cached.model_copy(deep=True)
     if raw is None:
         raw = path.read_bytes()
     content = raw.decode("utf-8")
@@ -577,13 +650,24 @@ def _project_doc_summary(project_id: str, kind: str, path: Path, raw: bytes | No
     slug = path.stem
     if kind == "plans":
         metadata = dict(metadata)
-        from lens.domains.projects.plan_comments import _project_plan_open_comment_count
-        metadata["open_comments"] = _project_plan_open_comment_count(project_id, slug)
-    stat = path.stat()
+        if comments_dir is not None:
+            open_comments, comment_mtime_ns, comment_size = _read_plan_open_comment_count_fast(comments_dir, slug)
+            metadata["open_comments"] = open_comments
+        else:
+            from lens.domains.projects.plan_comments import _project_plan_open_comment_count
+            metadata["open_comments"] = _project_plan_open_comment_count(project_id, slug)
+            if can_cache and cpath is not None:
+                try:
+                    cst = cpath.stat()
+                    comment_mtime_ns = int(cst.st_mtime_ns)
+                    comment_size = int(cst.st_size)
+                except OSError:
+                    comment_mtime_ns = 0
+                    comment_size = 0
     header = _document_header(content)
     date = header.get("date")
     done, total = _checklist_counts(body)
-    return ProjectDocSummary(
+    summary = ProjectDocSummary(
         project_id=project_id,
         kind=kind,
         slug=slug,
@@ -594,7 +678,7 @@ def _project_doc_summary(project_id: str, kind: str, path: Path, raw: bytes | No
         repo=metadata.get("repo") or None,
         owner=metadata.get("owner") or None,
         updated_at=int(stat.st_mtime * 1000),
-        path=str(path.resolve(strict=False)),
+        path=abs_path,
         wikilinks=_project_doc_wikilinks(content),
         metadata=metadata,
         date=date if isinstance(date, str) and date else None,
@@ -608,6 +692,22 @@ def _project_doc_summary(project_id: str, kind: str, path: Path, raw: bytes | No
         sha256=_sha256_bytes(raw),
         decision_refs=_decision_refs(body),
     )
+    if can_cache:
+        store_key = (
+            abs_path,
+            project_id,
+            kind,
+            int(stat.st_mtime_ns),
+            int(stat.st_size),
+            comment_mtime_ns,
+            comment_size,
+        )
+        with _DOC_SUMMARY_CACHE_LOCK:
+            _DOC_SUMMARY_CACHE[store_key] = summary
+            _DOC_SUMMARY_CACHE.move_to_end(store_key)
+            while len(_DOC_SUMMARY_CACHE) > _DOC_SUMMARY_CACHE_MAX:
+                _DOC_SUMMARY_CACHE.popitem(last=False)
+    return summary.model_copy(deep=True)
 
 
 def _with_page_owners(docs: list[ProjectDocSummary]) -> list[ProjectDocSummary]:
@@ -790,12 +890,13 @@ PROJECT_PAGE_KINDS = frozenset(_PROJECT_DOC_INDEX_KINDS)
 
 def _project_doc_summaries(project_id: str, kind: str) -> list[ProjectDocSummary]:
     folder = _project_doc_dir(project_id, kind)
+    comments_dir = (folder / ".comments") if kind == "plans" else None
     docs: list[ProjectDocSummary] = []
     for path in sorted(folder.glob("*.md")):
         if not is_project_doc_page(path) or path.is_symlink() or not path.is_file():
             continue
         try:
-            docs.append(_project_doc_summary(project_id, kind, path))
+            docs.append(_project_doc_summary(project_id, kind, path, comments_dir=comments_dir))
         except Exception:
             logger.exception("[projects] failed to read project doc %s", path)
     if kind == "reports":

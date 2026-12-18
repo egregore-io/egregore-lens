@@ -1060,7 +1060,8 @@ export function ActionDetail({
                         }}
                       >
                         <CheckCircle2 aria-hidden="true" className="lens-project-action-glyph" />
-                        <span>Close</span>
+                        {/* The ticket's status, not the window: the frame's × closes the window (T-1799). */}
+                        <span>Close ticket</span>
                       </button>
                     )
                   ) : null

@@ -100,13 +100,18 @@ export function clearSettingsFocus(request: SettingsFocusRequest): void {
   update({ ...state, focus: null }, false);
 }
 
-function subscribe(listener: () => void): () => void {
+export function subscribeSettingsShellState(listener: () => void): () => void {
   listeners.add(listener);
   return () => void listeners.delete(listener);
 }
 
+/** The project picked for project-scoped pages (the last one used). */
+export function readSettingsProjectId(): string | null {
+  return state.projectId;
+}
+
 export function useSettingsShellState(): ShellState {
-  return useSyncExternalStore(subscribe, () => state, () => state);
+  return useSyncExternalStore(subscribeSettingsShellState, () => state, () => state);
 }
 
 export function resetSettingsShellStoreForTest(): void {

@@ -22,6 +22,7 @@ import type { ProjectFleetSessionMember } from "./projectFleet";
 import { ProjectsFleetCompactingBadge } from "./ProjectsHomeFleet";
 import { useProjectFleet } from "./useProjectFleet";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
+import "./projects-dashboard.css";
 
 export function registerProjectDashboardWidgets(host: ExtensionHost): void {
   host.dashboardWidgets.register({
@@ -67,7 +68,7 @@ export function projectAccentColor(project: ProjectMeta | undefined): string {
   return project?.color || "var(--lens-accent)";
 }
 
-function ProjectsWidget({
+export function ProjectsWidget({
   onOpenProject,
   projects,
 }: ProjectDashboardWidgetRenderProps) {
@@ -100,7 +101,7 @@ function ProjectsWidget({
   );
 }
 
-function SessionsWidget({
+export function SessionsWidget({
   detail,
   onOpenSession,
 }: ProjectDashboardWidgetRenderProps) {
@@ -135,7 +136,7 @@ function SessionsWidget({
   );
 }
 
-function FleetWidget({
+export function FleetWidget({
   detail,
   projects,
   scope,
@@ -239,7 +240,7 @@ function FleetWidget({
   );
 }
 
-function FleetActivityWidget({
+export function FleetActivityWidget({
   detail,
   projects,
   scope,
@@ -275,7 +276,7 @@ function FleetActivityWidget({
   );
 }
 
-function ActivityWidget({
+export function ActivityWidget({
   detail,
   scope,
 }: ProjectDashboardWidgetRenderProps) {

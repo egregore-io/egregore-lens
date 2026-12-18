@@ -24,6 +24,7 @@ import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { useSurfaceHeaderDeclaration, type SurfaceHeaderItem } from "./surfaceHeader";
 import { ItemView } from "./SurfaceFrameRow";
 import { useRailTabKeepOpen } from "./SurfaceTabMenu";
+import "../layout/paneTabs.css";
 
 export type PaneTabProps = Omit<ButtonProps, "onSelect" | "children"> & {
   pane: WorkbenchPane;

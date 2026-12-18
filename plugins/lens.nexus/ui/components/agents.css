@@ -44,10 +44,13 @@
 .nx-harness-glyph [data-harness="opencode"] {
   opacity: 0.78;
 }
-.nx-rail-harness {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
+/* Give the near-white OpenCode frame a dark backing on light surfaces. */
+:root[data-theme="light"] .nx-av-mark.nx-rail-harness:has([data-harness="opencode"]) {
+  background: var(--lens-text-primary);
+}
+/* These marks have more internal padding at avatar-badge size. */
+.nx-rail-harness :is([data-harness="agy"], [data-harness="hermes"], [data-harness="gemini"]) {
+  transform: scale(1.2);
 }
 .nx-dash .nx-agents-grid {
   display: grid;

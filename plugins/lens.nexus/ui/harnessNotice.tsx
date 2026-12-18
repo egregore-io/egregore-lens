@@ -16,6 +16,7 @@ import {
   type NoticeChild,
 } from "./harnessNoticeParser";
 import { parseInjectedSystemNotice } from "./injectedSystemNotice";
+import { summarizeStructuredNotice } from "./jobNotice";
 import { SignalTileShell } from "./signalTileShell";
 
 export const NEXUS_HARNESS_NOTICE_KIND = "nexus_harness_notice";
@@ -256,18 +257,38 @@ export function SystemNoticeTurn({
     );
   }
   const when = noticeTime(timestamp);
+  const structured = summarizeStructuredNotice(notice.body, 140);
+  const glyph =
+    notice.jobKind === "agent"
+      ? "◈"
+      : notice.jobKind === "watcher"
+        ? "◎"
+        : notice.jobKind === "reminder"
+          ? "◷"
+          : notice.jobKind === "routine"
+            ? "↻"
+            : "◉";
+  const tag = notice.jobKind === "agent" ? "agent" : notice.jobKind;
+  const senderLabel =
+    notice.jobKind === "agent"
+      ? `Agent notice from ${notice.sender}`
+      : `Sent by ${notice.jobKind} ${notice.sender}`;
   return (
-    <div className="nx-signal-turn u-stack u-min-w-0" data-testid="nexus-system-notice">
+    <div
+      className="nx-signal-turn u-stack u-min-w-0"
+      data-testid="nexus-system-notice"
+      data-job-kind={notice.jobKind}
+    >
       <SignalTileShell
         tone={notice.kind === "agent" ? "dm" : "post"}
-        glyph={notice.kind === "agent" ? "◈" : "◉"}
-        tag={notice.kind}
-        toggleLabel={`${notice.kind === "agent" ? "Agent" : "System"} notice from ${notice.sender}`}
+        glyph={glyph}
+        tag={tag}
+        toggleLabel={senderLabel}
         summary={
           <>
             <StatusBadge
               className="u-min-w-0 lens-tool-envelope-sent"
-              title={`sender ${notice.sender}`}
+              title={senderLabel}
             >
               <span className="u-truncate">{notice.sender}</span>
             </StatusBadge>
@@ -275,11 +296,23 @@ export function SystemNoticeTurn({
             {when ? <span className="u-shrink-0 nx-signal-chan">{when}</span> : null}
           </>
         }
-        body={() => (
-          <div className="nx-signal-preview">
-            <AssistantMarkdown content={notice.body} layoutWidth={layoutWidth} />
-          </div>
-        )}
+        body={() =>
+          structured ? (
+            <dl className="lens-tool-envelope" data-variant="notice">
+              {structured.fields.map((field) => (
+                <Fragment key={`${field.label}:${field.value}`}>
+                  <dt>{field.label}</dt>
+                  <dd className="lens-tool-envelope-sent">{field.value}</dd>
+                </Fragment>
+              ))}
+              <SourceRow original={structured.rawJson} />
+            </dl>
+          ) : (
+            <div className="nx-signal-preview">
+              <AssistantMarkdown content={notice.body} layoutWidth={layoutWidth} />
+            </div>
+          )
+        }
       />
     </div>
   );

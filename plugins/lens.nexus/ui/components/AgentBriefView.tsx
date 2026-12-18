@@ -64,6 +64,7 @@ import { SignInRequiredMark } from "./SignInRequiredMark";
 import { NexusWave } from "./NexusWave";
 import { openAgentPage, openProfile } from "./NexusDirectory";
 import { DetailPage, StatusPill, type StatusPillTone } from "./kit";
+import { AgentProxyField } from "./AccountSignIn";
 import {
   Access,
   AccountField,
@@ -993,6 +994,14 @@ export function AgentBriefView({
               className="nx-ap-kv nx-ab-acct"
             />
           ) : null}
+          {local && member?.agentId ? (
+            <AgentProxyField
+              backend={ui.ctx.backend}
+              agentId={member.agentId}
+              className="nx-ab-proxy"
+              onChanged={grants.markNextBoot}
+            />
+          ) : null}
           <Kv label="Model">{modelText(facts) ?? <NotAvailable />}</Kv>
           <Kv label="Reasoning effort">{facts.live.model.effortLabel ?? <NotAvailable />}</Kv>
           <Kv label="Permission requests">
@@ -1133,6 +1142,11 @@ export function AgentBriefView({
             readOnly={grants.readOnly}
             write={grants.write}
             agentId={member.agentId ?? ""}
+            ui={ui}
+            agentName={member.name}
+            gatewayUrl={snapshot.status?.gatewayUrl ?? null}
+            sourceGeneration={snapshot.status?.sourceGeneration ?? null}
+            offline={offline}
           />
         ) : (
           unavailable("Skills and tools")

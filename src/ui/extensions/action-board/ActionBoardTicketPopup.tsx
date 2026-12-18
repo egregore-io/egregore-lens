@@ -5,7 +5,7 @@
 // and close. Close, Esc or a click outside puts a ticket back in the pane it
 // came from; Dock puts it in the right rail. Hosted by the single centralized OverlayHost
 // (T-639 Step 6: no separate createPortal or competing host registry).
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
 import {
   AgentLaneOpened,
@@ -26,10 +26,13 @@ import {
   useTicketPopup,
   type TicketPopupState,
 } from "./actionBoardTicketOpen";
-import { ActionBoardTicketDetail } from "./ActionBoardSurface";
-import "./action-board-list.css";
 import { useTicketOpenCue } from "./actionBoardTicketCue";
 import { TicketFrameControls } from "./actionBoardTicketHeader";
+import "./action-board-list.css";
+
+const ActionBoardTicketDetail = lazy(() =>
+  import("./ActionBoardSurface").then((m) => ({ default: m.ActionBoardTicketDetail })),
+);
 
 const MODAL_FOCUSABLE = [
   'a[href]',
@@ -62,14 +65,18 @@ export function ActionBoardTicketModal({ overlayId }: OverlayRenderProps<"ticket
   useTicketOpenCue();
   const popup = useTicketPopup();
   if (!popup) return null;
-  return <TicketPopup popup={popup} overlayId={overlayId} />;
+  return (
+    <Suspense fallback={null}>
+      <TicketPopup popup={popup} overlayId={overlayId} />
+    </Suspense>
+  );
 }
 
 /** Register the Action Board ticket pop-up with the single centralized OverlayHost (idempotent). */
 export function registerTicketPopupOverlay(): void {
-  // Fast Refresh re-evaluates this module with a new function identity.
-  // Keep the mounted React family registered across development updates.
-  if (import.meta.hot && getOverlay("ticket-popup")?.name === ActionBoardTicketModal.name) return;
+  // Fast Refresh re-evaluates this module with a new function identity, and
+  // boot may have already registered a lazy wrapper for this kind.
+  if (getOverlay("ticket-popup") !== null) return;
   registerOverlay(
     "ticket-popup",
     ActionBoardTicketModal,

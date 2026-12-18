@@ -7,27 +7,43 @@
  * stays untouched as the user's own message.
  */
 
+import { classifyJobNotice, noticeHeadline, type JobNoticeKind } from "./jobNotice";
+
 export const NEXUS_SYSTEM_NOTICE_KIND = "nexus_system_notice";
 
 export type InjectedSystemNotice = {
   sender: string;
   kind: "system" | "agent";
+  jobKind: JobNoticeKind | "agent";
   body: string;
   summary: string;
 };
 
 const KNOWN_SYSTEM_PREFIX =
-  "stuck-watch|pm-notice|review-check-reminder|build-queue|auto-continue|script\\s+ok";
+  "stuck-watch|pm-notice|review-check-reminder|build-queue|auto-continue|buildbox-watch|mockup-comments|lens\\.action-board|script\\s+ok";
+
+const GENERIC_JOB_SENDER =
+  "[a-z0-9][a-z0-9._-]{0,48}(?:-(?:watch|watcher|reminder|notice|cron|routine|monitor|queue|comments|alert))";
+
+const ANY_JOB_PREFIX = `${KNOWN_SYSTEM_PREFIX}|${GENERIC_JOB_SENDER}`;
 
 const BRACKETED_NOTICE_RE = new RegExp(
-  `^\\[(${KNOWN_SYSTEM_PREFIX})\\](?:\\s*[:\\-—]?\\s*)([\\s\\S]*)$`,
+  `^\\[(${ANY_JOB_PREFIX})\\](?:\\s*[:\\-—]?\\s*)([\\s\\S]*)$`,
   "i",
 );
 
 const COLON_NOTICE_RE = new RegExp(
-  `^(${KNOWN_SYSTEM_PREFIX})\\s*:\\s*([\\s\\S]+)$`,
+  `^(${ANY_JOB_PREFIX})\\s*:\\s*([\\s\\S]+)$`,
   "i",
 );
+
+const PAREN_ALERT_RE = new RegExp(
+  `^[A-Za-z][A-Za-z0-9 _-]{1,48}\\s*\\((${ANY_JOB_PREFIX})\\)\\s*:\\s*([\\s\\S]+)$`,
+  "i",
+);
+
+const REMINDER_HEADER_RE =
+  /^(?:hourly|daily|weekly|scheduled)?\s*reminder\s*\(([^)\n]{1,64})\)\s*:\s*([\s\S]+)$/i;
 
 const STANDALONE_SCRIPT_OK_RE =
   /^script\s+ok(?:\s*[—:\-]\s*([\s\S]*))?$/i;
@@ -38,13 +54,8 @@ const PASTED_CLOSE_RE = /\s*<\/pasted(?:_content)?[^>]*$/i;
 const NEXUS_BATCH_OPEN_RE = /^<nexus-batch(?:\s+[^>]*)?>\s*/i;
 const NEXUS_TAG_OPEN_RE = /^<nexus\s+([^>]+)>/i;
 
-function summarize(text: string): string {
-  const firstLine = text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find(Boolean);
-  if (!firstLine) return "";
-  return firstLine.length > 140 ? `${firstLine.slice(0, 137)}…` : firstLine;
+function summarize(text: string, fallback: string): string {
+  return noticeHeadline(text, fallback, 140);
 }
 
 function normalizeSender(raw: string): string {
@@ -97,12 +108,15 @@ function parseInjectedNexusWrapper(trimmed: string): InjectedSystemNotice | null
     .replace(/<\/nexus-batch>\s*/gi, "")
     .replace(/<nexus\s+[^>]+>/gi, "")
     .trim();
+  const effectiveBody = body || trimmed;
+  const jobKind = kind === "agent" ? "agent" : classifyJobNotice(sender, effectiveBody).kind;
 
   return {
     sender,
     kind,
-    body: body || trimmed,
-    summary: summarize(body) || sender,
+    jobKind,
+    body: effectiveBody,
+    summary: summarize(effectiveBody, sender),
   };
 }
 
@@ -122,8 +136,9 @@ export function parseInjectedSystemNotice(raw: string): InjectedSystemNotice | n
     return {
       sender,
       kind: "system",
+      jobKind: classifyJobNotice(sender, body).kind,
       body,
-      summary: summarize(body) || sender,
+      summary: summarize(body, sender),
     };
   }
 
@@ -134,8 +149,34 @@ export function parseInjectedSystemNotice(raw: string): InjectedSystemNotice | n
     return {
       sender,
       kind: "system",
+      jobKind: classifyJobNotice(sender, body).kind,
       body,
-      summary: summarize(body) || sender,
+      summary: summarize(body, sender),
+    };
+  }
+
+  const parenAlert = PAREN_ALERT_RE.exec(trimmed);
+  if (parenAlert) {
+    const sender = normalizeSender(parenAlert[1]!);
+    const body = parenAlert[2]?.trim() || trimmed;
+    return {
+      sender,
+      kind: "system",
+      jobKind: classifyJobNotice(sender, trimmed).kind,
+      body,
+      summary: summarize(body, sender),
+    };
+  }
+
+  const reminderHeader = REMINDER_HEADER_RE.exec(trimmed);
+  if (reminderHeader) {
+    const body = reminderHeader[2]?.trim() || trimmed;
+    return {
+      sender: "reminder",
+      kind: "system",
+      jobKind: "reminder",
+      body,
+      summary: summarize(body, "reminder"),
     };
   }
 
@@ -145,8 +186,9 @@ export function parseInjectedSystemNotice(raw: string): InjectedSystemNotice | n
     return {
       sender: "system",
       kind: "system",
+      jobKind: "notice",
       body,
-      summary: summarize(body) || "Script OK",
+      summary: summarize(body, "Script OK"),
     };
   }
 

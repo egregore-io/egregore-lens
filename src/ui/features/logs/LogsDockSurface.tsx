@@ -1,5 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Filter, RefreshCw, Search, X } from "lucide-react";
+import {
+  getChatOrderAuditSnapshot,
+  subscribeChatOrderAudit,
+} from "@/lib/chatOrderAudit";
 import { useLensRuntime } from "@/runtime";
 import type {
   LogIndexCapabilities,
@@ -467,6 +471,93 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
     }
   };
 
+  const orderAuditSnapshot = useSyncExternalStore(
+    subscribeChatOrderAudit,
+    getChatOrderAuditSnapshot,
+    getChatOrderAuditSnapshot,
+  );
+  const orderAuditSummary = useMemo(() => {
+    const bySession = new Map<
+      string,
+      { misplacements: number; movesAfterPact: number; pactDisagreements: number }
+    >();
+    for (const [sid, stats] of orderAuditSnapshot.bySession) {
+      bySession.set(sid, {
+        misplacements: stats.misplacements,
+        movesAfterPact: stats.movesAfterPact,
+        pactDisagreements: stats.pactDisagreements,
+      });
+    }
+    for (const line of lines) {
+      if (line.event !== "lens.delivery.order_audit") continue;
+      let parsed: Record<string, unknown> | null = null;
+      if (line.raw && line.raw.trim().startsWith("{")) {
+        try {
+          const obj = JSON.parse(line.raw) as Record<string, unknown>;
+          parsed =
+            obj && typeof obj.data === "object" && obj.data !== null
+              ? (obj.data as Record<string, unknown>)
+              : obj;
+        } catch {
+          parsed = null;
+        }
+      }
+      const sid =
+        (typeof parsed?.session === "string" && parsed.session.trim()
+          ? parsed.session.trim()
+          : null) ??
+        (typeof line.session_id === "string" && line.session_id.trim()
+          ? line.session_id.trim()
+          : null);
+      if (!sid || orderAuditSnapshot.bySession.has(sid)) continue;
+      const prev = bySession.get(sid) ?? {
+        misplacements: 0,
+        movesAfterPact: 0,
+        pactDisagreements: 0,
+      };
+      const stepMoved =
+        typeof parsed?.step_moved_by === "number"
+          ? parsed.step_moved_by
+          : typeof parsed?.moved_by === "number"
+            ? parsed.moved_by
+            : 0;
+      const reason = typeof parsed?.reason === "string" ? parsed.reason : "";
+      const pactDisagreement = parsed?.pactDisagreement === true;
+      const afterPact = parsed?.after_pact === true;
+      if ((stepMoved !== 0 && reason !== "arrival") || pactDisagreement) {
+        prev.misplacements += 1;
+      }
+      if (stepMoved !== 0 && reason !== "arrival" && afterPact) {
+        prev.movesAfterPact += 1;
+      }
+      if (pactDisagreement) {
+        prev.pactDisagreements += 1;
+      }
+      bySession.set(sid, prev);
+    }
+    let totalMisplacements = 0;
+    let totalMovesAfterPact = 0;
+    let totalPactDisagreements = 0;
+    const perSessionDetails: string[] = [];
+    for (const [sid, stats] of bySession) {
+      totalMisplacements += stats.misplacements;
+      totalMovesAfterPact += stats.movesAfterPact;
+      totalPactDisagreements += stats.pactDisagreements;
+      perSessionDetails.push(
+        `${sid}: ${stats.misplacements} moves (${stats.movesAfterPact} after PACT${
+          stats.pactDisagreements > 0 ? `, ${stats.pactDisagreements} PACT mismatch` : ""
+        })`,
+      );
+    }
+    return {
+      sessionCount: bySession.size,
+      totalMisplacements,
+      totalMovesAfterPact,
+      totalPactDisagreements,
+      tooltip: perSessionDetails.join("\n"),
+    };
+  }, [lines, orderAuditSnapshot]);
+
   return (
     <section className="lens-logs-dock" aria-label="Logs">
       <header className="lens-logs-toolbar">
@@ -680,6 +771,37 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
         )}
         {ingestSummary && (
           <span className="lens-logs-status-note">{ingestSummary}</span>
+        )}
+        {orderAuditSummary.sessionCount > 0 && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-testid="logs-order-audit-counter"
+            title={
+              orderAuditSummary.tooltip ||
+              "Chat order audit counters by session (click to filter to lens.delivery.order_audit)"
+            }
+            onClick={() => {
+              const next: LogFilterDraft = {
+                ...filterDraft,
+                event: "lens.delivery.order_audit",
+              };
+              setFilterDraft(next);
+              setAppliedFilters(next);
+              void runRegexSearch(buildFilterPayload(next));
+            }}
+          >
+            Order moves: {orderAuditSummary.totalMisplacements} ({orderAuditSummary.sessionCount}{" "}
+            {orderAuditSummary.sessionCount === 1 ? "session" : "sessions"}
+            {orderAuditSummary.totalMovesAfterPact > 0
+              ? ` · ${orderAuditSummary.totalMovesAfterPact} after PACT`
+              : " · 0 after PACT"}
+            {orderAuditSummary.totalPactDisagreements > 0
+              ? ` · ${orderAuditSummary.totalPactDisagreements} PACT mismatch`
+              : ""}
+            )
+          </Button>
         )}
         {scopeFallback === "unscoped_legacy" && (
           <span className="lens-logs-status-note">

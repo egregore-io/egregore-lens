@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
+  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -28,6 +29,8 @@ import { avatarForMember, type NexusAvatar, type NexusSnapshot } from "../store"
 import { harnessKind, isRemoteMember, memberIdentity, type NexusMember } from "../model";
 import { Identicon } from "../identicon";
 import { ACCOUNTS_CHANGED, createNexusManagerClient, type AccountView } from "../nexusManagerApi";
+import { sameHarness, signInHostFromUi } from "../accountSignIn";
+import { AccountSignInDialog } from "./AccountSignIn";
 import {
   AVATAR_VARIANTS,
   avatarUnsupported,
@@ -39,15 +42,23 @@ import {
   readAccessSummary,
   readAgentLibrary,
   serverPatch,
+  serverResetPatch,
   skillPatch,
   skillUsers,
   toolPatch,
+  toolResetPatch,
   type AccessSummary,
   type AgentLibrary,
   type LibrarySkillSource,
   type ServerView,
   type SkillView,
 } from "../agentProfileModel";
+import {
+  createMcpGrantsClient,
+  explainEffectiveAccess,
+  overrideEffectForTarget,
+  type McpGrantEffectiveResponse,
+} from "../mcpGrantsApi";
 import { findExactRuntimeForMember } from "./CompactingStrip";
 import { openAgentPage } from "./NexusDirectory";
 import { Switch } from "./kit";
@@ -278,13 +289,26 @@ function ServerRow({
           {server.locked ? <Lock size={12} aria-hidden="true" /> : null}
           <span className="nx-ap-source">{KIND_LABEL[server.kind]}</span>
         </div>
-        <Switch
-          checked={server.on}
-          label={`${server.on ? "Revoke" : "Grant"} ${server.name}`}
-          disabled={server.locked || readOnly}
-          title={server.locked ? "Always on" : undefined}
-          onChange={(next) => write(serverPatch(agentId, server, next))}
-        />
+        <div className="nx-ap-row-actions">
+          {server.kind === "hub" && server.hasAgentOverride && !readOnly ? (
+            <button
+              type="button"
+              className="nx-ap-reset"
+              aria-label={`Reset ${server.name} to default`}
+              title="Clear explicit agent override and fall back to default policy"
+              onClick={() => write(serverResetPatch(agentId, server))}
+            >
+              Reset to default
+            </button>
+          ) : null}
+          <Switch
+            checked={server.on}
+            label={`${server.on ? "Revoke" : "Grant"} ${server.name}`}
+            disabled={server.locked || readOnly}
+            title={server.locked ? "Always on" : undefined}
+            onChange={(next) => write(serverPatch(agentId, server, next))}
+          />
+        </div>
       </div>
       {canOpen ? (
         <button
@@ -301,30 +325,44 @@ function ServerRow({
         <small className="nx-ap-meta">{meta}</small>
       ) : null}
       {shown ? (
-        <div className="nx-ap-tags nx-ap-tools">
-          {server.tools.map(({ name: t, description }) => {
-            const allowed = !server.offTools.has(t);
-            const hint = hubTools ? [description, allowed ? "Allowed" : "Denied"].filter(Boolean).join(" · ") : description;
-            const icon = allowed ? <Check size={13} aria-hidden="true" /> : <Minus size={13} aria-hidden="true" />;
-            return perTool ? (
+        <>
+          <div className="nx-ap-tags nx-ap-tools">
+            {server.tools.map(({ name: t, description }) => {
+              const allowed = !server.offTools.has(t);
+              const hint = hubTools ? [description, allowed ? "Allowed" : "Denied"].filter(Boolean).join(" · ") : description;
+              const icon = allowed ? <Check size={13} aria-hidden="true" /> : <Minus size={13} aria-hidden="true" />;
+              return perTool ? (
+                <button
+                  key={t}
+                  type="button"
+                  className="nx-ap-tag"
+                  aria-pressed={allowed}
+                  title={hint}
+                  onClick={() => write(toolPatch(agentId, server.name, t, !allowed))}
+                >
+                  {icon}
+                  {t}
+                </button>
+              ) : (
+                <span key={t} className="nx-ap-tag" title={hint}>
+                  {t}
+                </span>
+              );
+            })}
+          </div>
+          {perTool && server.overriddenTools.size > 0 ? (
+            <div className="nx-ap-tool-reset-row">
               <button
-                key={t}
                 type="button"
-                className="nx-ap-tag"
-                aria-pressed={allowed}
-                title={hint}
-                onClick={() => write(toolPatch(agentId, server.name, t, !allowed))}
+                className="nx-ap-reset"
+                aria-label={`Reset tool overrides for ${server.name}`}
+                onClick={() => write(toolResetPatch(agentId, server.name, [...server.overriddenTools]))}
               >
-                {icon}
-                {t}
+                Reset {server.overriddenTools.size} tool {server.overriddenTools.size === 1 ? "override" : "overrides"} to default
               </button>
-            ) : (
-              <span key={t} className="nx-ap-tag" title={hint}>
-                {t}
-              </span>
-            );
-          })}
-        </div>
+            </div>
+          ) : null}
+        </>
       ) : null}
     </div>
   );
@@ -370,18 +408,238 @@ function LibrarySection({
   );
 }
 
+function InlineEffectiveCheck({
+  ui,
+  agentId,
+  agentName,
+  gatewayUrl,
+  sourceGeneration,
+  offline,
+  readOnly,
+}: {
+  ui: NexusUi;
+  agentId: string;
+  agentName: string;
+  gatewayUrl?: string | null;
+  sourceGeneration?: string | null;
+  offline?: boolean;
+  readOnly: boolean;
+}) {
+  const client = useMemo(
+    () =>
+      createMcpGrantsClient(ui.ctx.backend, {
+        expectedGatewayUrl: gatewayUrl ?? undefined,
+        expectedSourceGeneration: sourceGeneration ?? undefined,
+      }),
+    [ui, gatewayUrl, sourceGeneration],
+  );
+  const [effective, setEffective] = useState<McpGrantEffectiveResponse | null>(null);
+  const [selectedProvider, setSelectedProvider] = useState("");
+  const [selectedTool, setSelectedTool] = useState("");
+  const [busy, setBusy] = useState(false);
+  const reqSeq = useRef(0);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      reqSeq.current += 1;
+    };
+  }, []);
+
+  const loadEffective = useCallback(async () => {
+    const seq = ++reqSeq.current;
+    if (!agentId || offline) return;
+    try {
+      const res = await client.effective(agentId);
+      if (!mounted.current || seq !== reqSeq.current) return;
+      if (res && Array.isArray(res.providers)) {
+        setEffective(res);
+      } else {
+        setEffective(null);
+      }
+    } catch {
+      if (mounted.current && seq === reqSeq.current) setEffective(null);
+    }
+  }, [client, agentId, offline]);
+
+  useEffect(() => {
+    setEffective(null);
+    setSelectedProvider("");
+    setSelectedTool("");
+    void loadEffective();
+  }, [loadEffective]);
+
+  const providers = effective?.providers ?? [];
+  const activeProvider =
+    providers.find((p) => p.providerId === selectedProvider) ?? providers[0] ?? null;
+  const activeTool =
+    selectedTool && activeProvider?.tools.some((t) => t.toolId === selectedTool) ? selectedTool : "";
+  const answer =
+    effective && activeProvider
+      ? explainEffectiveAccess(effective, agentName, activeProvider.providerId, activeTool || null)
+      : null;
+  const target = activeProvider
+    ? activeTool
+      ? `${activeProvider.providerId}/${activeTool}`
+      : activeProvider.providerId
+    : "";
+  const liveOverride =
+    effective && target ? overrideEffectForTarget(effective.overrides, target) : null;
+
+  const openFullMcpAccess = (tab?: "by-agent" | "by-tool" | "history") => {
+    ui.ctx.nav.openSurface(
+      "nexus",
+      {
+        view: "mcp-access",
+        agentId,
+        ...(tab ? { tab } : {}),
+        ...(gatewayUrl ? { gatewayUrl } : {}),
+      },
+      { title: "Nexus" },
+    );
+  };
+
+  const resetLiveOverride = async () => {
+    if (!effective || !target || busy) return;
+    setBusy(true);
+    try {
+      await client.reset({ agent: agentId, target, expectedRevision: effective.revision });
+      await loadEffective();
+    } catch (error) {
+      ui.ctx.fail("nexus.mcp_grants_reset", error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="nx-ap-sec nx-ap-hub-check" data-testid="nexus-profile-mcp-check">
+      <Title
+        icon={<ShieldCheck size={17} aria-hidden="true" />}
+        extra={
+          <div className="nx-ap-hub-links">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => openFullMcpAccess("by-tool")}
+            >
+              By tool
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => openFullMcpAccess("history")}
+            >
+              History
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => openFullMcpAccess("by-agent")}
+            >
+              <ArrowUpRight size={14} aria-hidden="true" />
+              MCP access
+            </Button>
+          </div>
+        }
+      >
+        Can {agentName || "this agent"} call an MCP tool?
+      </Title>
+      {effective && activeProvider ? (
+        <>
+          <div className="nx-ap-hub-controls">
+            <label className="nx-ap-hub-field">
+              <span>Server</span>
+              <Select
+                aria-label="MCP server to check"
+                data-chevron="native"
+                value={activeProvider.providerId}
+                onChange={(e) => {
+                  setSelectedProvider(e.currentTarget.value);
+                  setSelectedTool("");
+                }}
+              >
+                {providers.map((p) => (
+                  <option key={p.providerId} value={p.providerId}>
+                    {p.displayName || p.providerId}
+                    {p.online ? "" : " (offline)"}
+                  </option>
+                ))}
+              </Select>
+            </label>
+            <label className="nx-ap-hub-field">
+              <span>Tool</span>
+              <Select
+                aria-label="MCP tool to check"
+                data-chevron="native"
+                value={activeTool}
+                onChange={(e) => setSelectedTool(e.currentTarget.value)}
+              >
+                <option value="">Any tool on {activeProvider.displayName || activeProvider.providerId}</option>
+                {activeProvider.tools.map((t) => (
+                  <option key={t.toolId} value={t.toolId}>
+                    {t.toolId}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          </div>
+          {answer ? (
+            <div
+              className="nx-ap-hub-verdict"
+              data-verdict={answer.verdict}
+              data-testid="nexus-profile-mcp-verdict"
+            >
+              <div className="nx-ap-hub-verdict-copy">
+                <strong>{answer.headline}</strong>
+                <small>{answer.detail}</small>
+              </div>
+              {liveOverride && !readOnly ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void resetLiveOverride()}
+                >
+                  Reset live override
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <p className="nx-ap-caption">
+          Open MCP access to inspect live Hub grants, check effective access across tools, or review grant history.
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function SkillsAndTools({
   library,
   config,
   readOnly,
   write,
   agentId,
+  ui,
+  agentName,
+  gatewayUrl,
+  sourceGeneration,
+  offline,
 }: {
   library: AgentLibrary | null;
   config: RoleAgentConfigReadResult | null;
   readOnly: boolean;
   write: Write;
   agentId: string;
+  ui?: NexusUi;
+  agentName?: string;
+  gatewayUrl?: string | null;
+  sourceGeneration?: string | null;
+  offline?: boolean;
 }) {
   const [filter, setFilter] = useState("");
   const [kind, setKind] = useState<Kind>("all");
@@ -515,6 +773,17 @@ export function SkillsAndTools({
           </LibrarySection>
         ) : null}
       </div>
+      {ui && agentId && kind !== "skills" ? (
+        <InlineEffectiveCheck
+          ui={ui}
+          agentId={agentId}
+          agentName={agentName ?? agentId}
+          gatewayUrl={gatewayUrl}
+          sourceGeneration={sourceGeneration}
+          offline={offline}
+          readOnly={readOnly}
+        />
+      ) : null}
     </div>
   );
 }
@@ -649,6 +918,9 @@ export type AgentAccounts = Readonly<{
   current: AccountView | undefined;
   busy: boolean;
   attach: (accountId: string) => void;
+  onChanged?: () => void;
+  /** The agent's harness, for signing in another account. */
+  harness?: string;
 }>;
 
 /** This harness's accounts and the one attached to the agent (identity_attach_account). */
@@ -661,34 +933,31 @@ export function useAgentAccounts(
   const client = useMemo(() => createNexusManagerClient(ui.ctx.backend), [ui]);
   const [accounts, setAccounts] = useState<AccountView[] | null>();
   const [busy, setBusy] = useState(false);
-  const load = useCallback(() => {
-    let live = true;
+  useEffect(() => {
     if (!agentId) {
       setAccounts(null);
       return;
     }
-    void client
-      .listAccounts()
-      .then((r) => {
-        if (live)
-          setAccounts(
-            r.providerAvailable
-              ? r.accounts.filter((a) => harnessKind(a.harness) === harness && a.status !== "archived")
-              : null,
-          );
-      })
-      .catch(() => live && setAccounts(null));
+    // Sign-in and assignment can each trigger a reload. Only the latest read may win.
+    let revision = 0;
+    const reload = () => {
+      const request = ++revision;
+      void client.listAccounts().then((r) => {
+        if (request !== revision) return;
+        setAccounts(r.providerAvailable
+          ? r.accounts.filter((a) => sameHarness(a.harness, harness) && a.status !== "archived")
+          : null);
+      }).catch(() => {
+        if (request === revision) setAccounts(null);
+      });
+    };
+    reload();
+    window.addEventListener(ACCOUNTS_CHANGED, reload);
     return () => {
-      live = false;
+      revision++;
+      window.removeEventListener(ACCOUNTS_CHANGED, reload);
     };
   }, [client, harness, agentId]);
-  useEffect(load, [load]);
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const reload = () => void load();
-    window.addEventListener(ACCOUNTS_CHANGED, reload);
-    return () => window.removeEventListener(ACCOUNTS_CHANGED, reload);
-  }, [load]);
   const current = agentId ? accounts?.find((a) => a.attachedIdentities.some((i) => i.agentId === agentId)) : undefined;
   const attach = (id: string) => {
     if (!agentId || !id || id === current?.id) return;
@@ -702,14 +971,16 @@ export function useAgentAccounts(
       .catch((error) => ui.ctx.fail("nexus.identity_attach_account", error))
       .finally(() => setBusy(false));
   };
-  return { accounts, current, busy, attach };
+  return { accounts, current, busy, attach, harness, onChanged };
 }
 
-/** The one account for this harness, switched with replace. */
+const SIGN_IN_OPTION = "__nexus_sign_in__";
+
+/** The one account for this harness, switched with replace. "Add account" starts the harness's own login (AccountSignIn). */
 export function AccountField({
   ui,
   agentId,
-  accounts: { accounts, current, busy, attach },
+  accounts: { accounts, current, busy, attach, harness, onChanged },
   label = "Account",
   className,
 }: {
@@ -719,8 +990,20 @@ export function AccountField({
   label?: string;
   className?: string;
 }) {
-  if (!accounts?.length)
+  const [signingIn, setSigningIn] = useState(false);
+  const host = useMemo(() => signInHostFromUi(ui), [ui]);
+  const dialog = signingIn && host ? (
+    <AccountSignInDialog
+      host={host}
+      target={{ harness, preselectedAgentId: agentId }}
+      onAssigned={(ids) => { if (ids.includes(agentId)) onChanged?.(); }}
+      onClose={() => setSigningIn(false)}
+    />
+  ) : null;
+  if (!accounts || (!accounts.length && !harness))
     return (
+      <>
+      {dialog}
       <button
         type="button"
         className={["nx-ap-acct nx-ap-acctlink", className].filter(Boolean).join(" ")}
@@ -734,8 +1017,11 @@ export function AccountField({
         </strong>
         <ChevronRight size={14} aria-hidden="true" />
       </button>
+      </>
     );
   return (
+    <>
+    {dialog}
     <label className={["nx-ap-acct", className].filter(Boolean).join(" ")}>
       <span>{label}</span>
       <Select
@@ -743,16 +1029,22 @@ export function AccountField({
         data-chevron="native"
         value={current?.id ?? ""}
         disabled={busy}
-        onChange={(event) => attach(event.currentTarget.value)}
+        onChange={(event) => {
+          const value = event.currentTarget.value;
+          if (value === SIGN_IN_OPTION) setSigningIn(true);
+          else attach(value);
+        }}
       >
-        {!current ? <option value="">Choose an account</option> : null}
+        {!current ? <option value="">{accounts.length ? "Choose an account" : "No account yet"}</option> : null}
         {accounts.map((a) => (
           <option key={a.id} value={a.id}>
-            {a.label}
+            {a.label}{current?.id === a.id ? " · Current" : ""}
           </option>
         ))}
+        <option value={SIGN_IN_OPTION} disabled={!host}>Add account…</option>
       </Select>
     </label>
+    </>
   );
 }
 

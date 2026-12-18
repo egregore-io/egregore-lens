@@ -391,6 +391,7 @@
 
   /* --- tabs: segmented arrangement of the TabStrip primitive (wire .tabs) ----- */
   .lens-brief-tabs {
+    flex-wrap: wrap;
     border: 1px solid var(--lens-border-subtle);
     border-radius: 8px;
     padding: 3px;
@@ -398,7 +399,7 @@
     flex: none;
   }
   .lens-brief-tabs > * {
-    flex: 1;
+    flex: 1 0 auto;
   }
   .lens-brief-n {
     font-family: var(--lens-font-code);

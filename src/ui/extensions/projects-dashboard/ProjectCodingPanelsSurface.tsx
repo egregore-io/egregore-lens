@@ -17,6 +17,9 @@ import {
 import type { TaskListState } from "@/lib/types";
 import { Button } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
+import "./projects-dashboard.css";
+import "./project-sections.css";
+import "./projectDeco.css";
 import {
   addProjectPlanComment,
   useDocumentNoteMentions,

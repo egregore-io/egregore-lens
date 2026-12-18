@@ -10,6 +10,7 @@ import { registerLocalComponents } from "./pageComponents/local";
 import { createPageComponentRegistry, PageComponentRegistryProvider } from "./pageComponents/registry";
 import type { PageNode, ParsedPage } from "./pageFormat/types";
 import "./PageSourcePreview.css";
+import "./HistoryComparison.css";
 
 const previewRegistry = createPageComponentRegistry();
 registerBriefBodyComponents(previewRegistry);

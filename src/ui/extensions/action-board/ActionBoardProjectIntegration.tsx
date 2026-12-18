@@ -105,7 +105,7 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
   };
 }
 
-function ActionBoardPanelHeaderControls({ projectId, projectName }: { projectId: string; projectName?: string }) {
+export function ActionBoardPanelHeaderControls({ projectId, projectName }: { projectId: string; projectName?: string }) {
   const openSurface = useOpenTiledExtensionSurface();
   return (
     <Button variant="quiet" size="xs" type="button" title="New ticket" aria-label="New ticket"
@@ -117,7 +117,7 @@ function ActionBoardPanelHeaderControls({ projectId, projectName }: { projectId:
   );
 }
 
-function ActionBoardProjectIntegration(props: ProjectIntegrationRenderProps) {
+export function ActionBoardProjectIntegration(props: ProjectIntegrationRenderProps) {
   const [items, setItems] = useState<ActionItem[]>(readActionBoardItems);
   const refresh = useCallback(async () => {
     const loaded = await refreshActionBoardItems();

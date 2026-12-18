@@ -1,0 +1,21 @@
+{
+  "name": "invalid-peek-custom-no-frontend",
+  "folder": "lens.badpeekcustom",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badpeekcustom",
+    "contributes.peeks[0].mode",
+    "custom peek mode requires a frontend UI entry"
+  ],
+  "raw": {
+    "id": "lens.badpeekcustom",
+    "name": "Custom peek without frontend",
+    "version": "0.1.0",
+    "contributes": {
+      "peeks": [
+        { "id": "track", "version": 1, "mode": "custom" }
+      ]
+    },
+    "capabilities": []
+  }
+}

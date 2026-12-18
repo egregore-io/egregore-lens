@@ -2,11 +2,25 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import secrets
+import stat
+import threading
+import time
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+PROVIDER_CATALOG_CACHE_FILENAME = "provider-catalog-cache.json"
+PROVIDER_CATALOG_REFRESH_TTL_SEC = 6 * 3600
+_PROVIDER_CATALOG_CACHE_MAX_BYTES = 8 * 1024 * 1024
+_PROVIDER_CATALOG_CACHE_VERSION = 1
+
+_CACHE_LOCK = threading.RLock()
+_MEMORY_CACHE: tuple[str, float, list[dict[str, Any]]] | None = None
 
 _extensions_loaded = False
 _cc_mod: Any = None
@@ -136,8 +150,8 @@ def _capability_flags(model_id: str) -> dict[str, bool]:
     }
 
 
-def build_catalog() -> list[dict[str, Any]]:
-    """Group every models.dev catalog model by provider, plus installed OAuth bridges."""
+def _build_catalog_entries() -> list[dict[str, Any]]:
+    """Build provider catalog entries including auth metadata for disk caching."""
     catalog = _get_catalog()
     _ensure_extensions_loaded()
     _cc = _cc_mod
@@ -165,9 +179,12 @@ def build_catalog() -> list[dict[str, Any]]:
         if not entries:
             continue
         entries.sort(key=lambda entry: entry["id"])
+        env_vars = [str(v) for v in (provider.env or []) if isinstance(v, str) and v]
         groups.append({
             "provider": provider.id,
-            "available": _has_credentials(provider.env),
+            "env_vars": env_vars,
+            "oauth": False,
+            "available": _has_credentials(env_vars),
             "models": entries,
         })
 
@@ -183,6 +200,8 @@ def build_catalog() -> list[dict[str, Any]]:
             cc_models = list(_cc.OAUTH_ELIGIBLE_MODELS)
         groups.append({
             "provider": "claude-code",
+            "env_vars": [],
+            "oauth": True,
             "available": True,
             "models": [
                 {
@@ -198,6 +217,8 @@ def build_catalog() -> list[dict[str, Any]]:
     if _codex is not None and _codex.codex_oauth_available():
         groups.append({
             "provider": "codex",
+            "env_vars": [],
+            "oauth": True,
             "available": True,
             "models": [
                 {
@@ -213,6 +234,8 @@ def build_catalog() -> list[dict[str, Any]]:
     if _gemini is not None and _gemini.gemini_oauth_available():
         groups.append({
             "provider": "gemini-cli",
+            "env_vars": [],
+            "oauth": True,
             "available": True,
             "models": [
                 {
@@ -227,3 +250,165 @@ def build_catalog() -> list[dict[str, Any]]:
 
     groups.sort(key=lambda group: (not group["available"], group["provider"]))
     return groups
+
+
+def _project_catalog_groups(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Project cached/built entries into the wire catalog shape with live env checks."""
+    out: list[dict[str, Any]] = []
+    for entry in entries:
+        is_oauth = bool(entry.get("oauth"))
+        env_vars = entry.get("env_vars")
+        if is_oauth:
+            available = bool(entry.get("available", True))
+        elif isinstance(env_vars, list):
+            available = _has_credentials([str(v) for v in env_vars])
+        else:
+            available = bool(entry.get("available", False))
+        out.append({
+            "provider": entry["provider"],
+            "available": available,
+            "models": entry["models"],
+        })
+    out.sort(key=lambda group: (not group["available"], group["provider"]))
+    return out
+
+
+def _catalog_cache_path() -> Path:
+    from lens.stores import scaffold_cache
+
+    return scaffold_cache.UI_CACHE_DB_PATH.parent / PROVIDER_CATALOG_CACHE_FILENAME
+
+
+def _write_catalog_cache(path: Path, entries: list[dict[str, Any]], *, updated_at: float) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_symlink():
+            return
+        payload = json.dumps(
+            {
+                "version": _PROVIDER_CATALOG_CACHE_VERSION,
+                "updatedAt": updated_at,
+                "groups": entries,
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+        if len(payload) > _PROVIDER_CATALOG_CACHE_MAX_BYTES:
+            return
+        tmp_path = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(tmp_path), flags, 0o600)
+        try:
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+            view = memoryview(payload)
+            written = 0
+            while written < len(view):
+                written += os.write(fd, view[written:])
+        except Exception:
+            try:
+                os.close(fd)
+            finally:
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+            raise
+        os.close(fd)
+        try:
+            os.replace(str(tmp_path), str(path))
+        except Exception:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+            raise
+    except Exception:
+        logger.debug("provider catalog cache write skipped", exc_info=True)
+
+
+def _read_catalog_cache_file(path: Path) -> tuple[float, list[dict[str, Any]]] | None:
+    if not path.exists() or path.is_symlink():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > _PROVIDER_CATALOG_CACHE_MAX_BYTES:
+            return None
+        raw = os.read(fd, _PROVIDER_CATALOG_CACHE_MAX_BYTES + 1)
+        if not raw or len(raw) > _PROVIDER_CATALOG_CACHE_MAX_BYTES:
+            return None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict) or data.get("version") != _PROVIDER_CATALOG_CACHE_VERSION:
+            return None
+        updated_at = float(data.get("updatedAt") or 0.0)
+        raw_groups = data.get("groups")
+        if not isinstance(raw_groups, list) or not raw_groups:
+            return None
+        for entry in raw_groups:
+            if not isinstance(entry, dict) or not isinstance(entry.get("provider"), str) or not isinstance(entry.get("models"), list):
+                return None
+        return updated_at, raw_groups
+    except Exception:
+        return None
+
+
+def read_cached_provider_catalog(*, now: float | None = None) -> tuple[list[dict[str, Any]], bool] | None:
+    """Return ``(groups, is_stale)`` from RAM or disk cache without importing egregore."""
+    global _MEMORY_CACHE
+    path = _catalog_cache_path()
+    cache_key = str(path.resolve(strict=False))
+    ts_now = time.time() if now is None else float(now)
+    with _CACHE_LOCK:
+        if _MEMORY_CACHE is not None and _MEMORY_CACHE[0] == cache_key:
+            updated_at, entries = _MEMORY_CACHE[1], _MEMORY_CACHE[2]
+            is_stale = (ts_now - updated_at) >= PROVIDER_CATALOG_REFRESH_TTL_SEC
+            return _project_catalog_groups(entries), is_stale
+    disk = _read_catalog_cache_file(path)
+    if disk is None:
+        return None
+    updated_at, entries = disk
+    with _CACHE_LOCK:
+        _MEMORY_CACHE = (cache_key, updated_at, entries)
+    is_stale = (ts_now - updated_at) >= PROVIDER_CATALOG_REFRESH_TTL_SEC
+    return _project_catalog_groups(entries), is_stale
+
+
+def build_and_cache_catalog(*, refresh_network: bool = False) -> list[dict[str, Any]]:
+    """Build the provider catalog (optionally refreshing models.dev) and update cache."""
+    global _MEMORY_CACHE
+    if refresh_network:
+        try:
+            _get_catalog().refresh(force=True)
+            logger.info("models.dev catalog refreshed")
+        except Exception:
+            logger.exception("models.dev catalog refresh raised")
+    entries = _build_catalog_entries()
+    now = time.time()
+    path = _catalog_cache_path()
+    cache_key = str(path.resolve(strict=False))
+    with _CACHE_LOCK:
+        _MEMORY_CACHE = (cache_key, now, entries)
+    _write_catalog_cache(path, entries, updated_at=now)
+    return _project_catalog_groups(entries)
+
+
+def reset_provider_catalog_cache_for_tests() -> None:
+    global _MEMORY_CACHE
+    with _CACHE_LOCK:
+        _MEMORY_CACHE = None
+
+
+def build_catalog() -> list[dict[str, Any]]:
+    """Group every models.dev catalog model by provider, plus installed OAuth bridges."""
+    return _project_catalog_groups(_build_catalog_entries())

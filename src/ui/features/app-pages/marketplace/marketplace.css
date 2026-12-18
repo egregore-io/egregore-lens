@@ -1228,3 +1228,15 @@
   }
 
 }
+
+@layer lens-features {
+  .lens-market-page-body { container: market / inline-size; }
+  @container market (min-width: 60rem) {
+    .lens-market-page-inner:has(> .lens-market-results) {
+      height: 100%;
+      padding-block: var(--lens-space-4);
+      & > .lens-market-page-title { margin-bottom: var(--lens-space-4); }
+      & > .lens-market-results { flex: 1; min-height: 12rem; overflow: auto; }
+    }
+  }
+}

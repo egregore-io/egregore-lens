@@ -253,13 +253,13 @@ function FrameMenuContent({
   let group = -1;
   for (const action of actions) {
     if (action.group !== group && (group !== -1 || folded.length > 0)) {
-      rows.push(<Separator key={`sep-${action.id}`} />);
+      rows.push(<Separator key={`sep-${action.key}`} />);
     }
     group = action.group;
     const Icon = action.icon;
     rows.push(
       <Item
-        key={action.id}
+        key={action.key}
         disabled={!action.enabled}
         onSelect={() => {
           // Once the menu's focus trap releases, Pop out can focus the new frame.
@@ -267,6 +267,7 @@ function FrameMenuContent({
           else action.run();
         }}
         data-frame-action={action.id}
+        data-frame-action-key={action.key}
         data-frame-enabled={action.enabled ? "true" : "false"}
       >
         <Icon className="lens-surface-frame-menu-icon" aria-hidden="true" />
@@ -439,14 +440,17 @@ export function SurfaceFrameRow({
       : shown.filter((item) => item.kind === "center");
   const tools = shown.filter((item) => item.kind === "tool");
   const compact = level >= 3;
-  // ≤440: only More stays in the row, with the usual hover and focus rules.
+  // A pop-out (in-window float or modal pop-up) has nowhere else to close
+  // from: its × stays in the row, shown at rest, on every width (T-1799).
+  const popOut = placement === "overlay";
+  const alwaysVisible = generalAlwaysVisible || popOut;
+  // ≤440 (and on a phone): only More stays in the row, with the usual hover
+  // and focus rules; a pop-out keeps its × beside it.
   const rowOrder = surfaceFramePolicy(placement).row;
-  const rowActions =
-    (phone || level >= 2) && menuActions.length > 0
-      ? []
-      : actions
-          .filter((action) => action.inRow)
-          .sort((a, b) => rowOrder.indexOf(a.id) - rowOrder.indexOf(b.id));
+  const foldRow = (phone || level >= 2) && menuActions.length > 0;
+  const rowActions = actions
+    .filter((action) => action.inRow && (!foldRow || (popOut && action.id === "close")))
+    .sort((a, b) => rowOrder.indexOf(a.id) - rowOrder.indexOf(b.id));
   const onMenuOpenChange = useCallback((next: boolean) => setMenuOpen(next), []);
   const useFallback = identity === undefined && identityFallback !== undefined;
   const hasCenter = centerItems.length > 0;
@@ -519,6 +523,7 @@ export function SurfaceFrameRow({
           className="lens-surface-frame-general"
           data-frame-general
           data-menu-open={menuOpen ? "true" : undefined}
+          data-always-visible={alwaysVisible ? "true" : undefined}
         >
           {rowActions
             .filter((action) => action.id !== "close")
@@ -568,7 +573,7 @@ export function SurfaceFrameRow({
       data-frame-tabbed={tabStrip ? "true" : undefined}
       data-fold-level={level}
       data-has-center={hasCenter ? "true" : undefined}
-      data-general-visible={generalAlwaysVisible ? "true" : undefined}
+      data-general-visible={alwaysVisible ? "true" : undefined}
       {...rowProps}
     >
       {hasCenter ? (

@@ -1,36 +1,23 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const ROOT = process.cwd();
 const SOURCE_EXTENSIONS = new Set([".css", ".ts", ".tsx"]);
-const TOKEN_REGISTRY_PATH = join(
-  ROOT,
-  "src",
-  "ui",
-  "design",
-  "tokens",
-  "designTokenRegistry.json",
-);
-const designTokenRegistry = JSON.parse(readFileSync(TOKEN_REGISTRY_PATH, "utf8"));
 
-const auditedRoots = designTokenRegistry.auditRoots;
-const foundationRoots = designTokenRegistry.foundationRoots;
-const legacySemanticAliasRoots = designTokenRegistry.legacySemanticAliasRoots;
-const legacySemanticAliases = designTokenRegistry.legacySemanticAliases;
-const styleAllowNote = designTokenRegistry.literalStyleAllowNote;
-const registeredTokens = new Map(
-  designTokenRegistry.tokens.map((token) => [token.name, token]),
-);
-const legacySemanticAliasPattern = new RegExp(
-  `(?:var\\(--(?:${legacySemanticAliases.join("|")})\\)|["']--(?:${legacySemanticAliases.join("|")})["']\\s*:|--(?:${legacySemanticAliases.join("|")})\\s*:)`,
-);
-const designTokenName =
+const DESIGN_TOKEN_NAME =
   String.raw`--(?:lens|app|font)-[a-zA-Z0-9-]*[a-zA-Z0-9]|--default-(?:font-family|mono-font-family)`;
-const registeredTokenPattern = new RegExp(`(${designTokenName})`, "g");
-const tokenDefinitionPattern = new RegExp(`(${designTokenName})\\s*:`, "g");
-const tokenWritePattern = new RegExp(`["'](${designTokenName})["']\\s*:`, "g");
+const REGISTERED_TOKEN_PATTERN = new RegExp(`(?<![a-zA-Z0-9_-])(${DESIGN_TOKEN_NAME})(?![a-zA-Z0-9_-])`, "g");
+const TOKEN_DEFINITION_PATTERN = new RegExp(
+  `(?<![a-zA-Z0-9_-])(${DESIGN_TOKEN_NAME})\\s*:(?!hover|focus|active|disabled|checked|not\\(|is\\(|where\\(|before|after|first-|last-|nth-)`,
+  "g",
+);
+const TOKEN_VAR_READ_PATTERN = new RegExp(`var\\(\\s*(${DESIGN_TOKEN_NAME})(?![a-zA-Z0-9_-])`, "g");
+const TOKEN_WRITE_PATTERN = new RegExp(
+  `(?:["'](${DESIGN_TOKEN_NAME})["']\\s*[:,]|setProperty\\(\\s*["'](${DESIGN_TOKEN_NAME})["'])`,
+  "g",
+);
 
-const literalStylePatterns = [
+const LITERAL_STYLE_PATTERNS = [
   {
     label: "literal color",
     pattern: /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/,
@@ -54,86 +41,17 @@ const literalStylePatterns = [
   },
 ];
 
-const failures = [];
-
-for (const root of auditedRoots) {
-  for (const file of walk(join(ROOT, root))) {
-    const relativeFile = normalize(relative(ROOT, file));
-    if (isInsideAny(relativeFile, foundationRoots)) continue;
-    const lines = readFileSync(file, "utf8").split(/\r?\n/);
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
-      const previous = lines[index - 1] ?? "";
-      if (line.includes(styleAllowNote) || previous.includes(styleAllowNote)) {
-        continue;
-      }
-      for (const { label, pattern } of literalStylePatterns) {
-        if (!pattern.test(line)) continue;
-        failures.push(`${relativeFile}:${index + 1} ${label}: ${line.trim()}`);
-      }
-    }
-  }
-}
-
-for (const root of legacySemanticAliasRoots) {
-  for (const file of walk(join(ROOT, root))) {
-    const relativeFile = normalize(relative(ROOT, file));
-    const lines = readFileSync(file, "utf8").split(/\r?\n/);
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
-      const previous = lines[index - 1] ?? "";
-      if (line.includes(styleAllowNote) || previous.includes(styleAllowNote)) {
-        continue;
-      }
-      if (!legacySemanticAliasPattern.test(line)) continue;
-      failures.push(`${relativeFile}:${index + 1} legacy semantic alias: ${line.trim()}`);
-    }
-  }
-}
-
-for (const file of walk(join(ROOT, "src"))) {
-  const relativeFile = normalize(relative(ROOT, file));
-  if (relativeFile === "ui/design/tokens/designTokenRegistry.ts") continue;
-  const source = readFileSync(file, "utf8");
-  for (const token of source.matchAll(registeredTokenPattern)) {
-    if (!registeredTokens.has(token[1])) {
-      failures.push(`${relativeFile} unregistered design token: ${token[1]}`);
-    }
-  }
-}
-
-for (const root of foundationRoots) {
-  for (const file of walk(join(ROOT, root))) {
-    const relativeFile = normalize(relative(ROOT, file));
-    const source = readFileSync(file, "utf8");
-    for (const match of source.matchAll(tokenDefinitionPattern)) {
-      const token = registeredTokens.get(match[1]);
-      if (!token) {
-        failures.push(`${relativeFile} unregistered foundation token: ${match[1]}`);
-        continue;
-      }
-      if (
-        token.source !== "foundation" &&
-        token.source !== "foundation-and-runtime" &&
-        token.source !== "alias"
-      ) {
-        failures.push(`${relativeFile} token ${match[1]} is not foundation-owned`);
-      }
-    }
-  }
-}
-
-const appearanceSource = readFileSync(join(ROOT, "src", "lib", "appearance.ts"), "utf8");
-for (const match of appearanceSource.matchAll(tokenWritePattern)) {
-  const token = registeredTokens.get(match[1]);
-  if (!token) {
-    failures.push(`src/lib/appearance.ts unregistered runtime token: ${match[1]}`);
-    continue;
-  }
-  if (!token.runtimeWriter) {
-    failures.push(`src/lib/appearance.ts token ${match[1]} lacks runtimeWriter binding`);
-  }
-}
+// Fixed-size px typography checks (T-1720 / T-1718): catches px font-size,
+// px font shorthands, Tailwind text-[Npx], and JSX inline fontSize: N / "Npx".
+// Excludes var(--token, Npx) fallbacks and phone anti-zoom max(Npx, ...rem).
+const FONT_SIZE_DECL_PATTERN = /(?<![a-zA-Z0-9-])font-size\s*:\s*([^;}\n]+)/g;
+const FONT_SHORTHAND_DECL_PATTERN = /(?<![a-zA-Z0-9-])font\s*:\s*([^;}\n]+)/g;
+const TAILWIND_FIXED_TYPE_PATTERN = /\btext-\[\d+(?:\.\d+)?px\]/;
+const JSX_FIXED_FONT_SIZE_PATTERN =
+  /\bfontSize\s*:\s*(?:\d+(?:\.\d+)?(?=\s*(?:[,}\n]|$))|["']\d+(?:\.\d+)?px["'])/;
+const PX_UNIT_PATTERN = /\b\d+(?:\.\d+)?px\b/;
+const SCALING_MAX_MIN_PATTERN =
+  /max\(\s*(?:\d+(?:\.\d+)?px\s*,\s*[^)]*(?:\d(?:\.\d+)?(?:rem|em|vw|vh)\b|var\()|[^)]*(?:\d(?:\.\d+)?(?:rem|em|vw|vh)\b|var\()[^)]*,\s*\d+(?:\.\d+)?px)\s*\)/;
 
 // ---------------------------------------------------------------------------
 // Tailwind ratchet (css-consolidation-plan.md). Counts Tailwind-shaped
@@ -141,8 +59,6 @@ for (const match of appearanceSource.matchAll(tokenWritePattern)) {
 // baseline. A file may only go DOWN; new files must be zero. Regenerate the
 // baseline after migrating a file: node scripts/check-ui-styles.mjs --update-baseline
 // ---------------------------------------------------------------------------
-
-const BASELINE_PATH = join(ROOT, "scripts", "style-baseline.json");
 const TAILWIND_UTILITY_PATTERN = new RegExp(
   [
     String.raw`(?:^|[\s"'\`])(?:`,
@@ -170,53 +86,450 @@ const TAILWIND_UTILITY_PATTERN = new RegExp(
   "g",
 );
 
-function countTailwindUtilities(content) {
-  // Strings + template literals are where classes live; scanning the whole
-  // file over-counts a little but stays MONOTONICALLY comparable, which is
-  // all a ratchet needs.
-  const matches = content.match(TAILWIND_UTILITY_PATTERN);
-  return matches ? matches.length : 0;
+export function isTestFile(relativeFile) {
+  return (
+    /\.(?:test|spec)\.[cm]?[tj]sx?$/.test(relativeFile) ||
+    /(?:^|\/)__tests__\//.test(relativeFile)
+  );
 }
 
-const ratchetCounts = {};
-for (const file of walk(join(ROOT, "src"))) {
-  const relativeFile = normalize(relative(ROOT, file));
-  if (!relativeFile.endsWith(".tsx")) continue;
-  const count = countTailwindUtilities(readFileSync(file, "utf8"));
-  if (count > 0) ratchetCounts[relativeFile] = count;
+/**
+ * Remove balanced `var(...)` calls so CSS token fallbacks like
+ * `var(--lens-text-sm, 12px)` do not false-trigger fixed-size px typography.
+ */
+function stripVarCalls(text) {
+  let out = "";
+  let index = 0;
+  while (index < text.length) {
+    const start = text.indexOf("var(", index);
+    if (start === -1) {
+      out += text.slice(index);
+      break;
+    }
+    out += text.slice(index, start);
+    let depth = 0;
+    let cursor = start + 3;
+    while (cursor < text.length) {
+      const ch = text[cursor];
+      if (ch === "(") depth += 1;
+      else if (ch === ")") {
+        depth -= 1;
+        if (depth === 0) {
+          cursor += 1;
+          break;
+        }
+      }
+      cursor += 1;
+    }
+    out += "var()";
+    index = cursor;
+  }
+  return out;
 }
 
-if (process.argv.includes("--update-baseline")) {
-  writeFileSync(
-    BASELINE_PATH,
-    `${JSON.stringify(ratchetCounts, Object.keys(ratchetCounts).sort(), 2)}
-`,
+function stripInlineComments(line, isCss) {
+  let cleaned = line.replace(/\/\*.*?\*\//g, "");
+  if (!isCss) {
+    cleaned = cleaned.replace(/(^|\s)\/\/.*$/, "$1");
+  }
+  return cleaned;
+}
+
+export function hasFixedSizeTypography(line, extension) {
+  const isCss = extension === ".css";
+  const cleaned = stripInlineComments(line, isCss);
+  if (!cleaned.trim()) return false;
+
+  if (TAILWIND_FIXED_TYPE_PATTERN.test(cleaned)) return true;
+
+  if (!isCss && JSX_FIXED_FONT_SIZE_PATTERN.test(cleaned)) return true;
+
+  FONT_SIZE_DECL_PATTERN.lastIndex = 0;
+  for (const match of cleaned.matchAll(FONT_SIZE_DECL_PATTERN)) {
+    const value = stripVarCalls(match[1]).trim();
+    if (!PX_UNIT_PATTERN.test(value)) continue;
+    if (SCALING_MAX_MIN_PATTERN.test(value)) continue;
+    return true;
+  }
+
+  FONT_SHORTHAND_DECL_PATTERN.lastIndex = 0;
+  for (const match of cleaned.matchAll(FONT_SHORTHAND_DECL_PATTERN)) {
+    const value = stripVarCalls(match[1]).trim();
+    if (PX_UNIT_PATTERN.test(value)) return true;
+  }
+
+  return false;
+}
+
+function discoverPluginUiRoots(repoRoot) {
+  const pluginsDir = join(repoRoot, "plugins");
+  if (!existsSync(pluginsDir)) return [];
+  const discovered = [];
+  for (const entry of readdirSync(pluginsDir)) {
+    const uiDir = join(pluginsDir, entry, "ui");
+    if (existsSync(uiDir) && statSync(uiDir).isDirectory()) {
+      discovered.push(normalize(relative(repoRoot, uiDir)));
+    }
+  }
+  return discovered.sort();
+}
+
+export function runStyleAudit(repoRoot = process.cwd(), options = {}) {
+  const { updateBaseline = false } = options;
+  const registryPath = join(
+    repoRoot,
+    "src",
+    "ui",
+    "design",
+    "tokens",
+    "designTokenRegistry.json",
   );
-  console.log(
-    `Ratchet baseline updated: ${Object.keys(ratchetCounts).length} files, ${Object.values(ratchetCounts).reduce((a, b) => a + b, 0)} utilities.`,
+  const designTokenRegistry = JSON.parse(readFileSync(registryPath, "utf8"));
+
+  const configuredAuditRoots = designTokenRegistry.auditRoots;
+  const foundationRoots = designTokenRegistry.foundationRoots;
+  const legacySemanticAliasRoots = designTokenRegistry.legacySemanticAliasRoots;
+  const legacySemanticAliases = designTokenRegistry.legacySemanticAliases;
+  const styleAllowNote = designTokenRegistry.literalStyleAllowNote;
+  const registeredTokens = new Map(
+    designTokenRegistry.tokens.map((token) => [token.name, token]),
   );
-} else if (existsSync(BASELINE_PATH)) {
-  const baseline = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
-  for (const [file, count] of Object.entries(ratchetCounts)) {
-    const allowed = baseline[file] ?? 0;
-    if (count > allowed) {
-      failures.push(
-        `${file} tailwind ratchet: ${count} utilities (baseline ${allowed}). Use tokens/.lens-*/.u-* classes instead; migrating a file down? run --update-baseline.`,
+
+  // Guard negative lookbehind + CSS pseudo-classes so BEM modifiers like
+  // `.sl-ro-action--primary:hover` do not false-match `--primary:`.
+  const legacySemanticAliasPattern = new RegExp(
+    `(?:var\\(--(?:${legacySemanticAliases.join("|")})\\)|["']--(?:${legacySemanticAliases.join("|")})["']\\s*:|(?<![a-zA-Z0-9_-])--(?:${legacySemanticAliases.join("|")})\\s*:(?!hover|focus|active|disabled|checked|not\\(|is\\(|where\\(|before|after|first-|last-|nth-))`,
+  );
+
+  const productionFindings = [];
+  const testFindings = [];
+
+  const recordFinding = (file, category, message, line = null) => {
+    const entry = {
+      scope: isTestFile(file) ? "test" : "production",
+      category,
+      file,
+      line,
+      message,
+    };
+    if (entry.scope === "test") testFindings.push(entry);
+    else productionFindings.push(entry);
+  };
+
+  // 1. Ensure every plugins/*/ui directory on disk is covered by auditRoots.
+  const discoveredPluginUiRoots = discoverPluginUiRoots(repoRoot);
+  const effectiveAuditRoots = Array.from(
+    new Set([...configuredAuditRoots, ...discoveredPluginUiRoots]),
+  );
+  for (const pluginUiRoot of discoveredPluginUiRoots) {
+    if (!configuredAuditRoots.includes(pluginUiRoot)) {
+      recordFinding(
+        "src/ui/design/tokens/designTokenRegistry.json",
+        "plugin-audit-coverage",
+        `src/ui/design/tokens/designTokenRegistry.json missing plugin UI audit root: ${pluginUiRoot}`,
       );
     }
   }
-}
 
-if (failures.length > 0) {
-  console.error("UI style audit failed:");
-  for (const failure of failures) console.error(`- ${failure}`);
-  console.error(
-    "\nMove values to src/ui/design/foundations or add a one-line lens-style-allow note for a true localized override.",
+  // 2. Literal style patterns & fixed-size px typography across all audit roots.
+  for (const root of effectiveAuditRoots) {
+    const fullRoot = join(repoRoot, root);
+    if (!existsSync(fullRoot)) continue;
+    for (const file of walk(fullRoot)) {
+      const relativeFile = normalize(relative(repoRoot, file));
+      if (isInsideAny(relativeFile, foundationRoots)) continue;
+      const ext = extensionOf(relativeFile);
+      const lines = readFileSync(file, "utf8").split(/\r?\n/);
+      for (let index = 0; index < lines.length; index += 1) {
+        const line = lines[index];
+        const previous = lines[index - 1] ?? "";
+        if (line.includes(styleAllowNote) || previous.includes(styleAllowNote)) {
+          continue;
+        }
+        for (const { label, pattern } of LITERAL_STYLE_PATTERNS) {
+          if (!pattern.test(line)) continue;
+          recordFinding(
+            relativeFile,
+            label,
+            `${relativeFile}:${index + 1} ${label}: ${line.trim()}`,
+            index + 1,
+          );
+        }
+        if (hasFixedSizeTypography(line, ext)) {
+          recordFinding(
+            relativeFile,
+            "fixed-size typography",
+            `${relativeFile}:${index + 1} fixed-size typography: ${line.trim()}`,
+            index + 1,
+          );
+        }
+      }
+    }
+  }
+
+  // 3. Legacy semantic aliases across configured roots (and discovered plugin UIs).
+  const effectiveLegacyRoots = Array.from(
+    new Set([...legacySemanticAliasRoots, ...discoveredPluginUiRoots]),
   );
-  process.exit(1);
+  for (const root of effectiveLegacyRoots) {
+    const fullRoot = join(repoRoot, root);
+    if (!existsSync(fullRoot)) continue;
+    for (const file of walk(fullRoot)) {
+      const relativeFile = normalize(relative(repoRoot, file));
+      const lines = readFileSync(file, "utf8").split(/\r?\n/);
+      for (let index = 0; index < lines.length; index += 1) {
+        const line = lines[index];
+        const previous = lines[index - 1] ?? "";
+        if (line.includes(styleAllowNote) || previous.includes(styleAllowNote)) {
+          continue;
+        }
+        if (!legacySemanticAliasPattern.test(line)) continue;
+        recordFinding(
+          relativeFile,
+          "legacy semantic alias",
+          `${relativeFile}:${index + 1} legacy semantic alias: ${line.trim()}`,
+          index + 1,
+        );
+      }
+    }
+  }
+
+  // 4. Collect actual non-test CSS/runtime token definitions & verify all token
+  // references across every audit root (src + every plugin UI).
+  const cssDefinitionsByToken = new Map();
+  const runtimeWritesByToken = new Map();
+
+  for (const root of effectiveAuditRoots) {
+    const fullRoot = join(repoRoot, root);
+    if (!existsSync(fullRoot)) continue;
+    for (const file of walk(fullRoot)) {
+      const relativeFile = normalize(relative(repoRoot, file));
+      if (relativeFile === "src/ui/design/tokens/designTokenRegistry.ts") continue;
+      const source = readFileSync(file, "utf8");
+      const ext = extensionOf(relativeFile);
+
+      // Unregistered design tokens across src AND every plugin UI.
+      const seenUnregistered = new Set();
+      for (const token of source.matchAll(REGISTERED_TOKEN_PATTERN)) {
+        const name = token[1];
+        if (!registeredTokens.has(name) && !seenUnregistered.has(name)) {
+          seenUnregistered.add(name);
+          recordFinding(
+            relativeFile,
+            "unregistered design token",
+            `${relativeFile} unregistered design token: ${name}`,
+          );
+        }
+      }
+
+      if (isTestFile(relativeFile)) continue;
+
+      if (ext === ".css") {
+        for (const match of source.matchAll(TOKEN_DEFINITION_PATTERN)) {
+          const name = match[1];
+          if (!cssDefinitionsByToken.has(name)) cssDefinitionsByToken.set(name, new Set());
+          cssDefinitionsByToken.get(name).add(relativeFile);
+        }
+      } else {
+        for (const match of source.matchAll(TOKEN_WRITE_PATTERN)) {
+          const name = match[1] || match[2];
+          if (!name) continue;
+          if (!runtimeWritesByToken.has(name)) runtimeWritesByToken.set(name, new Set());
+          runtimeWritesByToken.get(name).add(relativeFile);
+        }
+      }
+    }
+  }
+
+  // 5. Foundation roots ownership check.
+  for (const root of foundationRoots) {
+    const fullRoot = join(repoRoot, root);
+    if (!existsSync(fullRoot)) continue;
+    for (const file of walk(fullRoot)) {
+      const relativeFile = normalize(relative(repoRoot, file));
+      const source = readFileSync(file, "utf8");
+      for (const match of source.matchAll(TOKEN_DEFINITION_PATTERN)) {
+        const token = registeredTokens.get(match[1]);
+        if (!token) {
+          recordFinding(
+            relativeFile,
+            "unregistered foundation token",
+            `${relativeFile} unregistered foundation token: ${match[1]}`,
+          );
+          continue;
+        }
+        if (
+          token.source !== "foundation" &&
+          token.source !== "foundation-and-runtime" &&
+          token.source !== "alias"
+        ) {
+          recordFinding(
+            relativeFile,
+            "foundation token ownership",
+            `${relativeFile} token ${match[1]} is not foundation-owned`,
+          );
+        }
+      }
+    }
+  }
+
+  // 6. Appearance runtime writer check.
+  const appearancePath = join(repoRoot, "src", "lib", "appearance.ts");
+  if (existsSync(appearancePath)) {
+    const appearanceSource = readFileSync(appearancePath, "utf8");
+    for (const match of appearanceSource.matchAll(TOKEN_WRITE_PATTERN)) {
+      const name = match[1] || match[2];
+      if (!name) continue;
+      const token = registeredTokens.get(name);
+      if (!token) {
+        recordFinding(
+          "src/lib/appearance.ts",
+          "unregistered runtime token",
+          `src/lib/appearance.ts unregistered runtime token: ${name}`,
+        );
+        continue;
+      }
+      if (!token.runtimeWriter) {
+        recordFinding(
+          "src/lib/appearance.ts",
+          "missing runtimeWriter binding",
+          `src/lib/appearance.ts token ${name} lacks runtimeWriter binding`,
+        );
+      }
+    }
+  }
+
+  // 7. Missing token definition source check (T-1720):
+  // Every registered token must resolve to an actual non-test CSS definition
+  // or runtime writer, and every claimed foundationFiles entry must exist,
+  // be non-test, and actually define that token.
+  const tokensMissingSource = new Set();
+  for (const token of designTokenRegistry.tokens) {
+    const claimedFiles = token.foundationFiles ?? [];
+    const actualCssFiles = cssDefinitionsByToken.get(token.name) ?? new Set();
+    const actualRuntimeFiles = runtimeWritesByToken.get(token.name) ?? new Set();
+    let hasValidClaimedSource = false;
+
+    for (const claimed of claimedFiles) {
+      if (isTestFile(claimed)) {
+        recordFinding(
+          "src/ui/design/tokens/designTokenRegistry.json",
+          "missing token source",
+          `src/ui/design/tokens/designTokenRegistry.json token ${token.name} claims test file as source: ${claimed}`,
+        );
+        continue;
+      }
+      const fullClaimed = join(repoRoot, claimed);
+      if (!existsSync(fullClaimed)) {
+        recordFinding(
+          "src/ui/design/tokens/designTokenRegistry.json",
+          "missing token source",
+          `src/ui/design/tokens/designTokenRegistry.json token ${token.name} claims missing file: ${claimed}`,
+        );
+        continue;
+      }
+      if (actualCssFiles.has(claimed) || actualRuntimeFiles.has(claimed)) {
+        hasValidClaimedSource = true;
+      } else {
+        recordFinding(
+          "src/ui/design/tokens/designTokenRegistry.json",
+          "missing token source",
+          `src/ui/design/tokens/designTokenRegistry.json token ${token.name} is not defined in claimed source: ${claimed}`,
+        );
+      }
+    }
+
+    const hasAnyProductionDefinition =
+      hasValidClaimedSource ||
+      actualCssFiles.size > 0 ||
+      actualRuntimeFiles.size > 0 ||
+      Boolean(token.runtimeWriter);
+
+    if (!hasAnyProductionDefinition) {
+      tokensMissingSource.add(token.name);
+      recordFinding(
+        "src/ui/design/tokens/designTokenRegistry.json",
+        "missing token source",
+        `src/ui/design/tokens/designTokenRegistry.json missing token source: ${token.name} (registered as ${token.source} with no CSS or runtime definition)`,
+      );
+    }
+  }
+
+  // Also flag production consumers reading any registered token that lacks a
+  // real definition source (e.g. T-1717-style silent fallback bugs).
+  if (tokensMissingSource.size > 0) {
+    for (const root of effectiveAuditRoots) {
+      const fullRoot = join(repoRoot, root);
+      if (!existsSync(fullRoot)) continue;
+      for (const file of walk(fullRoot)) {
+        const relativeFile = normalize(relative(repoRoot, file));
+        if (isTestFile(relativeFile)) continue;
+        const lines = readFileSync(file, "utf8").split(/\r?\n/);
+        for (let index = 0; index < lines.length; index += 1) {
+          const line = lines[index];
+          for (const match of line.matchAll(TOKEN_VAR_READ_PATTERN)) {
+            const name = match[1];
+            if (!tokensMissingSource.has(name)) continue;
+            recordFinding(
+              relativeFile,
+              "undefined token read",
+              `${relativeFile}:${index + 1} undefined token read: ${name} (no definition source)`,
+              index + 1,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // 8. Tailwind ratchet across src/**/*.tsx.
+  const baselinePath = join(repoRoot, "scripts", "style-baseline.json");
+  const ratchetCounts = {};
+  const srcDir = join(repoRoot, "src");
+  if (existsSync(srcDir)) {
+    for (const file of walk(srcDir)) {
+      const relativeFile = normalize(relative(repoRoot, file));
+      if (!relativeFile.endsWith(".tsx")) continue;
+      const count = countTailwindUtilities(readFileSync(file, "utf8"));
+      if (count > 0) ratchetCounts[relativeFile] = count;
+    }
+  }
+
+  if (updateBaseline) {
+    writeFileSync(
+      baselinePath,
+      `${JSON.stringify(ratchetCounts, Object.keys(ratchetCounts).sort(), 2)}\n`,
+    );
+  } else if (existsSync(baselinePath)) {
+    const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
+    for (const [file, count] of Object.entries(ratchetCounts)) {
+      const allowed = baseline[file] ?? 0;
+      if (count > allowed) {
+        recordFinding(
+          file,
+          "tailwind ratchet",
+          `${file} tailwind ratchet: ${count} utilities (baseline ${allowed}). Use tokens/.lens-*/.u-* classes instead; migrating a file down? run --update-baseline.`,
+        );
+      }
+    }
+  }
+
+  return {
+    ok: productionFindings.length === 0,
+    auditedRoots: effectiveAuditRoots,
+    productionFindings,
+    testFindings,
+    ratchetSummary: {
+      files: Object.keys(ratchetCounts).length,
+      utilities: Object.values(ratchetCounts).reduce((a, b) => a + b, 0),
+    },
+  };
 }
 
-console.log("UI style audit passed.");
+function countTailwindUtilities(content) {
+  const matches = content.match(TAILWIND_UTILITY_PATTERN);
+  return matches ? matches.length : 0;
+}
 
 function* walk(path) {
   for (const entry of readdirSync(path)) {
@@ -243,4 +556,64 @@ function isInsideAny(path, roots) {
 
 function normalize(path) {
   return path.split("\\").join("/");
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const updateBaseline = process.argv.includes("--update-baseline");
+  const jsonOutput = process.argv.includes("--json");
+  const strictTests = process.argv.includes("--strict-tests");
+  const rootFlagIdx = process.argv.indexOf("--root");
+  const root =
+    rootFlagIdx >= 0 && process.argv[rootFlagIdx + 1]
+      ? resolve(process.argv[rootFlagIdx + 1])
+      : process.cwd();
+
+  const result = runStyleAudit(root, { updateBaseline });
+  const failed =
+    result.productionFindings.length > 0 ||
+    (strictTests && result.testFindings.length > 0);
+
+  if (jsonOutput) {
+    console.log(JSON.stringify({ ...result, ok: !failed }, null, 2));
+    process.exit(failed ? 1 : 0);
+  }
+
+  if (updateBaseline) {
+    console.log(
+      `Ratchet baseline updated: ${result.ratchetSummary.files} files, ${result.ratchetSummary.utilities} utilities.`,
+    );
+  }
+
+  if (result.productionFindings.length > 0) {
+    console.error(
+      `UI style audit — production findings (${result.productionFindings.length}):`,
+    );
+    for (const finding of result.productionFindings) {
+      console.error(`- ${finding.message}`);
+    }
+  }
+
+  if (result.testFindings.length > 0) {
+    const log = strictTests ? console.error : console.warn;
+    log(
+      `\nUI style audit — test findings (${result.testFindings.length}, reported separately from production):`,
+    );
+    for (const finding of result.testFindings) {
+      log(`- ${finding.message}`);
+    }
+  }
+
+  if (failed) {
+    console.error(
+      `\nSummary: ${result.productionFindings.length} production finding(s), ${result.testFindings.length} test finding(s) across ${result.auditedRoots.length} audited roots (${result.auditedRoots.join(", ")}).`,
+    );
+    console.error(
+      "Move values to src/ui/design/foundations or add a one-line lens-style-allow note for a true localized override.",
+    );
+    process.exit(1);
+  }
+
+  console.log(
+    `UI style audit passed (0 production findings, ${result.testFindings.length} test finding(s) across ${result.auditedRoots.length} audited roots).`,
+  );
 }

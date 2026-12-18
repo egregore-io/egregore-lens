@@ -317,6 +317,9 @@ export function FileViewer({
   const closeDrawer = usePhoneDrawerClose();
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [pathStripPinned, setPathStripPinned] = useState(readPathStripPinned);
+  const [paneHeadHovered, setPaneHeadHovered] = useState(false);
+  const [frameRowHovered, setFrameRowHovered] = useState(false);
+  const [panePathFocused, setPanePathFocused] = useState(false);
   const togglePathStripPinned = () => {
     setPathStripPinned((previous) => {
       const next = !previous;
@@ -1638,6 +1641,64 @@ export function FileViewer({
     </div>
   ) : null;
   const showAddressBar = !closeDrawer && !inFilesRail && (!hasFrameHeader || newFileTabActive || !displayedFile);
+  const showHoverAddressBar =
+    !closeDrawer && !inFilesRail && hasFrameHeader && !newFileTabActive && Boolean(displayedFile);
+  const paneAddressBarRevealed = showHoverAddressBar && (paneHeadHovered || frameRowHovered || panePathFocused);
+
+  useEffect(() => {
+    if (!showHoverAddressBar || !visible) {
+      setPaneHeadHovered(false);
+      setFrameRowHovered(false);
+      setPanePathFocused(false);
+    }
+  }, [showHoverAddressBar, visible]);
+
+  // T-987: Hovering the enclosing pane header row also reveals the Files address bar,
+  // and Ctrl/Cmd+L from anywhere in the visible Files pane (or its frame header) jumps to it.
+  useEffect(() => {
+    if (!visible) return;
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    const frame = viewer.closest<HTMLElement>(".lens-surface-frame");
+    const frameRow = showHoverAddressBar
+      ? frame?.querySelector<HTMLElement>(":scope > .lens-surface-frame-row") ?? null
+      : null;
+    const onFrameRowEnter = () => setFrameRowHovered(true);
+    const onFrameRowLeave = () => setFrameRowHovered(false);
+    frameRow?.addEventListener("mouseenter", onFrameRowEnter);
+    frameRow?.addEventListener("mouseleave", onFrameRowLeave);
+
+    const keyScope = frame ?? viewer;
+    const onScopeKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        !(event.ctrlKey || event.metaKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.key.toLowerCase() !== "l"
+      ) {
+        return;
+      }
+      const input = viewer.querySelector<HTMLInputElement>(".file-path-bar input");
+      if (input) {
+        event.preventDefault();
+        setPanePathFocused(true);
+        input.focus();
+        input.select();
+      } else if (closeDrawer) {
+        event.preventDefault();
+        setOptionsOpen(true);
+      }
+    };
+    keyScope.addEventListener("keydown", onScopeKeyDown);
+
+    return () => {
+      frameRow?.removeEventListener("mouseenter", onFrameRowEnter);
+      frameRow?.removeEventListener("mouseleave", onFrameRowLeave);
+      keyScope.removeEventListener("keydown", onScopeKeyDown);
+    };
+  }, [closeDrawer, showHoverAddressBar, visible]);
   const railBrowsing = Boolean(filesRail?.browsing);
   const pathStripPath = filesRail
     ? railBrowsing ? filesRail.folderPath ?? "" : activePath ?? file?.path ?? ""
@@ -1786,6 +1847,62 @@ export function FileViewer({
                   </IconButton>
                 </>
               }
+            />
+          </div>
+        </div>
+      ) : showHoverAddressBar ? (
+        <div
+          className="files-pane-head"
+          data-address-bar-visible={paneAddressBarRevealed ? "true" : "false"}
+          onMouseEnter={() => setPaneHeadHovered(true)}
+          onMouseLeave={() => setPaneHeadHovered(false)}
+        >
+          {fileTabs}
+          <div
+            className="files-path-strip files-pane-path-strip"
+            data-pinned="false"
+            data-revealed={paneAddressBarRevealed ? "true" : "false"}
+            onFocus={() => setPanePathFocused(true)}
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                setPanePathFocused(false);
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                setPanePathFocused(false);
+                setPaneHeadHovered(false);
+                setFrameRowHovered(false);
+                setAddressResetCount((count) => count + 1);
+                if (document.activeElement instanceof HTMLElement) {
+                  document.activeElement.blur();
+                }
+              }
+            }}
+          >
+            <AddressBar
+              key={`${activePath ?? displayedFile?.path ?? "empty-file-path"}:${addressResetCount}`}
+              ariaKeyShortcuts="Control+L Meta+L"
+              ariaLabel="File path"
+              copiedLabel="File path copied"
+              copyLabel="Copy file path"
+              errorMessage="Enter an absolute path."
+              initialValue={activePath ?? file?.path ?? ""}
+              onOpenDefault={onOpenDefault}
+              onSubmit={(nextPath) => {
+                setPanePathFocused(false);
+                setPaneHeadHovered(false);
+                setFrameRowHovered(false);
+                if (document.activeElement instanceof HTMLElement) {
+                  document.activeElement.blur();
+                }
+                handleOpenPath(nextPath);
+              }}
+              openDefaultLabel="Open file in default application"
+              placeholder="File path"
+              submitLabel="Open file path"
+              validate={isAbsolutePath}
             />
           </div>
         </div>

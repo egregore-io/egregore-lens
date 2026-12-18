@@ -8,15 +8,15 @@ export type TelemetryFreshness = SessionBriefTelemetry["rows"][number]["freshnes
 type Row = SessionBriefTelemetry["rows"][number];
 type Details = { label: string; value: string }[];
 const count = (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: 20 });
-const detail = (rows: Details, label: string, value: string | number | undefined) => {
-  if (value !== undefined) rows.push({ label, value: typeof value === "number" ? count(value) : value });
+const detail = (rows: Details, label: string, value: string | number | null | undefined) => {
+  if (value != null) rows.push({ label, value: typeof value === "number" ? count(value) : value });
 };
 function evidence(value: TokenUsageObservation | ContextObservation | AccountQuotaObservation): Details {
   const rows: Details = [
     { label: "Source", value: value.metadata.source },
     { label: "Native session", value: value.metadata.nativeSessionId },
   ];
-  if (value.metadata.nativeReportedAt !== undefined) detail(rows, "Native reported", telemetryTimestamp(value.metadata.nativeReportedAt));
+  if (value.metadata.nativeReportedAt != null) detail(rows, "Native reported", telemetryTimestamp(value.metadata.nativeReportedAt));
   if ("model" in value && value.model) {
     detail(rows, "Model", value.model.modelId);
     detail(rows, "Model provider", value.model.providerId);
@@ -32,10 +32,10 @@ const usageScopeLabels: Record<TokenUsageObservation["scope"], string> = {
 function usageRow(value: TokenUsageObservation) {
   const scope = usageScopeLabels[value.scope];
   const parts: string[] = [];
-  if (value.totalTokens !== undefined) parts.push(`${count(value.totalTokens)} tokens`);
+  if (value.totalTokens != null) parts.push(`${count(value.totalTokens)} tokens`);
   else {
-    if (value.inputTokens !== undefined) parts.push(`${count(value.inputTokens)} in`);
-    if (value.outputTokens !== undefined) parts.push(`${count(value.outputTokens)} out`);
+    if (value.inputTokens != null) parts.push(`${count(value.inputTokens)} in`);
+    if (value.outputTokens != null) parts.push(`${count(value.outputTokens)} out`);
   }
   if (!parts.length) parts.push("Native breakdown reported");
   parts.push(scope);
@@ -46,7 +46,7 @@ function usageRow(value: TokenUsageObservation) {
   detail(details, "Turn", value.nativeTurnId);
   for (const [key, label] of [["inputTokens", "Input"], ["outputTokens", "Output"], ["cacheReadTokens", "Cache read"],
     ["cacheWriteTokens", "Cache write"], ["reasoningTokens", "Reasoning"], ["totalTokens", "Reported total"]] as const) {
-    if (value[key] !== undefined) detail(details, label, `${count(value[key])} tokens`);
+    if (value[key] != null) detail(details, label, `${count(value[key])} tokens`);
   }
   detail(details, "Accounting", "Native snapshot · overlapping counters are not added");
   return { summary: parts.join(" · "), details };
@@ -100,18 +100,19 @@ function quotaRow(value: AccountQuotaObservation) {
   detail(details, "Account", value.accountId ?? "Not reported · no cross-session aggregation");
   const summaries: string[] = [];
   for (const window of value.windows) {
-    const summary = window.remainingPercent !== undefined ? `${count(window.remainingPercent)}% remaining`
-      : window.usedPercent !== undefined ? `${count(window.usedPercent)}% used`
-      : window.remaining !== undefined ? `${count(window.remaining)} ${window.units} remaining`
-      : window.used !== undefined ? `${count(window.used)} ${window.units} used`
-      : `${count(window.limit!)} ${window.units} limit`;
+    const summary = window.remainingPercent != null ? `${count(window.remainingPercent)}% remaining`
+      : window.usedPercent != null ? `${count(window.usedPercent)}% used`
+      : window.remaining != null ? `${count(window.remaining)} ${window.units} remaining`
+      : window.used != null ? `${count(window.used)} ${window.units} used`
+      : window.limit != null ? `${count(window.limit)} ${window.units} limit`
+      : window.windowId;
     summaries.push(`${window.windowId}: ${summary}`);
     for (const [key, label, unit] of [["used", "Used", ` ${window.units}`], ["remaining", "Remaining", ` ${window.units}`],
       ["limit", "Limit", ` ${window.units}`], ["usedPercent", "Used percentage", "%"], ["remainingPercent", "Remaining percentage", "%"]] as const) {
-      if (window[key] !== undefined) detail(details, `${window.windowId} · ${label}`, `${count(window[key])}${unit}`);
+      if (window[key] != null) detail(details, `${window.windowId} · ${label}`, `${count(window[key])}${unit}`);
     }
-    if (window.resetsAt !== undefined) detail(details, `${window.windowId} · Resets`, telemetryTimestamp(window.resetsAt));
-    if (window.windowSeconds !== undefined) detail(details, `${window.windowId} · Window`, `${count(window.windowSeconds)} seconds`);
+    if (window.resetsAt != null) detail(details, `${window.windowId} · Resets`, telemetryTimestamp(window.resetsAt));
+    if (window.windowSeconds != null) detail(details, `${window.windowId} · Window`, `${count(window.windowSeconds)} seconds`);
   }
   return { summary: `${summaries[0]}${summaries.length > 1 ? ` · +${summaries.length - 1} window${summaries.length > 2 ? "s" : ""}` : ""}`, details };
 }
@@ -185,27 +186,29 @@ export function buildComposerTelemetry(
     : undefined;
   if (usageVendor) result.usageVendor = usageVendor;
   const context = telemetry?.context;
-  if (context?.status === "observed") {
+  if (context?.status === "observed" && context.observation != null) {
     const value = context.observation;
     // Preserve the harness display percentage, which may differ from used/capacity.
     // When omitted, derive clamped [0, 100] remaining% from usedPercent or used/remaining + effectiveCapacityTokens.
-    const remaining = value.remainingPercent;
-    const used = value.usedPercent;
+    const remaining = value.remainingPercent ?? undefined;
+    const used = value.usedPercent ?? undefined;
+    const remainingTokens = value.remainingTokens ?? undefined;
+    const usedTokens = value.usedTokens ?? undefined;
     const capTokens = value.effectiveCapacityTokens?.value;
     const derivedFromTokens =
-      capTokens !== undefined && capTokens > 0
-        ? value.remainingTokens !== undefined
-          ? Math.min(100, Math.max(0, Math.round((value.remainingTokens.value / capTokens) * 100)))
-          : value.usedTokens !== undefined
-            ? Math.min(100, Math.max(0, Math.round((Math.max(0, capTokens - value.usedTokens.value) / capTokens) * 100)))
+      capTokens != null && capTokens > 0
+        ? remainingTokens != null
+          ? Math.min(100, Math.max(0, Math.round((remainingTokens.value / capTokens) * 100)))
+          : usedTokens != null
+            ? Math.min(100, Math.max(0, Math.round((Math.max(0, capTokens - usedTokens.value) / capTokens) * 100)))
             : undefined
         : undefined;
     const remainingPercent =
       remaining?.value ??
-      (used !== undefined ? Math.min(100, Math.max(0, 100 - used.value)) : undefined) ??
+      (used != null ? Math.min(100, Math.max(0, 100 - used.value)) : undefined) ??
       derivedFromTokens;
-    const derived = !remaining && (used !== undefined || derivedFromTokens !== undefined);
-    const metric = remaining ?? used ?? value.remainingTokens ?? value.usedTokens ?? value.effectiveCapacityTokens;
+    const derived = !remaining && (used != null || derivedFromTokens !== undefined);
+    const metric = remaining ?? used ?? remainingTokens ?? usedTokens ?? value.effectiveCapacityTokens ?? undefined;
     const provenance = metric?.provenance;
     result.context = {
       state: provenance === "estimated" ? "Estimated" : provenance === "derived" || derived ? "Derived" : "Live",
@@ -216,7 +219,7 @@ export function buildComposerTelemetry(
   } else if (context?.status === "invalid") result.context.state = "Unavailable";
   else if (context?.capability === "unsupported") result.context.state = "Not supported";
   const quota = telemetry?.quota;
-  if (quota?.status === "observed") {
+  if (quota?.status === "observed" && quota.observation != null) {
     const value = quota.observation;
     result.usage = {
       state: "Live",
@@ -224,21 +227,23 @@ export function buildComposerTelemetry(
       scope: `Account limits · ${value.providerId} · ${value.accountId ?? "identity not reported"}`,
       note: `${value.metadata.source} · Reported ${telemetryTimestamp(value.metadata.observedAt)}`,
       windows: value.windows.map(window => {
-        const remainingPercent = window.remainingPercent ?? (window.usedPercent !== undefined && window.usedPercent <= 100 ? 100 - window.usedPercent : undefined);
+        const remainingPercent = window.remainingPercent ?? (window.usedPercent != null && window.usedPercent <= 100 ? 100 - window.usedPercent : undefined);
         const duration = window.windowSeconds;
-        const durationLabel = duration === undefined ? undefined : duration % 86400 === 0 ? `${duration / 86400}-day`
+        const durationLabel = duration == null ? undefined : duration % 86400 === 0 ? `${duration / 86400}-day`
           : duration % 3600 === 0 ? `${duration / 3600}-hour` : duration % 60 === 0 ? `${duration / 60}-minute` : `${duration}-second`;
-        const summary = remainingPercent !== undefined ? `${count(remainingPercent)}% remaining`
-          : window.usedPercent !== undefined ? `${count(window.usedPercent)}% used`
-          : window.remaining !== undefined ? `${count(window.remaining)}${window.limit !== undefined ? ` of ${count(window.limit)}` : ""} ${window.units} remaining`
-          : window.used !== undefined ? `${count(window.used)}${window.limit !== undefined ? ` of ${count(window.limit)}` : ""} ${window.units} used` : `${count(window.limit!)} ${window.units} limit`;
+        const summary = remainingPercent != null ? `${count(remainingPercent)}% remaining`
+          : window.usedPercent != null ? `${count(window.usedPercent)}% used`
+          : window.remaining != null ? `${count(window.remaining)}${window.limit != null ? ` of ${count(window.limit)}` : ""} ${window.units} remaining`
+          : window.used != null ? `${count(window.used)}${window.limit != null ? ` of ${count(window.limit)}` : ""} ${window.units} used`
+          : window.limit != null ? `${count(window.limit)} ${window.units} limit`
+          : window.windowId;
         return {
           id: window.windowId,
           label: duration === 604800 ? "Weekly" : duration === 86400 ? "Daily" : durationLabel ?? window.windowId,
           summary,
-          ...(remainingPercent !== undefined ? { remainingPercent } : {}),
-          ...(window.usedPercent !== undefined ? { usedPercent: window.usedPercent } : {}),
-          ...(window.resetsAt !== undefined ? { resetsAt: telemetryTimestamp(window.resetsAt) } : {}),
+          ...(remainingPercent != null ? { remainingPercent } : {}),
+          ...(window.usedPercent != null ? { usedPercent: window.usedPercent } : {}),
+          ...(window.resetsAt != null ? { resetsAt: telemetryTimestamp(window.resetsAt) } : {}),
         };
       }),
     };

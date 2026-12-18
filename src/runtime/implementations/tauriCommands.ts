@@ -147,9 +147,10 @@ export type SendMode = "call" | "stream";
 export type StoredCallMode = SendMode | "acall" | "astream" | "events";
 export type ChatMediaAttachment = {
   path: string;
-  media_kind: "image";
+  media_kind: "image" | "file";
   mime_type?: string | null;
   label?: string | null;
+  bytes?: number | null;
   original_path?: string | null;
   copied_path?: string | null;
   thumb_path?: string | null;

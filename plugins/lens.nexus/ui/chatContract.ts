@@ -64,8 +64,66 @@ import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND, type 
 import { INTERACTIVE_ELEMENT_ID_KEY, INTERACTIVE_REFERENCE_LABEL_KEY } from "@/ui/features/chat/interactive/InteractiveElementFrame";
 import { formatEffortLabel } from "./briefLiveFacts";
 
+export type NexusRowPactOrder = {
+  kind: "pact";
+  fileIdentity: string;
+  revision: number;
+  ordinal: number;
+};
+
+export type NexusRowProxyOrder = {
+  kind: "proxy";
+  index?: number;
+  tsMs?: number;
+};
+
+export type NexusRowTranscriptOrder = {
+  kind: "transcript";
+  index?: number;
+  tsMs?: number;
+};
+
+export type NexusRowArrivalOrder = {
+  kind: "arrival";
+  tsMs: number;
+  /** Pre-reopen causal ceiling: live row whose saved head precedes later PACT revisions. */
+  beforePact?: { rootId: string | null; revision: number | null };
+  /** Immediate following matched-anchor key/marker for an unmatched live row preceding a shared anchor. */
+  beforeAnchor?: string;
+  /** Predecessor row keys/markers when neither proxy, transcript, nor PACT is available yet. */
+  afterAnchors?: readonly string[];
+  /** True when the lane was empty at send time and no later timestamp placed the row. */
+  emptyLaneAtSend?: boolean;
+  /** Queue command tie-breaker (T-1021 interrupted live prompts ahead of newer saved prompts). */
+  queueCreatedAt?: number;
+  queueSequence?: number;
+  /** Place explicitly by arrival metadata (ceiling / queue / anchor / tsMs) relative to base rows. */
+  placeByOrder?: boolean;
+};
+
+/**
+ * Single conversation-row ordering descriptor across all surfaces (T-1803):
+ *   1. `proxy`: position in model request observed by nexus-proxy (proxy-routed sessions only)
+ *   2. `transcript`: harness transcript JSON position (primary when no proxy / direct)
+ *   3. `pact`: recorded PACT coordinates (authoritative for history/reload when no proxy/transcript key is present)
+ *   4. `arrival`: last-resort arrival fallback
+ */
+export type NexusRowOrder =
+  | NexusRowProxyOrder
+  | NexusRowTranscriptOrder
+  | NexusRowPactOrder
+  | NexusRowArrivalOrder;
+
+export type NexusRowSource = "pact" | "live" | "cache" | "channel" | "dm" | "peek";
+
 export type NexusConversationRow = {
   evidence?: RecordingEvidence;
+  /** Explicit origin marker for the row (T-1803): never overloaded onto `evidence`. */
+  rowSource?: NexusRowSource;
+  /** Single source of truth for row order: proxy -> transcript -> pact -> arrival (T-1803). */
+  order?: NexusRowOrder;
+  /** Recorded PACT coordinates retained alongside proxy/transcript order so PACT agreement is audited without overriding. */
+  pactOrder?: NexusRowPactOrder;
   /** Saved history the lane has not read lies just before this row: drawn as
    * one quiet divider, so rows on either side never read as one run. */
   gapBefore?: boolean;
@@ -1059,7 +1117,7 @@ export function buildNexusChatContract(options: {
       unavailableReason: "nexus conversations carry no session add-ons",
       attachments: {
         available: true,
-        kinds: ["image"],
+        kinds: ["image", "file"],
       },
       ...(options.queue ? { queue: options.queue } : {}),
       ...(options.mode === "session" && options.commands ? { commands: options.commands } : {}),
@@ -1597,13 +1655,27 @@ export function formatNexusAttachmentBody(
   const lines = text.trim() ? [text.trim()] : [];
   const refs = (attachments ?? [])
     .filter(
-      (attachment) => attachment.media_kind === "image" && attachment.path,
+      (attachment) =>
+        (attachment.media_kind === "image" || attachment.media_kind === "file") &&
+        attachment.path,
     )
     .map((attachment) => {
       const label =
         attachment.label?.trim() ||
         fileNameFromPath(attachment.path) ||
-        "image";
+        (attachment.media_kind === "file" ? "file" : "image");
+      if (attachment.media_kind === "file") {
+        const mimeType = attachment.mime_type?.trim() || "application/octet-stream";
+        const sizeLabel =
+          typeof attachment.bytes === "number" && attachment.bytes > 0
+            ? formatAttachmentBytes(attachment.bytes)
+            : null;
+        return [
+          `- ${label}: ${attachment.path}`,
+          `  type: ${mimeType}`,
+          sizeLabel ? `  size: ${sizeLabel}` : null,
+        ].filter((line): line is string => Boolean(line));
+      }
       return [
         `- ${label}: ${attachment.path}`,
         attachment.thumb_path ? `  thumbnail: ${attachment.thumb_path}` : null,
@@ -1614,6 +1686,17 @@ export function formatNexusAttachmentBody(
   lines.push(NEXUS_ATTACHMENT_HEADER);
   for (const ref of refs) lines.push(...ref);
   return lines.join("\n");
+}
+
+function formatAttachmentBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    const mb = bytes / (1024 * 1024);
+    return mb >= 10
+      ? `${Math.round(mb)} MB`
+      : `${mb.toFixed(1).replace(/\.0$/, "")} MB`;
+  }
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
 }
 
 function fileNameFromPath(path: string): string {

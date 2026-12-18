@@ -60,7 +60,7 @@ export function ExtensionsPage() {
         />
 
         {tab === "access" ? (
-          <section aria-label="Plugin access">
+          <section className="lens-extpage-content" aria-label="Plugin access">
             <PluginAccess
               reviewPair={review?.pair ?? null}
               reviewBackLabel={review?.returnOnBack ? "Back to previous view" : undefined}
@@ -68,7 +68,7 @@ export function ExtensionsPage() {
             />
           </section>
         ) : (
-        <section className="lens-extpage-layout">
+        <section className="lens-extpage-layout lens-extpage-content">
           <div className="u-stack u-gap-4">
             {extensions.map((extension) => {
               const Icon = extension.Icon || KanbanSquare;

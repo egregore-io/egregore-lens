@@ -18,7 +18,7 @@
   .lens-dock-bar .lens-dock-tab {
     flex: 1;
     min-width: 0;
-    height: 2.4375rem;
+    height: var(--lens-space-8);
     position: relative;
     border-radius: var(--lens-radius-pill);
     color: var(--lens-text-muted);
@@ -31,8 +31,8 @@
 
   .lens-dock-tab svg {
     flex: none;
-    width: 1.125rem;
-    height: 1.125rem;
+    width: 1rem;
+    height: 1rem;
     color: inherit;
   }
 
@@ -206,7 +206,7 @@
 
     .lens-dock-bar .lens-dock-tab,
     .lens-dock-order {
-      min-height: 2.75rem;
+      min-height: max(44px, 2.75rem);
     }
 
     .lens-dock-order {

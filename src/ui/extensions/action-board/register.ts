@@ -1,23 +1,136 @@
-import { ClipboardList } from "lucide-react";
-import type { ExtensionHost, ExtensionMeta } from "@/ports";
-import { registerSettingsContribution, registerWorkspaceTicketsView } from "@/ui/extensions/host";
+import { createElement, Fragment, lazy, Suspense, type ComponentProps, type ComponentType, type FC } from "react";
+import { ClipboardList, ListTodo } from "lucide-react";
+import type { ExtensionHost, ExtensionMeta, ProjectIntegrationContribution } from "@/ports";
 import {
-  ActionBoardDetailSurface,
-  ActionBoardHeaderControls,
-  ActionBoardSurface,
-  ActionBoardTaskSurface,
-} from "./ActionBoardSurface";
-import { registerActionBoardDashboardWidget } from "./ActionBoardDashboardWidget";
-import { ActionBoardDecisionSurface } from "./ActionBoardDecisionSurface";
-import { ActionBoardNewSurface } from "./ActionBoardCreation";
-import { ActionBoardRail } from "./ActionBoardRail";
-import { createActionBoardProjectIntegration } from "./ActionBoardProjectIntegration";
+  registerSettingsContribution,
+  registerWorkspaceTicketsView,
+} from "@/ui/extensions/host";
 import { registerTicketPopupOverlay } from "./ActionBoardTicketPopup";
-import { WorkspaceTickets } from "./WorkspaceTickets";
-import { ActionBoardSettingsSurface, JiraRoutingSurface } from "./settings/ActionBoardSettings";
+import { ActionBoardRail } from "./ActionBoardRail";
+import {
+  gestureVisit,
+  readActionBoardItemReadWitness,
+  readActionBoardItems,
+  readActionBoardReadStatus,
+  readDashboardDecisions,
+  refreshActionBoardItems,
+  refreshDashboardDecisions,
+  subscribeActionBoardItemReadWitness,
+  subscribeActionBoardItems,
+  subscribeDashboardDecisions,
+  updateActionBoardItem,
+  useActionBoardTracks,
+} from "./actionBoardStore";
 import {
   ACTION_BOARD_SETTINGS_PAGE, BOARD_ROWS, BOARD_SECTIONS, JIRA_ROUTING_PAGE, ROUTING_ROWS, ROUTING_SECTION,
 } from "./settings/actionBoardSettingsIds";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function lazyComponent<C extends ComponentType<any>>(
+  loader: () => Promise<{ default: C }>,
+): FC<ComponentProps<C>> {
+  const Lazy = lazy(loader);
+  return function LazyRegisteredComponent(props: ComponentProps<C>) {
+    return createElement(
+      Suspense,
+      { fallback: null },
+      createElement(Lazy as ComponentType<ComponentProps<C>>, props),
+    );
+  };
+}
+
+const ActionBoardSurface = lazyComponent(() =>
+  import("./ActionBoardSurface").then((m) => ({ default: m.ActionBoardSurface })),
+);
+const ActionBoardDetailSurface = lazyComponent(() =>
+  import("./ActionBoardSurface").then((m) => ({ default: m.ActionBoardDetailSurface })),
+);
+const ActionBoardTaskSurface = lazyComponent(() =>
+  import("./ActionBoardSurface").then((m) => ({ default: m.ActionBoardTaskSurface })),
+);
+const ActionBoardHeaderControls = lazyComponent(() =>
+  import("./ActionBoardSurface").then((m) => ({ default: m.ActionBoardHeaderControls })),
+);
+const ActionBoardDecisionSurface = lazyComponent(() =>
+  import("./ActionBoardDecisionSurface").then((m) => ({ default: m.ActionBoardDecisionSurface })),
+);
+const ActionBoardNewSurface = lazyComponent(() =>
+  import("./ActionBoardCreation").then((m) => ({ default: m.ActionBoardNewSurface })),
+);
+const WorkspaceTickets = lazyComponent(() =>
+  import("./WorkspaceTickets").then((m) => ({ default: m.WorkspaceTickets })),
+);
+const ActionBoardSettingsSurface = lazyComponent(() =>
+  import("./settings/ActionBoardSettings").then((m) => ({ default: m.ActionBoardSettingsSurface })),
+);
+const JiraRoutingSurface = lazyComponent(() =>
+  import("./settings/ActionBoardSettings").then((m) => ({ default: m.JiraRoutingSurface })),
+);
+const ActionsWidget = lazyComponent(() =>
+  import("./ActionBoardDashboardWidget").then((m) => ({ default: m.ActionsWidget })),
+);
+const ActionsWidgetDisabled = lazyComponent(() =>
+  import("./ActionBoardDashboardWidget").then((m) => ({ default: m.ActionsWidgetDisabled })),
+);
+const ActionBoardProjectView = lazyComponent(() =>
+  import("./ActionBoardSurface").then((m) => ({ default: m.ActionBoardProjectView })),
+);
+const ActionBoardPanelHeaderControls = lazyComponent(() =>
+  import("./ActionBoardProjectIntegration").then((m) => ({ default: m.ActionBoardPanelHeaderControls })),
+);
+const ActionBoardProjectIntegration = lazyComponent(() =>
+  import("./ActionBoardProjectIntegration").then((m) => ({ default: m.ActionBoardProjectIntegration })),
+);
+const TaskDescription = lazyComponent(() =>
+  import("./ActionBoardTaskOpen").then((m) => ({ default: m.TaskDescription })),
+);
+
+function createLazyActionBoardProjectIntegration(): ProjectIntegrationContribution {
+  return {
+    id: "action-board",
+    contract: "lens.project-action-board",
+    version: 1,
+    title: "Action Board",
+    goToLabel: "Go to Action Board",
+    goToShortLabel: "Open board",
+    taskDiscussionSurfaceId: "action-board-task",
+    TrackData: function ProjectTrackData({ children }) {
+      const { tracks, status } = useActionBoardTracks();
+      return createElement(Fragment, null, children({ tracks, status }));
+    },
+    actionItems: {
+      getSnapshot: readActionBoardItems,
+      subscribe: subscribeActionBoardItems,
+      refresh: refreshActionBoardItems,
+      readStatus: readActionBoardReadStatus,
+    },
+    ticketReview: {
+      Description: TaskDescription,
+      authoritativeItems: {
+        getSnapshot: readActionBoardItemReadWitness,
+        subscribe: subscribeActionBoardItemReadWitness,
+      },
+      save: (id, patch, options, visit) =>
+        updateActionBoardItem(id, patch, gestureVisit({ visit }), options),
+    },
+    decisions: {
+      subscribe: subscribeDashboardDecisions,
+      getSnapshot: readDashboardDecisions,
+      refresh: refreshDashboardDecisions,
+    },
+    ProjectView: ActionBoardProjectView,
+    HeaderControls: ActionBoardPanelHeaderControls,
+    Render: ActionBoardProjectIntegration,
+    open: ({ projectId, selectedId }) => ({
+      extensionId: "lens.action-board",
+      surfaceId: "action-board",
+      params: {
+        projectId,
+        ...(selectedId ? { detail: selectedId } : {}),
+      },
+    }),
+  };
+}
 
 export const ACTION_BOARD_EXTENSION_META: ExtensionMeta = {
   id: "lens.action-board",
@@ -35,8 +148,15 @@ export const ACTION_BOARD_EXTENSION_META: ExtensionMeta = {
 export function registerActionBoardExtension(host: ExtensionHost): void {
   registerTicketPopupOverlay();
   registerWorkspaceTicketsView(WorkspaceTickets);
-  registerActionBoardDashboardWidget(host);
-  host.projectIntegrations.register(createActionBoardProjectIntegration());
+  host.dashboardWidgets.register({
+    id: "actions",
+    title: "Actions",
+    defaultSpan: "half",
+    Icon: ListTodo,
+    Render: ActionsWidget,
+    DisabledRender: ActionsWidgetDisabled,
+  });
+  host.projectIntegrations.register(createLazyActionBoardProjectIntegration());
   host.rail.register({
     id: "action-board-rail",
     label: "Action Board",

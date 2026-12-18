@@ -2754,6 +2754,7 @@ export interface ProjectActivityListInput {
   before_cursor?: string | null;
   actor?: string | null;
   kind?: string | null;
+  include_facets?: boolean;
 }
 
 export interface ProjectActivityListResult {
@@ -2775,6 +2776,7 @@ export async function listProjectActivity(
     ...(input.kind ? { kind: input.kind } : {}),
     ...(input.overview ? { overview: input.overview } : {}),
     ...(input.batch_id ? { batch_id: input.batch_id } : {}),
+    ...(input.include_facets === false ? { include_facets: false } : {}),
   });
 }
 
@@ -3340,6 +3342,33 @@ export interface NeedsYouClearForReplyResult {
   cleared_ids: string[];
 }
 
+export interface NeedsYouPushVapidKeyResult {
+  public_key: string;
+  subscription_count: number;
+}
+
+export interface NeedsYouPushSubscribeInput {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  label?: string;
+}
+
+export interface NeedsYouPushSubscribeResult {
+  ok: boolean;
+  subscription_count: number;
+}
+
+export interface NeedsYouPushUnsubscribeInput {
+  endpoint: string;
+}
+
+export interface NeedsYouPushUnsubscribeResult {
+  ok: boolean;
+  removed: boolean;
+  subscription_count: number;
+}
+
 /** One oldest-first cross-project Needs-you list (decisions, conversations, actions). */
 export async function listNeedsYou(
   input: NeedsYouListInput = {},
@@ -3418,6 +3447,41 @@ export async function clearNeedsYouForReply(
       replied_at_ms: input.replied_at_ms,
       resolved_by: input.resolved_by,
       resolution_reason: input.resolution_reason,
+    }),
+  );
+}
+
+/** Return the desktop's VAPID public key for phone Web Push registration (T-1252). */
+export async function getNeedsYouPushVapidKey(): Promise<NeedsYouPushVapidKeyResult> {
+  return invokeBackend<NeedsYouPushVapidKeyResult>(
+    "projects.needs_you_push_vapid_key",
+    {},
+  );
+}
+
+/** Save or refresh the phone PWA's Web Push subscription on the desktop host (T-1252). */
+export async function subscribeNeedsYouPush(
+  input: NeedsYouPushSubscribeInput,
+): Promise<NeedsYouPushSubscribeResult> {
+  return invokeBackend<NeedsYouPushSubscribeResult>(
+    "projects.needs_you_push_subscribe",
+    definedArgs({
+      endpoint: input.endpoint,
+      p256dh: input.p256dh,
+      auth: input.auth,
+      label: input.label,
+    }),
+  );
+}
+
+/** Remove a phone PWA's Web Push subscription from the desktop host (T-1252). */
+export async function unsubscribeNeedsYouPush(
+  input: NeedsYouPushUnsubscribeInput,
+): Promise<NeedsYouPushUnsubscribeResult> {
+  return invokeBackend<NeedsYouPushUnsubscribeResult>(
+    "projects.needs_you_push_unsubscribe",
+    definedArgs({
+      endpoint: input.endpoint,
     }),
   );
 }

@@ -212,6 +212,13 @@
     white-space: nowrap;
   }
 
+  .lens-composer-attachment-meta {
+    flex: 0 0 auto;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+    white-space: nowrap;
+  }
+
   .lens-composer-attachment-remove {
     display: inline-flex;
     width: var(--lens-space-5);

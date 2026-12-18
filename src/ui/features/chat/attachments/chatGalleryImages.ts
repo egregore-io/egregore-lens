@@ -30,7 +30,7 @@ export function attachmentGalleryImage(
     label: attachment.label,
     source: "attachment",
     localPath: attachment.path,
-    thumbPath: attachment.thumbPath,
+    ...(attachment.thumbPath ? { thumbPath: attachment.thumbPath } : {}),
     sourceAgent,
   };
 }

@@ -48,6 +48,7 @@ function makeFakeUi(initial: Partial<NexusSnapshot> = {}) {
       },
     },
     ctx: {
+      nav: { openSurface: vi.fn() },
       storage: {
         get: <T,>(key: string, fallback?: T) =>
           storageData.has(key) ? (storageData.get(key) as T) : fallback,
@@ -95,6 +96,21 @@ function makeFakeUi(initial: Partial<NexusSnapshot> = {}) {
 }
 
 describe("createPaletteItemSource (lens.nexus)", () => {
+  it("opens a fresh Accounts sign-in request even without a roster", () => {
+    const { ui } = makeFakeUi({ rosterEpoch: null });
+    const source = createPaletteItemSource(ui);
+    const command = source.getSnapshot()[0]!;
+    expect(command).toMatchObject({ kind: "command", label: "Add account", hint: "Nexus" });
+    command.run();
+    command.run();
+    const calls = vi.mocked(ui.ctx.nav.openSurface).mock.calls;
+    expect(calls[0]?.[1]).toMatchObject({ view: "manager", section: "accounts", addAccountRequest: expect.any(String) });
+    expect(calls[1]?.[1]?.addAccountRequest).not.toBe(calls[0]?.[1]?.addAccountRequest);
+    source.dispose();
+    command.run();
+    expect(calls).toHaveLength(2);
+  });
+
   it("projects visible agents, humans, and non-archived channels with metadata and opens them", () => {
     const harness = makeFakeUi({
       members: [
@@ -137,7 +153,7 @@ describe("createPaletteItemSource (lens.nexus)", () => {
     const items = source.getSnapshot();
 
     // Internal egregore member and archived channel are excluded.
-    expect(items.map((item) => item.label)).toEqual(["rover", "owner", "#general"]);
+    expect(items.map((item) => item.label)).toEqual(["rover", "owner", "#general", "Add account"]);
 
     const agentItem = items.find((item) => item.label === "rover")!;
     expect(agentItem.kind).toBe("person");
@@ -239,7 +255,7 @@ describe("createPaletteItemSource (lens.nexus)", () => {
 
     // Authority switch retires the previous captured item.
     harness.setSnapshot({ sourceEpoch: 2, rosterEpoch: null });
-    expect(source.getSnapshot()).toHaveLength(0);
+    expect(source.getSnapshot().map(item => item.label)).toEqual(["Add account"]);
 
     after.run();
     expect(harness.openAgentSession).not.toHaveBeenCalled();

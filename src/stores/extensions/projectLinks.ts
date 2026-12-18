@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import {
+  evictProjectDetailCache,
+  evictProjectManagerCache,
+  readProjectDetailCached,
+  readProjectManagerCached,
+} from "@/stores/projects/projectReadCache";
 import { reportRendererFailure } from "@/lib/rendererLog";
 import { type LensRuntimeContract, useLensRuntimeOptional } from "@/runtime";
 import type { ProjectManagerLinkRef, ProjectRuntimeLink } from "@/runtime/types/projects";
@@ -68,7 +74,7 @@ export function useProjectLinks(projectId: string | null): ProjectLinks {
     // A failed designation read leaves ordinary targets available. Runtime
     // adapters can either throw synchronously or reject a pending read.
     const [detail, designation] = await Promise.all([
-      Promise.resolve().then(() => runtime.projects.get(projectId)).catch((error: unknown) => {
+      Promise.resolve().then(() => readProjectDetailCached(runtime.projects, projectId)).catch((error: unknown) => {
         reportRendererFailure(
           "projects.links.read_failed",
           "lens.projects.links",
@@ -77,7 +83,7 @@ export function useProjectLinks(projectId: string | null): ProjectLinks {
         );
         return null;
       }),
-      Promise.resolve().then(() => runtime.projects.getManager(projectId)).catch((error: unknown) => {
+      Promise.resolve().then(() => readProjectManagerCached(runtime.projects, projectId)).catch((error: unknown) => {
         reportRendererFailure(
           "projects.links.read_failed",
           "lens.projects.links",
@@ -116,11 +122,17 @@ export function useProjectLinks(projectId: string | null): ProjectLinks {
         detail && typeof detail === "object"
           ? (detail as { id?: unknown }).id
           : undefined;
-      if (typeof id !== "string" || id === projectId) refresh();
+      if (typeof id !== "string" || id === projectId) {
+        if (runtime) {
+          evictProjectDetailCache(runtime.projects, projectId, event);
+          evictProjectManagerCache(runtime.projects, projectId, event);
+        }
+        refresh();
+      }
     };
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
     return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
-  }, [projectId, refresh]);
+  }, [projectId, refresh, runtime]);
   const sameScope = Boolean(
     projectId && runtime && state.projectId === projectId && state.runtime === runtime,
   );

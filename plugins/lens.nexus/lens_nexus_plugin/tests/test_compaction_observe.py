@@ -1013,3 +1013,50 @@ def test_real_gateway_noted_compact_frames_emit_receipt_and_compaction_without_c
     for m in compaction_states:
         if isinstance(m.get("compaction"), dict):
             assert "clientCommandId" not in m["compaction"]
+
+
+def test_compaction_preserves_client_message_id_witness_across_started_and_ended():
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "301",
+            "timestamp": 1_700_000_600_000,
+            "value": {
+                "operationId": "cmp_witness_1",
+                "phase": "started",
+                "source": "agy",
+                "trigger": "manual",
+                "client_message_id": "  lens:msg:compact:42  ",
+                "startedAt": 1_700_000_600_000,
+            },
+        },
+    )
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "302",
+            "timestamp": 1_700_000_608_000,
+            "value": {
+                "operationId": "cmp_witness_1",
+                "phase": "ended",
+                "source": "agy",
+                "trigger": "manual",
+                "endedAt": 1_700_000_608_000,
+            },
+        },
+    )
+
+    state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
+    assert [m["state"] for m in state_mutations] == ["active", "completed"]
+    assert state_mutations[0]["compaction"]["clientMessageId"] == "lens:msg:compact:42"
+    assert state_mutations[1]["compaction"]["clientMessageId"] == "lens:msg:compact:42"
+    compaction_rows = [row for row in reader.tail() if row.get("channel") == "compaction"]
+    assert len(compaction_rows) == 1
+    assert compaction_rows[0]["compaction"]["clientMessageId"] == "lens:msg:compact:42"

@@ -127,6 +127,42 @@ class MessagesResource(Resource):
         rows = payload.get("entries", payload) if isinstance(payload, dict) else payload
         return HistoryPage(entries=[HistoryEntry.model_validate(row) for row in rows])
 
+    async def dm_recency_peers(self, me: str) -> list[dict[str, Any]]:
+        """One receipt-free read returning the full T-1829 peer recency records:
+        ``{name, agentId, when, messageId, fromMe}`` ordered descending by
+        ``(when, messageId)``. Tolerates older Gateways omitting optional fields."""
+        transport = await self._transport()
+        payload = await transport.get("/api/v1/dms/recency", params={"me": me})
+        rows = payload.get("peers") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            raise NexusProtocolError("missing DM peer list")
+        peers: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+                raise NexusProtocolError("invalid DM peer")
+            name, when = row["name"], row.get("when")
+            if type(when) is not int or when <= 0:
+                raise NexusProtocolError("invalid DM timestamp")
+            agent_id = row.get("agentId")
+            message_id = row.get("messageId")
+            from_me = row.get("fromMe")
+            peers.append({
+                "name": name,
+                "agentId": agent_id if isinstance(agent_id, str) and agent_id else None,
+                "when": when,
+                "messageId": message_id if isinstance(message_id, str) and message_id else None,
+                "fromMe": from_me if isinstance(from_me, bool) else None,
+            })
+        return peers
+
+    async def dm_recency(self, me: str) -> dict[str, int]:
+        """One receipt-free read. Do not fall back to N history requests."""
+        times: dict[str, int] = {}
+        for row in await self.dm_recency_peers(me):
+            name, when = row["name"], row["when"]
+            times[name] = max(times.get(name, 0), when)
+        return times
+
     async def dm_history(
         self,
         name: str,

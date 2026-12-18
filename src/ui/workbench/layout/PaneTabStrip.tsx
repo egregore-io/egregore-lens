@@ -44,9 +44,14 @@ import { SurfaceTabStripMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
 import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import {
   computeTabOverflow,
+  droppedOutsideWindow,
   isPaneTabDrag,
   PANE_TAB_MIME,
+  paneTabWindowMime,
   tabDropIndex, beginPaneTabDrag } from "./paneTabStripModel";
+import { MAIN_WINDOW_ID, osWindowsAvailable } from "@/stores/workbench/windows/osWindows";
+import { canTabLeaveWindow } from "@/ui/workbench/protocol/layoutReducer";
+import { popOutTab } from "@/ui/workbench/windows/tabTransfer";
 import "./paneTabs.css";
 
 /** Room kept for the "⋯ n more" button when tabs overflow. */
@@ -130,9 +135,24 @@ export function PaneTabStrip({
 
   const onDragStart = (event: DragEvent<HTMLElement>, surface: SurfaceInstance) => {
     event.dataTransfer.setData(PANE_TAB_MIME, surface.id);
+    event.dataTransfer.setData(paneTabWindowMime(port.windowId ?? MAIN_WINDOW_ID), surface.id);
     event.dataTransfer.setData("text/plain", surface.title);
     event.dataTransfer.effectAllowed = "move";
     beginPaneTabDrag();
+  };
+  // T-1806 (T-910 story 4, popout-v5 A): a tab let go outside the window, with no pane
+  // taking it, moves to a new OS window of its own, where it was dropped.
+  const onDragEnd = (event: DragEvent<HTMLElement>, surface: SurfaceInstance) => {
+    setDropIndex(null);
+    if (!osWindowsAvailable() || typeof window === "undefined") return;
+    if (!droppedOutsideWindow(event, { width: window.innerWidth, height: window.innerHeight })) return;
+    if (!canTabLeaveWindow(port.getState?.() ?? port.state, surface.id)) return;
+    void popOutTab(port, surface.id, {
+      width: 980,
+      height: 720,
+      x: Math.round(event.screenX - 120),
+      y: Math.round(event.screenY - 20),
+    });
   };
   const dropAt = (event: DragEvent<HTMLElement>, index: number) => {
     const surfaceId = event.dataTransfer.getData(PANE_TAB_MIME);
@@ -201,7 +221,7 @@ export function PaneTabStrip({
                 title={surface.title}
                 draggable
                 onDragStart={(event) => onDragStart(event, surface)}
-                onDragEnd={() => setDropIndex(null)}
+                onDragEnd={(event) => onDragEnd(event, surface)}
                 onDragOver={(event) => {
                   if (!isPaneTabDrag(event.dataTransfer)) return;
                   event.preventDefault();

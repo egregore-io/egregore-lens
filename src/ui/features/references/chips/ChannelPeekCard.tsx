@@ -2,6 +2,7 @@ import { WaveLines } from "@/ui/design/primitives/WaveLines";
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -17,7 +18,6 @@ import {
   openScopedChannelPeekSession,
   scopedPeekKey,
   subscribeScopedReferences,
-  type ChannelPeekSession,
   type ReferencePeekMessage,
   type ReferenceScope as ReferenceScopeValue,
 } from "../references";
@@ -92,14 +92,10 @@ export function ChannelPeekCard({
   const phone = usePhoneLayout();
   const currentKey = () => scopedPeekKey(target.reference.kind, target.entry);
   const peekKey = useSyncExternalStore(subscribeScopedReferences, currentKey, currentKey);
-  const [session, setSession] = useState<ChannelPeekSession | null>(null);
-
-  useEffect(() => {
-    const opened = openScopedChannelPeekSession(target.reference, target.entry, target.scope);
-    opened?.setExpanded?.(expanded);
-    setSession(opened);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target.reference, target.entry, target.scope, peekKey]);
+  const session = useMemo(
+    () => openScopedChannelPeekSession(target.reference, target.entry, target.scope),
+    [target.reference, target.entry, target.scope, peekKey],
+  );
 
   useEffect(() => {
     session?.setExpanded?.(expanded);

@@ -8,6 +8,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { FileRowPeek } from "./FileRowPeek";
 import { isWorkspaceResource } from "@/ui/extensions/projects-dashboard/projectWorkspaces";
+import { readProjectDetailCached, readProjectsListCached } from "@/stores/projects/projectReadCache";
 import type { ProjectResource } from "@/runtime/types/projects";
 import "./ProjectFilesTree.css";
 
@@ -16,9 +17,41 @@ type ReadState<T> =
   | { status: "ready"; value: T }
   | { status: "error" };
 
-/** A collapsed branch unmounts its reader. A refresh cannot expose an old
- * response, even during the render before its replacement effect commits. */
-function useBranchRead<T>(read: () => Promise<T>, revision = 0) {
+const MAX_BRANCH_CACHE_ENTRIES = 256;
+const branchCacheByOwner = new WeakMap<object, Map<string, unknown>>();
+
+function readBranchCache<T>(owner: object | undefined, key: string | undefined): { hit: true; value: T } | { hit: false } {
+  if (!owner || !key) return { hit: false };
+  const map = branchCacheByOwner.get(owner);
+  if (!map || !map.has(key)) return { hit: false };
+  return { hit: true, value: map.get(key) as T };
+}
+
+function writeBranchCache<T>(owner: object | undefined, key: string | undefined, value: T): void {
+  if (!owner || !key) return;
+  let map = branchCacheByOwner.get(owner);
+  if (!map) {
+    map = new Map();
+    branchCacheByOwner.set(owner, map);
+  }
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > MAX_BRANCH_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+/** A collapsed branch unmounts its reader. When an owner-scoped SWR cache hit
+ * exists, paint the cached branch immediately on frame 1 while refreshing in
+ * the background; a stale response from a different reader/key can never leak. */
+function useBranchRead<T>(
+  read: () => Promise<T>,
+  revision = 0,
+  cacheOwner?: object,
+  cacheKey?: string,
+) {
   const [attempt, setAttempt] = useState(0);
   const [settled, setSettled] = useState<{
     read: () => Promise<T>; revision: number; attempt: number; result: ReadState<T>;
@@ -29,16 +62,25 @@ function useBranchRead<T>(read: () => Promise<T>, revision = 0) {
       if (!live) return;
       try {
         const value = await read();
+        writeBranchCache(cacheOwner, cacheKey, value);
         if (live) setSettled({ read, revision, attempt, result: { status: "ready", value } });
       } catch {
         if (live) setSettled({ read, revision, attempt, result: { status: "error" } });
       }
     });
     return () => { live = false; };
-  }, [attempt, read, revision]);
-  const state: ReadState<T> = settled?.read === read && settled.revision === revision && settled.attempt === attempt
-    ? settled.result
-    : { status: "loading" };
+  }, [attempt, cacheKey, cacheOwner, read, revision]);
+  const exact = settled?.read === read && settled.revision === revision && settled.attempt === attempt;
+  let state: ReadState<T>;
+  if (exact) {
+    state = settled.result;
+  } else if (settled?.read === read && settled.attempt === attempt && settled.result.status === "ready") {
+    // Background refresh on `revision` bump: keep the last ready list visible.
+    state = settled.result;
+  } else {
+    const cached = readBranchCache<T>(cacheOwner, cacheKey);
+    state = cached.hit ? { status: "ready", value: cached.value } : { status: "loading" };
+  }
   return { state, retry: () => setAttempt((previous) => previous + 1) };
 }
 
@@ -117,13 +159,14 @@ function ProjectFilesTreeRoot({ onOpenFile, activePath }: ProjectFilesTreeProps)
   const canBrowse = typeof runtime?.projects?.list === "function"
     && typeof runtime?.projects?.get === "function"
     && typeof runtime?.workspace?.readTree === "function";
-  const list = canBrowse ? runtime?.projects?.list : undefined;
+  const projectsSource = canBrowse ? runtime?.projects : undefined;
+  const list = projectsSource?.list;
   const read = useCallback(async () => {
-    if (!list) throw new Error("Projects unavailable");
-    const result = await list();
+    if (!projectsSource || !list) throw new Error("Projects unavailable");
+    const result = await readProjectsListCached(projectsSource);
     return result.projects;
-  }, [list]);
-  const { state, retry } = useBranchRead(read, revision);
+  }, [list, projectsSource]);
+  const { state, retry } = useBranchRead(read, revision, projectsSource, "projects:list");
 
   useEffect(() => {
     const refresh = () => setRevision((previous) => previous + 1);
@@ -182,7 +225,13 @@ function ProjectFilesTreeRoot({ onOpenFile, activePath }: ProjectFilesTreeProps)
               <li key={project.id}>
                 <BranchButton name={project.name} open={open} onClick={() => toggleProject(project.id)} />
                 {open ? (
-                  <ProjectFolders runtime={runtime} projectId={project.id} activePath={activePath} onOpenFile={onOpenFile} />
+                  <ProjectFolders
+                    runtime={runtime}
+                    projectId={project.id}
+                    revision={revision}
+                    activePath={activePath}
+                    onOpenFile={onOpenFile}
+                  />
                 ) : null}
               </li>
             );
@@ -207,16 +256,17 @@ function withoutTrailingSlash(path: string): string {
   return path === "/" ? path : path.replace(/\/+$/, "");
 }
 
-function ProjectFolders({ runtime, projectId, activePath, onOpenFile }: ProjectFilesTreeProps & {
-  runtime: Runtime; projectId: string;
+function ProjectFolders({ runtime, projectId, revision, activePath, onOpenFile }: ProjectFilesTreeProps & {
+  runtime: Runtime; projectId: string; revision: number;
 }) {
-  const get = runtime.projects.get;
+  const projectsSource = runtime.projects;
+  const get = projectsSource.get;
   const read = useCallback(async () => {
-    const detail = await get(projectId);
+    const detail = await readProjectDetailCached(projectsSource, projectId);
     if (detail.project.id !== projectId) throw new Error("Project changed");
     return (detail.resources ?? []).filter((resource) => isLinkedWorkspace(resource, projectId));
-  }, [get, projectId]);
-  const { state, retry } = useBranchRead(read);
+  }, [get, projectId, projectsSource]);
+  const { state, retry } = useBranchRead(read, revision, projectsSource, `folders:${projectId}`);
   if (state.status === "loading") return <TreeNotice pending>Loading linked folders…</TreeNotice>;
   if (state.status === "error") return <TreeNotice retry={retry}>Could not load linked folders.</TreeNotice>;
   if (!state.value.length) return <TreeNotice>No linked folders. Link a folder in Projects first.</TreeNotice>;
@@ -334,7 +384,7 @@ function DirectoryChildren({ path, projectId, readTree, linkedRoot, activePath, 
     if (root.error) return { refusal: "You do not have access to list this folder." };
     return { entries: directoryEntries(root) };
   }, [linkedRoot, path, readTree]);
-  const { state, retry } = useBranchRead(read);
+  const { state, retry } = useBranchRead(read, 0, readTree, `dir:${linkedRoot ? "root:" : ""}${path}`);
   const { openPaths } = useContext(TreeNavigation);
   if (state.status === "loading") return <TreeNotice pending>Loading files…</TreeNotice>;
   if (state.status === "error") return <TreeNotice retry={retry}>Could not read this folder.</TreeNotice>;

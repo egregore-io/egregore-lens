@@ -16,10 +16,14 @@ function runBoundaryGate(root: string) {
 }
 
 describe("C24 plugin data SQLite boundary gate", () => {
-  it("passes on the repository with zero unauthorized raw SQLite files", () => {
+  it("passes on the repository with zero unauthorized raw SQLite files and categorized ownership", () => {
     const res = runBoundaryGate(repoRoot);
     expect(res.status, res.stderr || res.stdout).toBe(0);
     expect(res.stdout).toContain("[c24-boundary] OK");
+    expect(res.stdout).toContain("exception/type:");
+    expect(res.stdout).toContain("read-only sources:");
+    expect(res.stdout).toContain("host-owned stores:");
+    expect(res.stdout).toContain("legacy ratchet:");
   });
 
   it("rejects new raw sqlite3 imports outside engine.py and flags stale allowlist entries", () => {
@@ -47,6 +51,84 @@ describe("C24 plugin data SQLite boundary gate", () => {
       expect(res.stderr).toContain("- src-tauri/src-python/lens/plugin/data/api.py");
       expect(res.stderr).toContain("- plugins/lens.gone/old.py");
       expect(res.stderr).not.toContain("- src-tauri/src-python/lens/plugin/data/engine.py");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces category invariants for exception imports, read-only external sources, and host-owned stores", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "c24-t1729-"));
+    try {
+      const write = (rel: string, content: string) => {
+        const full = path.join(tmp, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content);
+      };
+
+      // Valid examples across all 3 non-legacy categories:
+      write(
+        "src-tauri/src-python/lens/bus/ok_exc.py",
+        "import sqlite3\ntry:\n    pass\nexcept sqlite3.OperationalError:\n    pass\n",
+      );
+      write(
+        "src-tauri/src-python/lens/domains/analytics/ok_ro.py",
+        'import sqlite3\nconn = sqlite3.connect(\n    f"file:{p}?mode=ro",\n    uri=True,\n)\n',
+      );
+      write(
+        "src-tauri/src-python/lens/domains/analytics/ok_host.py",
+        'import sqlite3\nconn = sqlite3.connect(str(p))\nconn.execute("INSERT INTO t VALUES (1)")\n',
+      );
+
+      // Invalid examples:
+      write(
+        "src-tauri/src-python/lens/bus/bad_exc.py",
+        'import sqlite3\nconn = sqlite3.connect(str(p))\n',
+      );
+      write(
+        "src-tauri/src-python/lens/domains/analytics/bad_ro_rw.py",
+        'import sqlite3\nconn = sqlite3.connect(str(p))\nconn.execute("UPDATE t SET a = 1")\n',
+      );
+      write(
+        "plugins/lens.rogue/plugin_store.py",
+        'import sqlite3\nconn = sqlite3.connect(str(p))\n',
+      );
+
+      write(
+        "scripts/plugin-data-boundary-legacy.json",
+        JSON.stringify({
+          exceptionAndTypeImports: [
+            { file: "src-tauri/src-python/lens/bus/ok_exc.py", reason: "error only" },
+            { file: "src-tauri/src-python/lens/bus/bad_exc.py", reason: "claims error only" },
+          ],
+          readOnlyExternalSources: [
+            { file: "src-tauri/src-python/lens/domains/analytics/ok_ro.py", contract: "ro" },
+            { file: "src-tauri/src-python/lens/domains/analytics/bad_ro_rw.py", contract: "claims ro" },
+          ],
+          hostOwnedSqliteStores: [
+            {
+              file: "src-tauri/src-python/lens/domains/analytics/ok_host.py",
+              contract: "core analytics",
+              store: "analytics.sqlite3",
+            },
+            {
+              file: "plugins/lens.rogue/plugin_store.py",
+              contract: "invalid plugin claim",
+              store: "rogue.sqlite3",
+            },
+          ],
+          allowedLegacyFiles: [],
+        }),
+      );
+
+      const res = runBoundaryGate(tmp);
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain("bad_exc.py (exceptionAndTypeImports): opens or imports sqlite3.connect");
+      expect(res.stderr).toContain("bad_ro_rw.py (readOnlyExternalSources): sqlite3.connect() must open with mode=ro and uri=True");
+      expect(res.stderr).toContain("bad_ro_rw.py (readOnlyExternalSources): contains SQL write/DDL statements");
+      expect(res.stderr).toContain("plugin_store.py (hostOwnedSqliteStores): plugin or non-host paths cannot be classified");
+      expect(res.stderr).not.toContain("ok_exc.py");
+      expect(res.stderr).not.toContain("ok_ro.py");
+      expect(res.stderr).not.toContain("ok_host.py");
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

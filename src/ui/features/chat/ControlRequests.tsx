@@ -21,6 +21,7 @@ import {
   controlRequestTitle,
   userMayAnswerControlRequest,
 } from "./controlRequestFormat";
+import "./chat-shell-chrome.css";
 
 function metadataPreview(entry: ControlRequestEntry): string | null {
   const output = entry.metadata["output"];

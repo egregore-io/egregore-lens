@@ -5,11 +5,13 @@ import { PageHistoryDoor, resetPageHistoryForTests } from "./PageHistory";
 
 const api = vi.hoisted(() => ({
   history: vi.fn(), diff:vi.fn(), inventory:vi.fn(), enroll:vi.fn(), rulings:vi.fn(),
+  capturePending: vi.fn(), finishPartial: vi.fn(),
 }));
 vi.mock("@/ui/extensions/host", () => ({
   createExtensionStorage: () => ({}),
   readProjectPageHistory: api.history, readProjectPageDiff:api.diff,
   readProjectPageInventory:api.inventory, enrollProjectPages:api.enroll,
+  capturePendingProjectPages: api.capturePending, finishPartialProjectPage: api.finishPartial,
   usePageRulingsReader:()=>api.rulings,
   ReferenceAnchor:({children}:{children:string}) => <a href="#now">{children}</a>,
   referenceFor: (id:string)=>({kind:"decision",value:id}),
@@ -184,4 +186,39 @@ it("opens the preceding comparison when the newest commit is current and respect
   fireEvent.click(screen.getByText("Jo"));
   await screen.findByText("+to");
   expect(screen.getByText("Jo").closest("button")?.getAttribute("aria-pressed")).toBe("true");
+});
+
+it("offers explicit retry for pending captures and explicit finish for partial captures", async () => {
+  api.history.mockResolvedValueOnce({
+    state: "ok",
+    entries: [entry],
+    pending: [
+      { action_id: "act-pend-1", seq: 2, path: "plans/demo.md", saved_at: 2000, source: "save", state: "pending", reason: "git is busy" },
+      { action_id: "act-part-1", seq: 3, path: "plans/demo.md", saved_at: 3000, source: "save", state: "partial", reason: "index still holds earlier version" },
+    ],
+    has_more: false,
+  });
+  api.capturePending.mockResolvedValueOnce({ outcomes: [{ state: "recorded", commit: "b1", reason: null }] });
+  api.history.mockResolvedValueOnce({
+    state: "ok",
+    entries: [entry],
+    pending: [
+      { action_id: "act-part-1", seq: 3, path: "plans/demo.md", saved_at: 3000, source: "save", state: "partial", reason: "index still holds earlier version" },
+    ],
+    has_more: false,
+  });
+  api.finishPartial.mockResolvedValueOnce({ state: "recorded", commit: "c1", reason: null });
+  api.history.mockResolvedValueOnce({ state: "ok", entries: [entry], pending: [], has_more: false });
+
+  open();
+  const retryBtn = await screen.findByRole("button", { name: "Retry pending history" });
+  expect(screen.getByRole("button", { name: "Finish incomplete capture" })).toBeTruthy();
+
+  fireEvent.click(retryBtn);
+  await waitFor(() => expect(api.capturePending).toHaveBeenCalledWith("a"));
+
+  const finishBtn = await screen.findByRole("button", { name: "Finish incomplete capture" });
+  fireEvent.click(finishBtn);
+  await waitFor(() => expect(api.finishPartial).toHaveBeenCalledWith("a", "act-part-1"));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Finish incomplete capture" })).toBeNull());
 });

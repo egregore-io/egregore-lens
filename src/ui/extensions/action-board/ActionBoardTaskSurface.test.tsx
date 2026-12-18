@@ -14,6 +14,7 @@ import { readSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import { EMPTY_DRAFT } from "./actionBoardModel";
+import { closeTicketPopup } from "./actionBoardTicketOpen";
 import { readSelectedActionId, writeSelectedActionId } from "./actionBoardStore";
 import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "./register";
 
@@ -143,6 +144,49 @@ it("returns a popped-out ticket to its exact main pane and discussion", async ()
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(focus).toHaveBeenCalledOnce();
   expect(discussion.isConnected).toBe(true);
+});
+
+it("the ticket pop-out shows its window × in the header, apart from Close ticket under •••, and closes with × or Esc", async () => {
+  act(() => closeTicketPopup({ restoreFocus: false }));
+  render(<OverlayHost />);
+  const { focus } = taskTab(undefined, undefined, "main");
+  await screen.findByRole("group", { name: "Task details" });
+  act(() => readSurfaceHeader("ticket-test")!.popOut!());
+  let dialog = await screen.findByRole("dialog", { name: task.ref });
+  const row = dialog.querySelector<HTMLElement>('[data-surface-frame-row="overlay"]')!;
+  const capsule = row.querySelector<HTMLElement>("[data-frame-general]")!;
+  expect(capsule.dataset.alwaysVisible).toBe("true");
+  const windowClose = within(capsule).getByRole("button", { name: "Close" });
+  // Close ticket (the status) lives under ••• in the body, with its own words.
+  const more = dialog.querySelector<HTMLElement>("details.ticket-more")!;
+  expect(more.querySelector("summary")!.getAttribute("aria-label")).toBe("More ticket actions");
+  const closeTicket = within(more).getByRole("button", { name: "Close ticket" });
+  expect(closeTicket.textContent).toContain("Close ticket");
+  expect(row.contains(closeTicket)).toBe(false);
+  expect(more.contains(windowClose)).toBe(false);
+  fireEvent.click(windowClose);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(focus).toHaveBeenCalledOnce();
+
+  act(() => readSurfaceHeader("ticket-test")!.popOut!());
+  dialog = await screen.findByRole("dialog", { name: task.ref });
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("in the ticket pop-out an unsaved edit takes Esc first (Discard asks), and the pop-out stays open", async () => {
+  act(() => closeTicketPopup({ restoreFocus: false }));
+  render(<OverlayHost />);
+  taskTab(undefined, undefined, "main");
+  await screen.findByRole("group", { name: "Task details" });
+  act(() => readSurfaceHeader("ticket-test")!.popOut!());
+  const dialog = await screen.findByRole("dialog", { name: task.ref });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Edit ticket" }));
+  const title = await within(dialog).findByDisplayValue(task.title);
+  fireEvent.change(title, { target: { value: "Changed title" } });
+  fireEvent.keyDown(title, { key: "Escape" });
+  expect(await within(dialog).findByRole("group", { name: "Discard changes" })).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: task.ref })).toBe(dialog);
 });
 
 it("refuses restored params that point at a different discussion than the pane binding", async () => {

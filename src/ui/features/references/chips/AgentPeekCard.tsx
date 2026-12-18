@@ -37,7 +37,6 @@ import {
   subscribeScopedReferences,
   type AgentPeekLiveState,
   type AgentPeekMessage,
-  type AgentPeekSession,
   type AgentPeekWaitingRequest,
   type ReferencePeekData,
 } from "../references";
@@ -142,19 +141,15 @@ export function AgentPeekCard({
   const phone = usePhoneLayout();
   const currentKey = () => scopedPeekKey(target.reference.kind, target.entry);
   const peekKey = useSyncExternalStore(subscribeScopedReferences, currentKey, currentKey);
-  const [session, setSession] = useState<AgentPeekSession | null>(null);
   const peekPin = usePeekPin();
-  const [sessionResolved, setSessionResolved] = useState(false);
-
-  useEffect(() => {
-    const opened = openScopedPeekSession(target.reference, target.entry, target.scope);
-    setSession(opened);
-    setSessionResolved(true);
-  }, [target.reference, target.entry, target.scope, peekKey]);
+  const session = useMemo(
+    () => openScopedPeekSession(target.reference, target.entry, target.scope),
+    [target.reference, target.entry, target.scope, peekKey],
+  );
 
   // Fallback to snapshot peek() when the provider has no openPeekSession (e.g. simple test scopes).
   const staticState = useReferenceData<ReferencePeekData>(
-    sessionResolved && !session ? peekKey : null,
+    !session ? peekKey : null,
     scopedPeekLoader(target.reference, target.entry, target.scope),
     { abortOnRelease: true, ttlMs: 15_000 },
   );
@@ -246,7 +241,7 @@ export function AgentPeekCard({
     setRequestError(null);
   }, [waitingId]);
 
-  if (!sessionResolved || (!session && (!staticState || staticState.status === "loading"))) {
+  if (!session && (!staticState || staticState.status === "loading")) {
     return <div className="lens-peek-loading" aria-hidden="true" />;
   }
 

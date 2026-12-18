@@ -12,6 +12,14 @@ import {
   type PreviewPlacementMode,
 } from "@/stores/workbench/explorer/previewPlacement";
 import {
+  MAIN_WINDOW_ID,
+  osWindowLabel,
+  osWindowsAvailable,
+  otherOsWindows,
+} from "@/stores/workbench/windows/osWindows";
+import { moveTabToWindow, popOutTab } from "@/ui/workbench/windows/tabTransfer";
+import {
+  canTabLeaveWindow,
   cardinalOccupant,
   findLeaf,
   isTileLeaf,
@@ -30,6 +38,10 @@ import type { SurfaceFrameHandlers, SurfaceFramePolicyInput } from "./surfaceFra
 type FramePort = Pick<
   LayoutPort,
   | "state"
+  | "getState"
+  | "windowId"
+  | "releaseTabs"
+  | "suspendPersistence"
   | "closeSurface"
   | "splitSurface"
   | "pairSurface"
@@ -236,6 +248,17 @@ export function surfaceFramePolicyFor({
     setPreviewPlacement(nextMode);
   };
 
+  // T-1806: in the desktop app a tab may leave for another OS window (the same tabs that
+  // may move between panes; never the main lane, the Brief or a takeover).
+  const canMoveOut = osWindowsAvailable() && canTabLeaveWindow(port.state, surface.id);
+  const moveToWindows = canMoveOut
+    ? otherOsWindows(port.windowId ?? MAIN_WINDOW_ID).map((target) => ({
+        windowId: target.windowId,
+        label: osWindowLabel(target),
+        run: () => void moveTabToWindow(port, surface.id, target.windowId),
+      }))
+    : [];
+
   const handlers: SurfaceFrameHandlers = {
     expand: () => {
       if (isExpanded) port.restoreMaximizedSurface();
@@ -288,13 +311,22 @@ export function surfaceFramePolicyFor({
           },
         }
       : {}),
+    // T-1806: Pop out moves the tab to a new OS window (Owner 2026-12-09: pop-outs are
+    // real OS windows). A surface with its own pop-out keeps it (the ticket's modal
+    // pop-up). Where native windows are not available (the browser build, the phone)
+    // the in-window float stays the fallback.
     "pop-out": decl?.popOut
       ? decl.popOut
-      : () => {
-          if (isExpanded) port.restoreMaximizedSurface();
-          if (!locked && !inspector) syncFilesPreviewPlacement("floating");
-          port.floatSurface(surface.id);
-        },
+      : canMoveOut
+        ? () => {
+            if (isExpanded) port.restoreMaximizedSurface();
+            void popOutTab(port, surface.id);
+          }
+        : () => {
+            if (isExpanded) port.restoreMaximizedSurface();
+            if (!locked && !inspector) syncFilesPreviewPlacement("floating");
+            port.floatSurface(surface.id);
+          },
     ...(decl?.link ? { "copy-link": () => copyText(decl.link!) } : {}),
     ...(decl?.keepOpen ? { "keep-open": decl.keepOpen.onToggle } : {}),
     close: overlay
@@ -348,5 +380,6 @@ export function surfaceFramePolicyFor({
     link: decl?.link ?? null,
     keepOpen: decl?.keepOpen ? { kept: decl.keepOpen.kept } : null,
     handlers,
+    moveToWindows,
   };
 }

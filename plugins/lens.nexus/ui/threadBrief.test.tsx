@@ -574,4 +574,41 @@ describe("ThreadBrief component", () => {
     expect(history).not.toHaveBeenCalled();
     expect(screen.queryByText("recreated channel secret")).toBeNull();
   });
+
+  it("paints cached channel entries synchronously before background sync resolves", async () => {
+    let resolveSync!: (rows: unknown[]) => void;
+    const threadHistory = vi.fn(
+      () => new Promise<unknown[]>((resolve) => { resolveSync = resolve; }),
+    );
+    const { ui } = makeUi({
+      snapshot: {
+        status: { connected: true, configured: true, gatewayUrl: "http://127.0.0.1:4100", writeAuthenticated: true },
+        threads: [{ name: "egregore-nexus", members: ["triage"], lastAt: 2_000 }],
+        members: [],
+        runtimes: [],
+        avatars: {},
+        conversationRevisions: {},
+        errors: {},
+        loading: false,
+        sourceEpoch: 1,
+        rosterEpoch: 1,
+      } as unknown as NexusSnapshot,
+      threadHistory,
+    });
+    (ui as unknown as { peekChannelEntries: (name: string, gw: string) => unknown[] }).peekChannelEntries = () => [
+      { messageId: "m_1", from: "triage", when: 1_000, summary: null, body: "Cached hello" },
+    ];
+
+    render(<ThreadBrief ui={ui} name="egregore-nexus" gatewayUrl="http://127.0.0.1:4100" />);
+    // Immediately painted from cache while sync promise is still pending.
+    expect(screen.getByText("Cached hello")).toBeTruthy();
+
+    await act(async () => {
+      resolveSync([
+        { messageId: "m_1", from: "triage", when: 1_000, summary: null, body: "Cached hello" },
+        { messageId: "m_2", from: "runner", when: 2_000, summary: null, body: "Fresh update" },
+      ]);
+    });
+    await waitFor(() => expect(screen.getByText("Fresh update")).toBeTruthy());
+  });
 });

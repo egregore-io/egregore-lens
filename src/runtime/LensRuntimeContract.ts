@@ -137,6 +137,9 @@ export interface LensProjectsRuntime {
   statistics: typeof ProjectDocs.readProjectStatistics;
   pageInventory: typeof ProjectDocs.readProjectPageInventory;
   enrollPages: typeof ProjectDocs.enrollProjectPages;
+  pageState?: typeof ProjectDocs.readProjectPageState;
+  capturePendingPages?: typeof ProjectDocs.capturePendingProjectPages;
+  finishPartialPage?: typeof ProjectDocs.finishPartialProjectPage;
   reviewTemplate: typeof ProjectDocs.reviewProjectPageTemplate;
   /** Decision alias -> pages citing it (C-075). */
   decisionBacklinks: typeof ProjectDocs.readProjectDecisionBacklinks;
@@ -274,11 +277,14 @@ export interface LensActionItemsRuntime {
   reopenDecision: typeof Domain.reopenActionDecision;
   withdrawDecision: typeof Domain.withdrawActionDecision;
   listDecisionEvents: typeof Domain.listActionDecisionEvents;
-  /** Cross-project Needs-you attention queue (T-1638). */
+  /** Cross-project Needs-you attention queue (T-1638) and phone Web Push (T-1252). */
   listNeedsYou?: typeof Domain.listNeedsYou;
   requestNeedsYou?: typeof Domain.requestNeedsYou;
   resolveNeedsYou?: typeof Domain.resolveNeedsYou;
   clearNeedsYouForReply?: typeof Domain.clearNeedsYouForReply;
+  getNeedsYouPushVapidKey?: typeof Domain.getNeedsYouPushVapidKey;
+  subscribeNeedsYouPush?: typeof Domain.subscribeNeedsYouPush;
+  unsubscribeNeedsYouPush?: typeof Domain.unsubscribeNeedsYouPush;
 }
 
 /** Core comment threads (wire domain `comments`). */
@@ -418,6 +424,7 @@ export interface LensWindowsRuntime {
   pickImageFilePath(): Promise<string | null | undefined>;
   getPathForFile(file: File): string | null;
   writeImageAttachment(input: LensImageAttachmentWriteInput): Promise<string | null | undefined>;
+  writeFileAttachment?(input: LensFileAttachmentWriteInput): Promise<string | null | undefined>;
   runNativeWindowCommand(command: LensNativeWindowCommand): Promise<void>;
 }
 
@@ -441,6 +448,13 @@ export interface LensPluginsRuntime {
 
 export type LensImageAttachmentWriteInput = {
   bytes: ArrayBuffer;
+  mimeType: string;
+  name: string;
+};
+
+export type LensFileAttachmentWriteInput = {
+  bytes?: ArrayBuffer;
+  file?: Blob;
   mimeType: string;
   name: string;
 };

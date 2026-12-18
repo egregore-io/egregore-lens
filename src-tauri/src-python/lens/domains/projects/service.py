@@ -114,6 +114,12 @@ from lens.schemas import (
     NeedsYouClearForReplyResult,
     NeedsYouListArgs,
     NeedsYouListResult,
+    NeedsYouPushSubscribeArgs,
+    NeedsYouPushSubscribeResult,
+    NeedsYouPushUnsubscribeArgs,
+    NeedsYouPushUnsubscribeResult,
+    NeedsYouPushVapidKeyArgs,
+    NeedsYouPushVapidKeyResult,
     NeedsYouRequestArgs,
     NeedsYouRequestResult,
     NeedsYouResolveArgs,
@@ -145,6 +151,10 @@ from lens.schemas import (
     ProjectPageInventoryResult,
     ProjectPageEnrollArgs,
     ProjectPageEnrollResult,
+    ProjectPageCaptureOutcome,
+    ProjectPageCapturePendingResult,
+    ProjectPageFinishPartialArgs,
+    ProjectPageStateResult,
     ProjectPageCreateArgs,
     ProjectPageCreateResult,
     ProjectPageMarkReadArgs,
@@ -359,6 +369,50 @@ class ProjectsService(CommandService):
         from lens.domains.projects.page_history import project_page_enroll
         result = await asyncio.to_thread(project_page_enroll, body)
         emit_change(app_handle, "projects_changed", {"id": body.project_id, "enrolled": True})
+        return result
+
+    @register_command
+    async def project_page_state(self, body: ProjectPageInventoryArgs, app_handle: "AppHandle") -> ProjectPageStateResult:
+        """wire: projects.project_page_state"""
+        from lens.domains.projects.page_history import project_page_state
+        return await asyncio.to_thread(project_page_state, body)
+
+    @register_command
+    async def project_page_capture_pending(
+        self, body: ProjectPageInventoryArgs, app_handle: "AppHandle"
+    ) -> ProjectPageCapturePendingResult:
+        """wire: projects.project_page_capture_pending"""
+        from lens.bridge_events import emit_change
+        from lens.domains.projects.page_history import project_page_capture_pending
+        result = await asyncio.to_thread(project_page_capture_pending, body)
+        recorded = next((o.commit for o in reversed(result.outcomes) if o.state == "recorded" and o.commit), None)
+        if recorded:
+            emit_change(app_handle, "projects_changed", {"id": body.project_id, "commit": recorded})
+        return result
+
+    @register_command
+    async def project_page_finish_partial(
+        self, body: ProjectPageFinishPartialArgs, app_handle: "AppHandle"
+    ) -> ProjectPageCaptureOutcome:
+        """wire: projects.project_page_finish_partial"""
+        from lens.bridge_events import emit_change
+        from lens.domains.projects.page_history import project_page_finish_partial
+        result = await asyncio.to_thread(project_page_finish_partial, body)
+        if result.state == "recorded" and result.commit:
+            emit_change(app_handle, "projects_changed", {"id": body.project_id, "commit": result.commit})
+        return result
+
+    @register_command
+    async def project_page_observe(
+        self, body: ProjectPageInventoryArgs, app_handle: "AppHandle"
+    ) -> ProjectPageCapturePendingResult:
+        """wire: projects.project_page_observe"""
+        from lens.bridge_events import emit_change
+        from lens.domains.projects.page_history import project_page_observe
+        result = await asyncio.to_thread(project_page_observe, body)
+        recorded = next((o.commit for o in reversed(result.outcomes) if o.state == "recorded" and o.commit), None)
+        if recorded:
+            emit_change(app_handle, "projects_changed", {"id": body.project_id, "commit": recorded})
         return result
 
     @register_command
@@ -1107,6 +1161,30 @@ class ProjectsService(CommandService):
         """wire: projects.needs_you_clear_for_reply"""
         from lens.domains.projects.needs_you import needs_you_clear_for_reply_impl
         return await needs_you_clear_for_reply_impl(body, app_handle)
+
+    @register_command
+    async def needs_you_push_vapid_key(
+        self, body: NeedsYouPushVapidKeyArgs, app_handle: "AppHandle"
+    ) -> NeedsYouPushVapidKeyResult:
+        """wire: projects.needs_you_push_vapid_key"""
+        from lens.domains.projects.phone_push import needs_you_push_vapid_key_impl
+        return await needs_you_push_vapid_key_impl(body, app_handle)
+
+    @register_command
+    async def needs_you_push_subscribe(
+        self, body: NeedsYouPushSubscribeArgs, app_handle: "AppHandle"
+    ) -> NeedsYouPushSubscribeResult:
+        """wire: projects.needs_you_push_subscribe"""
+        from lens.domains.projects.phone_push import needs_you_push_subscribe_impl
+        return await needs_you_push_subscribe_impl(body, app_handle)
+
+    @register_command
+    async def needs_you_push_unsubscribe(
+        self, body: NeedsYouPushUnsubscribeArgs, app_handle: "AppHandle"
+    ) -> NeedsYouPushUnsubscribeResult:
+        """wire: projects.needs_you_push_unsubscribe"""
+        from lens.domains.projects.phone_push import needs_you_push_unsubscribe_impl
+        return await needs_you_push_unsubscribe_impl(body, app_handle)
 
     # ------------------------------------------------------------------
     # Display aliases (T-12, TR-3, TH-7, D-4)

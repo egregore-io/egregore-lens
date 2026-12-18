@@ -296,6 +296,12 @@ class BoardScheduler:
             self._tick_count += 1
             self._last_tick_ms = ts_ms
             self._last_error = None
+        try:
+            from lens.runtime.memory_trim import maybe_trim_allocator_if_rss_high
+
+            maybe_trim_allocator_if_rss_high()
+        except Exception:  # noqa: BLE001 - best-effort memory hygiene
+            pass
         return {
             "flushed": flushed,
             "reminders": reminders,

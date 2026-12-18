@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,10 @@ _WORKSPACE_TREE_DEFAULT_MAX_ITEMS = 1500
 _WORKSPACE_TREE_MAX_DEPTH = 12
 _WORKSPACE_TREE_MAX_ITEMS = 5000
 _WORKSPACE_TREE_MAX_CHILDREN = 100
+_GIT_STATUS_CACHE_TTL_S = 2.0
+_GIT_STATUS_CACHE_MAX = 32
+_GIT_STATUS_CACHE_LOCK = threading.Lock()
+_GIT_STATUS_CACHE: OrderedDict[str, tuple[float, tuple[int, int], dict[str, str]]] = OrderedDict()
 _WORKSPACE_TREE_HIDE_NAMES = {
     ".git",
     ".pytest_cache",
@@ -38,7 +44,39 @@ def resolve_workspace_path(path: str, cwd: str | None, default_cwd: str) -> Path
     return target
 
 
+def _git_index_sig(cwd: Path) -> tuple[int, int]:
+    """Cheap stat signature of ``.git/index`` so staged changes bypass the 2s cache."""
+    cur = cwd
+    for _ in range(6):
+        git_entry = cur / ".git"
+        if git_entry.is_dir():
+            try:
+                st = (git_entry / "index").stat()
+                return (int(st.st_mtime_ns), int(st.st_size))
+            except OSError:
+                return (0, 0)
+        if git_entry.is_file():
+            try:
+                st = git_entry.stat()
+                return (int(st.st_mtime_ns), int(st.st_size))
+            except OSError:
+                return (0, 0)
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return (0, 0)
+
+
 def git_status_map(cwd: Path) -> dict[str, str]:
+    cache_key = str(cwd)
+    now = time.monotonic()
+    idx_sig = _git_index_sig(cwd)
+    with _GIT_STATUS_CACHE_LOCK:
+        hit = _GIT_STATUS_CACHE.get(cache_key)
+        if hit is not None and (now - hit[0]) < _GIT_STATUS_CACHE_TTL_S and hit[1] == idx_sig:
+            _GIT_STATUS_CACHE.move_to_end(cache_key)
+            return dict(hit[2])
     try:
         proc = subprocess.run(
             ["git", "-C", str(cwd), "status", "--porcelain=v1", "-z"],
@@ -50,22 +88,27 @@ def git_status_map(cwd: Path) -> dict[str, str]:
     except Exception:
         return {}
     if proc.returncode != 0 or not proc.stdout:
-        return {}
-
-    statuses: dict[str, str] = {}
-    parts = [part for part in proc.stdout.split(b"\0") if part]
-    index = 0
-    while index < len(parts):
-        raw = parts[index].decode("utf-8", "replace")
-        status = raw[:2].strip() or raw[:2]
-        rel = raw[3:] if len(raw) > 3 else ""
-        if status.startswith("R") or status.startswith("C"):
+        statuses: dict[str, str] = {}
+    else:
+        statuses = {}
+        parts = [part for part in proc.stdout.split(b"\0") if part]
+        index = 0
+        while index < len(parts):
+            raw = parts[index].decode("utf-8", "replace")
+            status = raw[:2].strip() or raw[:2]
+            rel = raw[3:] if len(raw) > 3 else ""
+            if status.startswith("R") or status.startswith("C"):
+                index += 1
+                if index < len(parts):
+                    rel = parts[index].decode("utf-8", "replace")
+            if rel:
+                statuses[str((cwd / rel).resolve(strict=False))] = status
             index += 1
-            if index < len(parts):
-                rel = parts[index].decode("utf-8", "replace")
-        if rel:
-            statuses[str((cwd / rel).resolve(strict=False))] = status
-        index += 1
+    with _GIT_STATUS_CACHE_LOCK:
+        _GIT_STATUS_CACHE[cache_key] = (now, idx_sig, dict(statuses))
+        _GIT_STATUS_CACHE.move_to_end(cache_key)
+        while len(_GIT_STATUS_CACHE) > _GIT_STATUS_CACHE_MAX:
+            _GIT_STATUS_CACHE.popitem(last=False)
     return statuses
 
 
@@ -89,28 +132,35 @@ def _tree_node(
     max_items: int,
     budget: dict[str, int] | None = None,
     vcs: dict[str, str] | None = None,
+    abs_path_override: str | None = None,
+    is_dir_hint: bool | None = None,
+    file_size_hint: int | None = None,
 ) -> dict[str, Any]:
     if budget is None:
         budget = {"remaining": max_items}
 
-    abs_path = str(path.resolve(strict=False))
+    abs_path = abs_path_override if abs_path_override is not None else str(path.resolve(strict=False))
+    is_dir = is_dir_hint if is_dir_hint is not None else path.is_dir()
     if budget["remaining"] <= 0:
         return {
             "name": path.name or str(path),
             "path": abs_path,
-            "is_dir": path.is_dir(),
-            "node_type": "directory" if path.is_dir() else "file",
+            "is_dir": is_dir,
+            "node_type": "directory" if is_dir else "file",
             "truncated": True,
             "overflow": True,
             "synthetic": True,
         }
     budget["remaining"] -= 1
 
-    if path.is_file():
-        try:
-            size = path.stat().st_size
-        except OSError:
-            size = None
+    if not is_dir:
+        if file_size_hint is not None:
+            size: int | None = file_size_hint
+        else:
+            try:
+                size = path.stat().st_size
+            except OSError:
+                size = None
         node: dict[str, Any] = {
             "name": path.name,
             "path": abs_path,
@@ -135,58 +185,81 @@ def _tree_node(
         return node
 
     try:
-        raw_children = list(path.iterdir())
+        with os.scandir(abs_path) as it:
+            entries = list(it)
     except (OSError, PermissionError):
         node["error"] = "permission denied"
         return node
 
-    hidden = sorted(
-        child.name for child in raw_children if child.name in _WORKSPACE_TREE_HIDE_NAMES
-    )
+    hidden: list[str] = []
+    visible: list[tuple[bool, str, os.DirEntry[str]]] = []
+    for entry in entries:
+        name = entry.name
+        if name in _WORKSPACE_TREE_HIDE_NAMES:
+            hidden.append(name)
+            continue
+        try:
+            entry_is_dir = entry.is_dir(follow_symlinks=True)
+        except OSError:
+            entry_is_dir = False
+        visible.append((entry_is_dir, name.lower(), entry))
+
     if hidden:
+        hidden.sort()
         node["hidden_child_count"] = len(hidden)
         node["hidden_child_names"] = hidden[:10]
         node["skipped_child_count"] = len(hidden)
         node["skipped_child_names"] = hidden[:10]
         node["skipped_child_reason"] = "hidden_name"
 
-    visible_children = [
-        child for child in raw_children if child.name not in _WORKSPACE_TREE_HIDE_NAMES
-    ]
-    visible_children.sort(key=lambda child: (not child.is_dir(), child.name.lower()))
-    overflow = max(0, len(visible_children) - _WORKSPACE_TREE_MAX_CHILDREN)
-    visible_children = visible_children[:_WORKSPACE_TREE_MAX_CHILDREN]
+    visible.sort(key=lambda item: (not item[0], item[1]))
+    overflow = max(0, len(visible) - _WORKSPACE_TREE_MAX_CHILDREN)
+    visible = visible[:_WORKSPACE_TREE_MAX_CHILDREN]
 
     children: list[dict[str, Any]] = []
-    for index, child_path in enumerate(visible_children):
+    for index, (entry_is_dir, _low, entry) in enumerate(visible):
         if budget["remaining"] <= 0:
-            omitted = len(visible_children) - index + overflow
+            omitted = len(visible) - index + overflow
             children.append(_overflow_node(omitted))
             node["truncated"] = True
             overflow = 0
             break
-        if child_path.is_dir() and child_path.name.startswith("."):
-            hidden_path = str(child_path.resolve(strict=False))
+        child_name = entry.name
+        child_abs = (
+            os.path.realpath(entry.path)
+            if entry.is_symlink()
+            else os.path.join(abs_path, child_name)
+        )
+        if entry_is_dir and child_name.startswith("."):
             budget["remaining"] -= 1
             child: dict[str, Any] = {
-                "name": child_path.name,
-                "path": hidden_path,
+                "name": child_name,
+                "path": child_abs,
                 "is_dir": True,
                 "node_type": "directory",
                 "truncated": True,
             }
-            if vcs and hidden_path in vcs:
-                child["vcs_status"] = vcs[hidden_path]
+            if vcs and child_abs in vcs:
+                child["vcs_status"] = vcs[child_abs]
             children.append(child)
             continue
+        size_hint: int | None = None
+        if not entry_is_dir:
+            try:
+                size_hint = entry.stat(follow_symlinks=True).st_size
+            except OSError:
+                size_hint = None
         children.append(
             _tree_node(
-                child_path,
+                Path(child_abs),
                 depth=depth + 1,
                 max_depth=max_depth,
                 max_items=max_items,
                 budget=budget,
                 vcs=vcs,
+                abs_path_override=child_abs,
+                is_dir_hint=entry_is_dir,
+                file_size_hint=size_hint,
             )
         )
 

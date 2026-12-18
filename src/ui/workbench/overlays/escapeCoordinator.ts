@@ -18,6 +18,9 @@
  *      a non-takeover exclusive surface with a RegionExit, invoke that exit.
  *      The caller supplies a `getExclusiveRegionExit` getter that reads live
  *      layout state (React context) and returns the thunk, or null when none.
+ *   5. A real OS pop-out window (T-1806, `registerWindowEscapeDismissal`): when
+ *      nothing above took Escape, close the pop-out window (the same close as
+ *      its × and the OS close: its tabs go back to the main window).
  *
  * The listener is ALWAYS armed (one persistent registration), not gated on
  * whether overlays are currently open. This lets Escape fall through to the
@@ -84,7 +87,22 @@ const modalEscapeStack: EscapeDismissalEntry[] = [];
 // exclusive region exits, so a newer dialog/menu/overlay always dismisses
 // ahead of a background floating window.
 const floatingEscapeStack: EscapeDismissalEntry[] = [];
+// T-1806: the OS pop-out window this renderer is (at most one per renderer); last step.
+const windowEscapeStack: EscapeDismissalEntry[] = [];
 const activeCoordinatorCounts = new WeakMap<EscapeCoordinatorTarget, number>();
+
+/**
+ * T-1806: seat this renderer's OS pop-out window as Escape's last step: closed only when
+ * no overlay, dialog, floating window, takeover or exclusive exit took Escape.
+ */
+export function registerWindowEscapeDismissal(onClose: EscapeDismissalCallback): () => void {
+  const entry: EscapeDismissalEntry = { onClose };
+  windowEscapeStack.push(entry);
+  return () => {
+    const idx = windowEscapeStack.lastIndexOf(entry);
+    if (idx !== -1) windowEscapeStack.splice(idx, 1);
+  };
+}
 
 export function registerModalEscapeDismissal(
   onClose: EscapeDismissalCallback,
@@ -293,7 +311,16 @@ export function buildEscapeCoordinator(
         event.stopPropagation();
         event.preventDefault();
         exit();
+        return;
       }
+    }
+
+    // Step 5 (T-1806): nothing in the window took it: a real OS pop-out closes.
+    const popoutWindow = windowEscapeStack[windowEscapeStack.length - 1];
+    if (popoutWindow) {
+      event.stopPropagation();
+      event.preventDefault();
+      popoutWindow.onClose();
     }
   }
 

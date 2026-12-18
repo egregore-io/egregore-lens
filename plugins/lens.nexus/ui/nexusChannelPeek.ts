@@ -16,6 +16,77 @@ const PEEK_TEXT = 600;
 const PEEK_TEXT_EXPANDED = 4000;
 const COMPACT_LIMIT = 2;
 const EXPANDED_LIMIT = 8;
+const CHANNEL_PEEK_CACHE_MAX = 64;
+const CHANNEL_PEEK_CACHE_TTL_MS = 5 * 60_000;
+
+type CachedChannelPeek = {
+  compact?: readonly ReferencePeekMessage[];
+  expanded?: readonly ReferencePeekMessage[];
+  memberCount: number;
+  at: number;
+};
+
+// Scoped strictly to (store instance, gatewayUrl, sourceEpoch, channelName) so
+// switching Gateways, operators, or runtime sessions never reuses stale history.
+let channelPeekCaches = new WeakMap<object, Map<string, CachedChannelPeek>>();
+
+function channelPeekCacheKey(source: NexusChannelPeekSource, channelName: string): string {
+  return `${source.gatewayUrl}\0${source.sourceEpoch}\0${channelName}`;
+}
+
+function readChannelPeekCache(
+  store: object,
+  source: NexusChannelPeekSource,
+  channelName: string,
+): CachedChannelPeek | null {
+  const bucket = channelPeekCaches.get(store);
+  if (!bucket) return null;
+  const key = channelPeekCacheKey(source, channelName);
+  const entry = bucket.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.at > CHANNEL_PEEK_CACHE_TTL_MS) {
+    bucket.delete(key);
+    return null;
+  }
+  bucket.delete(key);
+  bucket.set(key, entry);
+  return entry;
+}
+
+function writeChannelPeekCache(
+  store: object,
+  source: NexusChannelPeekSource,
+  channelName: string,
+  expanded: boolean,
+  messages: readonly ReferencePeekMessage[],
+  memberCount: number,
+): void {
+  let bucket = channelPeekCaches.get(store);
+  if (!bucket) {
+    bucket = new Map();
+    channelPeekCaches.set(store, bucket);
+  }
+  const key = channelPeekCacheKey(source, channelName);
+  const prev = bucket.get(key);
+  const freshPrev = prev && Date.now() - prev.at <= CHANNEL_PEEK_CACHE_TTL_MS ? prev : undefined;
+  const next: CachedChannelPeek = {
+    compact: expanded ? freshPrev?.compact : messages,
+    expanded: expanded ? messages : freshPrev?.expanded,
+    memberCount,
+    at: Date.now(),
+  };
+  bucket.delete(key);
+  bucket.set(key, next);
+  while (bucket.size > CHANNEL_PEEK_CACHE_MAX) {
+    const oldest = bucket.keys().next().value;
+    if (oldest === undefined) break;
+    bucket.delete(oldest);
+  }
+}
+
+export function resetChannelPeekCacheForTests(): void {
+  channelPeekCaches = new WeakMap();
+}
 
 export type NexusChannelPeekSource = Readonly<{
   gatewayUrl: string;
@@ -258,6 +329,7 @@ export function createNexusChannelPeekSession(
     lastMemberCount = thread.members.length;
     loadedMessages = parsed;
     hasLoadedHistory = true;
+    writeChannelPeekCache(runtime.store, source, channelName, expanded, parsed, lastMemberCount);
     recompute();
   };
 
@@ -292,8 +364,45 @@ export function createNexusChannelPeekSession(
     });
     if (!parsed) return;
     loadedMessages = parsed;
+    if (lastMemberCount != null) {
+      writeChannelPeekCache(runtime.store, source, channelName, expanded, parsed, lastMemberCount);
+    }
     recompute();
   };
+
+  const seedFromWarmSources = (): void => {
+    const snapshot = runtime.store.getSnapshot();
+    const thread = liveThread(snapshot);
+    if (!thread || !Array.isArray(thread.members)) return;
+    const limit = expanded ? EXPANDED_LIMIT : COMPACT_LIMIT;
+    const lane = runtime.channelLanes?.peek(source.gatewayUrl, channelName);
+    if (lane && lane.entries.length > 0) {
+      const parsed = parsePeekMessages(lane.entries, limit, {
+        preferBody: expanded,
+        maxChars: expanded ? PEEK_TEXT_EXPANDED : PEEK_TEXT,
+      });
+      if (parsed) {
+        lastMemberCount = thread.members.length;
+        loadedMessages = parsed;
+        hasLoadedHistory = true;
+        writeChannelPeekCache(runtime.store, source, channelName, expanded, parsed, lastMemberCount);
+        currentSnapshot = buildSnapshot();
+        return;
+      }
+    }
+    const cached = readChannelPeekCache(runtime.store, source, channelName);
+    const cachedMessages = expanded
+      ? (cached?.expanded ?? cached?.compact)
+      : (cached?.compact ?? cached?.expanded?.slice(-COMPACT_LIMIT));
+    if (cached && cachedMessages) {
+      lastMemberCount = thread.members.length;
+      loadedMessages = cachedMessages;
+      hasLoadedHistory = true;
+      currentSnapshot = buildSnapshot();
+    }
+  };
+
+  seedFromWarmSources();
 
   const start = (): void => {
     disposed = false;
@@ -346,6 +455,10 @@ export function createNexusChannelPeekSession(
     setExpanded(nextExpanded) {
       if (expanded === nextExpanded) return;
       expanded = nextExpanded;
+      if (!disposed) {
+        seedFromWarmSources();
+        if (hasLoadedHistory) recompute();
+      }
       if (listeners.size > 0 && !disposed) {
         void scheduleRefreshHistory();
       }

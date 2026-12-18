@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { LENS_NEEDS_YOU_NOTIFY_EVENT, LENS_NEEDS_YOU_REFRESH_EVENT } from "@/lib/protocol";
 import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
-import type { NeedsYouItem, NeedsYouListResult } from "@/runtime/implementations/tauriDomains";
+import type { NeedsYouItem, NeedsYouListResult } from "@/runtime/types/projects";
 import type { WaitingAgentRequest } from "@/ports/attention";
 
 const decisionCard = vi.hoisted(() => ({ props: [] as unknown[], onAnswer: null as null | (() => void) }));
@@ -24,16 +24,20 @@ const delivery = vi.hoisted(() => ({
   rosterTargets: [] as unknown[],
   send: null as unknown as (...args: unknown[]) => Promise<unknown>,
 }));
-vi.mock("@/stores/extensions/commentDelivery", () => ({
-  useProjectCommentDelivery: () => ({
-    targets: [],
-    rosterTargets: delivery.rosterTargets,
-    projectManagerLinkId: null,
-    ownerLinkId: null,
-    unavailableReason: null,
-    send: (...args: unknown[]) => delivery.send(...args),
-  }),
-}));
+vi.mock("@/ui/extensions/host", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/ui/extensions/host")>();
+  return {
+    ...actual,
+    useProjectCommentDelivery: () => ({
+      targets: [],
+      rosterTargets: delivery.rosterTargets,
+      projectManagerLinkId: null,
+      ownerLinkId: null,
+      unavailableReason: null,
+      send: (...args: unknown[]) => delivery.send(...args),
+    }),
+  };
+});
 
 import { NEEDS_YOU_CUE_MS, NEEDS_YOU_DONE_HOLD_MS, NeedsYouBadge } from "./NeedsYouBadge";
 
@@ -505,5 +509,51 @@ describe("NeedsYouBadge", () => {
       expect(await within(panel).findByText("Agent not notified: Nexus is not connected")).toBeTruthy();
       expect(within(panel).getByText("Done, not verified")).toBeTruthy();
     });
+  });
+});
+
+describe("phone Needs you strip", () => {
+  beforeEach(() => {
+    document.documentElement.dataset.lensMobile = "true";
+    document.documentElement.dataset.lensPhone = "true";
+    vi.stubGlobal("matchMedia", vi.fn(() => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    })));
+  });
+  afterEach(() => {
+    delete document.documentElement.dataset.lensMobile;
+    delete document.documentElement.dataset.lensPhone;
+    vi.unstubAllGlobals();
+  });
+
+  it("opens on the blocking agent without reordering the sheet or replaying the sweep", async () => {
+    open = [command];
+    render(wrap(<NeedsYouBadge requests={[permission("perm", T0 - 60_000)]} />));
+    const strip = await screen.findByRole("button", { name: "Needs you: 2 · Bravo · git push origin main · 1m" });
+    expect(document.querySelector(".lens-needs-you-pill")).toBeNull();
+    const sweep = strip.querySelector(".lens-request-sweep");
+    expect(sweep).toBeTruthy();
+    fireEvent.click(strip);
+    const sheet = await screen.findByRole("dialog", { name: "Needs you" });
+    expect(within(sheet).getByText("2/2")).toBeTruthy();
+    expect(within(sheet).getByRole("button", { name: "Allow" })).toBeTruthy();
+    fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
+    expect(pill().querySelector(".lens-request-sweep")).toBe(sweep);
+  });
+
+  it("prefers an expiring question, then falls back to the oldest and vanishes at zero", async () => {
+    const expiring = { ...asking, conversation: { ...asking.conversation!,
+      ask_user: { ...asking.conversation!.ask_user!, expires_at: T0 + 90_000 } } };
+    open = [decision, expiring];
+    render(wrap(<NeedsYouBadge requests={[]} />));
+    const strip = await screen.findByRole("button", { name: /Needs you: 2 · Theo/ });
+    const refresh = () => act(() => void window.dispatchEvent(new CustomEvent(LENS_NEEDS_YOU_REFRESH_EVENT, { detail: {} })));
+    open = [decision];
+    refresh();
+    await waitFor(() => expect(strip.textContent).toContain("Sync default"));
+    expect(strip.textContent).toContain("needs you");
+    open = [];
+    refresh();
+    await waitFor(() => expect(document.querySelector(".lens-request-strip")).toBeNull());
   });
 });

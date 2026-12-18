@@ -284,6 +284,30 @@ function createTerminalPtyHost(options = {}) {
     session.close();
   }
 
+  /**
+   * T-1806 (re-ported from T-910 story 4): hand a running endpoint to another window,
+   * explicitly. Only its owner may give it; the old owner's attachments end, so the two
+   * windows never share it. A Shell still awaiting acceptance cannot move. No session:
+   * nothing to hand (false).
+   */
+  function transferOwner({ endpointId, fromOwnerId, toOwnerId }) {
+    const id = normalizeEndpointId(endpointId);
+    const from = normalizeOwnerId(fromOwnerId);
+    const to = normalizeOwnerId(toOwnerId);
+    const session = sessions.get(id);
+    if (!session) return false;
+    if (session.ownerId !== from) {
+      throw new TerminalAccessError("Terminal endpoint belongs to another window.");
+    }
+    if (pendingShells.has(id)) {
+      throw new TerminalAccessError("This session’s Shell has not been accepted.");
+    }
+    if (from === to) return true;
+    session.detachAll();
+    session.ownerId = to;
+    return true;
+  }
+
   /** Kill every endpoint an owner created (its window is gone; nobody else may attach). */
   function closeOwnedBy(ownerId) {
     const owner = normalizeOwnerId(ownerId);
@@ -294,6 +318,7 @@ function createTerminalPtyHost(options = {}) {
 
   return {
     attach,
+    transferOwner,
     prepareSessionShell,
     finishSessionShell,
     discardPreparedShells,
@@ -474,7 +499,10 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols,
     const handle = {
       attachId,
       endpointId,
-      ownerId,
+      // The endpoint's current owner (a hand-off to another window changes it, T-1806).
+      get ownerId() {
+        return self.ownerId;
+      },
       write(data) {
         if (!isLive() || typeof data !== "string") return;
         if (data) {
@@ -514,15 +542,21 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols,
     remove();
   }
 
-  return {
+  const self = {
     attach,
     hasAttach,
     hasPendingWrites: () => ptyWriter.hasPendingWrites(),
     close,
+    /** End every attachment (the endpoint is moving to another window, T-1806). */
+    detachAll() {
+      attachers.clear();
+    },
+    // Mutable only through the host's transferOwner (T-1806).
     ownerId,
     profile,
     control,
   };
+  return self;
 }
 
 function isSessionShellEndpoint(id) {

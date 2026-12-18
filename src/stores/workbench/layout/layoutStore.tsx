@@ -39,6 +39,10 @@ import {
   replaceRegionSurface as replaceRegionSurfaceOp,
   openTab as openTabOp,
   moveTab as moveTabOp,
+  adoptTab as adoptTabOp,
+  releaseTab as releaseTabOp,
+  createPopoutLayout,
+  findOpenTab,
   sameThingInLeaf,
   type OpenTabOptions,
   type TabDropTarget,
@@ -78,7 +82,6 @@ import {
 } from "@/ui/workbench/protocol";
 import { getRegisteredExtensionSurface } from "@/stores/extensions/extensionHost";
 import { useWorkbenchEngine } from "@/stores/workbench/engine";
-import { SURFACE_STATE_STORAGE_KEY } from "@/stores/workbench/engine/surfaceStateSlice";
 import {
   bindRailShellLayoutSink,
   syncRailShellFromLayout,
@@ -104,6 +107,17 @@ import {
   retireSuspendedFilesSurface,
 } from "@/stores/workbench/explorer/previewPlacement";
 import { leafTabIds, mainPaneLeaf, surfaceIdsInTree, type SurfaceInstance } from "@/ui/workbench/protocol";
+import {
+  MAIN_WINDOW_ID,
+  findOpenTabInOtherWindows,
+  focusTabInWindow,
+  isPopoutWindowId,
+  osWindowsAvailable,
+  readWindowLayout,
+  windowSurfaceStateStorageKey,
+  writeWindowLayout,
+} from "@/stores/workbench/windows/osWindows";
+import { registerTabStateCarrier } from "@/stores/workbench/windows/tabStateCarriers";
 import {
   deliberateMainTabActive,
   noteDeliberateMainTabTarget,
@@ -280,7 +294,19 @@ let layoutIdCounter = 0;
 
 const LayoutPortContext = createContext<LayoutPort | null>(null);
 
-function hydrateInitialLayout(): WorkbenchLayoutState {
+function hydrateInitialLayout(windowId: string = MAIN_WINDOW_ID): WorkbenchLayoutState {
+  if (isPopoutWindowId(windowId)) {
+    // T-1806: a pop-out reads only its own saved layout (never the main window's). A
+    // layout its storage lost comes back from Lens main's mirror after boot.
+    if (typeof window === "undefined") return createPopoutLayout(layoutIds);
+    try {
+      const saved = deserializeLayout(readWindowLayout(windowId));
+      if (saved) return { ...saved, regions: { ...saved.regions, left: { ...saved.regions.left, mode: "closed" } } };
+    } catch {
+      // fall through to a fresh pop-out layout
+    }
+    return createPopoutLayout(layoutIds);
+  }
   if (typeof window === "undefined") return createDefaultLayout(layoutIds);
   try {
     const existing = deserializeLayout(
@@ -326,29 +352,40 @@ export function LayoutStoreProvider({
   children,
   ephemeral = false,
   initialLayout,
+  windowId = MAIN_WINDOW_ID,
 }: {
   children: ReactNode;
   /** Seed a throwaway layout without reading or writing persisted layout storage. */
   ephemeral?: boolean;
   initialLayout?: WorkbenchLayoutState;
+  /** T-1806: the OS window this layout belongs to (each window has its own). */
+  windowId?: string;
 }) {
   const engine = useWorkbenchEngine();
+  const popout = isPopoutWindowId(windowId);
+  const surfaceStateKey = windowSurfaceStateStorageKey(windowId);
+  // T-1806: a pop-out's layout is its own: it neither restores nor saves the per-session
+  // rail state, nor drives the main window's rail shell or new-chat clean slate.
+  const sessionScoped = !ephemeral && !popout;
   const {
     persistSessionLayout,
     sessionId,
     sessionLayout,
     sessionLayoutHydrated,
-  } = useLayoutStatePort({ enabled: !ephemeral });
+  } = useLayoutStatePort({ enabled: sessionScoped });
   const [state, setState] = useState<WorkbenchLayoutState>(() => {
     const layout = enforceLayoutInvariants(
-      initialLayout ?? (ephemeral ? createDefaultLayout(layoutIds) : hydrateInitialLayout()),
+      initialLayout ??
+        (ephemeral
+          ? popout ? createPopoutLayout(layoutIds) : createDefaultLayout(layoutIds)
+          : hydrateInitialLayout(windowId)),
       layoutIds,
     );
     if (typeof window !== "undefined" && !ephemeral) {
       try {
         engine.stores.surfaceState
           .getState()
-          .loadPersistedSnapshots(window.localStorage.getItem(SURFACE_STATE_STORAGE_KEY));
+          .loadPersistedSnapshots(window.localStorage.getItem(surfaceStateKey));
       } catch {
         // ignore storage read failures
       }
@@ -359,6 +396,8 @@ export function LayoutStoreProvider({
     return layout;
   });
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // T-1806: a pop-out that is closing stops saving: its tabs now live in another window.
+  const persistenceSuspended = useRef(false);
   // Freshest state for command callbacks that must return a value synchronously
   // (open/split) without re-creating the callback on every state change.
   const stateRef = useRef(state);
@@ -371,13 +410,13 @@ export function LayoutStoreProvider({
     if (typeof window === "undefined" || ephemeral) return;
     if (persistTimer.current) clearTimeout(persistTimer.current);
     const persist = () => {
+      if (persistenceSuspended.current) return;
       try {
+        // T-1806: each OS window saves under its own key; this session's copy wins
+        // over a failed write (the T-1724 pattern), and a pop-out mirrors to Lens main.
+        writeWindowLayout(windowId, serializeLayout(stateRef.current));
         window.localStorage.setItem(
-          TILING_LAYOUT_STORAGE_KEY,
-          serializeLayout(stateRef.current),
-        );
-        window.localStorage.setItem(
-          SURFACE_STATE_STORAGE_KEY,
+          surfaceStateKey,
           engine.stores.surfaceState.getState().serializePersistedSnapshots(),
         );
       } catch {
@@ -394,7 +433,7 @@ export function LayoutStoreProvider({
       window.removeEventListener("pagehide", persist);
       if (persistTimer.current) clearTimeout(persistTimer.current);
     };
-  }, [state, ephemeral, engine]);
+  }, [state, ephemeral, engine, windowId, surfaceStateKey]);
 
   // Persist right-drawer surface instance state (Browser tabs/URL/scroll,
   // Mock-ups set/page/Notes mode, Files open files/expanded folders/selection)
@@ -408,9 +447,10 @@ export function LayoutStoreProvider({
         clearTimeout(timer);
         timer = null;
       }
+      if (persistenceSuspended.current) return;
       try {
         window.localStorage.setItem(
-          SURFACE_STATE_STORAGE_KEY,
+          surfaceStateKey,
           engine.stores.surfaceState.getState().serializePersistedSnapshots(),
         );
       } catch {
@@ -431,7 +471,7 @@ export function LayoutStoreProvider({
       window.removeEventListener("pagehide", flush);
       if (timer) flush();
     };
-  }, [engine, ephemeral]);
+  }, [engine, ephemeral, surfaceStateKey]);
 
   // Reconcile engine-owned state before publishing layout so a newly mounted
   // renderer can only ever observe a ready SurfaceInstance record.
@@ -532,12 +572,27 @@ export function LayoutStoreProvider({
     [commit],
   );
 
+  // T-1806 (T-910 story 4): one instance per thing across OS windows. An open of
+  // something this window does not hold, but another window does, brings that window
+  // forward with the tab focused instead of opening a second copy here.
+  const jumpToOtherWindow = useCallback(
+    (input: SurfaceOpenInput): boolean => {
+      if (ephemeral || !osWindowsAvailable() || input.regionClaim === "exclusive") return false;
+      if (findOpenTab(stateRef.current, input)) return false;
+      const hit = findOpenTabInOtherWindows(input, windowId);
+      if (!hit) return false;
+      return focusTabInWindow(hit.windowId, hit.surface.id);
+    },
+    [ephemeral, windowId],
+  );
+
   const replaceRegionSurface = useCallback(
     (regionId: Exclude<RegionId, "left">, input: SurfaceOpenInput) => {
       uiDebug(
         "layout",
         `replaceRegionSurface region=${regionId} kind=${input.kind}`,
       );
+      if (regionId === "main" && jumpToOtherWindow(input)) return "";
       const before = stateRef.current;
       const result = replaceRegionSurfaceOp(
         before,
@@ -558,7 +613,7 @@ export function LayoutStoreProvider({
       }
       return result.surfaceId;
     },
-    [commitSync],
+    [commitSync, jumpToOtherWindow],
   );
 
   const openTab = useCallback(
@@ -573,6 +628,7 @@ export function LayoutStoreProvider({
         rightRailLockedClosed: getActiveViewSlotLocks().right?.mode === "locked-closed",
       };
       uiDebug("layout", `openTab kind=${input.kind} target=${options?.target ?? "default"}${options?.asTab ? " as-tab" : ""}`);
+      if (jumpToOtherWindow(input)) return "";
       const before = stateRef.current;
       const result = openTabOp(before, input, layoutIds, options);
       const next = commitSync(result.state);
@@ -584,8 +640,71 @@ export function LayoutStoreProvider({
       }
       return result.surfaceId;
     },
-    [commitSync],
+    [commitSync, jumpToOtherWindow],
   );
+
+  // T-1806 (T-910 story 4): tabs arriving from another OS window (same surface ids) and
+  // tabs that have left for one.
+  const adoptTabs = useCallback(
+    (inputs: SurfaceOpenInput[]) => {
+      const before = stateRef.current;
+      let next = before;
+      const adopted: string[] = [];
+      for (const input of inputs) {
+        const result = adoptTabOp(next, input, layoutIds, { replaceFiller: popout });
+        next = result.state;
+        if (result.surfaceId) adopted.push(result.surfaceId);
+      }
+      if (next !== before) {
+        const committed = commitSync(next);
+        const last = adopted[adopted.length - 1];
+        if (last) {
+          dispatchMainSurfaceFocused(before, committed, last, { allowNewSurface: true });
+          notifySurfaceOpenRequested({ surfaceId: last });
+        }
+      }
+      return adopted;
+    },
+    [commitSync, popout],
+  );
+
+  const releaseTabs = useCallback(
+    (surfaceIds: string[]) => {
+      commit((prev) => surfaceIds.reduce((acc, id) => releaseTabOp(acc, id, layoutIds), prev));
+    },
+    [commit],
+  );
+
+  const suspendPersistence = useCallback((options?: { discard?: boolean }) => {
+    if (persistTimer.current) clearTimeout(persistTimer.current);
+    // Save what the window holds now (Lens main's fallback close adopts it), then stop.
+    // An emptied pop-out closing itself (discard) has nothing left to save.
+    if (!options?.discard && !ephemeral && !persistenceSuspended.current && typeof window !== "undefined") {
+      try {
+        writeWindowLayout(windowId, serializeLayout(stateRef.current));
+      } catch {
+        // ignore serialization failures
+      }
+    }
+    persistenceSuspended.current = true;
+  }, [ephemeral, windowId]);
+
+  // A tab's engine-owned surface state (a Files tab's open files, a Browser tab's pages)
+  // goes with it to another window (Gate W's surface-state transfer, reused).
+  useEffect(() => {
+    if (ephemeral) return undefined;
+    return registerTabStateCarrier({
+      id: "surface-state",
+      export: (surface) => engine.stores.surfaceState.getState().records[surface.id]?.snapshot,
+      import: (surface, value) => {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return;
+        const slice = engine.stores.surfaceState.getState();
+        if (!slice.records[surface.id]) return;
+        slice.hydrate(surface.id, value as Parameters<typeof slice.hydrate>[1]);
+      },
+      release: () => undefined,
+    });
+  }, [engine, ephemeral]);
 
   const moveTab = useCallback(
     (surfaceId: string, target: TabDropTarget) => {
@@ -810,15 +929,15 @@ export function LayoutStoreProvider({
   useEffect(() => {
     const prev = lastSessionForCleanSlateRef.current;
     lastSessionForCleanSlateRef.current = sessionId ?? null;
-    if (ephemeral) return;
+    if (!sessionScoped) return;
     if (!sessionId && prev) {
       commit((current) => closeRegionOp(current, "bottom"));
       restoredSessionRef.current = null;
     }
-  }, [commit, ephemeral, sessionId]);
+  }, [commit, sessionScoped, sessionId]);
 
   useEffect(() => {
-    if (ephemeral) return;
+    if (!sessionScoped) return;
     if (!sessionId || restoredSessionRef.current === sessionId) return;
     if (!sessionLayoutHydrated) return;
     const saved = sessionLayout ?? undefined;
@@ -861,10 +980,10 @@ export function LayoutStoreProvider({
       stateRef.current = enforced;
       setState(enforced);
     }
-  }, [engine, ephemeral, sessionId, sessionLayout, sessionLayoutHydrated]);
+  }, [engine, sessionScoped, sessionId, sessionLayout, sessionLayoutHydrated]);
 
   useEffect(() => {
-    if (ephemeral || !sessionId || !sessionLayoutHydrated) {
+    if (!sessionScoped || !sessionId || !sessionLayoutHydrated) {
       if (persistSessionTimerRef.current != null) {
         clearTimeout(persistSessionTimerRef.current);
         persistSessionTimerRef.current = null;
@@ -904,7 +1023,7 @@ export function LayoutStoreProvider({
     }, SESSION_LAYOUT_PERSIST_DEBOUNCE_MS);
   }, [
     dockOpen,
-    ephemeral,
+    sessionScoped,
     persistSessionLayout,
     railOpen,
     sessionId,
@@ -1079,7 +1198,7 @@ export function LayoutStoreProvider({
   );
 
   useEffect(() => {
-    if (ephemeral) return;
+    if (!sessionScoped) return;
     const left = stateRef.current.regions.left;
     bindRailShellLayoutSink(
       { setChrome: setLeftRailChrome },
@@ -1091,15 +1210,15 @@ export function LayoutStoreProvider({
     return () => {
       bindRailShellLayoutSink(null);
     };
-  }, [ephemeral, setLeftRailChrome]);
+  }, [sessionScoped, setLeftRailChrome]);
 
   useEffect(() => {
-    if (ephemeral) return;
+    if (!sessionScoped) return;
     syncRailShellFromLayout({
       mode: state.regions.left.chromeMode ?? "expanded",
       domain: state.regions.left.railDomain ?? "sessions",
     });
-  }, [ephemeral, state.regions.left.chromeMode, state.regions.left.railDomain]);
+  }, [sessionScoped, state.regions.left.chromeMode, state.regions.left.railDomain]);
 
   const getState = useCallback(() => stateRef.current, []);
 
@@ -1115,6 +1234,10 @@ export function LayoutStoreProvider({
       replaceRegionSurface,
       openTab,
       moveTab,
+      adoptTabs,
+      releaseTabs,
+      suspendPersistence,
+      windowId,
       splitSurface,
       pairSurface,
       swapSplitCompanion,
@@ -1155,6 +1278,10 @@ export function LayoutStoreProvider({
       replaceRegionSurface,
       openTab,
       moveTab,
+      adoptTabs,
+      releaseTabs,
+      suspendPersistence,
+      windowId,
       splitSurface,
       pairSurface,
       swapSplitCompanion,

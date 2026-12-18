@@ -1,7 +1,10 @@
 """Action Board v2 IPC service (``board.*`` commands, T-1297)."""
 from __future__ import annotations
 
+import json
 import logging
+import threading
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict
@@ -10,7 +13,9 @@ from lens.domains.board import attribution as board_attribution
 from lens.domains.board import delivery as board_delivery
 from lens.domains.board import hooks as board_hooks
 from lens.domains.board import store as board_store
+from lens.json_safety import JsonReadyDict
 from lens.runtime.command import CommandService, register_command, register_wire_domain
+from lens.stores.board_schema import _conn_file_key, coerce_epoch_seconds_required
 
 if TYPE_CHECKING:
     from pytauri import AppHandle
@@ -101,16 +106,28 @@ def _project_lens_items(items_models: list[Any]) -> list[dict[str, Any]]:
             ORDER BY updated_at DESC, created_at DESC
             """
         ).fetchall()
-        canonical_by_id: dict[str, dict[str, Any]] = {}
-        for row in brows:
-            bitem = board_store._row_to_item(conn, row)
-            canonical_by_id[bitem["id"]] = bitem
+        canonical_by_id: dict[str, dict[str, Any]] = {
+            bitem["id"]: bitem
+            for bitem in board_store._rows_to_items_batch(conn, brows, full_board=True)
+        }
 
-        out: list[dict[str, Any]] = []
-        seen_ids: set[str] = set()
+        dumped: list[tuple[str, dict[str, Any]]] = []
+        fallback_ids: list[str] = []
         for m in items_models:
             d = m.model_dump(by_alias=True) if hasattr(m, "model_dump") else dict(m)
             iid = str(d.get("id") or "")
+            dumped.append((iid, d))
+            if iid and iid not in canonical_by_id:
+                fallback_ids.append(iid)
+        fallback_links = (
+            board_store._batch_project_item_links_conn(conn, fallback_ids)
+            if fallback_ids
+            else {}
+        )
+
+        out: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for iid, d in dumped:
             seen_ids.add(iid)
             bitem = canonical_by_id.get(iid)
             if bitem is not None:
@@ -144,7 +161,7 @@ def _project_lens_items(items_models: list[Any]) -> list[dict[str, Any]]:
                 if bitem.get("activeReview") is not None:
                     d["activeReview"] = bitem["activeReview"]
             else:
-                link_proj = board_store._project_item_links_conn(conn, iid)
+                link_proj = fallback_links.get(iid) or board_store._empty_link_projection()
                 d["boardLinks"] = link_proj["boardLinks"]
                 d["linkedDocs"] = link_proj["linkedDocs"]
                 if not d.get("parent_id") and link_proj["parentId"]:
@@ -200,8 +217,7 @@ def _project_lens_items_subset(conn: Any, items_models: list[Any], item_ids: set
             """,
             ordered,
         ).fetchall()
-        for row in brows:
-            bitem = board_store._row_to_item(conn, row)
+        for bitem in board_store._rows_to_items_batch(conn, brows, full_board=False):
             canonical_by_id[bitem["id"]] = bitem
     except Exception as exc:
         logger.error(
@@ -281,10 +297,20 @@ def _project_lens_items_subset(conn: Any, items_models: list[Any], item_ids: set
 
 def _project_single_lens_item(item_id: str, items_models: list[Any] | None = None) -> dict[str, Any]:
     if items_models is not None:
-        projected = _project_lens_items(items_models)
-        for it in projected:
-            if it.get("id") == item_id:
-                return it
+        matched = [
+            m
+            for m in items_models
+            if (getattr(m, "id", None) if not isinstance(m, dict) else m.get("id")) == item_id
+        ]
+        if matched:
+            conn = board_store._connect_ui_cache_db()
+            try:
+                projected = _project_lens_items_subset(conn, matched, {item_id})
+                for it in projected:
+                    if it.get("id") == item_id:
+                        return it
+            finally:
+                conn.close()
     item_dict = _board_only_to_lens_dict(board_store.get_item(item_id))
     conn = board_store._connect_ui_cache_db()
     try:
@@ -294,6 +320,706 @@ def _project_single_lens_item(item_id: str, items_models: list[Any] | None = Non
     finally:
         conn.close()
     return item_dict
+
+
+def _hydrate_single_lens_item_sync(item_id: str) -> dict[str, Any]:
+    """Fetch and project one item for ``projection='lens'`` in O(1) SQL queries
+    without scanning the whole ``action_items`` / ``board_items`` tables (T-373)."""
+    from lens.domains.projects.action_column_rules import ColumnsCache
+    from lens.domains.projects.action_item_associations import attach_item_association_summaries
+    from lens.domains.projects.action_item_updates import (
+        batch_latest_assigned_at,
+        batch_update_summaries,
+        resolve_assigned_at,
+    )
+    from lens.domains.projects.action_items import _action_item_from_row, served_item
+
+    conn = board_store._connect_ui_cache_db()
+    try:
+        board_store.ensure_board_v2_schema(conn)
+        row = conn.execute(
+            "SELECT item_json, ref_number FROM action_items WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+        if row is not None:
+            columns = ColumnsCache(conn)
+            served = served_item(columns, _action_item_from_row(row))
+            if served.archivedAt is None:
+                summaries = batch_update_summaries(conn, [served.id])
+                assigned_map = batch_latest_assigned_at(conn, [served.id])
+                active_reviews = board_store.batch_project_active_reviews_conn(conn, [served.id])
+                latest, count = summaries.get(served.id, (None, 0))
+                hydrated = served.model_copy(
+                    update={
+                        "latestUpdate": latest,
+                        "updateCount": count,
+                        "activeReview": active_reviews.get(served.id),
+                        "assignedAt": resolve_assigned_at(served, assigned_map.get(served.id)),
+                    }
+                )
+                hydrated_list = attach_item_association_summaries(conn, columns, [hydrated])
+                projected = _project_lens_items_subset(conn, hydrated_list, {served.id})
+                for it in projected:
+                    if it.get("id") == served.id:
+                        return it
+    finally:
+        conn.close()
+    return _project_single_lens_item(item_id, None)
+
+
+_ACTION_ITEM_SCHEMA_KEYS: frozenset[str] | None = None
+
+
+def _action_item_schema_keys() -> frozenset[str]:
+    global _ACTION_ITEM_SCHEMA_KEYS
+    if _ACTION_ITEM_SCHEMA_KEYS is None:
+        from lens.schemas import ActionItem
+
+        _ACTION_ITEM_SCHEMA_KEYS = frozenset(ActionItem.model_fields.keys())
+    return _ACTION_ITEM_SCHEMA_KEYS
+
+
+@dataclass
+class _LensBoardListCacheEntry:
+    file_key: tuple[int, int]
+    schema_version: int
+    watermark: tuple[Any, ...]
+    head_seq: int
+    items: list[dict[str, Any]]
+    items_by_id: dict[str, dict[str, Any]]
+    sort_keys: dict[str, tuple[int, float, float]]
+    unfiltered_response: JsonReadyDict
+
+
+_LENS_BOARD_LIST_CACHE_LOCK = threading.Lock()
+_LENS_BOARD_LIST_CACHE: _LensBoardListCacheEntry | None = None
+
+
+def _clear_lens_board_list_cache() -> None:
+    global _LENS_BOARD_LIST_CACHE
+    with _LENS_BOARD_LIST_CACHE_LOCK:
+        _LENS_BOARD_LIST_CACHE = None
+
+
+def _safe_watermark_tuple(conn: Any, sql: str, params: tuple[Any, ...] = ()) -> tuple[Any, ...]:
+    try:
+        row = conn.execute(sql, params).fetchone()
+        return tuple(row) if row is not None else ()
+    except Exception:
+        return ()
+
+
+def _read_board_list_watermark(conn: Any) -> tuple[int, tuple[Any, ...]]:
+    """Read an exact multi-table watermark inside an active snapshot (~0.3 ms)."""
+    from lens.domains.projects import board_lane
+
+    head_row = _safe_watermark_tuple(
+        conn,
+        "SELECT head_seq FROM lens_bus_lane_heads WHERE lane = ?",
+        (board_lane.LANE,),
+    )
+    head_seq = int(head_row[0]) if head_row and head_row[0] is not None else 0
+    watermark = (
+        head_seq,
+        _safe_watermark_tuple(
+            conn,
+            "SELECT COUNT(*), COALESCE(MAX(updated_at), 0), COALESCE(MAX(last_seq), 0), "
+            "SUM(CASE WHEN archived_at IS NOT NULL THEN 1 ELSE 0 END) FROM action_items",
+        ),
+        _safe_watermark_tuple(
+            conn,
+            "SELECT COUNT(*), COALESCE(MAX(updated_at), 0), COALESCE(MAX(last_seq), 0), COALESCE(MAX(revision), 0) FROM board_items",
+        ),
+        _safe_watermark_tuple(
+            conn,
+            "SELECT COUNT(*), COALESCE(MAX(updated_at), 0), COALESCE(MAX(rowid), 0) FROM board_links",
+        ),
+        _safe_watermark_tuple(
+            conn,
+            "SELECT COUNT(*), COALESCE(MAX(created_at), 0), COALESCE(MAX(rowid), 0) FROM action_item_updates",
+        ),
+        _safe_watermark_tuple(
+            conn,
+            "SELECT COUNT(*), COALESCE(MAX(created_at), 0), COALESCE(MAX(rowid), 0) FROM action_item_documents",
+        ),
+        _safe_watermark_tuple(
+            conn,
+            "SELECT COUNT(*), COALESCE(MAX(created_at), 0), COALESCE(MAX(rowid), 0) FROM action_item_links",
+        ),
+        _safe_watermark_tuple(
+            conn,
+            "SELECT COUNT(*), COALESCE(MAX(updated_at), 0), COALESCE(MAX(rowid), 0) FROM action_columns",
+        ),
+        _safe_watermark_tuple(
+            conn,
+            "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM board_aliases",
+        ),
+        _safe_watermark_tuple(
+            conn,
+            "SELECT COUNT(*), COALESCE(MAX(updated_at), 0) FROM project_runtime_links",
+        ),
+        _safe_watermark_tuple(
+            conn,
+            "SELECT COUNT(*), COALESCE(MAX(updated_at_ms), 0), COALESCE(MAX(rowid), 0) FROM jira_issue_links",
+        ),
+        _safe_watermark_tuple(
+            conn,
+            "SELECT COUNT(*), COALESCE(MAX(updated_at_ms), 0) FROM jira_configs",
+        ),
+        _safe_watermark_tuple(
+            conn,
+            "SELECT COUNT(*), COALESCE(MAX(updated_at_ms), 0) FROM jira_connections",
+        ),
+    )
+    return head_seq, watermark
+
+
+def _list_lens_items_direct_conn(conn: Any) -> tuple[list[dict[str, Any]], dict[str, tuple[int, float, float]]]:
+    """Build the full ``projection='lens'`` item list inside one SQLite snapshot
+    using direct dict projection (zero Pydantic validate/copy/dump round-trips)."""
+    from lens.domains.board.jira_sync import attach_jira_metadata_dicts_conn
+    from lens.domains.projects.action_column_rules import ColumnsCache
+    from lens.domains.projects.action_item_associations import attach_item_association_summaries_dicts
+    from lens.domains.projects.action_item_updates import (
+        batch_latest_assigned_at,
+        batch_update_summaries_dicts,
+        resolve_assigned_at,
+    )
+    from lens.domains.projects.action_items import _normalize_action_item_dict, task_ref
+
+    acols = {str(r[1]) for r in conn.execute("PRAGMA table_info(action_items)").fetchall()}
+    has_archived_col = "archived_at" in acols
+    where = " WHERE archived_at IS NULL" if has_archived_col else ""
+    arows = conn.execute(
+        f"SELECT item_json, ref_number, updated_at, created_at FROM action_items{where} "
+        "ORDER BY updated_at DESC, created_at DESC"
+    ).fetchall()
+    archived_ids: set[str] = set()
+    if has_archived_col:
+        archived_ids = {
+            str(r[0])
+            for r in conn.execute("SELECT id FROM action_items WHERE archived_at IS NOT NULL").fetchall()
+        }
+
+    columns = ColumnsCache(conn)
+    summaries = batch_update_summaries_dicts(conn)
+    assigned_map = batch_latest_assigned_at(conn)
+    active_reviews = board_store.batch_project_active_reviews_conn(conn)
+    links_by_item = board_store._batch_project_item_links_conn(conn, None)
+    schema_keys = _action_item_schema_keys()
+
+    items: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    sort_keys: dict[str, tuple[int, float, float]] = {}
+
+    # Batch-decode item_json in a single C-level json.loads pass (with per-row fallback).
+    parsed_payloads: list[Any] | None = None
+    if arows:
+        try:
+            joined = "[" + ",".join(str(r[0] or "{}") for r in arows) + "]"
+            candidate = json.loads(joined)
+            if isinstance(candidate, list) and len(candidate) == len(arows):
+                parsed_payloads = candidate
+        except Exception:
+            parsed_payloads = None
+
+    for idx, (raw_json, ref_num, row_upd, row_crt) in enumerate(arows):
+        if parsed_payloads is not None:
+            payload = parsed_payloads[idx]
+            if not isinstance(payload, dict):
+                payload = {}
+        else:
+            try:
+                payload = json.loads(str(raw_json or "{}"))
+            except Exception:
+                payload = {}
+        d = _normalize_action_item_dict(payload)
+        if d.get("archivedAt") is not None:
+            archived_ids.add(str(d.get("id") or ""))
+            continue
+        # Drop any unknown keys so key-set matches ActionItem.model_dump(by_alias=True) exactly.
+        if len(d) > len(schema_keys):
+            d = {k: v for k, v in d.items() if k in schema_keys}
+        else:
+            for k in list(d.keys()):
+                if k not in schema_keys:
+                    del d[k]
+        iid = str(d.get("id") or "")
+        stored = str(d.get("status") or "")
+        served_status = columns.get(str(d.get("egregoreProjectId") or "")).serve(stored)
+        d["status"] = served_status
+        d["statusRaw"] = stored if stored != served_status else None
+        d["ref"] = task_ref(ref_num)
+        latest, count = summaries.get(iid, (None, 0))
+        d["latestUpdate"] = latest
+        d["updateCount"] = count
+        d["activeReview"] = active_reviews.get(iid)
+        d["assignedAt"] = resolve_assigned_at(d, assigned_map.get(iid))
+        d["canonicalItemRef"] = None
+        items.append(d)
+        seen_ids.add(iid)
+        sort_keys[iid] = (0, float(row_upd or 0.0), float(row_crt or 0.0))
+
+    attach_item_association_summaries_dicts(conn, columns, items)
+
+    # Read only the small overlay columns from board_items (skipping large description /
+    # item_json / labels / decision blobs for the ~1,700 rows already in action_items).
+    brows = conn.execute(
+        """
+        SELECT id, title, status, priority, owner, project_id, metadata_json, updated_at, created_at
+        FROM board_items
+        ORDER BY updated_at DESC, created_at DESC
+        """
+    ).fetchall()
+
+    overlay_by_id: dict[str, tuple[Any, ...]] = {}
+    board_only_ids: list[str] = []
+    for row in brows:
+        bid = str(row[0])
+        if bid in seen_ids:
+            overlay_by_id[bid] = row
+        elif bid not in archived_ids:
+            board_only_ids.append(bid)
+
+    empty_links = board_store._empty_link_projection
+    for d in items:
+        iid = str(d.get("id") or "")
+        brow = overlay_by_id.get(iid)
+        link_proj = links_by_item.get(iid) or empty_links()
+        if brow is not None:
+            b_title = str(brow[1])
+            b_status = str(brow[2])
+            b_priority = str(brow[3])
+            b_owner = str(brow[4] or "")
+            b_project_id = str(brow[5]) if brow[5] else None
+            b_meta_raw = brow[6]
+            b_meta = json.loads(b_meta_raw) if b_meta_raw and b_meta_raw != "{}" else {}
+            b_updated_at = coerce_epoch_seconds_required(brow[7], 0.0)
+
+            canonical_changed = (
+                d.get("status") != b_status
+                or d.get("title") != b_title
+                or d.get("priority") != b_priority
+            )
+            d["status"] = b_status
+            d["title"] = b_title
+            d["priority"] = b_priority
+            if b_owner and (not isinstance(d.get("assignee"), dict) or d["assignee"].get("id") != b_owner):
+                d["assignee"] = {"id": b_owner, "name": b_owner}
+                canonical_changed = True
+            elif not b_owner and d.get("assignee") is not None:
+                d["assignee"] = None
+                canonical_changed = True
+            if b_project_id is not None:
+                d["egregoreProjectId"] = b_project_id
+            d["boardLinks"] = link_proj["boardLinks"]
+            d["linkedDocs"] = link_proj["linkedDocs"]
+            d["childIds"] = link_proj["childIds"]
+            d["parent_id"] = link_proj["parentId"] if link_proj["parentId"] is not None else d.get("parent_id")
+            d["currentStep"] = b_meta.get("currentStep") if isinstance(b_meta.get("currentStep"), str) else None
+            d["sortOrder"] = b_meta.get("sortOrder") if isinstance(b_meta.get("sortOrder"), (int, float)) else None
+            d["steps"] = b_meta.get("steps") if isinstance(b_meta.get("steps"), list) else []
+            b_upd_ms = int(round(float(b_updated_at) * 1000))
+            if canonical_changed and isinstance(d.get("updatedAt"), (int, float)) and b_upd_ms > int(d["updatedAt"]):
+                d["updatedAt"] = b_upd_ms
+            b_review = active_reviews.get(iid)
+            if b_review is not None:
+                d["activeReview"] = b_review
+        else:
+            d["boardLinks"] = link_proj["boardLinks"]
+            d["linkedDocs"] = link_proj["linkedDocs"]
+            if not d.get("parent_id") and link_proj["parentId"]:
+                d["parent_id"] = link_proj["parentId"]
+            d["childIds"] = link_proj["childIds"]
+            d.setdefault("currentStep", None)
+            d.setdefault("sortOrder", None)
+            d.setdefault("steps", [])
+
+    if board_only_ids:
+        aliases = board_store._batch_primary_aliases_conn(conn, board_only_ids)
+        board_only_full: dict[str, tuple[Any, ...]] = {}
+        for offset in range(0, len(board_only_ids), 500):
+            chunk = board_only_ids[offset : offset + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            for full_row in conn.execute(
+                f"""
+                SELECT id, type, subtype, title, description, status, priority, owner, required_role,
+                       project_id, track_id, turn_over_when_json, labels_json, metadata_json,
+                       decision_json, NULL, status_changed_at, completed_at, revision, last_seq,
+                       created_at, updated_at
+                FROM board_items
+                WHERE id IN ({placeholders})
+                """,
+                chunk,
+            ).fetchall():
+                board_only_full[str(full_row[0])] = full_row
+        for bid in board_only_ids:
+            row = board_only_full.get(bid)
+            if row is None:
+                continue
+            bitem = board_store._row_to_item_with_maps(
+                row,
+                alias=aliases.get(bid),
+                active_review=active_reviews.get(bid),
+                link_proj=links_by_item.get(bid) or empty_links(),
+            )
+            items.append(_board_only_to_lens_dict(bitem))
+            sort_keys[bid] = (
+                1,
+                coerce_epoch_seconds_required(row[21], 0.0),
+                coerce_epoch_seconds_required(row[20], 0.0),
+            )
+
+    attach_jira_metadata_dicts_conn(conn, items)
+    return items, sort_keys
+
+
+def _filter_lens_items(
+    items: list[dict[str, Any]],
+    *,
+    project_id: Any = None,
+    status: Any = None,
+    owner: Any = None,
+) -> list[dict[str, Any]]:
+    if project_id is None and status is None and owner is None:
+        return list(items)
+    out = items
+    if project_id is not None:
+        out = [it for it in out if it.get("egregoreProjectId") == project_id]
+    if status is not None:
+        out = [it for it in out if it.get("status") == status]
+    if owner is not None:
+        out = [
+            it
+            for it in out
+            if (isinstance(it.get("assignee"), dict) and it["assignee"].get("id") == owner)
+            or it.get("owner") == owner
+        ]
+    return list(out)
+
+
+def _list_lens_items_cached_sync(
+    *,
+    project_id: Any = None,
+    status: Any = None,
+    owner: Any = None,
+) -> dict[str, Any]:
+    """Return ``{"items": ..., "headSeq": ...}`` using exact multi-table watermark
+    caching + incremental delta patching + fast direct dict projection (T-373)."""
+    global _LENS_BOARD_LIST_CACHE
+
+    conn = board_store._connect_ui_cache_db()
+    try:
+        board_store.ensure_board_v2_schema(conn)
+        file_key = _conn_file_key(conn)
+        sv_row = conn.execute("PRAGMA schema_version").fetchone()
+        schema_version = int(sv_row[0]) if sv_row is not None else -1
+
+        conn.execute("BEGIN")
+        try:
+            head_seq, watermark = _read_board_list_watermark(conn)
+            with _LENS_BOARD_LIST_CACHE_LOCK:
+                cached = _LENS_BOARD_LIST_CACHE
+
+            if (
+                file_key is not None
+                and cached is not None
+                and cached.file_key == file_key
+                and cached.schema_version == schema_version
+                and cached.watermark == watermark
+            ):
+                if project_id is None and status is None and owner is None:
+                    return cached.unfiltered_response
+                return JsonReadyDict({
+                    "items": _filter_lens_items(
+                        cached.items,
+                        project_id=project_id,
+                        status=status,
+                        owner=owner,
+                    ),
+                    "headSeq": cached.head_seq,
+                })
+
+            # Incremental delta path: when only a small batch of items/updates/docs
+            # changed since cached.head_seq and columns/links/jira/agents are unchanged.
+            # Any deletion in updates/documents fails closed to full rebuild so removed
+            # latestUpdate/documentCount rows are never missed.
+            updates_non_shrinking = (
+                len(watermark[4]) >= 3
+                and len(cached.watermark[4]) >= 3
+                and int(watermark[4][0] or 0) >= int(cached.watermark[4][0] or 0)
+            ) if cached is not None else False
+            docs_non_shrinking = (
+                len(watermark[5]) >= 3
+                and len(cached.watermark[5]) >= 3
+                and int(watermark[5][0] or 0) >= int(cached.watermark[5][0] or 0)
+            ) if cached is not None else False
+            no_bus_fallback_safe = (
+                cached is not None
+                and head_seq == cached.head_seq
+                and watermark[1][0] == cached.watermark[1][0]
+                and watermark[2][0] == cached.watermark[2][0]
+                and (watermark[4] == cached.watermark[4] or int(watermark[4][2] or 0) > int(cached.watermark[4][2] or 0))
+                and (watermark[5] == cached.watermark[5] or int(watermark[5][2] or 0) > int(cached.watermark[5][2] or 0))
+            )
+
+            patched_items: list[dict[str, Any]] | None = None
+            patched_by_id: dict[str, dict[str, Any]] | None = None
+            patched_sort: dict[str, tuple[int, float, float]] | None = None
+            if (
+                file_key is not None
+                and cached is not None
+                and cached.file_key == file_key
+                and cached.schema_version == schema_version
+                and updates_non_shrinking
+                and docs_non_shrinking
+                and (
+                    (cached.head_seq > 0 and head_seq > cached.head_seq)
+                    or no_bus_fallback_safe
+                )
+                # Unchanged: board_links, action_item_links, action_columns,
+                # board_aliases, project_runtime_links, jira_* tables.
+                and watermark[3] == cached.watermark[3]
+                and watermark[6] == cached.watermark[6]
+                and watermark[7] == cached.watermark[7]
+                and watermark[8] == cached.watermark[8]
+                and watermark[9] == cached.watermark[9]
+                and watermark[10] == cached.watermark[10]
+                and watermark[11] == cached.watermark[11]
+                and watermark[12] == cached.watermark[12]
+            ):
+                try:
+                    from lens.bus import queue as bus_queue
+                    from lens.domains.projects import board_lane
+
+                    delta_allowed = True
+                    if head_seq > cached.head_seq:
+                        floor = bus_queue.tombstone_floor(conn, board_lane.LANE)
+                        delta_allowed = cached.head_seq >= floor
+                    if delta_allowed:
+                        changed_ids: set[str] = set()
+                        if head_seq > cached.head_seq:
+                            for (iid,) in conn.execute(
+                                "SELECT id FROM action_items WHERE last_seq > ?",
+                                (cached.head_seq,),
+                            ).fetchall():
+                                if iid:
+                                    changed_ids.add(str(iid))
+                            for (iid,) in conn.execute(
+                                "SELECT id FROM board_items WHERE last_seq > ?",
+                                (cached.head_seq,),
+                            ).fetchall():
+                                if iid:
+                                    changed_ids.add(str(iid))
+                            for (iid,) in conn.execute(
+                                "SELECT DISTINCT item_id FROM action_item_updates WHERE last_seq > ?",
+                                (cached.head_seq,),
+                            ).fetchall():
+                                if iid:
+                                    changed_ids.add(str(iid))
+                            for (iid,) in conn.execute(
+                                "SELECT DISTINCT item_id FROM action_item_documents WHERE last_seq > ?",
+                                (cached.head_seq,),
+                            ).fetchall():
+                                if iid:
+                                    changed_ids.add(str(iid))
+                            raw_tombstones = bus_queue.tombstones_after(conn, board_lane.LANE, cached.head_seq)
+                        else:
+                            # Fallback when writes occurred without advancing head_seq:
+                            # detect modified rows strictly by updated_at / rowid watermarks.
+                            prev_a_upd = float(cached.watermark[1][1] or 0)
+                            prev_b_upd = float(cached.watermark[2][1] or 0)
+                            prev_u_rid = int(cached.watermark[4][2] or 0)
+                            prev_d_rid = int(cached.watermark[5][2] or 0)
+                            for (iid,) in conn.execute(
+                                "SELECT id FROM action_items WHERE updated_at > ?",
+                                (prev_a_upd,),
+                            ).fetchall():
+                                if iid:
+                                    changed_ids.add(str(iid))
+                            for (iid,) in conn.execute(
+                                "SELECT id FROM board_items WHERE updated_at > ?",
+                                (prev_b_upd,),
+                            ).fetchall():
+                                if iid:
+                                    changed_ids.add(str(iid))
+                            if watermark[4] != cached.watermark[4]:
+                                for (iid,) in conn.execute(
+                                    "SELECT DISTINCT item_id FROM action_item_updates WHERE rowid > ?",
+                                    (prev_u_rid,),
+                                ).fetchall():
+                                    if iid:
+                                        changed_ids.add(str(iid))
+                            if watermark[5] != cached.watermark[5]:
+                                for (iid,) in conn.execute(
+                                    "SELECT DISTINCT item_id FROM action_item_documents WHERE rowid > ?",
+                                    (prev_d_rid,),
+                                ).fetchall():
+                                    if iid:
+                                        changed_ids.add(str(iid))
+                            raw_tombstones = []
+                        deleted_ids: set[str] = set()
+                        for tkey, _seq, _at in raw_tombstones:
+                            if tkey.startswith("item:"):
+                                deleted_ids.add(tkey.split(":", 1)[1])
+
+                        # Expand blocker dependents: if any changed/deleted item is a `blocks`
+                        # source, its target tickets must be re-hydrated so `blocked`,
+                        # `blockedByCount`, and `blockedByRefs` never go stale (T-373).
+                        touched_sources = changed_ids | deleted_ids
+                        if touched_sources:
+                            from lens.domains.projects.action_item_associations import _extended_link_rows
+
+                            src_list = sorted(touched_sources)
+                            src_placeholders = ",".join("?" for _ in src_list)
+                            for (tgt_id,) in conn.execute(
+                                f"SELECT DISTINCT target_item_id FROM action_item_links "
+                                f"WHERE kind = 'blocks' AND source_item_id IN ({src_placeholders})",
+                                src_list,
+                            ).fetchall():
+                                if tgt_id:
+                                    changed_ids.add(str(tgt_id))
+                            for _lid, ext_src, ext_tgt, ext_kind, _ts, _by in _extended_link_rows(conn):
+                                if str(ext_kind) == "blocks" and str(ext_src) in touched_sources and ext_tgt:
+                                    changed_ids.add(str(ext_tgt))
+
+                        # If head_seq didn't advance and no changed_ids were found (e.g.
+                        # in-place edit with older/equal timestamp), fail closed to full rebuild.
+                        if (head_seq > cached.head_seq or changed_ids) and len(changed_ids) <= 50:
+                            from lens.domains.projects.action_column_rules import ColumnsCache
+                            from lens.domains.projects.action_item_associations import attach_item_association_summaries
+                            from lens.domains.projects.action_item_updates import (
+                                batch_latest_assigned_at,
+                                batch_update_summaries,
+                                resolve_assigned_at,
+                            )
+                            from lens.domains.projects.action_items import _action_item_from_row, served_item
+
+                            next_by_id = dict(cached.items_by_id)
+                            next_sort = dict(cached.sort_keys)
+                            for did in deleted_ids:
+                                next_by_id.pop(did, None)
+                                next_sort.pop(did, None)
+
+                            ordered_changed = sorted(changed_ids - deleted_ids)
+                            if ordered_changed:
+                                placeholders = ",".join("?" for _ in ordered_changed)
+                                arows = conn.execute(
+                                    f"SELECT id, item_json, ref_number, archived_at, updated_at, created_at "
+                                    f"FROM action_items WHERE id IN ({placeholders})",
+                                    ordered_changed,
+                                ).fetchall()
+                                columns = ColumnsCache(conn)
+                                summaries = batch_update_summaries(conn, ordered_changed)
+                                assigned_map = batch_latest_assigned_at(conn, ordered_changed)
+                                active_reviews = board_store.batch_project_active_reviews_conn(conn, ordered_changed)
+
+                                active_models: list[Any] = []
+                                active_id_set: set[str] = set()
+                                archived_set: set[str] = set()
+                                for row_id, item_json, ref_num, arch_at, row_upd, row_crt in arows:
+                                    rid = str(row_id)
+                                    if arch_at is not None:
+                                        archived_set.add(rid)
+                                        next_by_id.pop(rid, None)
+                                        next_sort.pop(rid, None)
+                                        continue
+                                    served = served_item(columns, _action_item_from_row((item_json, ref_num)))
+                                    if served.archivedAt is not None:
+                                        archived_set.add(rid)
+                                        next_by_id.pop(rid, None)
+                                        next_sort.pop(rid, None)
+                                        continue
+                                    latest, count = summaries.get(served.id, (None, 0))
+                                    active_models.append(
+                                        served.model_copy(
+                                            update={
+                                                "latestUpdate": latest,
+                                                "updateCount": count,
+                                                "activeReview": active_reviews.get(served.id),
+                                                "assignedAt": resolve_assigned_at(served, assigned_map.get(served.id)),
+                                            }
+                                        )
+                                    )
+                                    active_id_set.add(served.id)
+                                    next_sort[served.id] = (0, float(row_upd or 0.0), float(row_crt or 0.0))
+
+                                if active_models:
+                                    active_models = attach_item_association_summaries(conn, columns, active_models)
+
+                                sub_ids = set(ordered_changed) - archived_set
+                                hydrated = _project_lens_items_subset(conn, active_models, sub_ids)
+                                seen_hydrated: set[str] = set()
+                                for it in hydrated:
+                                    iid = str(it.get("id") or "")
+                                    seen_hydrated.add(iid)
+                                    next_by_id[iid] = it
+                                    if iid not in active_id_set:
+                                        # board-only item
+                                        next_sort[iid] = (
+                                            1,
+                                            float(it.get("updatedAt") or 0) / 1000.0,
+                                            float(it.get("createdAt") or 0) / 1000.0,
+                                        )
+                                for cid in sub_ids - seen_hydrated:
+                                    next_by_id.pop(cid, None)
+                                    next_sort.pop(cid, None)
+
+                            # Final safety check: total active action_items count must match SQLite.
+                            expected_active_action = int(watermark[1][0] or 0) - int(watermark[1][3] or 0)
+                            actual_active_action = sum(1 for k in next_by_id if next_sort.get(k, (1, 0, 0))[0] == 0)
+                            if actual_active_action == expected_active_action:
+                                ordered_keys = sorted(
+                                    next_by_id.keys(),
+                                    key=lambda k: (
+                                        next_sort.get(k, (1, 0.0, 0.0))[0],
+                                        -next_sort.get(k, (1, 0.0, 0.0))[1],
+                                        -next_sort.get(k, (1, 0.0, 0.0))[2],
+                                    ),
+                                )
+                                patched_items = [next_by_id[k] for k in ordered_keys]
+                                patched_by_id = next_by_id
+                                patched_sort = next_sort
+                except Exception:
+                    patched_items = None
+
+            if patched_items is not None and patched_by_id is not None and patched_sort is not None:
+                items = patched_items
+                items_by_id = patched_by_id
+                sort_keys = patched_sort
+            else:
+                items, sort_keys = _list_lens_items_direct_conn(conn)
+                items_by_id = {str(it.get("id") or ""): it for it in items}
+
+            unfiltered_response = JsonReadyDict({
+                "items": items,
+                "headSeq": head_seq,
+            })
+            if file_key is not None:
+                entry = _LensBoardListCacheEntry(
+                    file_key=file_key,
+                    schema_version=schema_version,
+                    watermark=watermark,
+                    head_seq=head_seq,
+                    items=items,
+                    items_by_id=items_by_id,
+                    sort_keys=sort_keys,
+                    unfiltered_response=unfiltered_response,
+                )
+                with _LENS_BOARD_LIST_CACHE_LOCK:
+                    _LENS_BOARD_LIST_CACHE = entry
+
+            if project_id is None and status is None and owner is None:
+                return unfiltered_response
+            return JsonReadyDict({
+                "items": _filter_lens_items(items, project_id=project_id, status=status, owner=owner),
+                "headSeq": head_seq,
+            })
+        finally:
+            if conn.in_transaction:
+                conn.rollback()
+    finally:
+        conn.close()
 
 
 class BoardService(CommandService):
@@ -347,8 +1073,9 @@ class BoardService(CommandService):
                 app_handle,
                 board_links=raw_links,
             )
-            listed = await action_items_list_impl(app_handle)
-            return _project_single_lens_item(created.id, listed.items)
+            from lens.stores.blocking import run_blocking
+
+            return await run_blocking(lambda: _hydrate_single_lens_item_sync(created.id))
         return board_store.create_item(
             title=str(d.get("title") or ""),
             item_type=str(d.get("type") or d.get("itemType") or "ticket"),
@@ -377,10 +1104,9 @@ class BoardService(CommandService):
         d = body.model_dump()
         iid = str(d.get("id") or d.get("itemId") or "")
         if str(d.get("projection") or "").lower() == "lens":
-            from lens.domains.projects.action_items import action_items_list_impl
+            from lens.stores.blocking import run_blocking
 
-            listed = await action_items_list_impl(app_handle)
-            return _project_single_lens_item(iid, listed.items)
+            return await run_blocking(lambda: _hydrate_single_lens_item_sync(iid))
         return board_store.get_item(iid)
 
     @register_command
@@ -388,24 +1114,14 @@ class BoardService(CommandService):
         """wire: board.items_list"""
         d = body.model_dump()
         if str(d.get("projection") or "").lower() == "lens":
-            from lens.domains.projects.action_items import action_items_list_impl
+            from lens.stores.blocking import run_blocking
 
-            listed = await action_items_list_impl(app_handle)
-            items = _project_lens_items(listed.items)
             pid = d.get("projectId") or d.get("project_id")
             st = d.get("status")
             owner = d.get("owner")
-            if pid is not None:
-                items = [it for it in items if it.get("egregoreProjectId") == pid]
-            if st is not None:
-                items = [it for it in items if it.get("status") == st]
-            if owner is not None:
-                items = [
-                    it for it in items
-                    if (isinstance(it.get("assignee"), dict) and it["assignee"].get("id") == owner)
-                    or it.get("owner") == owner
-                ]
-            return {"items": items, "headSeq": listed.headSeq}
+            return await run_blocking(
+                lambda: _list_lens_items_cached_sync(project_id=pid, status=st, owner=owner)
+            )
         return {
             "items": board_store.list_items(
                 project_id=d.get("projectId") or d.get("project_id"),
@@ -463,8 +1179,9 @@ class BoardService(CommandService):
                 ),
                 app_handle,
             )
-            listed = await action_items_list_impl(app_handle)
-            return _project_single_lens_item(updated.id, listed.items)
+            from lens.stores.blocking import run_blocking
+
+            return await run_blocking(lambda: _hydrate_single_lens_item_sync(updated.id))
         kwargs: dict[str, Any] = {"actor": str(d.get("actor") or "user")}
         for wire_k, py_k in (
             ("title", "title"),

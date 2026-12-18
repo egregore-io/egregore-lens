@@ -1,8 +1,32 @@
-import { registerOverlay } from "./overlayRegistry";
-import { CommandPalette } from "@/ui/workbench/chrome/CommandPalette";
-import { SessionSearchOverlay } from "@/ui/workbench/chrome/SessionSearchOverlay";
-import { CreateProjectModal } from "@/ui/features/projects/CreateProjectModal";
-import { ensureReferenceOverlayRegistered } from "@/ui/features/references/chips/referenceOverlay";
+import { createElement, lazy, Suspense, type ComponentProps, type ComponentType } from "react";
+import { getOverlay, registerOverlay } from "./overlayRegistry";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function lazyOverlay<C extends ComponentType<any>>(
+  loader: () => Promise<{ default: C }>,
+): ComponentType<ComponentProps<C>> {
+  const Lazy = lazy(loader);
+  return function LazyRegisteredOverlay(props: ComponentProps<C>) {
+    return createElement(
+      Suspense,
+      { fallback: null },
+      createElement(Lazy as ComponentType<ComponentProps<C>>, props),
+    );
+  };
+}
+
+const CommandPalette = lazyOverlay(() =>
+  import("@/ui/workbench/chrome/CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
+const SessionSearchOverlay = lazyOverlay(() =>
+  import("@/ui/workbench/chrome/SessionSearchOverlay").then((m) => ({ default: m.SessionSearchOverlay })),
+);
+const CreateProjectModal = lazyOverlay(() =>
+  import("@/ui/features/projects/CreateProjectModal").then((m) => ({ default: m.CreateProjectModal })),
+);
+const ReferenceOverlayModal = lazyOverlay(() =>
+  import("@/ui/features/references/chips/referenceOverlay").then((m) => ({ default: m.ReferenceOverlayModal })),
+);
 
 let registered = false;
 export function registerDefaultOverlays(): void {
@@ -12,7 +36,14 @@ export function registerDefaultOverlays(): void {
   registerOverlay("session-search", SessionSearchOverlay, { escape: true, backdrop: true });
   registerOverlay("create-project", CreateProjectModal, { escape: true, backdrop: true });
   // Lazy chip opens and the initial host mount share one registration.
-  ensureReferenceOverlayRegistered();
+  if (getOverlay("reference-overlay") === null) {
+    registerOverlay(
+      "reference-overlay",
+      ReferenceOverlayModal,
+      { escape: true, backdrop: true },
+      { bandClassName: "lens-refoverlay-layer" },
+    );
+  }
 }
 registerDefaultOverlays();
 

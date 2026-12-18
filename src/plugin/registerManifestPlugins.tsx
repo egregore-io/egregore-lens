@@ -62,6 +62,12 @@ import {
   retireNexusHomeCompanionInRight,
 } from "./sessionSurfaceMove";
 import {
+  registerManifestPeekOwner,
+  unregisterPluginPeeks,
+  type PeekOwner,
+  type PeekProvider,
+} from "@/ui/features/references/peekProtocol";
+import {
   registerTerminalProvider,
   setTerminalProviderActivationHint,
   type TerminalProvider,
@@ -116,10 +122,9 @@ import {
 import { createPluginEvents } from "./runtime/pluginEvents";
 import { createPluginLanes } from "./runtime/pluginLanes";
 import { createChatPlaneContract } from "./chat-plane";
-import {
-  createEditorPlaneContract,
-  createEditorPlaneLifetime,
-  type EditorPlaneLifetime,
+import type {
+  EditorPlaneContract,
+  EditorPlaneLifetime,
 } from "./editor-plane";
 import { surfaceUserActionError } from "@/stores/userActions/userActionErrors";
 import { projectIntegrationTitle } from "@/ports/extensions/projectIntegrationTitle";
@@ -242,6 +247,7 @@ type Binds = {
   commands: Map<string, CommandRun>;
   projectIntegrations: Map<string, ProjectIntegrationBinding>;
   referenceKinds: Map<string, ScopedReferenceProvider>;
+  peeks: Map<string, PeekOwner>;
   fileEditors: Map<string, FileEditorRender>;
   waitingAgentRequests?: WaitingAgentSource;
   agentHealthAlerts?: AgentHealthSource;
@@ -419,6 +425,58 @@ function bindReferenceKinds(
       }
     }
   });
+}
+
+function bindManifestPeeks(
+  manifest: PluginManifest,
+  peekOwners: Map<string, PeekOwner>,
+  referenceOwners: Map<string, ScopedReferenceProvider>,
+  live: () => boolean,
+): void {
+  unregisterPluginPeeks(manifest.id);
+  const declaredPeeks = manifest.contributes?.peeks ?? [];
+  if (declaredPeeks.length === 0) return;
+  const ownScope = (scope: ReferenceScope): ReferenceScope => ({
+    ...scope,
+    ...(scope.links ? { links: scope.links.filter((link) => link.provider === manifest.id) } : {}),
+    ...(scope.agentLinks
+      ? { agentLinks: { ...scope.agentLinks, links: scope.agentLinks.links.filter((link) => link.provider === manifest.id) } }
+      : {}),
+  });
+  const hasFrontend = Boolean(manifest.frontend?.entry);
+  for (const decl of declaredPeeks) {
+    const directOwner = peekOwners.get(decl.id);
+    const refOwner = referenceOwners.get(decl.referenceKind ?? decl.id);
+    const rawOwner: PeekOwner | null = directOwner
+      ? directOwner
+      : refOwner?.peekProvider
+        ? { peekProvider: refOwner.peekProvider }
+        : null;
+    if (!rawOwner) continue;
+    const provider = rawOwner.peekProvider;
+    const guardedProvider: PeekProvider = {
+      resolve: async (target, scope, signal) => {
+        if (!live()) return null;
+        const scoped = ownScope(scope);
+        if (rawOwner.confirm && !rawOwner.confirm(target, scoped)) return null;
+        return provider.resolve(target, scoped, signal);
+      },
+      ...(provider.Body ? { Body: provider.Body } : {}),
+    };
+    const guardedOwner: PeekOwner = {
+      ...(rawOwner.confirm ? { confirm: (t, s) => (live() ? rawOwner.confirm!(t, ownScope(s)) : false) } : {}),
+      peekProvider: guardedProvider,
+      ...(rawOwner.resolveTheme ? { resolveTheme: (t, v) => (live() ? rawOwner.resolveTheme!(t, v) : null) } : {}),
+    };
+    try {
+      registerManifestPeekOwner(manifest.id, decl, guardedOwner, {
+        allowCustomUi: hasFrontend,
+        allowReservedNamespace: manifest.id.startsWith("lens."),
+      });
+    } catch (error) {
+      console.error(`[plugin-gate] ${manifest.id}: peek "${decl.id}" not bound`, error);
+    }
+  }
 }
 
 type Activation =
@@ -948,7 +1006,7 @@ function buildCtx(
   binds: Binds,
   interop: PluginInteropHandle,
   resolverLifetime: ChatPaneBindingResolverLifetime,
-  editorPlaneLifetime: EditorPlaneLifetime,
+  editorPlane: EditorPlaneContract | undefined,
 ): PluginContext {
   const namespace = pluginNamespace(manifest.id);
   const reportBackendFailure: PluginFailureReporter = (action, error) =>
@@ -984,6 +1042,9 @@ function buildCtx(
   );
   const declaredReferenceKinds = new Set(
     (manifest.contributes?.referenceKinds ?? []).map((kind) => kind.id),
+  );
+  const declaredPeeks = new Map(
+    (manifest.contributes?.peeks ?? []).map((peek) => [peek.id, peek]),
   );
   const declaredFileEditors = new Set(
     (manifest.contributes?.fileEditors ?? []).map((editor) => editor.id),
@@ -1074,7 +1135,13 @@ function buildCtx(
         // Read once into a plain owner; the plugin's object is not read again.
         let owner: ScopedReferenceProvider | null = null;
         try {
-          const { index, confirm, subscribe, peek, context, openPeekSession, openChannelPeekSession } = rawOwner;
+          const { index, confirm, subscribe, peek, context, openPeekSession, openChannelPeekSession, peekProvider } = rawOwner;
+          const validPeekProvider =
+            peekProvider === undefined ||
+            (peekProvider !== null &&
+              typeof peekProvider === "object" &&
+              typeof peekProvider.resolve === "function" &&
+              (peekProvider.Body === undefined || typeof peekProvider.Body === "function"));
           if (
             typeof index === "function" &&
             typeof confirm === "function" &&
@@ -1082,7 +1149,8 @@ function buildCtx(
             (peek === undefined || typeof peek === "function") &&
             (context === undefined || typeof context === "function") &&
             (openPeekSession === undefined || typeof openPeekSession === "function") &&
-            (openChannelPeekSession === undefined || typeof openChannelPeekSession === "function")
+            (openChannelPeekSession === undefined || typeof openChannelPeekSession === "function") &&
+            validPeekProvider
           ) {
             owner = {
               index: (scope) => index.call(rawOwner, scope),
@@ -1096,6 +1164,13 @@ function buildCtx(
               ...(openPeekSession ? { openPeekSession: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope) => openPeekSession.call(rawOwner, token, entry, scope) } : {}),
               // Live channel peek session (scoped to this activation and surface scope).
               ...(openChannelPeekSession ? { openChannelPeekSession: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope) => openChannelPeekSession.call(rawOwner, token, entry, scope) } : {}),
+              // Shared peek protocol provider (T-1739).
+              ...(peekProvider ? {
+                peekProvider: {
+                  resolve: (target, scope, signal) => peekProvider.resolve(target, scope, signal),
+                  ...(peekProvider.Body ? { Body: peekProvider.Body } : {}),
+                },
+              } : {}),
             };
           }
         } catch {
@@ -1109,6 +1184,69 @@ function buildCtx(
           return;
         }
         binds.referenceKinds.set(id, owner);
+      },
+    },
+    peeks: {
+      bind: (id, rawOwner) => {
+        const decl = declaredPeeks.get(id);
+        if (!decl) {
+          bindErrors.push(
+            `[plugin-gate] ${manifest.id}: peeks.bind(${JSON.stringify(id)})` +
+              ` binds an id not declared in the manifest.` +
+              ` Declare it under contributes.peeks.`,
+          );
+          return;
+        }
+        if (binds.peeks.has(id)) {
+          bindErrors.push(
+            `[plugin-gate] ${manifest.id}: peeks.bind(${JSON.stringify(id)})` +
+              ` bound more than once.`,
+          );
+          return;
+        }
+        let owner: PeekOwner | null = null;
+        try {
+          const { confirm, peekProvider, resolveTheme } = rawOwner;
+          if (
+            peekProvider &&
+            typeof peekProvider === "object" &&
+            typeof peekProvider.resolve === "function" &&
+            (peekProvider.Body === undefined || typeof peekProvider.Body === "function") &&
+            (confirm === undefined || typeof confirm === "function") &&
+            (resolveTheme === undefined || typeof resolveTheme === "function")
+          ) {
+            owner = {
+              ...(confirm ? { confirm: (t, s) => confirm.call(rawOwner, t, s) } : {}),
+              peekProvider: {
+                resolve: (t, s, sig) => peekProvider.resolve(t, s, sig),
+                ...(peekProvider.Body ? { Body: peekProvider.Body } : {}),
+              },
+              ...(resolveTheme ? { resolveTheme: (t, v) => resolveTheme.call(rawOwner, t, v) } : {}),
+            };
+          }
+        } catch {
+          owner = null;
+        }
+        if (!owner) {
+          bindErrors.push(
+            `[plugin-gate] ${manifest.id}: peeks.bind(${JSON.stringify(id)})` +
+              ` requires an owner with peekProvider.resolve(target, scope, signal).`,
+          );
+          return;
+        }
+        if (decl.mode === "custom" && !owner.peekProvider.Body) {
+          bindErrors.push(
+            `[plugin-gate] ${manifest.id}: peek "${id}" declares mode "custom" and must supply peekProvider.Body.`,
+          );
+          return;
+        }
+        if (decl.mode === "description" && owner.peekProvider.Body) {
+          bindErrors.push(
+            `[plugin-gate] ${manifest.id}: peek "${id}" declares mode "description" and cannot supply peekProvider.Body.`,
+          );
+          return;
+        }
+        binds.peeks.set(id, owner);
       },
     },
     fileEditors: {
@@ -1226,9 +1364,7 @@ function buildCtx(
     chatPlane: manifest.capabilities.includes("kernel:chat-plane")
       ? createChatPlaneContract(resolverLifetime)
       : undefined,
-    editorPlane: manifest.capabilities.includes("kernel:editor-plane")
-      ? createEditorPlaneContract(editorPlaneLifetime)
-      : undefined,
+    editorPlane,
     terminal: manifest.capabilities?.includes("kernel:terminal")
       ? {
           registerProvider(providerId: string, provider: TerminalProvider) {
@@ -1293,11 +1429,12 @@ async function ensureActivated(
   retireEditorPlaneLifetime(manifest.id);
   const resolverLifetime = createChatPaneBindingResolverLifetime(manifest.id, generation);
   resolverLifetimes.set(manifest.id, resolverLifetime);
-  const editorPlaneLifetime = createEditorPlaneLifetime(manifest.id);
-  editorPlaneLifetimes.set(manifest.id, editorPlaneLifetime);
+  let editorPlaneLifetime: EditorPlaneLifetime | undefined;
   const retireResolvers = () => {
     revokeResolverLifetime(manifest.id, resolverLifetime);
-    retireEditorPlaneLifetime(manifest.id, editorPlaneLifetime);
+    if (editorPlaneLifetime) {
+      retireEditorPlaneLifetime(manifest.id, editorPlaneLifetime);
+    }
   };
   const interop = createPluginInteropHandle(manifest);
   interopHandles.set(manifest.id, interop);
@@ -1330,6 +1467,7 @@ async function ensureActivated(
     commands: new Map(),
     projectIntegrations: new Map(),
     referenceKinds: new Map(),
+    peeks: new Map(),
     fileEditors: new Map(),
   };
   try {
@@ -1340,8 +1478,18 @@ async function ensureActivated(
           ` Add plugins/${manifest.id}/ui/index.tsx with a default LensPlugin export.`,
       );
     }
-    const module = await loader();
+    const wantsEditorPlane = manifest.capabilities.includes("kernel:editor-plane");
+    const [module, editorPlaneMod] = await Promise.all([
+      loader(),
+      wantsEditorPlane ? import("./editor-plane") : Promise.resolve(null),
+    ]);
     if (!isCurrent()) { retireResolvers(); return; }
+    let editorPlane: EditorPlaneContract | undefined;
+    if (editorPlaneMod) {
+      editorPlaneLifetime = editorPlaneMod.createEditorPlaneLifetime(manifest.id);
+      editorPlaneLifetimes.set(manifest.id, editorPlaneLifetime);
+      editorPlane = editorPlaneMod.createEditorPlaneContract(editorPlaneLifetime);
+    }
     // Read once; the same object is activated and published as ready.
     const activePlugin = module.default;
     // Earlier work of this SAME plugin object finishes before activate().
@@ -1363,7 +1511,7 @@ async function ensureActivated(
       }
     }
     plugin = activePlugin;
-    const ctx = buildCtx(manifest, binds, interop, resolverLifetime, editorPlaneLifetime);
+    const ctx = buildCtx(manifest, binds, interop, resolverLifetime, editorPlane);
     try {
       await activePlugin.activate(ctx);
     } finally {
@@ -1432,6 +1580,31 @@ async function ensureActivated(
         );
       }
     }
+    for (const peek of manifest.contributes?.peeks ?? []) {
+      const hasDirect = binds.peeks.has(peek.id);
+      const refOwner = binds.referenceKinds.get(peek.referenceKind ?? peek.id);
+      const hasRefProvider = Boolean(refOwner?.peekProvider);
+      if (hasDirect && hasRefProvider) {
+        errors.push(
+          `[plugin-gate] ${manifest.id}: peek "${peek.id}" was bound through both ctx.peeks.bind and ctx.references.bind. Bind each peek once.`,
+        );
+      } else if (!hasDirect && !hasRefProvider) {
+        errors.push(
+          `[plugin-gate] ${manifest.id}: peek "${peek.id}" is declared in the manifest but activate() never bound it.` +
+            ` Call ctx.peeks.bind(${JSON.stringify(peek.id)}, owner) or supply peekProvider on ctx.references.bind.`,
+        );
+      } else if (hasRefProvider && refOwner?.peekProvider) {
+        if (peek.mode === "custom" && !refOwner.peekProvider.Body) {
+          errors.push(
+            `[plugin-gate] ${manifest.id}: peek "${peek.id}" declares mode "custom" and must supply peekProvider.Body.`,
+          );
+        } else if (peek.mode === "description" && refOwner.peekProvider.Body) {
+          errors.push(
+            `[plugin-gate] ${manifest.id}: peek "${peek.id}" declares mode "description" and cannot supply peekProvider.Body.`,
+          );
+        }
+      }
+    }
     for (const editor of manifest.contributes?.fileEditors ?? []) {
       if (!binds.fileEditors.has(editor.id)) {
         errors.push(
@@ -1492,12 +1665,16 @@ async function ensureActivated(
     // Registration was admitted while activating; backing is served from here.
     resolverLifetime.markReady();
     setActivation(manifest.id, { status: "ready", binds, plugin: activePlugin });
-    // Its reference kinds resolve from here, for this activation only.
-    if (isCurrent()) bindReferenceKinds(manifest, binds.referenceKinds, isCurrent);
+    // Its reference kinds and peeks resolve from here, for this activation only.
+    if (isCurrent()) {
+      bindReferenceKinds(manifest, binds.referenceKinds, isCurrent);
+      bindManifestPeeks(manifest, binds.peeks, binds.referenceKinds, isCurrent);
+    }
   } catch (error) {
     // Close resolver admission and use before any plugin cleanup is awaited.
     retireResolvers();
     if (isCurrent()) {
+      unregisterPluginPeeks(manifest.id);
       unbindWaitingRequests(manifest.id);
       unbindPaletteItems(manifest.id);
     }
@@ -1518,6 +1695,7 @@ async function deactivateManifestPlugin(pluginId: string): Promise<void> {
   // Synchronously, before the plugin's (possibly held) cleanup is awaited.
   revokeResolverLifetime(pluginId);
   retireEditorPlaneLifetime(pluginId);
+  unregisterPluginPeeks(pluginId);
   unbindReferenceKinds(pluginId);
   unbindWaitingRequests(pluginId);
   unbindPaletteItems(pluginId);
@@ -3102,7 +3280,8 @@ function isBackendOnlyManifest(manifest: PluginManifest): boolean {
     (c?.settings?.length ?? 0) > 0 ||
     (c?.panePicker?.length ?? 0) > 0 ||
     (c?.referenceKinds?.length ?? 0) > 0 ||
-    (c?.fileEditors?.length ?? 0) > 0
+    (c?.fileEditors?.length ?? 0) > 0 ||
+    (c?.peeks?.length ?? 0) > 0
   );
 }
 

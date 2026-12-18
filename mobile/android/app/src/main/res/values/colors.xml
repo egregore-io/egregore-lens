@@ -1,0 +1,7 @@
+<resources>
+    <color name="lens_surface">#f6f3ec</color>
+    <color name="lens_ink">#1a1916</color>
+    <color name="lens_ink_muted">#6b6862</color>
+    <color name="lens_button_bg">#1a1916</color>
+    <color name="lens_button_fg">#f6f3ec</color>
+</resources>

@@ -19,6 +19,7 @@ is up for the session.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lens.appspace import CACHE_ROOT
@@ -102,29 +103,64 @@ class SendNotAdmittedError(RuntimeError):
     lens_error_code = "not_admitted"
 
 
+def _format_attachment_size(byte_count: int | None) -> str | None:
+    if byte_count is None or byte_count <= 0:
+        return None
+    if byte_count >= 1024 * 1024:
+        mb = byte_count / (1024 * 1024)
+        return f"{round(mb)} MB" if mb >= 10 else f"{mb:.1f}".rstrip("0").rstrip(".") + " MB"
+    if byte_count >= 1024:
+        return f"{max(1, round(byte_count / 1024))} KB"
+    return f"{byte_count} B"
+
+
 def _turn_content_from_send_args(body: SendArgs, session_id: str | None) -> Any:
-    """Return the runtime turn content, preserving PACT-native media parts."""
+    """Return the runtime turn content, preserving PACT-native media parts and file refs."""
     if not body.attachments:
         return body.content
-    if not session_id:
+
+    has_images = any((att.media_kind or "image").lower() == "image" for att in body.attachments)
+    if has_images and not session_id:
         raise RuntimeError("image attachments require a bound session_id")
 
-    from egregore.media import ImageContent
+    ImageContent = None
+    if has_images:
+        from egregore.media import ImageContent as _ImageContent
+
+        ImageContent = _ImageContent
 
     parts: list[Any] = [body.content] if body.content else []
     for attachment in body.attachments:
         media_kind = (attachment.media_kind or "image").lower()
-        if media_kind != "image":
-            raise RuntimeError(f"unsupported attachment media_kind: {attachment.media_kind!r}")
-        parts.append(
-            ImageContent.from_file(
-                attachment.path,
-                session_id=str(session_id),
-                store=True,
-                mime_type=attachment.mime_type,
-                label=attachment.label,
+        if media_kind == "image":
+            assert ImageContent is not None
+            parts.append(
+                ImageContent.from_file(
+                    attachment.path,
+                    session_id=str(session_id),
+                    store=True,
+                    mime_type=attachment.mime_type,
+                    label=attachment.label,
+                )
             )
-        )
+            continue
+        if media_kind == "file":
+            label = (attachment.label or "").strip() or Path(attachment.path).name or "file"
+            meta_parts: list[str] = []
+            if attachment.mime_type and attachment.mime_type.strip():
+                meta_parts.append(attachment.mime_type.strip())
+            size_label = _format_attachment_size(attachment.bytes)
+            if size_label:
+                meta_parts.append(size_label)
+            meta_suffix = f" ({', '.join(meta_parts)})" if meta_parts else ""
+            parts.append(f"Attached file: {label}{meta_suffix} at {attachment.path}")
+            continue
+        raise RuntimeError(f"unsupported attachment media_kind: {attachment.media_kind!r}")
+
+    if len(parts) == 1 and isinstance(parts[0], str):
+        return parts[0]
+    if all(isinstance(part, str) for part in parts):
+        return "\n\n".join(parts)
     return parts
 
 

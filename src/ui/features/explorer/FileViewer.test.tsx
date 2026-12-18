@@ -6,6 +6,7 @@ import type { ComponentProps } from "react";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { FileViewer } from "./FileViewer";
 import { PhoneDrawerContext } from "@/ui/workbench/layout/PhoneDrawerContext";
+import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 import { readFileSync } from "node:fs";
 import { subscribeUserActions, type UserActionFact } from "@/stores/userActions";
 
@@ -1266,5 +1267,164 @@ describe("FileViewer as the Files rail element (files-v5a)", () => {
     fireEvent.contextMenu(screen.getByRole("tab", { name: /plain\.md/ }));
     expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.queryByRole("menuitem")).toBeNull();
+  });
+});
+
+describe("FileViewer framed hover address bar", () => {
+  afterEach(() => {
+    cleanup();
+    window.localStorage.clear();
+  });
+
+  const renderFramed = (
+    overrides: Partial<ComponentProps<typeof FileViewer>> = {},
+  ) => {
+    const file = fileResult("/repo/docs/spec.md");
+    const onOpenPath = vi.fn();
+    const view = render(
+      <SurfaceFrameContext.Provider
+        value={{ key: "files-pane-t987", placement: "main", underAppHeader: false }}
+      >
+        <section className="lens-surface-frame">
+          <header className="lens-surface-frame-row" data-testid="frame-header">
+            Files
+          </header>
+          <div className="lens-surface-frame-body">
+            <FileViewer
+              {...baseProps}
+              file={file}
+              openPaths={[file.path]}
+              activePath={file.path}
+              onOpenPath={onOpenPath}
+              {...overrides}
+            />
+          </div>
+        </section>
+      </SurfaceFrameContext.Provider>,
+    );
+    return { ...view, file, onOpenPath };
+  };
+
+  it("hides the address bar by default when a file is open, reveals on header hover, stays while typing, navigates, and hides on mouse-out", () => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync("src/ui/features/explorer/ExplorerSurface.css", "utf8");
+    document.head.append(style);
+    try {
+      const { container, file, onOpenPath } = renderFramed();
+      const head = container.querySelector(".files-pane-head") as HTMLElement;
+      const strip = container.querySelector(".files-pane-path-strip") as HTMLElement;
+      const input = screen.getByRole<HTMLInputElement>("textbox", { name: "File path" });
+
+      expect(head).toBeTruthy();
+      expect(strip).toBeTruthy();
+      expect(input.value).toBe(file.path);
+
+      // Default: file open -> compact 2-row chrome, bar hidden (absolute overlay, opacity 0).
+      expect(strip.getAttribute("data-revealed")).toBe("false");
+      expect(head.getAttribute("data-address-bar-visible")).toBe("false");
+      expect(getComputedStyle(strip).position).toBe("absolute");
+      expect(getComputedStyle(strip).opacity).toBe("0");
+      expect(getComputedStyle(strip).pointerEvents).toBe("none");
+
+      // Hovering the file tabs header reveals the address bar.
+      fireEvent.mouseEnter(head);
+      expect(strip.getAttribute("data-revealed")).toBe("true");
+      expect(getComputedStyle(strip).opacity).toBe("1");
+      expect(getComputedStyle(strip).pointerEvents).toBe("auto");
+
+      // Moving the pointer away while unfocused hides it again.
+      fireEvent.mouseLeave(head);
+      expect(strip.getAttribute("data-revealed")).toBe("false");
+
+      // Hovering the enclosing SurfaceFrame header row also reveals it.
+      const frameHeader = screen.getByTestId("frame-header");
+      fireEvent.mouseEnter(frameHeader);
+      expect(strip.getAttribute("data-revealed")).toBe("true");
+
+      // Focusing and typing keeps the bar open even after mouse leaves the header.
+      fireEvent.focus(input);
+      fireEvent.mouseLeave(frameHeader);
+      expect(strip.getAttribute("data-revealed")).toBe("true");
+
+      // Typing a new absolute path and submitting navigates and hides the bar.
+      fireEvent.change(input, { target: { value: "/repo/docs/guide.md" } });
+      fireEvent.submit(input.form!);
+      expect(onOpenPath).toHaveBeenCalledExactlyOnceWith("/repo/docs/guide.md");
+      expect(strip.getAttribute("data-revealed")).toBe("false");
+    } finally {
+      style.remove();
+    }
+  });
+
+  it("makes the framed address bar keyboard-reachable via focus, Ctrl/Cmd+L, and Escape", () => {
+    const { container } = renderFramed();
+    const strip = container.querySelector(".files-pane-path-strip") as HTMLElement;
+    const input = screen.getByRole<HTMLInputElement>("textbox", { name: "File path" });
+    const frameHeader = screen.getByTestId("frame-header");
+
+    expect(strip.getAttribute("data-revealed")).toBe("false");
+
+    // Keyboard shortcut Ctrl+L from the pane header reveals and focuses the path bar.
+    fireEvent.keyDown(frameHeader, { key: "l", ctrlKey: true });
+    expect(strip.getAttribute("data-revealed")).toBe("true");
+    expect(document.activeElement).toBe(input);
+
+    // Escape dismisses, resets the address bar, and blurs back out.
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(strip.getAttribute("data-revealed")).toBe("false");
+    expect(document.activeElement).not.toBe(input);
+
+    // Tabbing directly into the fresh input reveals it; blurring away hides it.
+    const freshInput = screen.getByRole<HTMLInputElement>("textbox", { name: "File path" });
+    fireEvent.focus(freshInput);
+    expect(strip.getAttribute("data-revealed")).toBe("true");
+    fireEvent.blur(freshInput, { relatedTarget: frameHeader });
+    expect(strip.getAttribute("data-revealed")).toBe("false");
+  });
+
+  it("does not react to Ctrl+L when the Files pane is a hidden warm tab (visible=false)", () => {
+    renderFramed({ visible: false });
+    const input = screen.getByRole<HTMLInputElement>("textbox", { name: "File path" });
+
+    fireEvent.keyDown(screen.getByTestId("frame-header"), { key: "l", ctrlKey: true });
+    expect(document.activeElement).not.toBe(input);
+  });
+
+  it("clears hover reveal state across warm tab hide/show transitions (visible true -> false -> true)", () => {
+    const file = fileResult("/repo/docs/spec.md");
+    const onOpenPath = vi.fn();
+    const tree = (visible: boolean) => (
+      <SurfaceFrameContext.Provider
+        value={{ key: "files-pane-t987-warm", placement: "main", underAppHeader: false }}
+      >
+        <section className="lens-surface-frame">
+          <header className="lens-surface-frame-row" data-testid="frame-header">
+            Files
+          </header>
+          <div className="lens-surface-frame-body">
+            <FileViewer
+              {...baseProps}
+              file={file}
+              openPaths={[file.path]}
+              activePath={file.path}
+              onOpenPath={onOpenPath}
+              visible={visible}
+            />
+          </div>
+        </section>
+      </SurfaceFrameContext.Provider>
+    );
+    const { container, rerender } = render(tree(true));
+    const frameHeader = screen.getByTestId("frame-header");
+    const getStrip = () => container.querySelector(".files-pane-path-strip") as HTMLElement;
+
+    expect(getStrip().getAttribute("data-revealed")).toBe("false");
+    // Hover frame header as if clicking a sibling tab; tab switch hides Files before mouseleave.
+    fireEvent.mouseEnter(frameHeader);
+    expect(getStrip().getAttribute("data-revealed")).toBe("true");
+
+    rerender(tree(false));
+    rerender(tree(true));
+    expect(getStrip().getAttribute("data-revealed")).toBe("false");
   });
 });

@@ -4,6 +4,7 @@ import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { routeFileOpen } from "@/ui/workbench/routing/routeFileOpen";
+import { openFileInOtherWindow } from "@/stores/workbench/windows/osWindows";
 
 /** Shared Markdown/chips also render outside chat. Only the transcript sets this. */
 export const ChatFileOpenContext = createContext(false);
@@ -34,6 +35,8 @@ export function openChatFileInRail(
   options?: { commentThreadRef?: string; sourceAgent?: string | null; line?: number },
 ): boolean {
   return routeFileOpen(path, () => {
+    // T-1806 (T-910 story 4): open only in another window's Files tab: that window comes forward.
+    if (!options?.commentThreadRef && openFileInOtherWindow(path)) return true;
     const targetSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true, filesMode: "edit" });
     if (!targetSurfaceId) {
       toast({ kind: "error", message: "Could not open the file." });

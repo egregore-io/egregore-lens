@@ -39,6 +39,7 @@ import {
 
 import { statusLabel, type ActionItem } from "./actionBoardModel";
 import { useTicketViewPrefs } from "./settings/ticketViewPrefs";
+import "./action-board-rail.css";
 
 type ActionBoardFilter =
   | "all"

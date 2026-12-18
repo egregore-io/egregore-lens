@@ -52,6 +52,141 @@ const ATTACH_RETRY_DELAYS_MS = [250, 500, 1000, 1500, 2000, 2500, 2250];
 const ATTACH_RETRY_MAX_MS = 10_000;
 const ATTACH_ATTEMPT_TIMEOUT_MS = 6_000;
 const START_TIMEOUT_MS = 8_000;
+const MAX_SCREEN_TAIL_CHARS = 4_096;
+const MAX_ATTACHED_TERMINAL_SNAPSHOTS = 64;
+
+export type AttachedTerminalScreenSnapshot =
+  | { readonly attached: false }
+  | {
+      readonly attached: true;
+      readonly attachId: string;
+      readonly screenTail: string;
+      readonly lastOutputAtMs: number | null;
+      readonly deliveryHeld: boolean;
+      readonly cols: number | null;
+      readonly rows: number | null;
+      readonly exited: boolean;
+    };
+
+type ActiveTerminalHandle = {
+  attachId: string;
+  screenTail: string;
+  lastOutputAtMs: number | null;
+  deliveryHeld: boolean;
+  cols: number | null;
+  rows: number | null;
+  exited: boolean;
+  closed: boolean;
+  write: (data: string) => Promise<void>;
+  resize: (cols: number, rows: number) => Promise<void>;
+};
+
+const NOT_ATTACHED_SNAPSHOT: AttachedTerminalScreenSnapshot = Object.freeze({ attached: false });
+const activeTerminalHandles = new Map<string, ActiveTerminalHandle>();
+const attachedTerminalSnapshots = new Map<string, AttachedTerminalScreenSnapshot>();
+const attachedTerminalListeners = new Set<() => void>();
+
+function notifyAttachedTerminalListeners(): void {
+  for (const listener of attachedTerminalListeners) {
+    try {
+      listener();
+    } catch {
+      /* Snapshot observers must never disrupt terminal streaming. */
+    }
+  }
+}
+
+function publishTerminalSnapshot(sessionId: string, handle: ActiveTerminalHandle): void {
+  attachedTerminalSnapshots.set(
+    sessionId,
+    Object.freeze({
+      attached: true,
+      attachId: handle.attachId,
+      screenTail: handle.screenTail,
+      lastOutputAtMs: handle.lastOutputAtMs,
+      deliveryHeld: handle.deliveryHeld,
+      cols: handle.cols,
+      rows: handle.rows,
+      exited: handle.exited,
+    }),
+  );
+  notifyAttachedTerminalListeners();
+}
+
+/**
+ * Strip ANSI CSI/OSC escape sequences and keep a bounded plain-text tail for
+ * read-only harness wedge checks (T-1839). Never executes or mutates PTY state.
+ */
+export function stripAnsiForScreenTail(raw: string): string {
+  // Strip OSC sequences, CSI sequences, and remaining two-byte ESC sequences.
+  const withoutEsc = raw
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b[@-Z\\-_]/g, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+  return withoutEsc.length > MAX_SCREEN_TAIL_CHARS
+    ? withoutEsc.slice(-MAX_SCREEN_TAIL_CHARS)
+    : withoutEsc;
+}
+
+/**
+ * Strictly read-only, bounded snapshot of an ALREADY-attached terminal for `sessionId`.
+ * Returns `{ attached: false }` when no terminal is attached — never creates an attachment.
+ */
+export function readAttachedTerminalScreenSnapshot(
+  sessionId: string | null | undefined,
+): AttachedTerminalScreenSnapshot {
+  const clean = sessionId?.trim();
+  if (!clean) return NOT_ATTACHED_SNAPSHOT;
+  return attachedTerminalSnapshots.get(clean) ?? NOT_ATTACHED_SNAPSHOT;
+}
+
+export function subscribeAttachedTerminalSnapshots(listener: () => void): () => void {
+  attachedTerminalListeners.add(listener);
+  return () => {
+    attachedTerminalListeners.delete(listener);
+  };
+}
+
+/**
+ * Operator-initiated SIGWINCH redraw on an ALREADY-attached terminal (never auto-attaches).
+ * Sends a bounded resize pulse (`cols-1 -> cols`) when dimensions are known, plus optional Ctrl+L.
+ */
+export async function redrawAttachedTerminal(
+  sessionId: string,
+  options?: { sendCtrlL?: boolean },
+): Promise<boolean> {
+  const handle = activeTerminalHandles.get(sessionId.trim());
+  if (!handle || handle.closed || handle.exited) return false;
+  if (handle.cols && handle.rows && handle.cols > 2) {
+    await handle.resize(handle.cols - 1, handle.rows);
+    await handle.resize(handle.cols, handle.rows);
+  }
+  if (options?.sendCtrlL) {
+    await handle.write("\x0c");
+  }
+  return true;
+}
+
+/**
+ * Operator-initiated keystroke nudge on an ALREADY-attached terminal (never auto-attaches).
+ */
+export async function sendAttachedTerminalKey(
+  sessionId: string,
+  data: string,
+): Promise<boolean> {
+  const handle = activeTerminalHandles.get(sessionId.trim());
+  if (!handle || handle.closed || handle.exited) return false;
+  await handle.write(data);
+  return true;
+}
+
+export function _resetAttachedTerminalSnapshotsForTest(): void {
+  activeTerminalHandles.clear();
+  attachedTerminalSnapshots.clear();
+  attachedTerminalListeners.clear();
+}
 
 export function createNexusTerminalProvider(
   deps: NexusTerminalDeps,
@@ -59,6 +194,9 @@ export function createNexusTerminalProvider(
   return {
     async connect(endpoint: TerminalEndpointRef): Promise<TerminalConnection> {
       const args = attachArgs(endpoint.endpointId);
+      const trackedSessionId = "sessionId" in args ? args.sessionId.trim() : null;
+      const textDecoder = new TextDecoder("utf-8", { fatal: false });
+      let trackedHandle: ActiveTerminalHandle | null = null;
       let attachId: string | undefined;
       let closed = false;
       // Notice frames can arrive before IPC returns the new attach id. Keep
@@ -78,6 +216,12 @@ export function createNexusTerminalProvider(
       let lastError: string | null = null;
       let releaseHold: (() => void) | undefined;
       const setHeld = (held: boolean) => {
+        if (trackedHandle && trackedSessionId) {
+          if (trackedHandle.deliveryHeld !== held) {
+            trackedHandle.deliveryHeld = held;
+            publishTerminalSnapshot(trackedSessionId, trackedHandle);
+          }
+        }
         if (held) {
           releaseHold ??= reportLaneAttention(endpoint.endpointId, "held");
         } else {
@@ -94,6 +238,11 @@ export function createNexusTerminalProvider(
         if (closed) return;
         closed = true;
         exited = exit;
+        if (trackedHandle && trackedSessionId) {
+          trackedHandle.exited = true;
+          trackedHandle.closed = true;
+          publishTerminalSnapshot(trackedSessionId, trackedHandle);
+        }
         setHeld(false);
         const pending = [...exitListeners];
         outputListeners.clear();
@@ -125,6 +274,18 @@ export function createNexusTerminalProvider(
         if (held !== undefined) setHeld(held);
         if (event.kind === "output" && typeof event.chunk === "string") {
           const bytes = base64ToBytes(event.chunk);
+          if (trackedHandle && trackedSessionId && held === undefined) {
+            const decoded = stripAnsiForScreenTail(textDecoder.decode(bytes, { stream: true }));
+            if (decoded) {
+              const combined = trackedHandle.screenTail + decoded;
+              trackedHandle.screenTail =
+                combined.length > MAX_SCREEN_TAIL_CHARS
+                  ? combined.slice(-MAX_SCREEN_TAIL_CHARS)
+                  : combined;
+              trackedHandle.lastOutputAtMs = Date.now();
+              publishTerminalSnapshot(trackedSessionId, trackedHandle);
+            }
+          }
           for (const listener of outputListeners) listener(bytes);
         } else if (
           event.kind === "resize" &&
@@ -132,6 +293,11 @@ export function createNexusTerminalProvider(
           typeof event.rows === "number"
         ) {
           declaredSize = { cols: event.cols, rows: event.rows };
+          if (trackedHandle && trackedSessionId) {
+            trackedHandle.cols = event.cols;
+            trackedHandle.rows = event.rows;
+            publishTerminalSnapshot(trackedSessionId, trackedHandle);
+          }
           for (const listener of sizeListeners) listener(declaredSize);
         } else if (event.kind === "error") {
           emitError(typeof event.message === "string" ? event.message : "Terminal connection error.");
@@ -143,6 +309,47 @@ export function createNexusTerminalProvider(
       try {
         if (off?.ready) await off.ready;
         ({ attachId } = await attachWithManifestRetry(deps, args));
+        if (trackedSessionId && attachId) {
+          if (
+            activeTerminalHandles.size >= MAX_ATTACHED_TERMINAL_SNAPSHOTS &&
+            !activeTerminalHandles.has(trackedSessionId)
+          ) {
+            const oldestKey = activeTerminalHandles.keys().next().value;
+            if (oldestKey) {
+              activeTerminalHandles.delete(oldestKey);
+              attachedTerminalSnapshots.delete(oldestKey);
+            }
+          }
+          const boundAttachId = attachId;
+          trackedHandle = {
+            attachId: boundAttachId,
+            screenTail: "",
+            lastOutputAtMs: null,
+            deliveryHeld: initialHolds.has(boundAttachId),
+            cols: null,
+            rows: null,
+            exited: false,
+            closed: false,
+            write: async (data: string) => {
+              await deps.backend.invoke("terminal_input", {
+                attachId: boundAttachId,
+                data: bytesToBase64(new TextEncoder().encode(data)),
+              });
+            },
+            resize: async (cols: number, rows: number) => {
+              const result = await deps.backend.invoke<{ ok?: boolean }>("terminal_resize", {
+                attachId: boundAttachId,
+                cols,
+                rows,
+              });
+              if (result?.ok !== true) {
+                throw new Error("Terminal resize was not acknowledged.");
+              }
+            },
+          };
+          activeTerminalHandles.set(trackedSessionId, trackedHandle);
+          publishTerminalSnapshot(trackedSessionId, trackedHandle);
+        }
         const earlyError = initialErrors.get(attachId);
         initialErrors.clear();
         if (earlyError) {
@@ -217,12 +424,30 @@ export function createNexusTerminalProvider(
           });
         },
         resize(cols: number, rows: number) {
-          if (closed) return;
-          void deps.backend.invoke("terminal_resize", { attachId, cols, rows });
+          if (closed) {
+            return Promise.reject(
+              new Error(lastError || "Terminal attachment is already closed."),
+            );
+          }
+          return deps.backend
+            .invoke<{ ok?: boolean }>("terminal_resize", { attachId, cols, rows })
+            .then((result) => {
+              if (result?.ok !== true) {
+                throw new Error("Terminal resize was not acknowledged.");
+              }
+            });
         },
         close() {
           if (closed) return;
           closed = true;
+          if (trackedSessionId && trackedHandle) {
+            trackedHandle.closed = true;
+            if (activeTerminalHandles.get(trackedSessionId) === trackedHandle) {
+              activeTerminalHandles.delete(trackedSessionId);
+              attachedTerminalSnapshots.delete(trackedSessionId);
+              notifyAttachedTerminalListeners();
+            }
+          }
           setHeld(false);
           outputListeners.clear();
           sizeListeners.clear();

@@ -33,12 +33,12 @@ import {
   stripNexusAttachmentBlock,
   type NexusAttachmentRef,
 } from "@/ui/features/chat/attachments/NexusAttachmentBlock";
-import { ChatMessageQuotes, ChatMessageReplyHeader } from "../quotes/ChatQuoteCards";
+import { ChatMessageReplyHeader, ChatMessageSegments } from "../quotes/ChatQuoteCards";
 import {
   listItemAnswerProof,
   listItemRowProof,
-  parseQuotedMessage,
-  type ParsedChatQuote,
+  layoutQuotedMessage,
+  type ChatMessageSegment,
 } from "../quotes/chatQuotes";
 import {
   ChatRowActionsContext,
@@ -179,20 +179,22 @@ function ChatTurnImpl({
   const { reply, body: afterReply } = parseReplyMessage(
     stripNexusAttachmentBlock(content),
   );
-  // Quote blocks a message opens with render as quote cards, not Markdown.
-  const { quotes, body: visibleContent } = parseQuotedMessage(afterReply);
+  // Every Lens quote renders as its own quote card, in place, with the
+  // author's words between them in order (T-1798).
+  const { segments, body: visibleContent, leadingQuotesOnly } = layoutQuotedMessage(afterReply);
   const author = chatItemAuthorFromMetadata(metadata);
   const controls = useMessageAccessory(visibleContent,
     !SpecialRenderer && !streaming && role === "assistant" &&
     (!metadata?.author || author?.kind === "agent"), role, author?.kind);
-  const renderedContent = assistantMarkdownTransform
-    ? assistantMarkdownTransform(visibleContent)
-    : visibleContent;
+  // An assistant row always draws its body, empty or not (a live row starts empty).
+  const assistantSegments: ChatMessageSegment[] = segments.some((segment) => segment.kind === "text")
+    ? segments
+    : [...segments, { kind: "text", text: "" }];
   // An agent's settled message in its own session lane may offer a reply per
   // authored block (chatQuotes.listItemRowProof); anything unproved renders as
   // before. Its text is complete, so it is parsed as written, section by
   // section, which is how the reply overrides find each item's source.
-  const replyRow = role === "assistant" && !streaming && !SpecialRenderer
+  const replyRow = role === "assistant" && !streaming && !SpecialRenderer && leadingQuotesOnly
     ? listItemRowProof({ role, metadata, streaming })
     : null;
   const replyProof = replyRow ? listItemAnswerProof({ role, metadata, streaming }) : null;
@@ -245,7 +247,7 @@ function ChatTurnImpl({
         <UserBubble
           content={visibleContent}
           reply={reply}
-          quotes={quotes}
+          segments={segments}
           nexusAttachmentRefs={attachmentRefs}
           mediaRefs={imageMediaRefsFromMetadata(metadata)}
           timestamp={timestamp}
@@ -296,40 +298,47 @@ function ChatTurnImpl({
         className="u-stack u-gap-1"
       >
       <ChatMessageReplyHeader reply={reply} />
-      <ChatMessageQuotes quotes={quotes} />
-      <div className="lens-chat-assistant-bounds markdown-body">
-	        {streaming ? (
-	          <StreamingAssistantText
-              components={assistantMarkdownComponents}
-              content={renderedContent}
-            />
-	        ) : replyRow ? (
-          <ListItemReplyScope
-            paragraph={assistantMarkdownComponents?.p ?? controls?.paragraphs?.p}
-            messageId={replyProof?.messageId ?? ""}
-            original={content}
-            visible={renderedContent}
-          >
-            <AssistantMarkdown
-              BlockComponent={ListItemReplyBlock}
-              operatorCodeRun={operatorCodeRun}
-              components={{ ...controls?.paragraphs, ...assistantMarkdownComponents, ...LIST_ITEM_REPLY_COMPONENTS }}
-              content={renderedContent}
-              layoutWidth={layoutWidth}
-              parseIncompleteMarkdown={false}
-            />
-          </ListItemReplyScope>
-	        ) : (
-	          <AssistantMarkdown
-              operatorCodeRun={operatorCodeRun}
-              components={controls?.paragraphs ? { ...controls.paragraphs, ...assistantMarkdownComponents } : assistantMarkdownComponents}
-              content={renderedContent}
-              layoutWidth={layoutWidth}
-              mode={isPositivelySettledMarkdown(metadata) ? "static" : undefined}
-              parseIncompleteMarkdown={!isPositivelySettledMarkdown(metadata)}
-            />
-	        )}
-      </div>
+      <ChatMessageSegments
+        segments={assistantSegments}
+        renderText={(text) => {
+          const transformed = assistantMarkdownTransform ? assistantMarkdownTransform(text) : text;
+          return (
+            <div className="lens-chat-assistant-bounds markdown-body lens-chat-segment-text">
+              {streaming ? (
+                <StreamingAssistantText
+                  components={assistantMarkdownComponents}
+                  content={transformed}
+                />
+              ) : replyRow ? (
+                <ListItemReplyScope
+                  paragraph={assistantMarkdownComponents?.p ?? controls?.paragraphs?.p}
+                  messageId={replyProof?.messageId ?? ""}
+                  original={content}
+                  visible={transformed}
+                >
+                  <AssistantMarkdown
+                    BlockComponent={ListItemReplyBlock}
+                    operatorCodeRun={operatorCodeRun}
+                    components={{ ...controls?.paragraphs, ...assistantMarkdownComponents, ...LIST_ITEM_REPLY_COMPONENTS }}
+                    content={transformed}
+                    layoutWidth={layoutWidth}
+                    parseIncompleteMarkdown={false}
+                  />
+                </ListItemReplyScope>
+              ) : (
+                <AssistantMarkdown
+                  operatorCodeRun={operatorCodeRun}
+                  components={controls?.paragraphs ? { ...controls.paragraphs, ...assistantMarkdownComponents } : assistantMarkdownComponents}
+                  content={transformed}
+                  layoutWidth={layoutWidth}
+                  mode={isPositivelySettledMarkdown(metadata) ? "static" : undefined}
+                  parseIncompleteMarkdown={!isPositivelySettledMarkdown(metadata)}
+                />
+              )}
+            </div>
+          );
+        }}
+      />
       <NexusAttachmentCards attachments={attachmentRefs} />
       {terminalStatus === "error" ? (
         <div
@@ -455,7 +464,7 @@ function UserBubble({
   accessory,
   content,
   reply,
-  quotes,
+  segments,
   nexusAttachmentRefs,
   mediaRefs,
   timestamp,
@@ -479,7 +488,7 @@ function UserBubble({
   plainBody?: ReactNode;
   content: string;
   reply?: ParsedChatReply | null;
-  quotes: readonly ParsedChatQuote[];
+  segments: readonly ChatMessageSegment[];
   nexusAttachmentRefs: readonly NexusAttachmentRef[];
   mediaRefs: ChatImageMediaRef[];
   timestamp?: number | null;
@@ -560,8 +569,15 @@ function UserBubble({
       data-delivery-status={deliveryStatus}
     >
       <ChatMessageReplyHeader reply={reply} />
-      <ChatMessageQuotes quotes={quotes} />
-      {content ? <div className="lens-chat-user-text">{plainBody ?? <ReferenceText text={content} />}</div> : null}
+      <ChatMessageSegments
+        segments={segments}
+        renderText={(text, index) =>
+          text ? (
+            <div className="lens-chat-user-text">
+              {plainBody && index === 0 && text === content ? plainBody : <ReferenceText text={text} />}
+            </div>
+          ) : null}
+      />
       <NexusAttachmentCards attachments={nexusAttachmentRefs} />
       {mediaRefs.length > 0 ? <UserMediaGrid mediaRefs={mediaRefs} /> : null}
     </div>

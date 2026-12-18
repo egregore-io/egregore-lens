@@ -56,7 +56,22 @@ import {
   useOpenExtensionSurface,
   openReferenceOverlay,
   openTicketAnywhere,
+  evictProjectDetailCache,
+  evictProjectsListCache,
+  evictProjectStatusDigestCache,
+  getCachedProjectDetail,
+  getCachedProjectsList,
+  getCachedProjectStatusDigest,
+  readProjectsListCached,
+  seedProjectDetailCache,
+  seedProjectsListCache,
+  seedProjectStatusDigestCache,
 } from "@/ui/extensions/host";
+import {
+  evictProjectActivityCacheSafe,
+  evictProjectManagerCacheSafe,
+  readProjectStatusDigestCachedSafe,
+} from "./projectReadCacheAccess";
 import { isBackendTimeoutError } from "@/lib/backendTimeout";
 import { useLensRuntime, type LensRuntimeContract } from "@/runtime";
 import { RegionErrorBoundary } from "@/ui/workbench/layout/RegionErrorBoundary";
@@ -257,14 +272,19 @@ function DashboardSurface({
     source: LensRuntimeContract["projects"] | null;
     projects: ProjectMeta[];
     loaded: boolean;
+    liveLoaded: boolean;
     sequence: number;
     current: boolean;
-  }>({
-    source: null,
-    projects: [],
-    loaded: false,
-    sequence: 0,
-    current: false,
+  }>(() => {
+    const cached = getCachedProjectsList?.(projectsSource) ?? null;
+    return {
+      source: cached ? projectsSource : null,
+      projects: cached ?? [],
+      loaded: Boolean(cached),
+      liveLoaded: false,
+      sequence: 0,
+      current: false,
+    };
   });
   const projectsInventoryReads = useRef({ started: 0 });
   const projectsInventoryLatest = useRef(projectsInventoryState);
@@ -293,14 +313,23 @@ function DashboardSurface({
     detail: ProjectDetail | null;
     sequence: number;
     current: boolean;
-  }>({ visit: null, detail: null, sequence: 0, current: false });
+  }>(() => ({
+    visit: null,
+    detail: getCachedProjectDetail?.(projectsSource, projectId) ?? null,
+    sequence: 0,
+    current: false,
+  }));
   const detailReads = useRef({ started: 0, applied: 0 });
   const detailLatest = useRef(detailState);
   detailLatest.current = detailState;
-  const [loadedDigest, setStatusDigest] =
-    useState<ProjectStatusDigestResult | null>(null);
-  const projectDetail = detailState.detail?.project.id === projectId ? detailState.detail : null;
-  const statusDigest = loadedDigest?.project_id === projectId ? loadedDigest : null;
+  const [loadedDigest, setStatusDigest] = useState<{
+    visit: ProjectVisit | null;
+    digest: ProjectStatusDigestResult | null;
+  }>(() => ({
+    visit: null,
+    digest: getCachedProjectStatusDigest?.(projectsSource, projectId) ?? null,
+  }));
+  // Visit token derived below; resolve SWR fallback after projectGeneration is known.
   const [error, setError] = useState<string>("");
   const [projectsListError, setProjectsListError] = useState<string>("");
   const [nerveRoot, setNerveRoot] = useState("");
@@ -332,6 +361,18 @@ function DashboardSurface({
   const [visit, setVisit] = useState<ProjectVisit>(() => Object.freeze({ projectId }));
   const projectGeneration = visit.projectId === projectId ? visit : Object.freeze({ projectId });
   if (projectGeneration !== visit) setVisit(projectGeneration);
+  const detailResolvedForVisit = detailState.visit === projectGeneration;
+  const projectDetail = detailResolvedForVisit
+    ? (detailState.detail?.project.id === projectId ? detailState.detail : null)
+    : (detailState.detail?.project.id === projectId
+        ? detailState.detail
+        : (getCachedProjectDetail?.(projectsSource, projectId) ?? null));
+  const digestResolvedForVisit = loadedDigest.visit === projectGeneration;
+  const statusDigest = digestResolvedForVisit
+    ? (loadedDigest.digest?.project_id === projectId ? loadedDigest.digest : null)
+    : (loadedDigest.digest?.project_id === projectId
+        ? loadedDigest.digest
+        : (getCachedProjectStatusDigest?.(projectsSource, projectId) ?? null));
   const [initialPlace] = useState(() => initialDashboardPlace(contract, projectId));
   const restoredNervePageRef = useRef<{ projectId: string; kind: string; slug: string } | null>(
     initialPlace?.tab === "nerve-center" && initialPlace.page && projectId
@@ -710,13 +751,17 @@ function DashboardSurface({
     };
     setProjectsListError("");
     const refresh = (event?: Event) => {
-      if (event) invalidateProjectBranches(runtime, event);
+      if (event) {
+        invalidateProjectBranches(runtime, event);
+        evictProjectsListCache?.(projectsSource, event);
+      }
       clearRetry();
       const request = ++projectsInventoryReads.current.started;
       setProjectsInventoryState((prev) => ({
         source: projectsSource,
         projects: prev.source === projectsSource ? prev.projects : [],
         loaded: prev.source === projectsSource ? prev.loaded : false,
+        liveLoaded: prev.source === projectsSource ? prev.liveLoaded : false,
         sequence: request,
         current: false,
       }));
@@ -724,25 +769,32 @@ function DashboardSurface({
       // bridge is busy collapse superseding requests into one trailing read.
       if (reading) return;
       reading = true;
-      void projectsSource.list().then(result => {
+      const listPromise = readProjectsListCached
+        ? readProjectsListCached(projectsSource)
+        : projectsSource.list();
+      void listPromise.then(result => {
         if (!active || request !== projectsInventoryReads.current.started) return;
         timeoutAttempts = 0;
         syncRuntimeAppearancePersistence(runtime);
+        seedProjectsListCache?.(projectsSource, result.projects);
         seedProjectAppearances(projectsSource, result.projects);
         setProjectsListError("");
         setProjectsInventoryState({
           source: projectsSource,
           projects: result.projects,
           loaded: true,
+          liveLoaded: true,
           sequence: request,
           current: true,
         });
       }, err => {
         if (!active || request !== projectsInventoryReads.current.started) return;
+        evictProjectsListCache?.(projectsSource);
         setProjectsInventoryState((prev) => ({
           source: projectsSource,
-          projects: prev.source === projectsSource ? prev.projects : [],
-          loaded: prev.source === projectsSource ? prev.loaded : false,
+          projects: prev.source === projectsSource && prev.liveLoaded ? prev.projects : [],
+          loaded: prev.source === projectsSource && prev.liveLoaded ? prev.loaded : false,
+          liveLoaded: prev.source === projectsSource ? prev.liveLoaded : false,
           sequence: request,
           current: false,
         }));
@@ -789,7 +841,7 @@ function DashboardSurface({
     if (!visit.projectId) {
       detailReads.current.started += 1;
       setDetailState({ visit: null, detail: null, sequence: 0, current: false });
-      setStatusDigest(null);
+      setStatusDigest({ visit: null, digest: null });
       return;
     }
     // The native catalog overlays each saved session's registered turn. Its
@@ -812,34 +864,61 @@ function DashboardSurface({
         if (isCurrent()) setRoster(null);
       }
     };
-    const refreshObservations = () => {
+    const refreshObservations = (evictFirst = false, event?: Event | null) => {
       if (currentProjectGeneration.current !== visit) return;
+      if (evictFirst) {
+        evictProjectStatusDigestCache?.(runtime.projects, visit.projectId, event);
+      }
       const sequence = ++projectionRead;
       const isCurrent = () => currentProjectGeneration.current === visit && sequence === projectionRead;
       void refreshRoster(isCurrent);
-      void projectStatusDigest(visit.projectId).then(
-        (digest) => { if (isCurrent()) setStatusDigest(digest); },
-        () => { if (isCurrent()) setStatusDigest(null); },
+      const digestPromise = readProjectStatusDigestCachedSafe(
+        runtime.projects,
+        visit.projectId,
+        projectStatusDigest,
+      );
+      void digestPromise.then(
+        (digest) => {
+          if (digest?.project_id) {
+            seedProjectStatusDigestCache?.(runtime.projects, digest);
+          } else {
+            evictProjectStatusDigestCache?.(runtime.projects, visit.projectId);
+          }
+          if (isCurrent()) setStatusDigest({ visit, digest: digest ?? null });
+        },
+        () => {
+          evictProjectStatusDigestCache?.(runtime.projects, visit.projectId);
+          if (isCurrent()) setStatusDigest({ visit, digest: null });
+        },
       );
     };
-    const refresh = () => {
+    const refresh = (evictFirst = false, event?: Event | null) => {
       otherSessionIds.clear();
+      if (evictFirst) {
+        evictProjectDetailCache?.(runtime.projects, visit.projectId, event);
+        evictProjectManagerCacheSafe(runtime.projects, visit.projectId, event);
+        evictProjectActivityCacheSafe(runtime.projects, visit.projectId, event);
+      }
       void loadProjectDetail(visit.projectId, visit).catch((err) => {
-        if (currentProjectGeneration.current === visit) setError(errorMessage(err, "Could not load project."));
+        evictProjectDetailCache?.(runtime.projects, visit.projectId);
+        if (currentProjectGeneration.current === visit) {
+          setDetailState({ visit, detail: null, sequence: detailReads.current.started, current: false });
+          setError(errorMessage(err, "Could not load project."));
+        }
       });
-      refreshObservations();
+      refreshObservations(evictFirst, event);
     };
     const sessionChanged = (event: Event) => {
       const change = (event as CustomEvent<{ id?: string; turn_changed?: boolean }>).detail;
       if (change?.turn_changed && change.id) {
-        if (!otherSessionIds.has(change.id)) refreshObservations();
+        if (!otherSessionIds.has(change.id)) refreshObservations(true, event);
       } else {
-        refresh();
+        refresh(true, event);
       }
     };
-    refresh();
+    refresh(false);
     const changed = (event: Event) => {
-      if (projectRefreshConcerns(event, visit.projectId)) refresh();
+      if (projectRefreshConcerns(event, visit.projectId)) refresh(true, event);
     };
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, changed);
     window.addEventListener("lens:sessions-refresh", sessionChanged);
@@ -1113,16 +1192,20 @@ function DashboardSurface({
       onProjectUpdated={(project) => {
         syncRuntimeAppearancePersistence(runtime);
         seedProjectAppearance(projectsSource, project.id, project.metadata?.appearance ?? null);
-        setDetailState((current) =>
-          current.detail?.project.id === project.id
-            ? { ...current, detail: { ...current.detail, project } }
-            : current,
-        );
+        setDetailState((current) => {
+          if (current.detail?.project.id !== project.id) return current;
+          const nextDetail = { ...current.detail, project };
+          seedProjectDetailCache?.(projectsSource, nextDetail);
+          return { ...current, detail: nextDetail };
+        });
       }}
     />
   );
 
-  const currentDetail = projectDetail?.project.id === projectId ? projectDetail : null;
+  const currentDetail =
+    detailState.visit === projectGeneration && detailState.detail?.project.id === projectId
+      ? detailState.detail
+      : null;
   syncRuntimeAppearancePersistence(runtime);
   const cachedAppearanceState = useProjectAppearanceState(
     scope.kind === "project" ? projectId : null,
@@ -2063,7 +2146,10 @@ function useSequencedProjectDetail(
       const detail = await getProject(projectId);
       if (detail?.project?.id === projectId) {
         syncRuntimeAppearancePersistence(runtime);
+        seedProjectDetailCache?.(runtime.projects, detail);
         seedProjectAppearance(runtime.projects, projectId, detail.project.metadata?.appearance ?? null);
+      } else if (detail === null) {
+        evictProjectDetailCache?.(runtime.projects, projectId);
       }
       const current =
         visit !== null &&

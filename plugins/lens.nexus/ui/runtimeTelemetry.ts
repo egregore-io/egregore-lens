@@ -137,3 +137,60 @@ export type RuntimeModelReport = ReturnType<typeof runtimeReport>;
 export function parseRuntimeModelReport(value: unknown): RuntimeModelReport {
   return runtimeReport(value, "modelReport");
 }
+
+function stripNullFields(value: unknown): unknown {
+  if (value === null || value === undefined) return undefined;
+  if (Array.isArray(value)) {
+    return value.map(stripNullFields).filter((entry) => entry !== undefined);
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const cleaned = stripNullFields(v);
+      if (cleaned !== undefined) out[k] = cleaned;
+    }
+    return out;
+  }
+  return value;
+}
+
+function normalizeLenientTelemetrySlot(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const cleaned = stripNullFields(raw) as Record<string, unknown>;
+  if (cleaned.status === "observed") {
+    const obs = cleaned.observation;
+    if (!obs || typeof obs !== "object" || Array.isArray(obs)) {
+      return { status: "unknown", capability: typeof cleaned.capability === "string" ? cleaned.capability : "unverified" };
+    }
+  }
+  return cleaned;
+}
+
+/**
+ * Normalize a fleet-runtime ``modelReport`` without dropping valid telemetry
+ * when optional or newer top-level fields are omitted (T-1821).
+ *
+ * Uses strict ``parseRuntimeModelReport`` first; if a partial/older fleet
+ * payload fails strict validation, strips JSON ``null`` fields recursively and
+ * guards ``observed`` slots whose ``observation`` is missing so downstream
+ * telemetry views keep every valid field and never dereference ``null``.
+ */
+export function normalizeFleetModelReport(value: unknown): RuntimeModelReport | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  try {
+    return parseRuntimeModelReport(value);
+  } catch {
+    const cleaned = stripNullFields(value) as Record<string, unknown>;
+    const rawTelemetry = cleaned.telemetry;
+    if (rawTelemetry && typeof rawTelemetry === "object" && !Array.isArray(rawTelemetry)) {
+      const t = rawTelemetry as Record<string, unknown>;
+      const nextTelemetry: Record<string, unknown> = {};
+      for (const key of ["context", "usage", "quota"] as const) {
+        const slotVal = normalizeLenientTelemetrySlot(t[key]);
+        if (slotVal !== undefined) nextTelemetry[key] = slotVal;
+      }
+      cleaned.telemetry = nextTelemetry;
+    }
+    return cleaned as unknown as RuntimeModelReport;
+  }
+}

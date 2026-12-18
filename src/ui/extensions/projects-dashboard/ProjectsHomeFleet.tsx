@@ -7,6 +7,7 @@ import {
   type RunningSubagentItem,
   type SubagentParentSource,
 } from "@/ui/extensions/host";
+import { getCachedProjectManagerSafe, readProjectManagerCachedSafe } from "./projectReadCacheAccess";
 import { ProjectManagerAvatar } from "./ProjectIndicators";
 import { useProjectLinkedFleetAndLinks } from "./useProjectLinkedFleet";
 
@@ -18,13 +19,32 @@ export function useProjectsHomeFleet(projectId: string, showManager = true) {
     links: readonly ProjectRuntimeLink[];
     isCurrent(): boolean;
     state: ProjectManagerState;
-  } | null>(null);
+  } | null>(() => {
+    if (!showManager || !loaded || !links.length) return null;
+    const cached = getCachedProjectManagerSafe(runtime.projects, projectId);
+    return cached ? { links, isCurrent, state: cached } : null;
+  });
   useEffect(() => {
     let current = true;
     if (showManager && loaded && links.length) {
-      runtime.projects.getManager(projectId).then(
+      readProjectManagerCachedSafe(runtime.projects, projectId).then(
         state => {
-          if (current && isCurrent()) setDesignation({ links, isCurrent, state });
+          if (current && isCurrent()) {
+            setDesignation((previous) => {
+              if (
+                previous &&
+                previous.links === links &&
+                previous.isCurrent === isCurrent &&
+                previous.state.project_id === state?.project_id &&
+                previous.state.status === state?.status &&
+                previous.state.revision === state?.revision &&
+                previous.state.link?.link_row_id === state?.link?.link_row_id
+              ) {
+                return previous;
+              }
+              return { links, isCurrent, state };
+            });
+          }
         },
         () => { if (current) setDesignation(null); },
       );

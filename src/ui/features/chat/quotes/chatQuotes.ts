@@ -11,7 +11,8 @@
 //
 //   can you check that?
 //
-// Lens renders those leading blocks back as quote cards (parseQuotedMessage).
+// Lens renders every such block back as a quote card, in place, with the
+// user's words between them (parseMessageSegments).
 import type { ChatStreamRow } from "@/lib/types";
 import { stripNexusAttachmentBlock } from "@/ui/features/chat/attachments/NexusAttachmentBlock";
 
@@ -247,32 +248,121 @@ function parseAttribution(raw: string): Omit<ParsedChatQuote, "text"> {
   return { author: rest.trim(), timestamp, messageId, where };
 }
 
+/** One piece of a sent message, in the order it was written. */
+export type ChatMessageSegment =
+  | { kind: "text"; text: string }
+  | { kind: "quote"; quote: ParsedChatQuote };
+
+type ScannedSegment = ChatMessageSegment & { start: number; end: number };
+
 /**
- * The quote blocks a message opens with, and the rest of it. Only blocks at
- * the very top that start with a "Quoting …:" line count; any other
- * blockquote is the author's own Markdown and is left in the body.
+ * The one reader of a message's quote blocks. A quote block is a blockquote
+ * that begins a Markdown block (the first line, or after a blank line) with a
+ * "Quoting …:" line, then one or more "> " lines (">" alone is a blank line
+ * of the quote, "> > " a nested line). Any other blockquote is the author's
+ * own Markdown and stays in the text around it. Lines are counted after line
+ * endings are normalised; `end` is exclusive.
+ */
+function scanMessage(content: string): { lines: string[]; segments: ScannedSegment[] } {
+  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  const segments: ScannedSegment[] = [];
+  if (!content.includes(QUOTE_PREFIX)) {
+    pushText(segments, lines, 0, lines.length);
+    return { lines, segments };
+  }
+  let textStart = 0;
+  let index = 0;
+  while (index < lines.length) {
+    const blockStart = index === 0 || !lines[index - 1]!.trim();
+    const header = blockStart ? HEADER.exec(lines[index]!) : null;
+    if (header) {
+      const text: string[] = [];
+      let end = index + 1;
+      while (end < lines.length && lines[end]!.startsWith(">")) {
+        text.push(lines[end]!.replace(/^> ?/, ""));
+        end += 1;
+      }
+      const attribution = parseAttribution(header[1]!);
+      if (text.length > 0 && attribution.author) {
+        pushText(segments, lines, textStart, index);
+        segments.push({ kind: "quote", quote: { ...attribution, text: text.join("\n") }, start: index, end });
+        index = end;
+        textStart = end;
+        continue;
+      }
+    }
+    index += 1;
+  }
+  pushText(segments, lines, textStart, lines.length);
+  return { lines, segments };
+}
+
+function pushText(segments: ScannedSegment[], lines: string[], start: number, end: number) {
+  const text = lines.slice(start, end).join("\n").trim();
+  if (text) segments.push({ kind: "text", text, start, end });
+}
+
+/**
+ * A message as Lens draws it: every quote block becomes its own quote card,
+ * and the author's own words between, before and after them stay in order.
+ */
+export function parseMessageSegments(content: string): ChatMessageSegment[] {
+  return scanMessage(content).segments.map((segment) =>
+    segment.kind === "quote" ? { kind: "quote", quote: segment.quote } : { kind: "text", text: segment.text },
+  );
+}
+
+/** The author's own words of a message: its text between quotes, quotes left out. */
+export function messageOwnText(content: string): string {
+  return scanMessage(content)
+    .segments.flatMap((segment) => (segment.kind === "text" ? [segment.text] : []))
+    .join("\n\n");
+}
+
+/** How a surface draws a message body: its segments in order, and its own words. */
+export type QuotedMessageLayout = {
+  segments: ChatMessageSegment[];
+  /** The author's own words (what list items, copy and accessories read). */
+  body: string;
+  /**
+   * True when the message is some quote cards then at most one body of text,
+   * the only shape whose text can offer list-item replies (they are read
+   * from one continuous body). Its text segment is then exactly `body` as
+   * `parseQuotedMessage` gives it, so nothing about such a message changes.
+   */
+  leadingQuotesOnly: boolean;
+};
+
+export function layoutQuotedMessage(content: string): QuotedMessageLayout {
+  const segments = parseMessageSegments(content);
+  const firstText = segments.findIndex((segment) => segment.kind === "text");
+  if (firstText < 0 || firstText === segments.length - 1) {
+    const { quotes, body } = parseQuotedMessage(content);
+    return {
+      segments: [
+        ...quotes.map((quote): ChatMessageSegment => ({ kind: "quote", quote })),
+        ...(body ? [{ kind: "text", text: body } as ChatMessageSegment] : []),
+      ],
+      body,
+      leadingQuotesOnly: true,
+    };
+  }
+  return { segments, body: messageOwnText(content), leadingQuotesOnly: false };
+}
+
+/**
+ * The quote blocks a message opens with, and the rest of it as written
+ * (later quote blocks included). Read from the same scan as
+ * `parseMessageSegments`; list-item replies read their items from `body`.
  */
 export function parseQuotedMessage(content: string): { quotes: ParsedChatQuote[]; body: string } {
-  if (!content.includes(QUOTE_PREFIX)) return { quotes: [], body: content };
-  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  const { lines, segments } = scanMessage(content);
   const quotes: ParsedChatQuote[] = [];
   let next = 0;
-  for (;;) {
-    let start = next;
-    while (start < lines.length && !lines[start]!.trim()) start += 1;
-    const header = start < lines.length ? HEADER.exec(lines[start]!) : null;
-    if (!header) break;
-    const text: string[] = [];
-    let end = start + 1;
-    while (end < lines.length && lines[end]!.startsWith(">")) {
-      text.push(lines[end]!.replace(/^> ?/, ""));
-      end += 1;
-    }
-    if (text.length === 0) break;
-    const attribution = parseAttribution(header[1]!);
-    if (!attribution.author) break;
-    quotes.push({ ...attribution, text: text.join("\n") });
-    next = end;
+  for (const segment of segments) {
+    if (segment.kind !== "quote") break;
+    quotes.push(segment.quote);
+    next = segment.end;
   }
   if (quotes.length === 0) return { quotes: [], body: content };
   return { quotes, body: lines.slice(next).join("\n").replace(/^\s*\n/, "").trim() };
@@ -290,7 +380,7 @@ function text(value: unknown): string | null {
 
 /** The words of a whole message as its author wrote them. */
 export function quotableMessageText(content: string): string {
-  return parseQuotedMessage(stripNexusAttachmentBlock(content)).body.trim();
+  return messageOwnText(stripNexusAttachmentBlock(content)).trim();
 }
 
 /**

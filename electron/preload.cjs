@@ -61,6 +61,53 @@ contextBridge.exposeInMainWorld("lensElectron", {
   windowCommand(command) {
     return ipcRenderer.invoke("lens:window-command", command);
   },
+  // T-1806: pop-outs are real OS windows; tabs move between them as data. Every channel
+  // below is answered only for a registered Lens window's main frame and validated in
+  // electron/nativePaneWindow.cjs.
+  moveTabsToWindow(payload) {
+    return ipcRenderer.invoke("lens:window-move-tabs", payload || {});
+  },
+  takeWindowInbox() {
+    return ipcRenderer.invoke("lens:window-take-inbox");
+  },
+  onWindowInbox(handler) {
+    const wrapped = (_event, delivery) => handler(delivery);
+    ipcRenderer.on("lens:window-inbox", wrapped);
+    return () => ipcRenderer.removeListener("lens:window-inbox", wrapped);
+  },
+  ackWindowInbox(ack) {
+    ipcRenderer.send("lens:window-inbox-ack", ack || {});
+  },
+  publishWindow(snapshot) {
+    return ipcRenderer.invoke("lens:window-publish", snapshot || {});
+  },
+  saveWindowLayout(serialized) {
+    return ipcRenderer.invoke("lens:window-save-layout", typeof serialized === "string" ? serialized : "");
+  },
+  onWindowsChanged(handler) {
+    const wrapped = (_event, list) => handler(Array.isArray(list) ? list : []);
+    ipcRenderer.on("lens:windows-changed", wrapped);
+    return () => ipcRenderer.removeListener("lens:windows-changed", wrapped);
+  },
+  focusWindowTab(input) {
+    return ipcRenderer.invoke("lens:window-focus-tab", input || {});
+  },
+  onFocusWindowTab(handler) {
+    const wrapped = (_event, input) => handler(input || {});
+    ipcRenderer.on("lens:window-focus-tab", wrapped);
+    return () => ipcRenderer.removeListener("lens:window-focus-tab", wrapped);
+  },
+  focusWindow(windowId) {
+    return ipcRenderer.invoke("lens:window-focus", windowId);
+  },
+  closeWindowSelf() {
+    return ipcRenderer.invoke("lens:window-close-self");
+  },
+  onWindowCloseRequested(handler) {
+    const wrapped = (_event, payload) => handler(payload || {});
+    ipcRenderer.on("lens:window-close-requested", wrapped);
+    return () => ipcRenderer.removeListener("lens:window-close-requested", wrapped);
+  },
   pickFolderPath() {
     return ipcRenderer.invoke("lens:pick-folder-path");
   },
@@ -85,6 +132,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
   writeImageAttachment(input) {
     return ipcRenderer.invoke("lens:write-image-attachment", input || {});
   },
+  writeFileAttachment(input) {
+    return ipcRenderer.invoke("lens:write-file-attachment", input || {});
+  },
   convertFileSrc(filePath) {
     const url = new URL(`file://${filePath}`);
     return url.href;
@@ -106,6 +156,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
   },
   mockupPick(input) {
     return ipcRenderer.invoke("lens:mockup-pick", input || {});
+  },
+  setWindowAppearance(input) {
+    return ipcRenderer.invoke("lens:set-window-appearance", input || {});
   },
   onMockupReport(callback) {
     const wrapped = (_event, report) => callback(report);

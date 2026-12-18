@@ -77,7 +77,7 @@ it.each(["project tab", "Overview"])("opens + New from %s in the right rail, can
     </LayoutStoreProvider></WorkbenchEngineProvider>);
     await screen.findByText("Parent");
     fireEvent.click(screen.getByRole("button", { name: "New ticket" }));
-    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Canceled" } });
+    fireEvent.change(await screen.findByLabelText("Title"), { target: { value: "Canceled" } });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByLabelText("Title")).toBeNull();
     expect(create).not.toHaveBeenCalled();

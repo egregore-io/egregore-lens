@@ -460,24 +460,49 @@ function mockupEditEngine(doc) {
   function clearOverlay() {
     while (boxes.length) boxes.pop().remove();
   }
-  function box(el, css, label, badge) {
+  function box(el, borderSpec, label, badge, theme) {
     const r = el.getBoundingClientRect();
     if (!r.width && !r.height) return;
+    const accent = (theme && typeof theme.accent === "string" && theme.accent) || "#2563eb";
+    const onAccent = (theme && typeof theme.onAccent === "string" && theme.onAccent) || "#ffffff";
+    const scale = (theme && typeof theme.scale === "number" && Number.isFinite(theme.scale))
+      ? Math.min(1.6, Math.max(0.75, theme.scale))
+      : 1;
     const b = doc.createElement("div");
     b.setAttribute("aria-hidden", "true");
-    b.style.cssText = "position:fixed;z-index:2147483646;pointer-events:none;box-sizing:border-box;border-radius:3px;" + css +
-      ";left:" + (r.left - 3) + "px;top:" + (r.top - 3) + "px;width:" + (r.width + 6) + "px;height:" + (r.height + 6) + "px";
+    b.style.cssText = "position:fixed;z-index:2147483646;pointer-events:none;box-sizing:border-box;border-radius:3px;" +
+      "left:" + (r.left - 3) + "px;top:" + (r.top - 3) + "px;width:" + (r.width + 6) + "px;height:" + (r.height + 6) + "px";
+    b.style.borderWidth = borderSpec.width;
+    b.style.borderStyle = borderSpec.style;
+    b.style.borderColor = borderSpec.color || accent;
+    if (borderSpec.background) b.style.backgroundColor = borderSpec.background;
     if (label) {
       const tag = doc.createElement("span");
+      const fontPx = Math.round(11 * scale * 10) / 10;
+      const linePx = Math.round(18 * scale * 10) / 10;
       tag.style.cssText = "position:absolute;left:-1px;" + (r.top > 26 ? "bottom:calc(100% + 3px)" : "top:calc(100% + 3px)") +
-        ";padding:1px 7px;border-radius:4px;background:#2563eb;color:#fff;font:600 11px/18px system-ui,sans-serif;white-space:nowrap";
+        ";padding:1px 7px;border-radius:4px;font-weight:600;font-family:system-ui,sans-serif;white-space:nowrap";
+      tag.style.backgroundColor = accent;
+      tag.style.color = onAccent;
+      tag.style.fontSize = fontPx + "px";
+      tag.style.lineHeight = linePx + "px";
       tag.textContent = label;
       b.appendChild(tag);
     }
     if (badge) {
       const n = doc.createElement("span");
-      n.style.cssText = "position:absolute;right:-9px;top:-9px;min-width:18px;height:18px;border-radius:9px;background:#fff;color:#111;" +
-        "border:2px solid #2563eb;font:700 10px/14px system-ui,sans-serif;text-align:center;padding:0 3px;box-sizing:border-box";
+      const badgeSize = Math.round(18 * scale);
+      const badgeFont = Math.round(10 * scale * 10) / 10;
+      const offset = -Math.round(badgeSize / 2);
+      n.style.cssText = "position:absolute;background:#fff;color:#111;font-weight:700;font-family:system-ui,sans-serif;text-align:center;padding:0 3px;box-sizing:border-box;border-style:solid;border-width:2px";
+      n.style.right = offset + "px";
+      n.style.top = offset + "px";
+      n.style.minWidth = badgeSize + "px";
+      n.style.height = badgeSize + "px";
+      n.style.borderRadius = Math.ceil(badgeSize / 2) + "px";
+      n.style.borderColor = accent;
+      n.style.fontSize = badgeFont + "px";
+      n.style.lineHeight = Math.max(10, badgeSize - 4) + "px";
       n.textContent = badge;
       b.appendChild(n);
     }
@@ -491,18 +516,19 @@ function mockupEditEngine(doc) {
   /** Draw the selected element, the hovered one, and a numbered, dashed outline for each change. */
   function drawOverlay(state) {
     clearOverlay();
+    const theme = state.theme || null;
     for (const mark of state.marks || []) {
       const el = find(mark.selector);
-      if (el && el !== state.selected) box(el, "border:1.5px dashed #2563eb", "", String(mark.n));
+      if (el && el !== state.selected) box(el, { width: "1.5px", style: "dashed" }, "", String(mark.n), theme);
     }
     if (state.hot) {
       const el = find(state.hot);
-      if (el && el !== state.selected) box(el, "border:2px solid #f59e0b;background:rgba(245,158,11,.08)", "", "");
+      if (el && el !== state.selected) box(el, { width: "2px", style: "solid", color: "#f59e0b", background: "rgba(245,158,11,.08)" }, "", "", theme);
     }
-    if (state.hover && state.hover !== state.selected && inBody(state.hover)) box(state.hover, "border:1.5px dashed #2563eb", labelFor(state.hover), "");
+    if (state.hover && state.hover !== state.selected && inBody(state.hover)) box(state.hover, { width: "1.5px", style: "dashed" }, labelFor(state.hover), "", theme);
     if (state.selected && inBody(state.selected)) {
       const mark = (state.marks || []).find((m) => find(m.selector) === state.selected);
-      box(state.selected, "border:2px solid #2563eb", labelFor(state.selected), mark ? String(mark.n) : "");
+      box(state.selected, { width: "2px", style: "solid" }, labelFor(state.selected), mark ? String(mark.n) : "", theme);
     }
   }
 

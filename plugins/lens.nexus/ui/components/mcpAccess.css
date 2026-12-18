@@ -1,0 +1,297 @@
+/* T-1156: MCP Hub access management (By agent, By tool, Can X call Y?, History).
+ * Pure Lens design tokens; responsive at 630px and 736px pane widths. */
+@layer lens-features {
+  .nx-mcp-page {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-4);
+  }
+
+  .nx-mcp-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-3);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    border-radius: var(--lens-radius-md);
+    border: 1px solid var(--lens-border-default);
+    background: var(--lens-bg-tertiary);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-sm);
+  }
+  .nx-mcp-banner[data-tone="error"] {
+    border-color: color-mix(in srgb, var(--lens-status-danger) 42%, var(--lens-border-default));
+    color: var(--lens-text-primary);
+  }
+
+  /* Always-visible "Can X call Y?" effective check */
+  .nx-mcp-check-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--lens-space-3);
+  }
+  .nx-mcp-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    min-width: 0;
+  }
+  .nx-mcp-field > span {
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+    font-weight: 500;
+  }
+  .nx-mcp-verdict {
+    margin-top: var(--lens-space-3);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-3);
+    padding: var(--lens-space-3);
+    border-radius: var(--lens-radius-md);
+    border: 1px solid var(--lens-border-default);
+    background: var(--lens-bg-tertiary);
+  }
+  .nx-mcp-verdict[data-verdict="allow"] {
+    border-color: color-mix(in srgb, var(--lens-good) 40%, var(--lens-border-default));
+  }
+  .nx-mcp-verdict[data-verdict="deny"] {
+    border-color: color-mix(in srgb, var(--lens-status-danger) 40%, var(--lens-border-default));
+  }
+  .nx-mcp-verdict-copy {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    min-width: 0;
+  }
+  .nx-mcp-verdict-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+  .nx-mcp-verdict-copy strong {
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .nx-mcp-verdict-copy small {
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    overflow-wrap: anywhere;
+  }
+
+  /* Toolbar inside By agent / By tool / History */
+  .nx-mcp-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--lens-space-3);
+    margin-bottom: var(--lens-space-3);
+  }
+  .nx-mcp-toolbar-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--lens-space-2);
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .nx-mcp-toolbar-controls .nx-mcp-field {
+    flex: 1 1 11rem;
+    max-width: 18rem;
+  }
+  .nx-mcp-toolbar-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  /* 3-state Allow / Deny / Default segmented control */
+  .nx-mcp-tri {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.125rem;
+    border-radius: var(--lens-radius-md);
+    border: 1px solid var(--lens-border-default);
+    background: var(--lens-bg-tertiary);
+    flex: none;
+  }
+  .nx-mcp-tri button {
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    color: var(--lens-text-secondary);
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    font-weight: 500;
+    padding: 0.25rem 0.5625rem;
+    line-height: 1.3;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .nx-mcp-tri button:hover:not(:disabled) {
+    color: var(--lens-text-primary);
+  }
+  .nx-mcp-tri button:focus-visible {
+    outline: 2px solid var(--lens-focus-ring);
+    outline-offset: 1px;
+  }
+  .nx-mcp-tri button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .nx-mcp-tri button[aria-pressed="true"] {
+    background: var(--lens-surface-raised);
+    color: var(--lens-text-primary);
+    box-shadow: inset 0 0 0 1px var(--lens-border-strong);
+  }
+  .nx-mcp-tri button[data-choice="allow"][aria-pressed="true"] {
+    color: var(--lens-good);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lens-good) 45%, var(--lens-border-default));
+  }
+  .nx-mcp-tri button[data-choice="deny"][aria-pressed="true"] {
+    color: var(--lens-status-danger);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lens-status-danger) 45%, var(--lens-border-default));
+  }
+
+  /* Provider & tool rows */
+  .nx-mcp-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+  }
+  .nx-mcp-card {
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-bg-secondary);
+    padding: var(--lens-space-3);
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+  }
+  .nx-mcp-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-3);
+    min-width: 0;
+  }
+  .nx-mcp-row-main {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .nx-mcp-row-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+  }
+  .nx-mcp-row-title strong {
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .nx-mcp-row-title code {
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+    overflow-wrap: anywhere;
+  }
+  .nx-mcp-row-sub {
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    overflow-wrap: anywhere;
+  }
+  .nx-mcp-disclosure {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    align-self: flex-start;
+    border: 0;
+    background: transparent;
+    padding: 0.125rem 0;
+    color: var(--lens-text-secondary);
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    cursor: pointer;
+  }
+  .nx-mcp-disclosure:hover {
+    color: var(--lens-text-primary);
+  }
+  .nx-mcp-tools {
+    border-top: 1px solid var(--lens-border-subtle);
+    padding-top: var(--lens-space-2);
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+  }
+  .nx-mcp-tool-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-3);
+    padding: var(--lens-space-2) var(--lens-space-2);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-bg-tertiary);
+    min-width: 0;
+  }
+  .nx-mcp-tool-row code {
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  /* Audit history rows */
+  .nx-mcp-audit-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+  }
+  .nx-mcp-audit-note {
+    margin: 0;
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  /* Narrow-pane responsiveness (736px and 630px contract) */
+  @container nx-dash (max-width: 46rem) {
+    .nx-mcp-check-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .nx-mcp-verdict {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+  }
+  @container nx-dash (max-width: 40rem) {
+    .nx-mcp-check-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .nx-mcp-row,
+    .nx-mcp-tool-row {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+    .nx-mcp-toolbar {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .nx-mcp-toolbar-controls .nx-mcp-field {
+      max-width: none;
+    }
+  }
+}

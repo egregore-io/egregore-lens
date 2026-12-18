@@ -10,6 +10,7 @@ import { surfaceUserActionError } from "@/stores/userActions";
 import { Button, IconButton, Input } from "@/ui/design/primitives";
 
 export function AddressBar({
+  ariaKeyShortcuts,
   ariaLabel,
   autoFocus = false,
   copiedLabel,
@@ -25,6 +26,7 @@ export function AddressBar({
   trailing,
   validate,
 }: {
+  ariaKeyShortcuts?: string;
   ariaLabel: string;
   autoFocus?: boolean;
   copiedLabel?: string;
@@ -123,6 +125,7 @@ export function AddressBar({
     <form className="file-path-bar" onSubmit={submit}>
       {leading}
       <Input
+        aria-keyshortcuts={ariaKeyShortcuts}
         aria-label={ariaLabel}
         autoFocus={autoFocus}
         value={draft}

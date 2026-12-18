@@ -1,4 +1,14 @@
-import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import type { LayoutPort } from "@/ports";
 import type {
   RegionChromeContract,
@@ -10,18 +20,26 @@ import {
   type RegionId,
   type RegionLayout,
   type SurfaceInstance,
+  type TileLeaf,
   type TileNode,
 } from "@/ui/workbench/protocol";
 import { placementForRegion, usesRailStripSeat } from "@/ui/workbench/frame/surfaceFrameLayout";
+import type { SurfaceFramePanel } from "@/ui/workbench/frame/SurfaceFrame";
 import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 
 import { SplitHandle } from "./SplitHandle";
 import { TileFrame } from "./TileFrame";
 import { PaneTabStrip } from "./PaneTabStrip";
+import { RegionErrorBoundary } from "./RegionErrorBoundary";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { usePhoneDrawerClose } from "./PhoneDrawerContext";
 import { leafTabIds, paneShowsTabStrip } from "@/ui/workbench/protocol/paneTabs";
 import { isPaneTabDragActive, subscribePaneTabDrag } from "./paneTabStripModel";
+import {
+  createWarmTabRegistry,
+  defaultWarmTabLimits,
+  useWarmTabRegistryOptional,
+} from "./warmTabs";
 import "./tiling.css";
 
 export type SurfaceRenderContext = {
@@ -89,6 +107,174 @@ export function isWorkAreaRegion(regionId: RegionId): boolean {
 }
 
 
+const WarmTabBody = memo(
+  function WarmTabBody({
+    surface,
+    renderContext,
+    renderSurface,
+  }: {
+    surface: SurfaceInstance;
+    active: boolean;
+    renderContext: SurfaceRenderContext;
+    renderSurface: RenderSurface;
+  }) {
+    return (
+      <RegionErrorBoundary label={`Surface ${surface.id}`} resetKey={surface.id}>
+        {renderSurface(surface, renderContext)}
+      </RegionErrorBoundary>
+    );
+  },
+  (prev, next) =>
+    !prev.active &&
+    !next.active &&
+    prev.surface === next.surface &&
+    prev.renderContext.regionId === next.renderContext.regionId &&
+    prev.renderContext.frame === next.renderContext.frame,
+);
+
+function TiledLeafView({
+  chrome,
+  renderContext,
+  node,
+  port,
+  renderSurface,
+  activeSurfaceId,
+  isRoot,
+  companionOf,
+  tabDragActive,
+  phone,
+  inDrawer,
+}: {
+  chrome?: RegionChromeContract;
+  renderContext: SurfaceRenderContext;
+  node: TileLeaf;
+  port: LayoutPort;
+  renderSurface: RenderSurface;
+  activeSurfaceId: string | null;
+  isRoot: boolean;
+  companionOf?: string;
+  tabDragActive: boolean;
+  phone: boolean;
+  inDrawer: boolean;
+}) {
+  const sharedRegistry = useWarmTabRegistryOptional();
+  const [localRegistry] = useState(createWarmTabRegistry);
+  const registry = sharedRegistry ?? localRegistry;
+
+  const tabSurfaceIds = leafSurfaceIds(node);
+  const tabIdsKey = tabSurfaceIds.join("\0");
+  const maximizedSurfaceId = port.state.maximized?.surfaceId;
+  // Keep the maximized surface pinned as the leaf's mounted child even if
+  // another background tab in this leaf becomes active while expanded, so
+  // switching rail tabs never unmounts the expanded pane or drops its draft.
+  const visibleSurfaceId =
+    maximizedSurfaceId && tabSurfaceIds.includes(maximizedSurfaceId)
+      ? maximizedSurfaceId
+      : activeSurfaceId && tabSurfaceIds.includes(activeSurfaceId)
+        ? activeSurfaceId
+        : node.surfaceId;
+  const surface = surfaceForDisplay(port.state.surfaces[visibleSurfaceId]);
+
+  const subscribeLeaf = useCallback(
+    (listener: () => void) => registry.subscribeLeaf(node.id, listener),
+    [registry, node.id],
+  );
+  const readMountedIds = useCallback(
+    () =>
+      surface
+        ? registry.readLeaf(node.id, surface.id, tabSurfaceIds)
+        : (EMPTY_IDS as readonly string[]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [registry, node.id, surface?.id, tabIdsKey],
+  );
+  const mountedIds = useSyncExternalStore(subscribeLeaf, readMountedIds, readMountedIds);
+
+  const limits = useMemo(() => defaultWarmTabLimits(phone), [phone]);
+  useLayoutEffect(() => {
+    if (!surface) return;
+    registry.commitLeafVisit(
+      node.id,
+      surface.id,
+      tabSurfaceIds,
+      (id) => port.state.surfaces[id]?.kind,
+      limits,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registry, node.id, surface?.id, surface?.kind, tabIdsKey, limits]);
+
+  useEffect(() => {
+    return () => {
+      registry.releaseLeaf(node.id);
+    };
+  }, [registry, node.id]);
+
+  if (!surface) return null;
+
+  const isMaximized = port.state.maximized?.surfaceId === surface.id;
+  const placement = placementForRegion(renderContext.regionId, isRoot);
+  const workArea = isWorkAreaRegion(renderContext.regionId);
+
+  const warmPanels: SurfaceFramePanel[] = [];
+  for (const id of mountedIds) {
+    const tabSurface = surfaceForDisplay(port.state.surfaces[id]);
+    if (!tabSurface) continue;
+    const isPanelActive = tabSurface.id === surface.id;
+    warmPanels.push({
+      id: tabSurface.id,
+      active: isPanelActive,
+      content: (
+        <WarmTabBody
+          surface={tabSurface}
+          active={isPanelActive}
+          renderContext={renderContext}
+          renderSurface={renderSurface}
+        />
+      ),
+    });
+  }
+
+  // Keep the exact same React fiber mounted across Normal <-> Expand <-> Restore
+  // and across bounded tab switches (T-1827) so local pane state (unsaved
+  // editor drafts, scroll offsets, browser guests, Ghostty terminals) survives.
+  return (
+    <div
+      className={
+        isMaximized
+          ? "lens-tile-slot lens-tile-maximized-layer"
+          : "lens-tile-slot"
+      }
+      data-region={isMaximized ? renderContext.regionId : undefined}
+      data-current-pane={isMaximized || surface.id === activeSurfaceId || undefined}
+    >
+      <TileFrame
+        chrome={chrome}
+        surface={surface}
+        active={isMaximized || surface.id === activeSurfaceId}
+        regionId={renderContext.regionId}
+        placement={placement}
+        port={port}
+        // A work-area pane seats its tabs inside its frame row.
+        // Alone in the right rail (no pair), the row is seated at the end
+        // of the rail's tab strip, which is the rail's header (v23 B-074).
+        // Expanded, a rail pane keeps its own row so Restore is on it.
+        seat={inDrawer || (!phone && placement === "rail" && isRoot && !isMaximized && usesRailStripSeat(surface)) ? "header" : "tile"}
+        tabStrip={
+          !phone && workArea && paneShowsTabStrip(port.state, node, tabDragActive) ? (
+            <PaneTabStrip leaf={node} port={port} visibleSurfaceId={surface.id} />
+          ) : undefined
+        }
+        dropLeafId={workArea ? node.id : undefined}
+        companionOf={phone ? undefined : companionOf}
+        expanded={isMaximized}
+        onFocus={() => port.focusSurface(surface.id)}
+        warmPanels={warmPanels}
+      />
+    </div>
+  );
+}
+
+const EMPTY_IDS: readonly string[] = Object.freeze([]);
+
 // Recursive renderer for a region's tile tree. It mounts leaves through
 // TileFrame and splits through two panes plus a SplitHandle. All structural
 // commands route to LayoutPort (through the frame's one action list); this
@@ -120,60 +306,21 @@ export function TiledRegion({
   const phone = usePhoneLayout();
   const inDrawer = !!usePhoneDrawerClose();
   if (isTileLeaf(node)) {
-    const tabSurfaceIds = leafSurfaceIds(node);
-    const maximizedSurfaceId = port.state.maximized?.surfaceId;
-    // Keep the maximized surface pinned as the leaf's mounted child even if
-    // another background tab in this leaf becomes active while expanded, so
-    // switching rail tabs never unmounts the expanded pane or drops its draft.
-    const visibleSurfaceId =
-      maximizedSurfaceId && tabSurfaceIds.includes(maximizedSurfaceId)
-        ? maximizedSurfaceId
-        : activeSurfaceId && tabSurfaceIds.includes(activeSurfaceId)
-          ? activeSurfaceId
-          : node.surfaceId;
-    const surface = surfaceForDisplay(port.state.surfaces[visibleSurfaceId]);
-    if (!surface) return null;
-    const isMaximized = port.state.maximized?.surfaceId === surface.id;
-    const placement = placementForRegion(renderContext.regionId, isRoot);
-    const workArea = isWorkAreaRegion(renderContext.regionId);
-    // Keep the exact same React fiber mounted across Normal <-> Expand <-> Restore
-    // so local pane state (unsaved editor drafts, browser guests, Ghostty terminals)
-    // is preserved without double-mounting.
     return (
-      <div
-        className={
-          isMaximized
-            ? "lens-tile-slot lens-tile-maximized-layer"
-            : "lens-tile-slot"
-        }
-        data-region={isMaximized ? renderContext.regionId : undefined}
-        data-current-pane={isMaximized || surface.id === activeSurfaceId || undefined}
-      >
-        <TileFrame
-          chrome={chrome}
-          surface={surface}
-          active={isMaximized || surface.id === activeSurfaceId}
-          regionId={renderContext.regionId}
-          placement={placement}
-          port={port}
-          // A work-area pane seats its tabs inside its frame row.
-          // Alone in the right rail (no pair), the row is seated at the end
-          // of the rail's tab strip, which is the rail's header (v23 B-074).
-          // Expanded, a rail pane keeps its own row so Restore is on it.
-          seat={inDrawer || (!phone && placement === "rail" && isRoot && !isMaximized && usesRailStripSeat(surface)) ? "header" : "tile"}
-          tabStrip={
-            !phone && workArea && paneShowsTabStrip(port.state, node, tabDragActive) ? (
-              <PaneTabStrip leaf={node} port={port} visibleSurfaceId={surface.id} />
-            ) : undefined
-          }
-          dropLeafId={workArea ? node.id : undefined}
-          companionOf={phone ? undefined : companionOf}
-          expanded={isMaximized}
-          onFocus={() => port.focusSurface(surface.id)}
-        >
-          {renderSurface(surface, renderContext)}
-        </TileFrame>
-      </div>
+      <TiledLeafView
+        key={node.id}
+        chrome={chrome}
+        renderContext={renderContext}
+        node={node}
+        port={port}
+        renderSurface={renderSurface}
+        activeSurfaceId={activeSurfaceId}
+        isRoot={isRoot}
+        companionOf={companionOf}
+        tabDragActive={tabDragActive}
+        phone={phone}
+        inDrawer={inDrawer}
+      />
     );
   }
 

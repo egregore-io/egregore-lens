@@ -28,6 +28,7 @@ import {
 import type { ThemePresetMeta } from "@/runtime";
 import { ThemeScreen } from "./ThemeScreen";
 import bundledThemes from "./bundledThemes.json";
+import "./nativeSettings.css";
 import { Button, Input, Select } from "@/ui/design/primitives";
 import { ModalDialog, PromptDialog } from "@/ui/design/patterns";
 import { useSettings, useThemeLoader } from "@/stores/workbench/appChrome";

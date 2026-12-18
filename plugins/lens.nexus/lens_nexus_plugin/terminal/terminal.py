@@ -336,11 +336,13 @@ def subprocess_env() -> dict[str, str]:
 
 
 class SubprocessTerminalAttach(_DeferredReader):
-    """A local pty hosting a CLI (codex policy: `nexus attach <name>`).
+    """A local pty hosting a CLI (codex policy: `nexus attach <name>` / `nexus pty-attach`).
 
-    Same emit surface as TerminalAttach (output/error/exit events, base64
-    chunks; resize applied via TIOCSWINSZ), so the renderer cannot tell the
-    lanes apart.
+    Emits output/error/exit events (base64 chunks) and applies wrapper PTY
+    viewport geometry via TIOCSWINSZ + SIGWINCH. Unlike `TerminalAttach`
+    (which relays stream-ordered daemon `FRAME_RESIZE` frames), this wrapper
+    never fabricates synthetic `resize` events on local ioctl/SIGWINCH because
+    wrapper geometry is not proof of ordered inner-daemon acknowledgement.
     """
 
     def __init__(self, attach_id: str, emit: EmitFn) -> None:
@@ -350,7 +352,6 @@ class SubprocessTerminalAttach(_DeferredReader):
         self._seq = 0
         self._pid: int | None = None
         self._fd: int | None = None
-        self._initial_size: tuple[int, int] | None = None
 
     @classmethod
     async def spawn(
@@ -390,7 +391,6 @@ class SubprocessTerminalAttach(_DeferredReader):
                 )
             except OSError:
                 pass
-            self._initial_size = (cols, rows)
         os.set_blocking(fd, False)
         return self
 
@@ -403,10 +403,6 @@ class SubprocessTerminalAttach(_DeferredReader):
         ready = asyncio.Event()
         loop.add_reader(self._fd, ready.set)
         try:
-            if self._initial_size is not None:
-                cols, rows = self._initial_size
-                self._initial_size = None
-                self._next({"kind": "resize", "cols": cols, "rows": rows})
             while True:
                 await ready.wait()
                 ready.clear()
@@ -490,7 +486,9 @@ class SubprocessTerminalAttach(_DeferredReader):
                 os.kill(self._pid, signal.SIGWINCH)
             except ProcessLookupError:
                 pass
-        self._next({"kind": "resize", "cols": cols, "rows": rows})
+        # Do not emit a synthetic `resize` event here: wrapper TIOCSWINSZ /
+        # SIGWINCH only updates the local wrapper viewport and is not an
+        # ordered daemon resize acknowledgement ahead of unread child output.
 
     async def _close(self) -> None:
         if self._task is not None:

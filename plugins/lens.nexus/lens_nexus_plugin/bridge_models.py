@@ -901,6 +901,21 @@ class NexusInboxTimesResult(_Camel):
     times: dict[StrictStr, StrictInt]
 
 
+class NexusDmRecencyArgs(_GatewaySelectorArgs):
+    """`dm_recency` (T-1817): when the operator last exchanged a DM with each
+    named member, on this Gateway and so across devices. Bounded per call."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
+    names: list[Annotated[StrictStr, Field(min_length=1, max_length=512)]] = Field(min_length=1, max_length=4096)
+
+
+class NexusDmRecencyResult(_Camel):
+    gateway_url: StrictStr = Field(alias="gatewayUrl")
+    #: Member name to the time (ms) of the newest DM either way; a member the
+    #: operator never exchanged a DM with is absent.
+    times: dict[StrictStr, StrictInt]
+
+
 class NexusInboxSeenArgs(_GatewaySelectorArgs):
     """`inbox_seen`: items the operator opened (``read``) or, a failed
     delivery, dismissed, in one agent chat's lane inbox; or (``anchor``, one
@@ -1872,8 +1887,17 @@ class NexusObserveArgs(_GatewaySelectorArgs):
         default=None, alias="sourceGeneration", max_length=256
     )
     observer_epoch: int | None = Field(default=None, alias="observerEpoch", ge=0)
+    observer_client_id: StrictStr | None = Field(
+        default=None, alias="observerClientId", max_length=128
+    )
     # Optional original submission selector for queue_snapshot only, never a resend.
     client_message_id: str | None = Field(default=None, alias="clientMessageId")
+
+
+class NexusObserveReleaseClientArgs(_Camel):
+    observer_client_id: StrictStr = Field(
+        alias="observerClientId", min_length=1, max_length=128
+    )
 
 
 class NexusReconciledSubmission(_Camel):
@@ -2543,3 +2567,167 @@ NexusRemoteAccessSettingsResult = RemoteAccessSettingsResult
 NexusOwnerAuthStateResult = OwnerAuthState
 NexusOwnerSignupChallengeResult = OwnerSignupChallengeResult
 NexusOwnerSignupRegisterResult = OwnerSignupRegisterResult
+
+
+# -- Nexus-owned MCP Hub access grants (T-921 / T-1156) -----------------------
+
+McpGrantEffect = Literal["allow", "deny"]
+
+
+class _McpGrantsScopeArgs(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", min_length=1, max_length=512
+    )
+    expected_source_generation: StrictStr | None = Field(
+        default=None, alias="expectedSourceGeneration", min_length=1, max_length=256
+    )
+
+
+class NexusMcpGrantsListArgs(_McpGrantsScopeArgs):
+    agent: StrictStr | None = Field(default=None, min_length=1, max_length=256)
+    provider: StrictStr | None = Field(default=None, min_length=1, max_length=256)
+
+
+class NexusMcpGrantsSetArgs(_McpGrantsScopeArgs):
+    agent: StrictStr = Field(min_length=1, max_length=256)
+    target: StrictStr = Field(min_length=1, max_length=256)
+    note: StrictStr | None = Field(default=None, max_length=512)
+    expected_revision: StrictInt | None = Field(
+        default=None, alias="expectedRevision", ge=0
+    )
+
+
+class NexusMcpGrantsResetArgs(_McpGrantsScopeArgs):
+    agent: StrictStr = Field(min_length=1, max_length=256)
+    target: StrictStr | None = Field(default=None, min_length=1, max_length=256)
+    expected_revision: StrictInt | None = Field(
+        default=None, alias="expectedRevision", ge=0
+    )
+
+
+class NexusMcpGrantsEffectiveArgs(_McpGrantsScopeArgs):
+    agent: StrictStr = Field(min_length=1, max_length=256)
+
+
+class NexusMcpGrantsAuditArgs(_McpGrantsScopeArgs):
+    limit: StrictInt | None = Field(default=None, ge=1, le=200)
+
+
+class NexusMcpGrantEntry(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="ignore"
+    )
+
+    agent_id: StrictStr = Field(alias="agentId")
+    agent_name: StrictStr | None = Field(default=None, alias="agentName")
+    target: StrictStr
+    effect: McpGrantEffect
+    updated_at: StrictInt = Field(alias="updatedAt")
+    updated_by: StrictStr = Field(alias="updatedBy")
+    note: StrictStr | None = None
+
+
+class NexusMcpGrantListResult(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="ignore"
+    )
+
+    revision: StrictInt
+    default_policy: StrictStr = Field(alias="defaultPolicy")
+    updated_at: StrictInt | None = Field(default=None, alias="updatedAt")
+    grants: list[NexusMcpGrantEntry] = Field(default_factory=list)
+
+
+class NexusMcpGrantMutationResult(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="ignore"
+    )
+
+    revision: StrictInt
+    entry: NexusMcpGrantEntry
+    changed: StrictBool
+
+
+class NexusMcpGrantResetResult(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="ignore"
+    )
+
+    revision: StrictInt
+    agent_id: StrictStr = Field(alias="agentId")
+    agent_name: StrictStr | None = Field(default=None, alias="agentName")
+    removed_count: StrictInt = Field(alias="removedCount")
+
+
+class NexusMcpGrantEffectiveTool(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="ignore"
+    )
+
+    tool_id: StrictStr = Field(alias="toolId")
+    wire_name: StrictStr = Field(alias="wireName")
+    allowed: StrictBool
+    effect: McpGrantEffect
+    reason: StrictStr
+    matched_target: StrictStr | None = Field(default=None, alias="matchedTarget")
+    is_override: StrictBool = Field(alias="isOverride")
+
+
+class NexusMcpGrantEffectiveProvider(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="ignore"
+    )
+
+    provider_id: StrictStr = Field(alias="providerId")
+    display_name: StrictStr = Field(alias="displayName")
+    online: StrictBool
+    allowed: StrictBool
+    effect: McpGrantEffect
+    reason: StrictStr
+    matched_target: StrictStr | None = Field(default=None, alias="matchedTarget")
+    is_override: StrictBool = Field(alias="isOverride")
+    tools: list[NexusMcpGrantEffectiveTool] = Field(default_factory=list)
+
+
+class NexusMcpGrantEffectiveResult(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="ignore"
+    )
+
+    revision: StrictInt
+    agent_id: StrictStr = Field(alias="agentId")
+    agent_name: StrictStr | None = Field(default=None, alias="agentName")
+    origin: StrictStr
+    default_policy: StrictStr = Field(alias="defaultPolicy")
+    overrides: list[NexusMcpGrantEntry] = Field(default_factory=list)
+    providers: list[NexusMcpGrantEffectiveProvider] = Field(default_factory=list)
+
+
+class NexusMcpGrantAuditEntry(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="ignore"
+    )
+
+    revision: StrictInt
+    at: StrictInt
+    actor: StrictStr
+    op: StrictStr
+    agent_id: StrictStr = Field(alias="agentId")
+    agent_name: StrictStr | None = Field(default=None, alias="agentName")
+    target: StrictStr | None = None
+    effect: McpGrantEffect | None = None
+    removed_count: StrictInt | None = Field(default=None, alias="removedCount")
+    note: StrictStr | None = None
+
+
+class NexusMcpGrantAuditResult(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="ignore"
+    )
+
+    revision: StrictInt
+    entries: list[NexusMcpGrantAuditEntry] = Field(default_factory=list)

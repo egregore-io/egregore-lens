@@ -84,6 +84,7 @@ class MediaAttachment(BaseModel):
     media_kind: str | None = None
     mime_type: str | None = None
     label: str | None = None
+    bytes: int | None = None
     original_path: str | None = None
     copied_path: str | None = None
     thumb_path: str | None = None

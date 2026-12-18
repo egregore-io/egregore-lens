@@ -314,3 +314,37 @@ async def test_members_includes_offline_exact_sessions_after_restart(wrapped):
     assert [(row.agent_id, row.session_id, row.presence) for row in page.members] == [("a_bravo", "s_bravo", "offline")]
     assert len(seen) == 1
     assert dict(seen[0].url.params) == {"includeOffline": "true"}
+
+
+@pytest.mark.asyncio
+async def test_dm_recency_one_request_both_directions() -> None:
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, dict(request.url.params)))
+        return httpx.Response(200, json={"peers": [
+            {"name": "bravo", "when": 1700, "fromMe": True},
+            {"name": "bravo", "when": 1300, "fromMe": False},
+            {"name": "atlas", "when": 1100, "fromMe": False},
+        ]}, request=request)
+
+    nexus = Nexus(gateway="http://127.0.0.1:4551", bearer="token", client_transport=httpx.MockTransport(handler))
+    assert await nexus.messages.dm_recency("owner") == {"bravo": 1700, "atlas": 1100}
+    assert seen == [("/api/v1/dms/recency", {"me": "owner"})]
+
+
+@pytest.mark.asyncio
+async def test_dm_recency_peers_preserves_message_and_direction_fields() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"peers": [
+            {"name": "bravo", "agentId": "a_bravo", "when": 1700, "messageId": "m_2", "fromMe": False},
+            {"name": "atlas", "agentId": None, "when": 1100, "messageId": "m_1", "fromMe": True},
+        ]}, request=request)
+
+    nexus = Nexus(gateway="http://127.0.0.1:4551", bearer="token", client_transport=httpx.MockTransport(handler))
+    peers = await nexus.messages.dm_recency_peers("owner")
+
+    assert peers == [
+        {"name": "bravo", "agentId": "a_bravo", "when": 1700, "messageId": "m_2", "fromMe": False},
+        {"name": "atlas", "agentId": None, "when": 1100, "messageId": "m_1", "fromMe": True},
+    ]

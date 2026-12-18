@@ -21,7 +21,7 @@ html[data-lens-phone] {
     height: 44px; margin: 8px 16px 4px; padding: 0 14px;
     border-radius: var(--lens-radius-xl);
     background: var(--lens-bg-hover); color: var(--lens-text-muted);
-    font-size: 16px;
+    font-size: max(16px, 1rem);
     & svg { width: 18px; height: 18px; flex: none; }
     & input {
       flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0;
@@ -41,11 +41,11 @@ html[data-lens-phone] {
     display: flex; justify-content: space-between;
     padding: 12px 10px 6px;
     background: var(--lens-bg-tertiary);
-    font-size: 13px; font-weight: 600; color: var(--lens-text-muted);
+    font-size: 0.8125rem; font-weight: 600; color: var(--lens-text-muted);
     & span { font-weight: 400; }
   }
   & .lens-agent-switcher-empty {
-    margin: 0; padding: 12px 10px; font-size: 14px; color: var(--lens-text-muted);
+    margin: 0; padding: 12px 10px; font-size: 0.875rem; color: var(--lens-text-muted);
   }
   & .lens-agent-switcher-row {
     display: flex; align-items: center;
@@ -75,30 +75,31 @@ html[data-lens-phone] {
   }
   & .lens-agent-switcher-name {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    font-size: 16px; font-weight: 540; color: var(--lens-text-primary);
+    font-size: 1rem; font-weight: 540; color: var(--lens-text-primary);
   }
   & .lens-agent-switcher-row[data-dim] .lens-agent-switcher-name { color: var(--lens-text-secondary); }
   & .lens-agent-switcher-line {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    font-size: 13px; color: var(--lens-text-muted);
+    font-size: 0.8125rem; color: var(--lens-text-muted);
   }
   & .lens-agent-switcher-trail {
     flex: none; display: flex; align-items: center; gap: 6px; color: var(--lens-text-muted);
-    & .nx-agent-waiting-mark { font-size: 11px; }
+    & .nx-agent-waiting-mark { font-size: 0.6875rem; }
     & .nx-agent-waiting-mark svg { width: 16px; height: 16px; }
   }
   & .lens-agent-switcher-pill {
-    min-width: 20px; height: 20px; padding: 0 6px;
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 20px; min-height: 20px; padding: 0 6px;
     border-radius: var(--lens-radius-full);
     background: var(--lens-accent); color: var(--lens-text-on-accent);
-    font: 560 11px/20px var(--lens-font-mono); text-align: center;
+    font: 560 0.6875rem/1.2 var(--lens-font-mono); text-align: center;
   }
   & .lens-agent-switcher-dot {
     width: 7px; height: 7px; border-radius: var(--lens-radius-full); background: var(--lens-accent);
   }
   & .lens-agent-switcher-now {
     display: inline-flex; align-items: center; gap: 4px;
-    font-size: 12px; color: var(--lens-text-secondary);
+    font-size: 0.75rem; color: var(--lens-text-secondary);
     & svg { width: 16px; height: 16px; }
   }
   & .lens-agent-switcher-settings {

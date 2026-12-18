@@ -160,7 +160,7 @@ function samePaletteItems(
 }
 
 /**
- * Window-lifetime projection of Nexus people/agents and channels into the
+ * Window-lifetime projection of Nexus commands, people and channels into the
  * workbench Command Palette (Ctrl/Cmd+K).
  */
 export function createPaletteItemSource(ui: NexusUi): PaletteItemSource & {
@@ -173,6 +173,23 @@ export function createPaletteItemSource(ui: NexusUi): PaletteItemSource & {
     store.getSnapshot().conversationRevisions;
   let snapshot: readonly PaletteItem[] = NO_ITEMS;
   let active = true;
+  let request = 0;
+  // Adding the first account must work before the roster has loaded.
+  const commands: readonly PaletteItem[] = [{
+    id: "add-account",
+    kind: "command",
+    label: "Add account",
+    hint: "Nexus",
+    keywords: ["Nexus", "accounts", "sign in", "login"],
+    run() {
+      if (!active) return;
+      ui.ctx.nav.openSurface("nexus", {
+        view: "manager",
+        section: "accounts",
+        addAccountRequest: String(++request),
+      }, { title: "Nexus" });
+    },
+  }];
 
   function emit(): void {
     for (const listener of listeners) listener();
@@ -249,8 +266,8 @@ export function createPaletteItemSource(ui: NexusUi): PaletteItemSource & {
     const live = currentPaletteSource(store);
     syncConversationRevisions(live);
     if (!live) {
-      if (snapshot !== NO_ITEMS) {
-        snapshot = NO_ITEMS;
+      if (snapshot !== commands) {
+        snapshot = commands;
         emit();
       }
       return;
@@ -396,7 +413,7 @@ export function createPaletteItemSource(ui: NexusUi): PaletteItemSource & {
       }
     }
 
-    const next = items.length ? items : NO_ITEMS;
+    const next = items.length ? [...items, ...commands] : commands;
     if (samePaletteItems(snapshot, next)) return;
     snapshot = next;
     emit();

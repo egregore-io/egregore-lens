@@ -14,6 +14,9 @@ import {
   type ExtensionSurfaceRenderProps,
 } from "@/ui/extensions/host";
 import { CopyAlias } from "./ActionBoardShared";
+import "./action-board.css";
+import "./action-board-mobile.css";
+import "./ticketPage.css";
 
 const DECISION_REF = /^D-[1-9]\d*$/;
 const THREAD_REF = /^TH-[1-9]\d*$/;

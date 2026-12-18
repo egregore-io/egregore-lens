@@ -7,7 +7,9 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from functools import lru_cache
+import hashlib
 import logging
+import os
 from pathlib import Path
 import re
 import time
@@ -16,9 +18,10 @@ import uuid
 from lens.domains.projects import nerve_history as nh
 from lens.domains.projects._helpers import _project_internal_workspace_dir, _read_project, _validate_project_id
 from lens.schemas.projects import (
-    ProjectDocSummary, ProjectPageDiffArgs, ProjectPageDiffResult, ProjectPageEnrollArgs, ProjectPageEnrollResult,
+    ProjectDocSummary, ProjectPageCaptureOutcome, ProjectPageCapturePendingResult, ProjectPageDiffArgs,
+    ProjectPageDiffResult, ProjectPageEnrollArgs, ProjectPageEnrollResult, ProjectPageFinishPartialArgs,
     ProjectPageHistoryArgs, ProjectPageHistoryResult, ProjectPageInventoryArgs,
-    ProjectPageInventoryResult,
+    ProjectPageInventoryResult, ProjectPageStateResult,
 )
 
 _log = logging.getLogger(__name__)
@@ -46,6 +49,103 @@ def project_page_enroll(body: ProjectPageEnrollArgs) -> ProjectPageEnrollResult:
     return ProjectPageEnrollResult(
         status=result.status, reason=result.reason, baseline_commit=result.baseline_commit, deferred=result.deferred,
     )
+
+
+def project_page_state(body: ProjectPageInventoryArgs) -> ProjectPageStateResult:
+    home = _home(body.project_id)
+    state = nh.repository_state(home, runner=nh.GitRunner(home))
+    return ProjectPageStateResult.model_validate(state, from_attributes=True)
+
+
+def project_page_capture_pending(body: ProjectPageInventoryArgs) -> ProjectPageCapturePendingResult:
+    home = _home(body.project_id)
+    outcomes = nh.capture_pending(home, runner=nh.GitRunner(home))
+    return ProjectPageCapturePendingResult(
+        outcomes=[ProjectPageCaptureOutcome.model_validate(o, from_attributes=True) for o in outcomes],
+    )
+
+
+def project_page_finish_partial(body: ProjectPageFinishPartialArgs) -> ProjectPageCaptureOutcome:
+    home = _home(body.project_id)
+    outcome = nh.finish_partial(home, body.action_id, confirmed=body.confirmed, runner=nh.GitRunner(home))
+    return ProjectPageCaptureOutcome.model_validate(outcome, from_attributes=True)
+
+
+def project_page_observe(body: ProjectPageInventoryArgs) -> ProjectPageCapturePendingResult:
+    home = _home(body.project_id)
+    outcomes = nh.observe(home, runner=nh.GitRunner(home))
+    return ProjectPageCapturePendingResult(
+        outcomes=[ProjectPageCaptureOutcome.model_validate(o, from_attributes=True) for o in outcomes],
+    )
+
+
+def _files_action_id(action_id: str | None) -> str:
+    if isinstance(action_id, str) and nh._ACTION_ID.match(action_id):
+        return action_id
+    if isinstance(action_id, str) and action_id.strip():
+        return "files-" + hashlib.sha256(action_id.encode("utf-8")).hexdigest()[:24]
+    return uuid.uuid4().hex
+
+
+def begin_files_save(raw_path: str) -> tuple[Path, str, nh.SaveBase] | None:
+    """Take a read-only C45 SaveBase before Files publishes a project document (section 5.6)."""
+    try:
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return None
+        from lens.domains.workspace.project_documents import project_document_target
+
+        canonical = os.path.realpath(raw_path)
+        target = project_document_target(canonical)
+        if target is None:
+            return None
+        project_id, kind, slug = target
+        rel = f"{kind}/{slug}.md"
+        if nh._string_reason(rel):
+            return None
+        home = _project_internal_workspace_dir(project_id)
+        base = nh.save_base(home, rel, runner=nh.GitRunner(home))
+        return home, rel, base
+    except Exception:
+        return None
+
+
+def finish_files_save(
+    pending: tuple[Path, str, nh.SaveBase] | None,
+    saved_path: str,
+    data: bytes,
+    action_id: str | None,
+) -> str | None:
+    """Capture a confirmed Files save as a local_user commit; never fails or undoes the save."""
+    if pending is None:
+        return None
+    home, rel, base = pending
+    if base.repository is None:
+        return None
+    try:
+        from lens.domains.workspace.project_documents import project_document_target
+
+        target = project_document_target(saved_path)
+        if target is None:
+            return None
+        project_id, kind, slug = target
+        expected_home = _project_internal_workspace_dir(project_id)
+        if os.path.abspath(expected_home) != os.path.abspath(home) or f"{kind}/{slug}.md" != rel:
+            return None
+        result = nh.capture_save(
+            home, rel, data,
+            writer=nh.Writer("local_user"),
+            action_id=_files_action_id(action_id),
+            saved_at_ms=time.time_ns() // 1_000_000,
+            base=base,
+            runner=nh.GitRunner(home),
+        )
+        if result.state != "recorded":
+            _log.warning("Files page saved, history %s for %s: %s", result.state, rel, result.reason or "")
+            return None
+        return result.commit
+    except Exception as exc:
+        _log.warning("Files page saved, history capture failed for %s: %s", rel, exc)
+        return None
 
 
 @contextmanager

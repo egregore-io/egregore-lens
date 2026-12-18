@@ -230,6 +230,20 @@ def _parse_compaction_value(
         if isinstance(raw_vendor, str) and raw_vendor.strip() and len(raw_vendor.strip()) <= 256
         else None
     )
+    raw_client_msg = (
+        value.get("clientMessageId")
+        if "clientMessageId" in value
+        else value.get("client_message_id")
+        if "client_message_id" in value
+        else value.get("requestId")
+        if "requestId" in value
+        else value.get("request_id")
+    )
+    client_message_id = (
+        raw_client_msg.strip()
+        if isinstance(raw_client_msg, str) and raw_client_msg.strip() and len(raw_client_msg.strip()) <= 256
+        else None
+    )
     started_at = _compaction_non_neg_int(
         value.get("startedAt") if "startedAt" in value else value.get("started_at")
     )
@@ -252,6 +266,7 @@ def _parse_compaction_value(
         **({"source": source} if source else {}),
         **({"trigger": trigger} if trigger else {}),
         **({"vendorVersion": vendor_version} if vendor_version else {}),
+        **({"clientMessageId": client_message_id} if client_message_id else {}),
         **({"startedAt": started_at} if started_at is not None else {}),
         **({"endedAt": ended_at} if ended_at is not None else {}),
         **({"durationMs": duration_ms} if duration_ms is not None else {}),
@@ -725,6 +740,9 @@ class ObserveReader:
         self._active_leases = 0
         self._parked = False
         self._mount_epoch = 0
+        self._active_clients: set[str] = set()
+        self._client_epochs: dict[str, int] = {}
+        self._send_grace_until: float = 0.0
         self._pending_stop = False
         self._stop = threading.Event()
         self._interrupt_waiters: dict[
@@ -1424,6 +1442,14 @@ class ObserveReader:
         with lock:
             return bool(getattr(self, "_parked", False))
 
+    @staticmethod
+    def _normalize_client_id(client_id: str | None) -> str:
+        if isinstance(client_id, str):
+            trimmed = client_id.strip()
+            if trimmed:
+                return trimmed
+        return "default"
+
     @property
     def mount_epoch(self) -> int:
         lock = getattr(self, "_lock", None)
@@ -1432,35 +1458,196 @@ class ObserveReader:
         with lock:
             return int(getattr(self, "_mount_epoch", 0))
 
-    def mark_parked(self, *, expected_mount_epoch: int | None = None) -> bool:
+    def client_mount_epoch(self, client_id: str | None = None) -> int:
+        cid = self._normalize_client_id(client_id)
         lock = getattr(self, "_lock", None)
         if lock is None:
-            if expected_mount_epoch is not None and getattr(self, "_mount_epoch", 0) > expected_mount_epoch:
-                return False
-            self._parked = True
-            return True
+            epochs = getattr(self, "_client_epochs", None)
+            if isinstance(epochs, dict) and cid in epochs:
+                return int(epochs[cid])
+            return int(getattr(self, "_mount_epoch", 0)) if cid == "default" else 0
         with lock:
-            if expected_mount_epoch is not None and getattr(self, "_mount_epoch", 0) > expected_mount_epoch:
-                return False
-            self._parked = True
-            return True
+            epochs = getattr(self, "_client_epochs", None)
+            if isinstance(epochs, dict) and cid in epochs:
+                return int(epochs[cid])
+            return int(getattr(self, "_mount_epoch", 0)) if cid == "default" else 0
 
-    def mark_active(self, *, mount_epoch: int | None = None) -> None:
+    def has_other_active_clients(self, client_id: str | None = None) -> bool:
+        cid = self._normalize_client_id(client_id)
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            active = getattr(self, "_active_clients", None)
+            return any(other != cid for other in active) if active else False
+        with lock:
+            active = getattr(self, "_active_clients", None)
+            return any(other != cid for other in active) if active else False
+
+    SEND_ACTIVITY_GRACE_S: float = 15.0
+
+    def note_send_activity(self, *, grace_s: float = SEND_ACTIVITY_GRACE_S) -> None:
+        """Keep a reader unparked and non-evictable briefly after prompt/steer so
+        another client's park/stop cannot drop delivery confirmations before the
+        sending client's observe_tail establishes its host-scoped claim."""
+        deadline = time.monotonic() + max(0.0, float(grace_s))
         lock = getattr(self, "_lock", None)
         if lock is None:
             self._parked = False
-            if mount_epoch is not None and mount_epoch > getattr(self, "_mount_epoch", 0):
-                self._mount_epoch = mount_epoch
+            self._send_grace_until = max(float(getattr(self, "_send_grace_until", 0.0)), deadline)
             return
         with lock:
             self._parked = False
-            if mount_epoch is not None and mount_epoch > getattr(self, "_mount_epoch", 0):
-                self._mount_epoch = mount_epoch
+            self._send_grace_until = max(float(getattr(self, "_send_grace_until", 0.0)), deadline)
+
+    def _in_send_grace_locked(self) -> bool:
+        return time.monotonic() < float(getattr(self, "_send_grace_until", 0.0))
+
+    def mark_parked(
+        self,
+        *,
+        expected_mount_epoch: int | None = None,
+        client_id: str | None = None,
+        forget_client: bool = False,
+    ) -> bool:
+        cid = self._normalize_client_id(client_id)
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            epochs = getattr(self, "_client_epochs", None)
+            current_epoch = (
+                int(epochs[cid])
+                if isinstance(epochs, dict) and cid in epochs
+                else (int(getattr(self, "_mount_epoch", 0)) if cid == "default" else 0)
+            )
+            if expected_mount_epoch is not None and current_epoch > expected_mount_epoch:
+                return False
+            if forget_client and isinstance(epochs, dict):
+                epochs.pop(cid, None)
+            active = getattr(self, "_active_clients", None)
+            if isinstance(active, set):
+                active.discard(cid)
+                if active:
+                    return False
+            if self._in_send_grace_locked():
+                return False
+            self._parked = True
+            return True
+        with lock:
+            epochs = getattr(self, "_client_epochs", None)
+            current_epoch = (
+                int(epochs[cid])
+                if isinstance(epochs, dict) and cid in epochs
+                else (int(getattr(self, "_mount_epoch", 0)) if cid == "default" else 0)
+            )
+            if expected_mount_epoch is not None and current_epoch > expected_mount_epoch:
+                return False
+            if forget_client and isinstance(epochs, dict):
+                epochs.pop(cid, None)
+            active = getattr(self, "_active_clients", None)
+            if isinstance(active, set):
+                active.discard(cid)
+                if active:
+                    return False
+            if self._in_send_grace_locked():
+                return False
+            self._parked = True
+            return True
+
+    def release_client(
+        self,
+        *,
+        expected_mount_epoch: int | None = None,
+        client_id: str | None = None,
+    ) -> tuple[bool, bool]:
+        """Release one client's observer claim; return ``(accepted, can_stop)``."""
+        cid = self._normalize_client_id(client_id)
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            epochs = getattr(self, "_client_epochs", None)
+            current_epoch = (
+                int(epochs[cid])
+                if isinstance(epochs, dict) and cid in epochs
+                else (int(getattr(self, "_mount_epoch", 0)) if cid == "default" else 0)
+            )
+            if expected_mount_epoch is not None and current_epoch > expected_mount_epoch:
+                return (False, False)
+            active = getattr(self, "_active_clients", None)
+            if isinstance(active, set):
+                active.discard(cid)
+                if active:
+                    return (True, False)
+            if self._in_send_grace_locked():
+                return (True, False)
+            return (True, True)
+        with lock:
+            epochs = getattr(self, "_client_epochs", None)
+            current_epoch = (
+                int(epochs[cid])
+                if isinstance(epochs, dict) and cid in epochs
+                else (int(getattr(self, "_mount_epoch", 0)) if cid == "default" else 0)
+            )
+            if expected_mount_epoch is not None and current_epoch > expected_mount_epoch:
+                return (False, False)
+            active = getattr(self, "_active_clients", None)
+            if isinstance(active, set):
+                active.discard(cid)
+                if active:
+                    return (True, False)
+            if self._in_send_grace_locked():
+                return (True, False)
+            return (True, True)
+
+    def mark_active(
+        self,
+        *,
+        mount_epoch: int | None = None,
+        client_id: str | None = None,
+    ) -> None:
+        explicit_cid = (
+            client_id.strip()
+            if isinstance(client_id, str) and client_id.strip()
+            else None
+        )
+        cid = explicit_cid or "default"
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            self._parked = False
+            if explicit_cid is not None:
+                active = getattr(self, "_active_clients", None)
+                if isinstance(active, set):
+                    active.add(explicit_cid)
+            if mount_epoch is not None:
+                epochs = getattr(self, "_client_epochs", None)
+                if isinstance(epochs, dict) and mount_epoch > epochs.get(cid, 0):
+                    epochs[cid] = mount_epoch
+                if cid == "default" and mount_epoch > getattr(self, "_mount_epoch", 0):
+                    self._mount_epoch = mount_epoch
+            return
+        with lock:
+            self._parked = False
+            if explicit_cid is not None:
+                active = getattr(self, "_active_clients", None)
+                if isinstance(active, set):
+                    active.add(explicit_cid)
+            if mount_epoch is not None:
+                epochs = getattr(self, "_client_epochs", None)
+                if isinstance(epochs, dict) and mount_epoch > epochs.get(cid, 0):
+                    epochs[cid] = mount_epoch
+                if cid == "default" and mount_epoch > getattr(self, "_mount_epoch", 0):
+                    self._mount_epoch = mount_epoch
 
     def is_evictable(self) -> bool:
         """Only positively parked, idle, unleased readers with no pending work may be evicted."""
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            has_active_clients = bool(getattr(self, "_active_clients", None))
+            in_send_grace = self._in_send_grace_locked()
+        else:
+            with lock:
+                has_active_clients = bool(getattr(self, "_active_clients", None))
+                in_send_grace = self._in_send_grace_locked()
         return (
             self.parked
+            and not has_active_clients
+            and not in_send_grace
             and not getattr(self, "turn_active", False)
             and not self.has_pending_work()
         )
@@ -5899,12 +6086,14 @@ class ObserveReader:
                     duration_ms = ended_at - started_at
                 trigger = episode.get("trigger") or known.get("trigger")
                 vendor_version = episode.get("vendorVersion") or known.get("vendorVersion")
+                client_message_id = episode.get("clientMessageId") or known.get("clientMessageId")
                 completed: dict[str, Any] = {
                     "operationId": op_id,
                     "phase": "ended",
                     **({"source": source} if source else {}),
                     **({"trigger": trigger} if trigger else {}),
                     **({"vendorVersion": vendor_version} if vendor_version else {}),
+                    **({"clientMessageId": client_message_id} if client_message_id else {}),
                     **({"startedAt": started_at} if started_at is not None else {}),
                     **({"endedAt": ended_at} if ended_at is not None else {}),
                     **({"durationMs": duration_ms} if duration_ms is not None else {}),
@@ -8480,6 +8669,7 @@ class ObserveRegistry:
         expected_source_generation: str | None = None,
         expected_mount_epoch: int | None = None,
         expected_node: str | None = None,
+        client_id: str | None = None,
     ) -> bool:
         """Mark one matching reader as positively parked and reap parked overflow.
 
@@ -8545,7 +8735,10 @@ class ObserveRegistry:
                 return False
             mark_parked = getattr(reader, "mark_parked", None)
             if callable(mark_parked):
-                if not mark_parked(expected_mount_epoch=expected_mount_epoch):
+                if not mark_parked(
+                    expected_mount_epoch=expected_mount_epoch,
+                    client_id=client_id,
+                ):
                     return False
             else:
                 setattr(reader, "_parked", True)
@@ -8558,6 +8751,46 @@ class ObserveRegistry:
                 release()
         return parked_any
 
+    def release_client(self, client_id: str) -> int:
+        """Release one disconnected client's observer claims across all readers.
+
+        Readers still held by another active client stay active; readers whose
+        last active client disconnected are positively parked and subject to
+        bounded overflow eviction. Also forgets the disconnected client's epoch
+        entry so repeated reconnects never grow ``_client_epochs`` unboundedly.
+        """
+        cid = ObserveReader._normalize_client_id(client_id)
+        evicted: list[ObserveReader] = []
+        parked_count = 0
+        with self._lock:
+            for reader in list(self._readers.values()):
+                reader_lock = getattr(reader, "_lock", None)
+                if reader_lock is not None:
+                    with reader_lock:
+                        epochs = getattr(reader, "_client_epochs", None)
+                        if isinstance(epochs, dict):
+                            epochs.pop(cid, None)
+                else:
+                    epochs = getattr(reader, "_client_epochs", None)
+                    if isinstance(epochs, dict):
+                        epochs.pop(cid, None)
+                mark_parked = getattr(reader, "mark_parked", None)
+                if not callable(mark_parked):
+                    continue
+                active = getattr(reader, "_active_clients", None)
+                if not (isinstance(active, set) and cid in active):
+                    continue
+                if mark_parked(client_id=cid, forget_client=True):
+                    parked_count += 1
+            if parked_count:
+                evicted = self._evict_overflow_locked(reserve_slot=False)
+        for old_reader in evicted:
+            self._invalidate_reader(old_reader)
+            release = getattr(old_reader, "release_buffers", None)
+            if callable(release):
+                release()
+        return parked_count
+
     def stop(
         self,
         name: str,
@@ -8566,6 +8799,8 @@ class ObserveRegistry:
         base_url: str | None = None,
         *,
         expected_node: str | None = None,
+        expected_mount_epoch: int | None = None,
+        client_id: str | None = None,
     ) -> None:
         norm_node = expected_node.strip().lower() if isinstance(expected_node, str) and expected_node.strip() else None
         with self._lock:
@@ -8613,6 +8848,14 @@ class ObserveRegistry:
                     "stable agentId and sessionId are required"
                 )
             key, reader = matches[0]
+            release_client = getattr(reader, "release_client", None)
+            if callable(release_client):
+                accepted, can_stop = release_client(
+                    expected_mount_epoch=expected_mount_epoch,
+                    client_id=client_id,
+                )
+                if not accepted or not can_stop:
+                    return
             self._readers.pop(key, None)
         if reader is not None:
             defer = getattr(reader, "defer_stop_until_unleased", None)

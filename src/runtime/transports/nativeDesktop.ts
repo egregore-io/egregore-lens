@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   LensCreateLocalFileResult,
+  LensFileAttachmentWriteInput,
   LensImageAttachmentWriteInput,
   LensNativeWindowCommand,
 } from "../LensRuntimeContract";
@@ -87,6 +88,22 @@ export async function writeImageAttachment(
     console.warn("[desktop] image attachment write unavailable", error);
     return undefined;
   }
+}
+
+export async function writeFileAttachment(
+  input: LensFileAttachmentWriteInput,
+): Promise<string | null | undefined> {
+  if (typeof window === "undefined") return null;
+  if (!window.lensElectron?.writeFileAttachment) return undefined;
+  const payload = window.lensElectron.supportsChunkedFileUpload
+    ? input
+    : {
+        name: input.name,
+        mimeType: input.mimeType,
+        bytes: input.bytes ?? (input.file ? await input.file.arrayBuffer() : undefined),
+      };
+  const written = await window.lensElectron.writeFileAttachment(payload);
+  return written?.trim() || null;
 }
 
 export async function runNativeWindowCommand(

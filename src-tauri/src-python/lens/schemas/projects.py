@@ -484,6 +484,44 @@ class ProjectPageEnrollResult(BaseModel):
     deferred: list[str]
 
 
+class ProjectPageCaptureOutcome(BaseModel):
+    state: Literal[
+        "recorded", "pending", "failed", "partial", "unknown", "held",
+        "not_queued", "not_enrolled", "not_tracked",
+    ]
+    commit: str | None = None
+    reason: str | None = None
+
+
+class ProjectPageCapturePendingResult(BaseModel):
+    outcomes: list[ProjectPageCaptureOutcome] = []
+
+
+class ProjectPageFinishPartialArgs(ProjectPageInventoryArgs):
+    action_id: StrictStr
+    confirmed: StrictBool
+
+
+class ProjectPageStateResult(BaseModel):
+    repository: Literal["absent", "lens", "foreign", "invalid", "unknown"]
+    history_branch: str | None = None
+    head_branch: str | None = None
+    detached: bool | None = None
+    head_commit: str | None = None
+    history_tip: str | None = None
+    operation: str | None = None
+    index_locked: bool | None = None
+    publisher_active: bool | None = None
+    staged_paths: list[str] | None = None
+    differs_from_history: list[str] | None = None
+    modified_pages: list[str] | None = None
+    unreadable_pages: list[str] | None = None
+    interrupted: list[str] | None = None
+    hooks: list[str] | None = None
+    signing_configured: bool | None = None
+    identity_configured: bool | None = None
+
+
 class ProjectPageHistoryArgs(ProjectPageInventoryArgs):
     kind: Literal["plans", "docs", "reports", "templates"]
     slug: str
@@ -2315,6 +2353,7 @@ class ProjectActivityListArgs(BaseModel):
     kind: str | None = None
     overview: Literal["key", "everything"] | None = None
     batch_id: str | None = Field(default=None, max_length=2048)
+    include_facets: bool = True
 
 
 class ProjectActivityEntry(BaseModel):
@@ -2627,3 +2666,38 @@ class NeedsYouClearForReplyArgs(BaseModel):
 class NeedsYouClearForReplyResult(BaseModel):
     cleared_count: int = 0
     cleared_ids: list[str] = []
+
+
+class NeedsYouPushVapidKeyArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class NeedsYouPushVapidKeyResult(BaseModel):
+    public_key: str
+    subscription_count: int = 0
+
+
+class NeedsYouPushSubscribeArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    endpoint: StrictStr
+    p256dh: StrictStr
+    auth: StrictStr
+    label: StrictStr = ""
+
+
+class NeedsYouPushSubscribeResult(BaseModel):
+    ok: bool = True
+    subscription_count: int = 0
+
+
+class NeedsYouPushUnsubscribeArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    endpoint: StrictStr
+
+
+class NeedsYouPushUnsubscribeResult(BaseModel):
+    ok: bool = True
+    removed: bool = False
+    subscription_count: int = 0

@@ -529,7 +529,8 @@ def _scaffold_schema(sid: str, cls: type, entry: dict[str, Any]) -> ScaffoldSche
     )
 
 
-_catalog_refreshed = False
+_catalog_refresh_started = False
+_catalog_refresh_tasks: set[asyncio.Task[Any]] = set()
 
 
 async def list_scaffolds(app_handle: AppHandle) -> ScaffoldListResult:
@@ -543,31 +544,78 @@ async def list_scaffolds(app_handle: AppHandle) -> ScaffoldListResult:
     )
 
 
-async def list_providers(app_handle: AppHandle) -> ProviderListResult:
-    """List models grouped by provider, sourced from the egregore models.dev catalog.
+def _schedule_background_catalog_refresh(*, refresh_network: bool, delay_sec: float = 0.0) -> None:
+    """Refresh models.dev + OAuth provider catalog in the background once per boot."""
+    global _catalog_refresh_started
+    if _catalog_refresh_started:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    _catalog_refresh_started = True
 
-    On first call, force-refreshes the catalog from models.dev so newly released
-    models show up in the dropdown rather than the bundled snapshot.
-    """
-    global _catalog_refreshed
-    from egregore.providers import catalog
-    from lens.provider_catalog import build_catalog as _build_catalog
+    async def _run() -> None:
+        from lens.provider_catalog import build_and_cache_catalog
 
-    if not _catalog_refreshed:
         try:
-            # catalog.refresh hits the network; keep it off the event loop.
-            await asyncio.to_thread(catalog.refresh, force=True)
-            logger.info("models.dev catalog refreshed")
+            if delay_sec > 0:
+                await asyncio.sleep(delay_sec)
+            await asyncio.to_thread(build_and_cache_catalog, refresh_network=refresh_network)
+        except asyncio.CancelledError:
+            raise
         except Exception:
-            logger.exception("models.dev catalog refresh raised")
-        _catalog_refreshed = True
+            logger.debug("background provider catalog refresh failed", exc_info=True)
 
-    groups = [
-        ProviderGroup(
-            provider=g["provider"],
-            available=g["available"],
-            models=[ProviderModel(**m) for m in g["models"]],
-        )
-        for g in _build_catalog()
-    ]
+    task = loop.create_task(_run(), name="lens-provider-catalog-refresh")
+    _catalog_refresh_tasks.add(task)
+    task.add_done_callback(_catalog_refresh_tasks.discard)
+
+
+def reset_provider_refresh_for_tests() -> None:
+    global _catalog_refresh_started
+    _catalog_refresh_started = False
+
+
+async def list_providers(app_handle: AppHandle) -> ProviderListResult:
+    """List models grouped by provider, cache-first with background refresh (T-1824).
+
+    Never blocks cold start on a live ``models.dev`` network fetch or eager
+    ``egregore`` import when a disk/memory cache snapshot exists.
+    """
+    from lens.provider_catalog import (
+        build_and_cache_catalog,
+        read_cached_provider_catalog,
+    )
+
+    def _to_groups(entries: list[dict[str, Any]]) -> list[ProviderGroup]:
+        return [
+            ProviderGroup(
+                provider=g["provider"],
+                available=g["available"],
+                models=[ProviderModel(**m) for m in g["models"]],
+            )
+            for g in entries
+        ]
+
+    groups: list[ProviderGroup] | None = None
+    cached = read_cached_provider_catalog()
+    if cached is not None:
+        raw_groups, is_stale = cached
+        try:
+            groups = _to_groups(raw_groups)
+        except Exception:
+            logger.debug("cached provider catalog failed validation; rebuilding locally", exc_info=True)
+            groups = None
+        else:
+            if is_stale:
+                _schedule_background_catalog_refresh(refresh_network=True, delay_sec=1.0)
+
+    if groups is None:
+        # Cold miss (first-ever run) or corrupt cache: build from bundled/local
+        # catalog without waiting on network, cache to disk, then refresh in background.
+        raw_groups = await asyncio.to_thread(build_and_cache_catalog, refresh_network=False)
+        _schedule_background_catalog_refresh(refresh_network=True, delay_sec=1.0)
+        groups = _to_groups(raw_groups)
+
     return ProviderListResult(groups=groups)

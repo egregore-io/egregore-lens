@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { HeaderIcon, RightPanelToggleIcon } from "./HeaderIcons";
 import { TitlebarPortal } from "../titlebarSlots";
+import "./header-controls.css";
 
 type HeaderSideControlsProps = {
   children?: ReactNode;

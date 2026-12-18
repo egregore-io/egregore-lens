@@ -202,9 +202,7 @@
 
 /* --- App header over the plates ------------------------------------------ */
 
-/* The header row sits on the plate tops: no band of its own, no divider.
-   (shell-base.css paints it with a layered !important var(--lens-chrome-bg),
-   which an unlayered rule cannot beat; re-pointing the token can.) */
+/* The header row sits on the plate tops: no band of its own, no divider. */
 .lens-app-shell .lens-app-header {
   --lens-chrome-bg: transparent;
   inset-block-start: var(--lens-plate-gap);

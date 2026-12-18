@@ -30,6 +30,7 @@ import type {
 import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { ScopedReferenceProvider } from "@/ui/features/references/references";
+import type { PeekOwner } from "@/ui/features/references/peekProtocol";
 import type { SeatedFileEditorProps } from "@/ui/features/explorer/fileEditorRegistry";
 import type { RegionId, SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { TerminalPlaneContract } from "./terminal-plane";
@@ -162,6 +163,13 @@ export interface PluginContext {
    */
   references: {
     bind(id: string, owner: ScopedReferenceProvider): void;
+  };
+  /**
+   * Shared peek protocol binding (T-1739) for manifest-declared `contributes.peeks`
+   * entries (especially components without a text reference grammar).
+   */
+  peeks?: {
+    bind(id: string, owner: PeekOwner): void;
   };
   /** Bind a viewer/editor component to a manifest-declared `contributes.fileEditors` id. */
   fileEditors?: {

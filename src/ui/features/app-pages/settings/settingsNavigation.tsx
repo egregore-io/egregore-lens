@@ -12,6 +12,7 @@ import {
 import {
   bindSettingsLinkOpener,
   openSettingsLink,
+  redirectLegacySettingsTarget,
   type SettingsTarget,
 } from "./settingsLinks";
 import { settingsSearchEntries } from "./settingsSearch";
@@ -32,10 +33,12 @@ export type ResolvedSettingsTarget = Readonly<{
 }>;
 
 /** Validate a target against the registry: unknown sections/rows are dropped
- * and a row with no section takes its declared section. */
+ * and a row with no section takes its declared section. A removed page
+ * resolves to the page that replaced it. */
 export function resolveSettingsTarget(
-  target: SettingsTarget,
+  link: SettingsTarget,
 ): ResolvedSettingsTarget | null {
+  const target = redirectLegacySettingsTarget(link);
   const contribution = getSettingsContributionByPageId(target.pageId);
   if (!contribution) return null;
   const row = target.row
@@ -46,11 +49,19 @@ export function resolveSettingsTarget(
     target.section && sectionKeys.has(target.section)
       ? target.section
       : row?.section;
+  // A project-scoped page may declare rows per project (Job roles lists the
+  // picked project's roles), and a link can name a project whose rows are not
+  // loaded yet. Keep such a row; the reveal gives up quietly if it never shows.
+  const projectRow =
+    !row && target.row && section && target.projectId && contribution.scope === "project"
+      ? target.row
+      : undefined;
   return {
     contribution,
     pageId: contribution.route.pageId,
     ...(section ? { section } : {}),
     ...(row && (!section || row.section === section) ? { row: row.id } : {}),
+    ...(projectRow ? { row: projectRow } : {}),
     ...(target.projectId ? { projectId: target.projectId } : {}),
   };
 }
@@ -63,6 +74,13 @@ export function applySettingsTarget(
   target: SettingsTarget,
   setPage: (pageId: string) => void,
 ): boolean {
+  // Pick the project first: a project-scoped page may declare rows per
+  // project (Job roles lists that project's roles).
+  if (target.projectId && getSettingsContributionByPageId(
+    redirectLegacySettingsTarget(target).pageId,
+  )?.scope === "project") {
+    setSettingsProjectId(target.projectId);
+  }
   const resolved = resolveSettingsTarget(target);
   if (!resolved) return false;
   setPage(resolved.pageId);

@@ -102,6 +102,14 @@ function loadMainInSimulatedBundle({
       hardenMockupWebviewPreferences() {},
     },
     "./mockupPicker.cjs": { createMockupPicking: () => ({}) },
+    "./workbenchWindows.cjs": {
+      createWorkbenchWindows: () => ({
+        install() {},
+        attachMain() {},
+        restore: async () => {},
+        beginQuit() {},
+      }),
+    },
   };
 
   vm.runInNewContext(
@@ -236,4 +244,14 @@ test("auditRelocatablePython rejects absolute symlinks, escaping symlinks, and h
   } finally {
     await fsp.rm(tmp, { recursive: true, force: true });
   }
+});
+
+test("bundle-electron-python smoke check verifies PXR1 support and extensions() readback", () => {
+  const bundleScript = fs.readFileSync(
+    path.join(repoRoot, "scripts", "bundle-electron-python.mjs"),
+    "utf8",
+  );
+  assert.match(bundleScript, /assert b"PXR1" in eng_path\.read_bytes\(\)/);
+  assert.match(bundleScript, /handle\.extensions\(kind="lens\.bundle\.smoke\.v1"/);
+  assert.match(bundleScript, /row\.get\("created_at_ns"\)/);
 });

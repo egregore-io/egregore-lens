@@ -3,6 +3,109 @@
 // CopilotKit's CopilotChatMessageView (VIRTUALIZE_THRESHOLD = 50).
 export const VIRTUALIZE_THRESHOLD = 50;
 
+// T-1823 / T-1838: bottom-up initial render window and scroll-up batching so
+// chat opens paint the first screenful in a single commit, bottom-anchored,
+// with zero per-message trickle and older history paged in on scroll-up.
+export const INITIAL_BOTTOM_UP_TURNS = 20;
+export const BOTTOM_UP_PAGE_STEP = 20;
+export const SCREENFUL_BATCH_SIZE = 5;
+export const SCREENFUL_OVERSCAN_RATIO = 1.35;
+
+type TurnHeightSample = {
+  kind: string;
+  items?: ReadonlyArray<{
+    kind: string;
+    item?: unknown;
+  }>;
+};
+
+/**
+ * Conservative height estimate for one turn used ONLY to choose how many turns
+ * belong in the single-commit initial screenful (never for absolute layout).
+ */
+export function estimateTurnHeightPx(
+  turn: TurnHeightSample,
+  contentWidthPx: number,
+): number {
+  if (turn.kind !== "turn" || !turn.items?.length) return 72;
+  const charsPerLine = Math.max(32, Math.floor((Math.max(260, contentWidthPx) - 32) / 8.2));
+  let total = 16; // turn gap/margin
+  for (const entry of turn.items) {
+    const raw = entry.item as { role?: unknown; content?: unknown; calls?: readonly unknown[] } | undefined;
+    if (entry.kind === "message") {
+      const content = typeof raw?.content === "string" ? raw.content : "";
+      const rawLines = content ? content.split("\n") : [""];
+      let visualLines = 0;
+      for (const line of rawLines) {
+        visualLines += Math.max(1, Math.ceil(line.length / charsPerLine));
+      }
+      const isUser = raw?.role === "user";
+      const baseChrome = isUser ? 28 : 34;
+      const lineHeight = 24;
+      const clampedLines = Math.min(visualLines, 24);
+      total += baseChrome + clampedLines * lineHeight;
+    } else if (entry.kind === "tool-call-group") {
+      const count = Array.isArray(raw?.calls) ? raw.calls.length : 1;
+      total += 44 + Math.min(count, 4) * 12;
+    } else {
+      total += 48;
+    }
+  }
+  return Math.max(52, Math.min(total, 640));
+}
+
+/**
+ * Measure the viewport height and pick enough newest turns (rounded up to a
+ * batch of SCREENFUL_BATCH_SIZE = 5, capped at INITIAL_BOTTOM_UP_TURNS = 20)
+ * to cover the first screenful plus overscan in ONE commit.
+ * When layout height is unavailable (e.g. headless/jsdom tests), falls back to
+ * INITIAL_BOTTOM_UP_TURNS.
+ */
+export function computeInitialScreenfulTurnCount(
+  turns: readonly TurnHeightSample[],
+  viewportHeightPx: number,
+  contentWidthPx: number,
+): number {
+  if (turns.length === 0) return INITIAL_BOTTOM_UP_TURNS;
+  if (!Number.isFinite(viewportHeightPx) || viewportHeightPx <= 0) {
+    return INITIAL_BOTTOM_UP_TURNS;
+  }
+  const targetHeight = Math.max(320, viewportHeightPx) * SCREENFUL_OVERSCAN_RATIO;
+  let accumulated = 0;
+  let needed = 0;
+  const maxInitial = Math.min(turns.length, INITIAL_BOTTOM_UP_TURNS);
+  for (let i = turns.length - 1; i >= turns.length - maxInitial; i -= 1) {
+    accumulated += estimateTurnHeightPx(turns[i]!, contentWidthPx);
+    needed += 1;
+    if (accumulated >= targetHeight) break;
+  }
+  const batched = Math.ceil(needed / SCREENFUL_BATCH_SIZE) * SCREENFUL_BATCH_SIZE;
+  return Math.max(
+    Math.min(turns.length, SCREENFUL_BATCH_SIZE),
+    Math.min(INITIAL_BOTTOM_UP_TURNS, batched),
+  );
+}
+
+export function sliceBottomUpTurns<T>(
+  turns: readonly T[],
+  windowSize: number,
+): {
+  turns: readonly T[];
+  hiddenBeforeCount: number;
+  startIndex: number;
+} {
+  const limit = Math.max(1, Math.trunc(windowSize));
+  if (turns.length <= limit) {
+    return { turns, hiddenBeforeCount: 0, startIndex: 0 };
+  }
+  const startIndex = turns.length - limit;
+  return {
+    turns: turns.slice(startIndex),
+    hiddenBeforeCount: startIndex,
+    startIndex,
+  };
+}
+
 /** Virtualize only once a real scroll element exists AND the turn count is large. */
 export function shouldVirtualizeTurns(
   turnCount: number,

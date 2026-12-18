@@ -51,40 +51,42 @@ export function ScaffoldsMarketplace({
         </div>
       </div>
 
-      <CatalogSection title="Builtins">
-        <AsyncListBoundary
-          loading={loading}
-          isEmpty={filteredScaffolds.length === 0}
-          loadingFallback={<SkeletonList rows={6} leading rowHeight={56} />}
-          contentClassName="lens-market-row-grid"
-        >
-          {filteredScaffolds.map((scaffold) => {
-            const schema = schemaById.get(scaffold.id);
-            const surface = surfaceById.get(scaffold.id);
-            const Icon = surface?.Icon ?? Wrench;
-            const enabled = activeScaffolds.has(scaffold.id);
-            return (
-              <CatalogRow
-                key={scaffold.id}
-                title={schema?.label ?? scaffold.label}
-                description={
-                  schema?.description || scaffold.description || scaffold.id
-                }
-                enabled={enabled}
-                enabledLabel="Attached"
-                icon={<Icon className="lens-market-header-icon-glyph" />}
-                saving={savingId === scaffold.id}
-                onOpen={() => onOpenScaffold(scaffold.id)}
-                onToggle={() =>
-                  enabled
-                    ? onRemoveScaffold(scaffold.id)
-                    : onAddScaffold(scaffold.id)
-                }
-              />
-            );
-          })}
-        </AsyncListBoundary>
-      </CatalogSection>
+      <div className="lens-market-results">
+        <CatalogSection title="Builtins">
+          <AsyncListBoundary
+            loading={loading}
+            isEmpty={filteredScaffolds.length === 0}
+            loadingFallback={<SkeletonList rows={6} leading rowHeight={56} />}
+            contentClassName="lens-market-row-grid"
+          >
+            {filteredScaffolds.map((scaffold) => {
+              const schema = schemaById.get(scaffold.id);
+              const surface = surfaceById.get(scaffold.id);
+              const Icon = surface?.Icon ?? Wrench;
+              const enabled = activeScaffolds.has(scaffold.id);
+              return (
+                <CatalogRow
+                  key={scaffold.id}
+                  title={schema?.label ?? scaffold.label}
+                  description={
+                    schema?.description || scaffold.description || scaffold.id
+                  }
+                  enabled={enabled}
+                  enabledLabel="Attached"
+                  icon={<Icon className="lens-market-header-icon-glyph" />}
+                  saving={savingId === scaffold.id}
+                  onOpen={() => onOpenScaffold(scaffold.id)}
+                  onToggle={() =>
+                    enabled
+                      ? onRemoveScaffold(scaffold.id)
+                      : onAddScaffold(scaffold.id)
+                  }
+                />
+              );
+            })}
+          </AsyncListBoundary>
+        </CatalogSection>
+      </div>
     </>
   );
 }

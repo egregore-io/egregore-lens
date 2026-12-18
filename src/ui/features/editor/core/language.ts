@@ -1,3 +1,4 @@
+import { Language, LanguageSupport } from "@codemirror/language";
 import type { Extension } from "@codemirror/state";
 import type { EditorLanguage } from "./types";
 
@@ -78,6 +79,36 @@ export function syntaxLanguageForPath(path: string): SyntaxLanguage | null {
 
 export function languageForPath(path: string): EditorLanguage {
   return syntaxLanguageForPath(path) ?? "plain";
+}
+
+const FENCE_ALIASES: ReadonlyMap<string, SyntaxLanguage> = new Map<string, SyntaxLanguage>([
+  ...EXTENSION_TO_LANGUAGE.entries(),
+  ["javascript", "javascript"],
+  ["typescript", "typescript"],
+  ["python", "python"],
+  ["shell", "shell"],
+  ["shellscript", "shell"],
+  ["console", "shell"],
+  ["rust", "rust"],
+  ["golang", "go"],
+]);
+
+/**
+ * Resolve a Markdown code-fence info language (e.g. `bash`, `ts`, `py`, `json`)
+ * to a built-in editor syntax grammar, or `null` when unknown / plain text.
+ */
+export function syntaxLanguageForFence(fenceLang: string): SyntaxLanguage | null {
+  const clean = fenceLang.trim().toLowerCase();
+  if (!clean) return null;
+  return FENCE_ALIASES.get(clean) ?? null;
+}
+
+/** Extract the underlying CodeMirror `Language` (parser) from a loaded editor extension. */
+export function extractHighlightLanguage(extension: Extension | null): Language | null {
+  if (!extension) return null;
+  if (extension instanceof Language) return extension;
+  if (extension instanceof LanguageSupport) return extension.language;
+  return null;
 }
 
 // Each built-in language lives behind a literal dynamic import so Vite emits a

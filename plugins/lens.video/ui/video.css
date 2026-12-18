@@ -401,3 +401,25 @@ span.lv-agent::before { content:"▟"; }
 .lv-clip-thumb { width:100%; height:100%; object-fit:cover; display:block; }
 .lv-cover canvas { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
 .lv-lane[data-muted=true] { opacity:.45; }
+
+/* Only the library has a project grid. The storyboard shares .lv-library. */
+.lv-editor:has(> .lv-library > .lv-grid) {
+  display: flex;
+  flex-direction: column;
+  & > .lv-head { flex: none; }
+}
+@container lv (min-width: 55rem) {
+  .lv-editor > .lv-library:has(> .lv-grid) {
+    display: grid;
+    width: 100%;
+    flex: 1;
+    min-height: 28rem;
+    grid-template-rows: auto minmax(12rem, 2fr) minmax(7rem, 1fr) auto;
+    padding-block: 1rem;
+    gap: 1rem;
+    & > :is(.lv-grid,.lv-recent) { overflow: auto; margin: 0; align-content: start; }
+    & > .lv-grid { grid-auto-rows: max-content; }
+    & .lv-project { height: auto; }
+    & > footer { margin: 0; padding-bottom: 0; }
+  }
+}

@@ -212,7 +212,7 @@ def test_cancelled_close_still_reaps_owned_unstarted_cli(tmp_path):
     asyncio.run(scenario())
 
 
-def test_subprocess_terminal_sets_initial_winsize_and_emits_resize_events():
+def test_subprocess_terminal_applies_wrapper_winsize_without_authoritative_resize_events():
     async def scenario():
         emitted = []
         attach = await SubprocessTerminalAttach.spawn(
@@ -231,23 +231,88 @@ def test_subprocess_terminal_sets_initial_winsize_and_emits_resize_events():
         pid = attach._pid
         try:
             await asyncio.sleep(0.05)
-            assert emitted == [], "initial resize/output must wait for start()"
+            assert emitted == [], "initial output must wait for start()"
             await attach.start()
             for _ in range(100):
                 if any(e["kind"] == "output" for e in emitted):
                     break
                 await asyncio.sleep(0.005)
-            assert emitted[0]["kind"] == "resize"
-            assert (emitted[0]["cols"], emitted[0]["rows"]) == (110, 34)
             outputs = b"".join(
                 base64.b64decode(e["chunk"]) for e in emitted if e["kind"] == "output"
             )
             assert b"110x34" in outputs
 
             await attach.write_resize(132, 42)
-            resizes = [e for e in emitted if e["kind"] == "resize"]
-            assert (resizes[-1]["cols"], resizes[-1]["rows"]) == (132, 42)
             assert os.get_terminal_size(attach._fd) == os.terminal_size((132, 42))
+            # Wrapper TIOCSWINSZ / SIGWINCH is local viewport geometry only,
+            # never a fabricated authoritative daemon resize boundary.
+            assert [e for e in emitted if e["kind"] == "resize"] == []
+        finally:
+            await attach.close()
+            if pid:
+                try:
+                    await asyncio.to_thread(os.waitpid, pid, 0)
+                except ChildProcessError:
+                    pass
+
+    asyncio.run(scenario())
+
+
+def test_subprocess_terminal_holds_old_dimension_output_without_premature_resize_event(tmp_path):
+    """T-961 control: when a wrapped CLI holds old-dimension output and delays/omits
+    inner resize acknowledgement, write_resize must not emit a synthetic resize event
+    ahead of the old-dimension output."""
+    async def scenario():
+        emitted = []
+        release_flag = tmp_path / "release"
+        ready_flag = tmp_path / "ready"
+        child_script = "\n".join(
+            [
+                "import os, signal, sys, time",
+                "from pathlib import Path",
+                "signal.signal(signal.SIGWINCH, signal.SIG_IGN)",
+                "os.write(1, b'INITIAL\\r\\n')",
+                "Path(sys.argv[1]).touch()",
+                "deadline = time.monotonic() + 5",
+                "while not Path(sys.argv[2]).exists() and time.monotonic() < deadline:",
+                "    time.sleep(0.01)",
+                "os.write(1, b'OLD-DIM-ROW\\r\\n')",
+                "time.sleep(30)",
+            ]
+        )
+        attach = await SubprocessTerminalAttach.spawn(
+            [sys.executable, "-I", "-S", "-c", child_script, str(ready_flag), str(release_flag)],
+            emitted.append,
+            "cli-delayed-ack",
+        )
+        pid = attach._pid
+        try:
+            await attach.start()
+            for _ in range(100):
+                if ready_flag.exists():
+                    break
+                await asyncio.sleep(0.01)
+            assert ready_flag.exists()
+
+            # Host requests a resize while inner process has not acknowledged and still
+            # has old-dimension output pending.
+            await attach.write_resize(132, 42)
+            assert os.get_terminal_size(attach._fd) == os.terminal_size((132, 42))
+            assert [e for e in emitted if e["kind"] == "resize"] == []
+
+            release_flag.touch()
+            for _ in range(100):
+                joined = b"".join(
+                    base64.b64decode(e["chunk"]) for e in emitted if e["kind"] == "output"
+                )
+                if b"OLD-DIM-ROW" in joined:
+                    break
+                await asyncio.sleep(0.01)
+            joined = b"".join(
+                base64.b64decode(e["chunk"]) for e in emitted if e["kind"] == "output"
+            )
+            assert b"OLD-DIM-ROW" in joined
+            assert [e for e in emitted if e["kind"] == "resize"] == []
         finally:
             await attach.close()
             if pid:

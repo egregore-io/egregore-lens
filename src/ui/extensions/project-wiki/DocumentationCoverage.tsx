@@ -9,6 +9,9 @@ import {
 } from "@/ui/extensions/host";
 import { PinnedGuide } from "./PinnedGuide";
 import "./DocumentationCoverage.css";
+import "./components.css";
+import "./page.css";
+import "./reader.css";
 
 const labels = {
   merged: "Merged", covered: "Covered", outstanding: "Outstanding", exempt: "Exempt", unassessed: "Unassessed",

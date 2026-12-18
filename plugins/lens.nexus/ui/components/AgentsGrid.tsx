@@ -1,7 +1,8 @@
 // v5 agent cards: identity, role, status, current work, activity history
 // (42 hourly bars from the Gateway), harness and project. The whole card opens the profile.
-import { useCallback, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowUpRight, Mail } from "lucide-react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { ArrowUpRight, LogIn, Mail } from "lucide-react";
+import { Button } from "@/ui/design/primitives/controls";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
 import {
@@ -34,6 +35,8 @@ import { AgentActivity } from "./AgentActivityBars";
 import { SearchField, StatePanel, StatusPill, agentStatus } from "./kit";
 import { SignInRequiredMark } from "./SignInRequiredMark";
 import { openAgentHealthLane } from "../agentHealth";
+import { signInHostFromUi } from "../accountSignIn";
+import { AccountSignInDialog, type SignInTarget } from "./AccountSignIn";
 
 const NOOP_SUBSCRIBE = () => () => {};
 
@@ -63,6 +66,8 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
     () => 0,
   );
   const [query, setQuery] = useState("");
+  const [signInTarget, setSignInTarget] = useState<SignInTarget | null>(null);
+  const signInHost = useMemo(() => signInHostFromUi(ui), [ui]);
   const search = query.trim().toLowerCase();
   const members = visibleMembers(snapshot.members);
   const matching = search ? members.filter((member) =>
@@ -137,19 +142,35 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
             ? member.currentWork?.trim() || "Offline"
             : member.currentWork?.trim() || (member.presence === "busy" ? "Working" : "Available");
         const project = memberProject(member);
-        const Card = canOpen ? "button" : "div";
+        // A local signed-out agent also offers Sign in (its harness's own
+        // login). The card can't nest a button, so it acts as one instead.
+        const offerSignIn = Boolean(signInHost) && signIn && canOpen && !remoteNode && Boolean(member.agentId);
+        const Card = canOpen && !offerSignIn ? "button" : "div";
+        const open = () => {
+          if (signIn && openAgentHealthLane(ui, member)) return;
+          openProfile(ui, member);
+        };
         return (
           <Card
             {...(canOpen
               ? {
-                  type: "button" as const,
+                  ...(offerSignIn
+                    ? {
+                        role: "button",
+                        tabIndex: 0,
+                        onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+                          if (event.target !== event.currentTarget) return;
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            open();
+                          }
+                        },
+                      }
+                    : { type: "button" as const }),
                   "aria-label": signIn
                     ? `${member.name}, ${SIGN_IN_REQUIRED_LABEL}. Open its lane to sign in`
                     : `View profile for ${member.name}`,
-                  onClick: () => {
-                    if (signIn && openAgentHealthLane(ui, member)) return;
-                    openProfile(ui, member);
-                  },
+                  onClick: open,
                 }
               : {})}
             className="nx-agent-card"
@@ -213,7 +234,26 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                 </StatusPill>
               )}
             </div>
-            {work ? <div className="nx-agent-work">{work}</div> : null}
+            {work ? (
+              <div className="nx-agent-work">
+                {work}
+                {offerSignIn ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="nx-agent-signin"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setSignInTarget({ harness: member.agent ?? undefined, agentId: member.agentId ?? undefined });
+                    }}
+                    onKeyDown={(event) => event.stopPropagation()}
+                  >
+                    <LogIn size={13} aria-hidden="true" />
+                    Sign in
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
             <AgentActivity
               ui={ui}
               agentId={remoteNode ? null : member.agentId}
@@ -237,6 +277,9 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
         );
       })}
       </div>
+      {signInTarget && signInHost ? (
+        <AccountSignInDialog host={signInHost} target={signInTarget} onClose={() => setSignInTarget(null)} />
+      ) : null}
     </>
   );
 }

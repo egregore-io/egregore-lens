@@ -18,6 +18,8 @@ import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { DecisionAnswerCard, DecisionTicketRefs, DecisionOrigins, type DecisionOrigin } from "./DecisionAnswerCard";
 import { OverviewWidgetFrame } from "./OverviewWidgetFrame";
 import { HomeConsolePanel } from "./projectsConsolePanel";
+import "./projects-dashboard.css";
+import "./control-center-tabs.css";
 import {
   clockTime,
   decisionOptionName,

@@ -119,7 +119,7 @@ describe("chatPortToContract", () => {
 
     expect(contract.addOns.attachments).toMatchObject({
       available: true,
-      kinds: ["image"],
+      kinds: ["image", "file"],
     });
   });
 

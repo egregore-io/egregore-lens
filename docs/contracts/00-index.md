@@ -1,5 +1,8 @@
 # Lens Contracts — the registry
 
+T-1756 · [Mobile workbench](mobile-workbench.md) owns the in-flow phone Needs you strip and sheet selection.
+[Phone agent ordering](./mobile-workbench.md#phone-agent-switcher-t-1817) uses receipt-free Gateway DM times.
+[T-1739 · Shared peek protocol](./shared-peek-protocol.md) defines the single peek host frame, `contributes.peeks` registration, described and custom body modes, and T-1740 scoped themes (18-check contract).
 [T-1788 · Plugin settings sections](./settings.md#manifest-sections-and-rows-t-1788) connects plugin pages to native Settings search and navigation.
 [T-1785 · Workspace Projects preferences](./project-workspace-links.md#workspace-projects-preferences-t-1785) defines the scope of pins, overview width and Projects sync.
 [T-1748 · Project designs](./project-workspace-links.md#center-themes-t-1138) defines per-tab Deco and Starlight selection.

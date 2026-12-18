@@ -23,6 +23,7 @@ import {
   type DiscussionMessage,
 } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
+import { noticeHeadline, summarizeStructuredNotice } from "./jobNotice";
 
 /** A direct message to the agent, a post in a channel it received, or a
  * notification (everything else Nexus delivers). Owner (2026-11-25): "things
@@ -532,11 +533,20 @@ export function inboxPlace(item: InboxItem): {
 }
 
 /** The headline of an item: a delivery report names its failure, a
- * notification its first line, a message its sender. */
+ * notification a readable summary (never raw JSON), a message its sender. */
 export function inboxTitle(item: InboxItem): string {
   if (item.failure) return `Delivery to ${item.failure.to} failed`;
-  if (item.category === "notification") return firstLine(item.body, 80) || item.from;
+  if (item.category === "notification") return noticeHeadline(item.body, item.from, 80);
   return item.from;
+}
+
+/** One-line snippet for an inbox row (summarizes structured JSON notifications cleanly). */
+export function inboxSnippet(item: InboxItem, max = 160): string {
+  if (item.category === "notification" && !item.failure) {
+    const structured = summarizeStructuredNotice(item.body, max);
+    if (structured) return structured.summary;
+  }
+  return firstLine(item.body, max);
 }
 
 export function firstLine(text: string, max = 160): string {

@@ -159,7 +159,8 @@ describe("PhoneAgentSwitcher", () => {
     expect(within(row("vector")).getByLabelText("3 unread")).toBeTruthy();
     expect(within(row("Bravo")).getByLabelText("Unread messages")).toBeTruthy();
     expect(row("Timber").dataset.state).toBe("idle");
-    expect(row("Timber").textContent).toContain("Idle");
+    expect(row("Timber").textContent).not.toContain("Idle");
+    expect(row("Timber").querySelector(".lens-agent-switcher-pick")?.getAttribute("aria-label")).toContain("Idle");
     expect(row("runner").dataset.state).toBe("needs-you");
     expect(row("runner").querySelector(".nx-agent-waiting-dot")).toBeTruthy();
     expect(within(row("runner")).getByRole("img", { name: "waiting on you (2)" })).toBeTruthy();
@@ -169,7 +170,8 @@ describe("PhoneAgentSwitcher", () => {
     expect(row("warden@studio").querySelector(".nx-at-machine")!.textContent).toBe("@studio");
     expect(row("warden@studio").querySelector(".nx-remote-avatar-mark")).toBeTruthy();
     expect(row("rover@laptop").dataset.state).toBe("unreachable");
-    expect(row("rover@laptop").textContent).toContain("Unreachable");
+    expect(row("rover@laptop").textContent).not.toContain("Unreachable");
+    expect(row("rover@laptop").querySelector(".lens-agent-switcher-pick")?.getAttribute("aria-label")).toContain("Unreachable");
     // Avatars are the identicon seeded by the agent's name.
     expect(row("vector").querySelector(".nx-identicon")).toBeTruthy();
     release();

@@ -412,4 +412,44 @@ describe("rail unread marks without redraws", () => {
       expectedGatewayUrl: A, threads: [], agents: [{ agentId: "a_triage", sessionId: "s_1" }],
     });
   });
+
+  it("window focus re-checks channels without rescanning already-checked idle agents", async () => {
+    const focusListeners = new Set<() => void>();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      addEventListener: (name: string, fn: () => void) => {
+        if (name === "focus") focusListeners.add(fn);
+      },
+      removeEventListener: (name: string, fn: () => void) => {
+        if (name === "focus") focusListeners.delete(fn);
+      },
+    };
+    try {
+      const h = harness({ attended: true });
+      h.tracker.track(A, [NEXUS, AGENT_CONVERSATION]);
+      await settle();
+      expect(unreadCalls(h.invoke)).toHaveLength(1);
+      h.answers[0]!.resolve({
+        gatewayUrl: A,
+        marks: [
+          { kind: "thread", name: "Nexus", state: "read" },
+          { kind: "agent", agentId: "a_triage", sessionId: "s_1", state: "read" },
+        ],
+      });
+      await settle();
+
+      // Alt-tabbing back to Lens re-checks channels (cached server-side) only,
+      // not already-checked idle agents.
+      for (const listener of focusListeners) listener();
+      await settle();
+      expect(unreadCalls(h.invoke)).toHaveLength(2);
+      expect(unreadCalls(h.invoke)[1]).toEqual({
+        expectedGatewayUrl: A, threads: ["Nexus"], agents: [],
+      });
+      h.tracker.dispose();
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+      else (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  });
 });

@@ -327,4 +327,64 @@ describe("nexusChannelPeek", () => {
     expect(expandedMessages[0]!.text.length).toBeGreaterThan(600);
     unsub();
   });
+
+  it("paints warm channelLanes and re-opened channel peeks synchronously on frame 0 while refreshing, fenced by sourceEpoch", async () => {
+    const { channel, entry, historyRows, publishLane, update } = await fixture();
+
+    // 1. Warm channelLanes paints immediately BEFORE thread_history resolves.
+    let resolveHistory!: (value: unknown) => void;
+    historyRows.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveHistory = resolve; }),
+    );
+    publishLane([
+      { from: "triage", when: 5000, body: "Warm lane message" },
+    ]);
+    const warmSession = channel.openChannelPeekSession!("Nexus", entry, SCOPE)!;
+    const unsubWarm = warmSession.subscribe(() => undefined);
+    expect(warmSession.getSnapshot()).not.toBeNull();
+    expect(warmSession.getSnapshot()!.messages.map((m) => m.text)).toEqual(["Warm lane message"]);
+
+    // Background thread_history refreshes seamlessly.
+    resolveHistory({
+      entries: [
+        { from: "triage", when: 5000, body: "Warm lane message", summary: null },
+        { from: "vector", when: 6000, body: "Fresh gateway message", summary: null },
+      ],
+    });
+    await flushMicrotasks();
+    expect(warmSession.getSnapshot()!.messages.map((m) => m.text)).toEqual([
+      "Warm lane message",
+      "Fresh gateway message",
+    ]);
+    unsubWarm();
+
+    // 2. Re-opening even with an empty channelLane paints from the per-source peek cache on frame 0.
+    publishLane([]);
+    let resolveSecond!: (value: unknown) => void;
+    historyRows.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSecond = resolve; }),
+    );
+    const secondSession = channel.openChannelPeekSession!("Nexus", entry, SCOPE)!;
+    const unsubSecond = secondSession.subscribe(() => undefined);
+    expect(secondSession.getSnapshot()).not.toBeNull();
+    expect(secondSession.getSnapshot()!.messages.map((m) => m.text)).toEqual([
+      "Warm lane message",
+      "Fresh gateway message",
+    ]);
+    resolveSecond({
+      entries: [{ from: "vector", when: 7000, body: "Newest message", summary: null }],
+    });
+    await flushMicrotasks();
+    expect(secondSession.getSnapshot()!.messages.map((m) => m.text)).toEqual(["Newest message"]);
+    unsubSecond();
+
+    // 3. Switching operator (sourceEpoch changes) NEVER serves cached messages from the previous epoch.
+    await update({ localOperatorName: "alpha" });
+    const nextOperatorEntry = channel.index(SCOPE)!.get("Nexus")!;
+    historyRows.mockImplementationOnce(() => new Promise(() => undefined));
+    const nextOperatorSession = channel.openChannelPeekSession!("Nexus", nextOperatorEntry, SCOPE)!;
+    const unsubNextOperator = nextOperatorSession.subscribe(() => undefined);
+    expect(nextOperatorSession.getSnapshot()).toBeNull();
+    unsubNextOperator();
+  });
 });

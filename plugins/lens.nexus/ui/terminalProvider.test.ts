@@ -11,7 +11,7 @@ describe("createNexusTerminalProvider", () => {
 
   it("attaches, decodes base64 output to bytes, and routes input/resize/detach", async () => {
     const invoke = vi.fn(async (verb: string) =>
-      verb === "terminal_attach" ? { attachId: "a1" } : {},
+      verb === "terminal_attach" ? { attachId: "a1" } : { ok: true },
     );
     let handler: ((e: unknown) => void) | null = null;
     const off = vi.fn();
@@ -46,7 +46,7 @@ describe("createNexusTerminalProvider", () => {
       attachId: "a1",
       data: "bHMK",
     });
-    void conn.resize(80, 24);
+    await expect(conn.resize(80, 24)).resolves.toBeUndefined();
     expect(invoke).toHaveBeenCalledWith("terminal_resize", {
       attachId: "a1",
       cols: 80,
@@ -55,6 +55,35 @@ describe("createNexusTerminalProvider", () => {
     void conn.close();
     expect(off).toHaveBeenCalled();
     expect(invoke).toHaveBeenCalledWith("terminal_detach", { attachId: "a1" });
+    await expect(conn.resize(90, 30)).rejects.toThrow(/closed/i);
+  });
+
+  it("propagates terminal_resize IPC rejection and rejects unacknowledged responses", async () => {
+    let reply: () => Promise<unknown> = async () => Promise.reject(new Error("ipc boom"));
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "terminal_attach") return { attachId: "a-reject" };
+      if (verb === "terminal_resize") return reply();
+      return { ok: true };
+    });
+    const provider = createNexusTerminalProvider({
+      backend: { invoke },
+      events: { on: vi.fn(() => vi.fn()) },
+    } as unknown as NexusTerminalDeps);
+
+    const conn = await provider.connect({
+      providerId: "lens.plugins.nexus.terminal",
+      endpointId: "agent:harbor",
+    });
+
+    await expect(conn.resize(120, 32)).rejects.toThrow("ipc boom");
+
+    reply = async () => ({ ok: false });
+    await expect(conn.resize(120, 32)).rejects.toThrow(/not acknowledged/i);
+
+    reply = async () => ({ ok: true });
+    await expect(conn.resize(120, 32)).resolves.toBeUndefined();
+
+    await conn.close();
   });
 
   it("sends only exact selectors for a lane endpoint, even after an agent rename", async () => {
@@ -106,7 +135,7 @@ describe("createNexusTerminalProvider", () => {
 
   it("surfaces the daemon-declared pty size via onSize, buffered for late subscribers", async () => {
     const invoke = vi.fn(async (verb: string) =>
-      verb === "terminal_attach" ? { attachId: "a1" } : {},
+      verb === "terminal_attach" ? { attachId: "a1" } : { ok: true },
     );
     let handler: ((e: unknown) => void) | null = null;
     const events = {

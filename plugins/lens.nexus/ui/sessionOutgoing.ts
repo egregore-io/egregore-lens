@@ -1,10 +1,12 @@
-import type { NexusConversationRow } from "./chatContract";
+import type { NexusConversationRow, NexusRowOrder } from "./chatContract";
 import {
-  extractNativeDeliveryPosition,
+  extractNormalizedOrderKey,
+  hasPactOrder,
   isNexusDeliveryConfirmed,
   nexusConfirmationTier,
-  resolvePrePactInsertIndex,
-  sortRecordedRowsByPactOrder,
+  orderConversationRows,
+  pactOrderOf,
+  sameRowOrder,
   type NexusNativeDeliveryPosition,
 } from "./deliveryOrder";
 import {
@@ -15,6 +17,21 @@ import {
 } from "./sessionStreamStore";
 
 export type OutgoingDeliveryTier = "proxy" | "transcript" | "hook" | "pact" | "acp";
+
+export type OutgoingDeliveryCheckContext = {
+  currentTier?: OutgoingDeliveryTier;
+  failedReason?: string;
+};
+
+export type OutgoingDeliveryCheckResult =
+  | { delivered: false }
+  | {
+      delivered: true;
+      status: "sent" | "in_context";
+      tier?: OutgoingDeliveryTier;
+      orderKey?: Extract<NexusRowOrder, { kind: "proxy" | "transcript" }>;
+      provider?: string;
+    };
 
 type Submission = {
   key: string;
@@ -27,7 +44,8 @@ type Submission = {
   when: number;
   sentAt?: number;
   turnEndRevisionAtSent?: number;
-  nativePosition?: NexusNativeDeliveryPosition;
+  /** Primary normalized order key (`proxy` or `transcript`) assigned by Nexus; immutable once `proxy` is set. */
+  orderKey?: Extract<NexusRowOrder, { kind: "proxy" | "transcript" }>;
   anchors: readonly string[];
   status: NonNullable<NexusConversationRow["outgoingStatus"]>;
   waitingState?: "busy" | "compacting";
@@ -37,9 +55,16 @@ type Submission = {
   reason?: string;
   retryAfterMs?: number;
   retryable: boolean;
+  /** True while an async pre-retry delivery check or retry dispatch is in flight (prevents double-tap resends). */
+  retrying?: boolean;
   settleTimer?: ReturnType<typeof setTimeout>;
   /** Only an explicit pre-dispatch or post-send failure allows this action. */
   retry?: (clientId: string) => Promise<void>;
+  /** T-1840 pre-retry delivery guard: checks Nexus delivery status, live transcript, and PACT by clientMessageId. */
+  checkDelivered?: (
+    clientMessageIds: readonly string[],
+    context?: OutgoingDeliveryCheckContext,
+  ) => Promise<OutgoingDeliveryCheckResult>;
   activityState?: () => "idle" | "busy" | "compacting";
   isCurrent(): boolean;
 };
@@ -228,6 +253,10 @@ export class SessionOutgoingRows {
     canonical: readonly NexusConversationRow[]; isCurrent(): boolean;
     activityState?: () => "idle" | "busy" | "compacting";
     retry?: (clientId: string) => Promise<void>;
+    checkDelivered?: (
+      clientMessageIds: readonly string[],
+      context?: OutgoingDeliveryCheckContext,
+    ) => Promise<OutgoingDeliveryCheckResult>;
   }) {
     for (const { lane: key, row } of this.rows.values()) {
       if (key === lane && row.clientMessageId === options.clientMessageId) return;
@@ -247,7 +276,8 @@ export class SessionOutgoingRows {
       key, clientMessageId: options.clientMessageId, retiredClients: new Set(),
       gateway: options.gateway, agentId: options.agentId, sessionId: options.sessionId,
       text: options.text, when: this.now(), anchors, status: "sending", retryable: false,
-      retry: options.retry, activityState: options.activityState, isCurrent: options.isCurrent,
+      retry: options.retry, checkDelivered: options.checkDelivered,
+      activityState: options.activityState, isCurrent: options.isCurrent,
     } });
     this.change();
   }
@@ -270,8 +300,18 @@ export class SessionOutgoingRows {
       row.tier = tier;
       changed = true;
     }
-    if (extra?.nativePosition) {
-      row.nativePosition = extra.nativePosition;
+    if (extra?.nativePosition && (tier === "proxy" || tier === "transcript")) {
+      const nextKey: Extract<NexusRowOrder, { kind: "proxy" | "transcript" }> = {
+        kind: tier,
+        ...(extra.nativePosition.index !== undefined ? { index: extra.nativePosition.index } : {}),
+        ...(extra.nativePosition.tsMs !== undefined ? { tsMs: extra.nativePosition.tsMs } : {}),
+      };
+      // Once a proxy position is assigned for this clientMessageId, never overwrite or downgrade it
+      // (e.g. after compaction shrinks a later request).
+      if (row.orderKey?.kind !== "proxy" && !sameRowOrder(row.orderKey, nextKey)) {
+        row.orderKey = nextKey;
+        changed = true;
+      }
     }
     if (row.status === "sending") {
       row.status = "sent";
@@ -384,37 +424,123 @@ export class SessionOutgoingRows {
     this.change();
   }
 
-  async retry(lane: string, rowId: string, clientMessageId: () => string) {
-    const item = this.rows.get(rowId);
-    if (!item || item.lane !== lane || !item.row.isCurrent() ||
-        item.row.status !== "failed" || !item.row.retryable || !item.row.retry) {
-      throw new Error("This message can no longer be retried in this conversation.");
-    }
-    const row = item.row;
+  private applyDeliveredProof(row: Submission, proof: Extract<OutgoingDeliveryCheckResult, { delivered: true }>): void {
+    const from = row.status;
     this.clearTimer(row);
-    const id = clientMessageId();
-    row.retiredClients.add(row.clientMessageId);
-    if (row.retiredClients.size > 16) row.retiredClients.delete(row.retiredClients.values().next().value!);
-    row.clientMessageId = id;
-    row.status = "sending";
     row.waitingState = undefined;
-    row.tier = undefined;
-    row.sentAt = undefined;
-    row.turnEndRevisionAtSent = undefined;
     row.reason = undefined;
     row.retryAfterMs = undefined;
     row.retryable = false;
-    row.when = this.now();
+    if (
+      proof.orderKey &&
+      (row.orderKey?.kind !== "proxy" || proof.orderKey.kind === "proxy") &&
+      !(row.orderKey?.kind === "proxy" && row.orderKey.index !== undefined)
+    ) {
+      row.orderKey = proof.orderKey;
+    }
+    if (proof.status === "in_context") {
+      row.status = "in_context";
+      row.tier = "pact";
+      logDeliveryTransition(row, from, "in_context", "pact");
+    } else {
+      const tier = proof.tier ?? "transcript";
+      if (!row.tier || TIER_RANK[tier] > TIER_RANK[row.tier]) {
+        row.tier = tier;
+      }
+      row.status = "sent";
+      row.sentAt = this.now();
+      this.armSettleTimer(row);
+      logDeliveryTransition(row, from, "sent", row.tier, {
+        ...(proof.provider ? { provider: proof.provider } : {}),
+      });
+    }
+  }
+
+  /** Repair a local outgoing row whose delivery was already proven elsewhere (T-1840). */
+  repairDelivered(
+    lane: string,
+    clientMessageId: string,
+    proof: Extract<OutgoingDeliveryCheckResult, { delivered: true }>,
+  ): boolean {
+    const item = [...this.rows.values()].find((entry) => entry.lane === lane &&
+      (entry.row.clientMessageId === clientMessageId || entry.row.retiredClients.has(clientMessageId)));
+    if (!item || isSettled(item.row.status)) return false;
+    this.applyDeliveredProof(item.row, proof);
+    this.change();
+    return true;
+  }
+
+  async retry(lane: string, rowId: string, nextClientMessageId?: () => string) {
+    const item = this.rows.get(rowId);
+    if (!item || item.lane !== lane || !item.row.isCurrent() ||
+        item.row.status !== "failed" || !item.row.retryable || !item.row.retry ||
+        item.row.retrying) {
+      throw new Error("This message can no longer be retried in this conversation.");
+    }
+    const row = item.row;
+    row.retrying = true;
+    row.retryable = false;
+    this.clearTimer(row);
     this.change();
     try {
-      await item.row.retry!(id);
-    } catch (error) {
-      // The owner classified any actual wire refusal before returning. Other
-      // exceptions here are local validation of this exact retry.
-      if (row.status === "sending" || row.status === "sent") {
-        this.refuse(lane, id, error instanceof Error ? error.message : String(error), true);
+      // T-1840 pre-retry delivery guard: before resending, verify by clientMessageId
+      // (current and any retired prior attempts) whether Nexus delivery status,
+      // live transcript, in-flight queue, or PACT already recorded it.
+      if (row.checkDelivered) {
+        const candidateIds = [row.clientMessageId, ...row.retiredClients];
+        let proof: OutgoingDeliveryCheckResult = { delivered: false };
+        try {
+          proof = await row.checkDelivered(candidateIds, {
+            currentTier: row.tier,
+            failedReason: row.reason,
+          });
+        } catch {
+          proof = { delivered: false };
+        }
+        if (this.rows.get(rowId)?.row !== row || !row.isCurrent()) {
+          return;
+        }
+        if (isSettled(row.status)) {
+          return;
+        }
+        if (proof.delivered) {
+          this.applyDeliveredProof(row, proof);
+          this.change();
+          return;
+        }
       }
-      throw error;
+      // Delivery was verified absent: mint a fresh clientMessageId so genuine
+      // post-capture retries (e.g. HTTP 429/500 or verified-absent 30s drop)
+      // dispatch cleanly past SubmissionJournal, while keeping the prior ID in
+      // retiredClients so late PACT/delivery proof still reconciles this row.
+      const nextId = nextClientMessageId ? nextClientMessageId() : row.clientMessageId;
+      if (nextId !== row.clientMessageId) {
+        row.retiredClients.add(row.clientMessageId);
+        row.clientMessageId = nextId;
+      }
+      const id = row.clientMessageId;
+      row.status = "sending";
+      row.waitingState = undefined;
+      row.tier = undefined;
+      row.sentAt = undefined;
+      row.turnEndRevisionAtSent = undefined;
+      row.reason = undefined;
+      row.retryAfterMs = undefined;
+      row.retryable = false;
+      row.when = this.now();
+      this.change();
+      try {
+        await item.row.retry!(id);
+      } catch (error) {
+        // The owner classified any actual wire refusal before returning. Other
+        // exceptions here are local validation of this exact retry.
+        if (row.status === "sending" || row.status === "sent") {
+          this.refuse(lane, id, error instanceof Error ? error.message : String(error), true);
+        }
+        throw error;
+      }
+    } finally {
+      row.retrying = false;
     }
   }
 
@@ -535,9 +661,15 @@ export class SessionOutgoingRows {
               row.tier = confirmedTier;
               changed = true;
             }
-            const nativePos = extractNativeDeliveryPosition(applicableEvent);
-            if (nativePos) {
-              row.nativePosition = nativePos;
+            const nextOrderKey = extractNormalizedOrderKey(applicableEvent);
+            if (
+              nextOrderKey &&
+              (row.orderKey?.kind !== "proxy" || nextOrderKey.kind === "proxy") &&
+              !(row.orderKey?.kind === "proxy" && row.orderKey.index !== undefined) &&
+              !sameRowOrder(row.orderKey, nextOrderKey)
+            ) {
+              row.orderKey = nextOrderKey;
+              changed = true;
             }
             if (row.status === "sending") {
               row.status = "sent";
@@ -682,13 +814,13 @@ export class SessionOutgoingRows {
       Boolean(
         suppressedClientIds?.size &&
           row.mine &&
-          !row.evidence &&
+          !hasPactOrder(row) &&
           !row.channel &&
           !row.tool &&
           ((row.clientMessageId && suppressedClientIds.has(row.clientMessageId)) ||
             (row.messageId && suppressedClientIds.has(row.messageId))),
       );
-    const orderedCanonical = sortRecordedRowsByPactOrder(canonical);
+    const orderedCanonical = orderConversationRows(canonical);
     if (!outgoing.length) {
       return suppressedClientIds?.size
         ? orderedCanonical.filter((row) => !isSuppressedCanonicalEcho(row))
@@ -698,28 +830,68 @@ export class SessionOutgoingRows {
     const isSuppressed = (local: Submission) =>
       local.status === "sending" ||
       (!isSettled(local.status) && Boolean(suppressedClientIds?.has(local.clientMessageId)));
-    const buildPost = (local: Submission, canonicalEcho?: NexusConversationRow): NexusConversationRow => ({
-      ...canonicalEcho,
-      key: local.key, author: me, authorKind: "human", sessionId: local.sessionId,
-      mine: true, body: local.text, when: local.nativePosition?.tsMs ?? canonicalEcho?.when ?? local.when,
-      clientMessageId: local.clientMessageId,
-      gapBefore: undefined,
-      outgoingStatus: local.status,
-      ...(local.waitingState ? { outgoingWaiting: local.waitingState } : {}),
-      outgoingReason: local.reason,
-      outgoingRetryable: local.retryable,
-      outgoingTier: local.tier,
-      outgoingRetryAfterMs: local.retryAfterMs,
-    });
+    const buildPost = (local: Submission, canonicalEcho?: NexusConversationRow): NexusConversationRow => {
+      const order: NexusRowOrder =
+        local.orderKey ??
+        (canonicalEcho
+          ? canonicalEcho.order ?? {
+              kind: "arrival",
+              tsMs: canonicalEcho.when || local.when,
+            }
+          : {
+              kind: "arrival",
+              tsMs: local.when,
+              ...(local.anchors.length > 0 ? { afterAnchors: local.anchors } : { emptyLaneAtSend: true }),
+              placeByOrder: true,
+            });
+      return {
+        ...canonicalEcho,
+        key: local.key, author: me, authorKind: "human", sessionId: local.sessionId,
+        mine: true, body: local.text, when: local.orderKey?.tsMs ?? canonicalEcho?.when ?? local.when,
+        order,
+        clientMessageId: local.clientMessageId,
+        gapBefore: undefined,
+        outgoingStatus: local.status,
+        ...(local.waitingState ? { outgoingWaiting: local.waitingState } : {}),
+        outgoingReason: local.reason,
+        outgoingRetryable: local.retryable,
+        outgoingTier: local.tier,
+        outgoingRetryAfterMs: local.retryAfterMs,
+      };
+    };
     const placed = new Set<Submission>();
     const matchedEchoes = new Map<Submission, NexusConversationRow>();
     const rows: NexusConversationRow[] = [];
     for (let idx = 0; idx < orderedCanonical.length; idx += 1) {
       const row = orderedCanonical[idx]!;
-      if (!row.mine || row.evidence || row.channel || row.tool) {
-        if (row.evidence) {
+      if (!row.mine || hasPactOrder(row) || row.channel || row.tool) {
+        if (hasPactOrder(row)) {
           const localRecorded = byClient.get(row.clientMessageId ?? "") ?? byClient.get(row.messageId ?? "");
-          if (localRecorded) placed.add(localRecorded);
+          if (localRecorded) {
+            placed.add(localRecorded);
+            // Preserve the optimistic bubble's stable React key across PACT arrival, and
+            // keep the proxy/transcript primary order key alongside PACT coordinates so
+            // PACT never overrides proxy/transcript order and disagreements are audited (T-1803).
+            const pact = pactOrderOf(row);
+            const resolvedOrder =
+              localRecorded.orderKey && row.order?.kind !== "proxy" && row.order?.kind !== "transcript"
+                ? localRecorded.orderKey
+                : row.order;
+            rows.push({
+              ...row,
+              key: localRecorded.key,
+              clientMessageId: row.clientMessageId ?? localRecorded.clientMessageId,
+              ...(resolvedOrder ? { order: resolvedOrder } : {}),
+              ...(pact ? { pactOrder: pact } : {}),
+              outgoingStatus: localRecorded.status,
+              ...(localRecorded.waitingState ? { outgoingWaiting: localRecorded.waitingState } : {}),
+              outgoingReason: localRecorded.reason,
+              outgoingRetryable: localRecorded.retryable,
+              outgoingTier: localRecorded.tier,
+              outgoingRetryAfterMs: localRecorded.retryAfterMs,
+            });
+            continue;
+          }
         }
         rows.push(row);
         continue;
@@ -733,10 +905,7 @@ export class SessionOutgoingRows {
         continue;
       }
       if (isSuppressed(local)) continue;
-      // T-1786: When Nexus supplied an authoritative `nativePosition` for this pre-PACT row,
-      // stash the non-evidence echo and let the second pass place it via `resolvePrePactInsertIndex`
-      // so neither stale pre-delivery echoes (T-1287) nor later replies invert order.
-      if (local.nativePosition) {
+      if (local.orderKey) {
         if (!matchedEchoes.has(local)) matchedEchoes.set(local, row);
         continue;
       }
@@ -745,7 +914,6 @@ export class SessionOutgoingRows {
         placed.add(local);
       }
     }
-    const localKeys = new Set(outgoing.map(({ key }) => key));
     for (const local of outgoing) {
       if (placed.has(local) || isSuppressed(local)) continue;
       const matchedEcho = matchedEchoes.get(local);
@@ -754,15 +922,8 @@ export class SessionOutgoingRows {
         (row) => rowMarkers(row).some((value) => local.anchors.includes(value)),
       );
       if (isSettled(local.status) && anchor < 0 && !matchedEcho) continue;
-      const post = buildPost(local, matchedEcho);
-      const position = resolvePrePactInsertIndex(rows, post, {
-        nativePosition: local.nativePosition,
-        anchors: local.anchors,
-        rowMarkers,
-        localKeys,
-      });
-      rows.splice(position, 0, post);
+      rows.push(buildPost(local, matchedEcho));
     }
-    return sortRecordedRowsByPactOrder(rows);
+    return orderConversationRows(rows);
   }
 }

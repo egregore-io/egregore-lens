@@ -165,6 +165,35 @@ class InteropBroker:
             self.retire(plugin)
         self.store.reconcile(plugin_ids)
 
+    def grant_bundled_manifest_defaults(self, bundled_ids: set[str]) -> None:
+        """Auto-grant manifest-declared interop between bundled plugins (T-1845).
+
+        Re-derived from installed manifests on every startup/upgrade so bundled
+        first-party plugins (e.g. lens.video -> lens.nexus) work immediately
+        without a manual Review access wall. Explicit user deny/revoke decisions
+        are preserved and never overwritten.
+        """
+        candidates = [pid for pid in bundled_ids if pid in self.installed]
+        for caller in candidates:
+            for provider in candidates:
+                if caller == provider:
+                    continue
+                item = self.installed[provider]
+                for export in item.manifest.get("interop", {}).get("exports", []):
+                    for op in export["operations"]:
+                        req = {
+                            "pluginId": provider,
+                            "contract": export["contractId"],
+                            "version": export["majorVersion"],
+                            "operation": op["id"],
+                        }
+                        try:
+                            _, fingerprint, key = self._resolve(caller, req)
+                        except InteropError:
+                            continue
+                        if self.store.decision(key, fingerprint) == "pending":
+                            self.store.decision(key, fingerprint, "allow")
+
     def _installed(self, plugin: str) -> _Installed:
         item = self.installed.get(plugin)
         if item is None:

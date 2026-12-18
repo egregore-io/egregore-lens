@@ -8,4 +8,6 @@ export type NativeSettingsRenderProps = Readonly<{
   focusSeq?: number;
   /** Report a section the user picked inside the page, so the host remembers it. */
   onSectionChange?: (sectionId: string) => void;
+  /** `scope: "project"` pages: the project picked in the host Project picker. */
+  projectId?: string;
 }>;

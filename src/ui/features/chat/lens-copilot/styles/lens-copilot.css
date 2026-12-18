@@ -7,8 +7,15 @@
 }
 
 .lens-copilot__messages {
+  display: flex;
+  flex-direction: column;
   min-height: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-anchor: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  scroll-behavior: auto;
   padding-block-start: calc(24px + var(--lens-copilot-top-occlusion, 0px));
   padding-inline: 24px;
   padding-block-end: calc(24px + var(--lens-copilot-bottom-occlusion, 0px));
@@ -16,15 +23,63 @@
 
 /* Center the transcript in a reading column instead of letting it span the
    whole pane. The contentWidth passed to renderCodexTurn is measured from
-   this element. */
+   this element. Anchor to the bottom so chats open bottom-up above the
+   composer without top-to-bottom jumps. */
 .lens-copilot__column {
+  flex-shrink: 0;
+  min-inline-size: 0;
   inline-size: 100%;
   max-inline-size: var(--lens-chat-max-width);
+  margin-block-start: auto;
   margin-inline: auto;
+}
+
+.lens-copilot__turn {
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 .lens-copilot__turn + .lens-copilot__turn {
   margin-block-start: 12px;
+}
+
+/* Hold unmeasured virtualized rows invisible until their real height is
+   measured so tall adjacent turns never paint clumped at estimate offsets. */
+.lens-copilot__virtual-row {
+  opacity: 1;
+  transition: opacity var(--lens-duration-fast, 120ms) var(--lens-easing-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.lens-copilot__virtual-row[data-virtual-unmeasured="true"] {
+  opacity: 0;
+  pointer-events: none;
+  transition: none;
+}
+
+/* Gentle entrance for newly arriving live turns (coordinated with phone motion spec). */
+.lens-copilot__turn[data-turn-enter="true"] {
+  animation: lens-turn-arrive 260ms cubic-bezier(0.2, 0.75, 0.22, 1) both;
+}
+
+@keyframes lens-turn-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lens-copilot__virtual-row {
+    transition: none;
+  }
+
+  .lens-copilot__turn[data-turn-enter="true"] {
+    animation: none;
+  }
 }
 
 /* The transcript keeps its full scroll area. Only the button floats above

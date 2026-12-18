@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lens.plugin.gate import PluginGateError
-from lens.runtime.command import _REGISTRY, _ipc_wrap
+from lens.runtime.command import _REGISTRY, _REGISTRY_LOCK, _ipc_wrap
 
 if TYPE_CHECKING:
     from lens.bus import LaneBus
@@ -277,13 +277,15 @@ class BackendHost:
         """Register ``fn`` as ``<ns>.<fn.__name__>`` — namespace derived,
         unforgeable. Keeps the CommandService anatomy (body/app_handle)."""
         wire = f"{self.namespace}.{fn.__name__}"
-        if wire in _REGISTRY:
-            raise PluginGateError(
-                self.plugin_id, f"command {fn.__name__}",
-                f'wire "{wire}" is already registered',
-                "Rename the function — one handler per wire",
-            )
-        _REGISTRY[wire] = _ipc_wrap(wire, fn)
+        wrapped = _ipc_wrap(wire, fn)
+        with _REGISTRY_LOCK:
+            if wire in _REGISTRY:
+                raise PluginGateError(
+                    self.plugin_id, f"command {fn.__name__}",
+                    f'wire "{wire}" is already registered',
+                    "Rename the function — one handler per wire",
+                )
+            _REGISTRY[wire] = wrapped
 
     # -- MCP agent tools (T-781) -------------------------------------------
     def tool(

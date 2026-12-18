@@ -231,7 +231,7 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
     expect(loadNexusManagerPreferences().pinnedAccountRefs).toEqual(["acc_01ALPHA"]);
 
     fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "Work Main" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save label" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(calls).toContainEqual({ cmd: "accounts_rename", payload: { id: "acc_01ALPHA", label: "Work Main" } }),
     );

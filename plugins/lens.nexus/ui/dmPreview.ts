@@ -6,6 +6,8 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { NexusUi } from "./runtime";
 import { peerDeliveryFailureLine, peerDeliveryFailureOf } from "./peerDeliveryFailure";
 import { readActionBoardComment, type ActionBoardComment } from "./actionBoardRelay";
+import { orderConversationRows } from "./deliveryOrder";
+import type { NexusConversationRow } from "./chatContract";
 
 /** `comment`: the body is an Action Board comment relay (T-1732), drawn as a card. */
 export type DmPreviewMessage = Readonly<{
@@ -45,8 +47,21 @@ export function recentDmMessages(entries: readonly WireEntry[], count = DM_PREVI
     seen.add(key);
     rows.push({ key, from: entry.from, when: entry.when, body, comment: readActionBoardComment(body) });
   }
-  rows.sort((a, b) => a.when - b.when);
-  return rows.slice(-count);
+  const byKey = new Map(rows.map((row) => [row.key, row]));
+  const ordered = orderConversationRows(
+    rows.map<NexusConversationRow>((row) => ({
+      key: row.key,
+      rowSource: "dm",
+      author: row.from,
+      authorKind: "other",
+      sessionId: null,
+      mine: false,
+      when: row.when,
+      body: row.body,
+      order: { kind: "arrival", tsMs: row.when, placeByOrder: true },
+    })),
+  ).map((row) => byKey.get(row.key)!);
+  return ordered.slice(-count);
 }
 
 export function useDmPreview(

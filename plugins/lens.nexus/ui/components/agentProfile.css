@@ -192,13 +192,17 @@
   display: flex;
   align-items: center;
   gap: 0.3125rem;
+  overflow-x: auto;
 }
 .nx-ap-tabs button {
   display: inline-flex;
   align-items: center;
   gap: 0.5625rem;
-  min-height: 2.5625rem;
-  padding: 0.625rem 0.9375rem;
+  min-height: var(--lens-space-8);
+  padding: var(--lens-space-1) var(--lens-space-3);
+  @media (pointer: coarse) {
+    min-height: 44px;
+  }
   border: 0;
   border-radius: 0.6875rem;
   background: none;
@@ -870,5 +874,110 @@ button.nx-ap-tag:hover {
   }
   .nx-ap-identity .nx-ap-line {
     gap: 0.375rem;
+  }
+}
+
+/* T-1156: Hub reset-to-default & inline "Can X call Y?" effective check */
+.nx-ap-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  flex: none;
+}
+.nx-ap-reset {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1875rem 0.5rem;
+  border: 1px solid var(--nx-ap-line);
+  border-radius: var(--lens-radius-sm);
+  background: transparent;
+  color: var(--nx-ap-dim);
+  font: inherit;
+  font-size: var(--lens-text-xs);
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.nx-ap-reset:hover:not(:disabled) {
+  color: var(--lens-text-primary);
+  border-color: var(--lens-border-strong);
+  background: var(--nx-ap-hi);
+}
+.nx-ap-reset:focus-visible {
+  outline: 2px solid var(--lens-focus-ring);
+  outline-offset: 2px;
+}
+.nx-ap-tool-reset-row {
+  margin-top: var(--lens-space-2);
+  display: flex;
+  justify-content: flex-end;
+}
+.nx-ap-hub-check {
+  margin-top: var(--nx-ap-gap);
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-3);
+}
+.nx-ap-hub-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-2);
+}
+.nx-ap-hub-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--lens-space-3);
+}
+.nx-ap-hub-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-1);
+  min-width: 0;
+}
+.nx-ap-hub-field > span {
+  font-size: var(--lens-text-xs);
+  color: var(--nx-ap-dim);
+}
+.nx-ap-hub-verdict {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-3);
+  padding: var(--lens-space-2) var(--lens-space-3);
+  border-radius: var(--lens-radius-md);
+  border: 1px solid var(--nx-ap-line);
+  background: var(--nx-ap-tile);
+}
+.nx-ap-hub-verdict[data-verdict="allow"] {
+  border-color: color-mix(in srgb, var(--lens-good) 38%, var(--nx-ap-line));
+}
+.nx-ap-hub-verdict[data-verdict="deny"] {
+  border-color: color-mix(in srgb, var(--lens-status-danger) 38%, var(--nx-ap-line));
+}
+.nx-ap-hub-verdict-copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-1);
+  min-width: 0;
+}
+.nx-ap-hub-verdict-copy strong {
+  color: var(--lens-text-primary);
+  font-size: var(--lens-text-sm);
+  font-weight: 560;
+  overflow-wrap: anywhere;
+}
+.nx-ap-hub-verdict-copy small {
+  color: var(--nx-ap-dim);
+  font-size: var(--lens-text-xs);
+  overflow-wrap: anywhere;
+}
+@container nx-dash (max-width: 37rem) {
+  .nx-ap-hub-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .nx-ap-hub-verdict {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }

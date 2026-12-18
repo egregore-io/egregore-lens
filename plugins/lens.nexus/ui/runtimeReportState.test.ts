@@ -76,5 +76,32 @@ describe("owner-scoped runtime report reducer (normalized ingress, not a new bus
     expect(absent.report).toBeUndefined();
     expect(absent.phase).toBe("ready");
     expect(reduceRuntimeReport(absent, { type: "update", generation: 0, runtime: row(1) })).toBe(absent);
+    expect(snapshot(absent, row(1))).toBe(absent);
+  });
+
+  it("preserves lastAcceptedReport across omitted-report snapshots for exact same-revision recovery while rejecting conflicting payloads", () => {
+    const first = snapshot(createRuntimeReportState(binding), row(10, 120));
+    expect(first.phase).toBe("ready");
+    expect(first.invalid).toBe(false);
+
+    const omittedRow = { agentId: binding.agentId, runtimeId: binding.runtimeId };
+    const afterOmission = reduceRuntimeReport(first, {
+      type: "snapshot",
+      generation: first.generation,
+      runtime: omittedRow,
+    });
+    expect(afterOmission.invalid).toBe(true);
+    expect(afterOmission.report).toBeUndefined();
+    expect(afterOmission.revision).toBe(10);
+
+    // Conflicting same-revision payload is rejected.
+    expect(snapshot(afterOmission, row(10, 999))).toBe(afterOmission);
+
+    // Exact replay recovers cleanly.
+    const recovered = snapshot(afterOmission, row(10, 120));
+    expect(recovered.phase).toBe("ready");
+    expect(recovered.invalid).toBe(false);
+    expect(recovered.revision).toBe(10);
+    expect(total(recovered)).toBe(120);
   });
 });

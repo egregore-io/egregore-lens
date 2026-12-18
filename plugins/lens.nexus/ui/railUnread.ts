@@ -156,6 +156,10 @@ export class RailUnreadTracker {
     anchor: RailSeenAnchor | null; atHead: boolean; conversation: RailConversation; source: string; gateway: string;
   }>();
   private readonly agentTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Agents already checked under the current source (T-1825): window focus
+   * refreshes channels (cached on the backend) and only re-checks agents that
+   * have not been checked yet or whose signal changed. */
+  private readonly checkedAgents = new Set<string>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private seenTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlight = false;
@@ -164,7 +168,13 @@ export class RailUnreadTracker {
   private readonly unsubscribe: () => void;
   private readonly onWindowBack = () => {
     if (!this.attended()) return;
-    this.queue([...this.tracked.keys()]);
+    const keys: string[] = [];
+    for (const [key, entry] of this.tracked) {
+      if (entry.conversation.kind === "thread" || !this.checkedAgents.has(key)) {
+        keys.push(key);
+      }
+    }
+    if (keys.length > 0) this.queue(keys);
   };
 
   constructor(private readonly deps: RailUnreadDeps) {
@@ -353,6 +363,7 @@ export class RailUnreadTracker {
     this.flushTimer = this.seenTimer = null;
     this.tracked.clear();
     this.marks.clear();
+    this.checkedAgents.clear();
     this.pending.clear();
     this.pendingSeen.clear();
     this.listeners.clear();
@@ -374,6 +385,7 @@ export class RailUnreadTracker {
   private forget(key: string): void {
     this.tracked.delete(key);
     this.marks.delete(key);
+    this.checkedAgents.delete(key);
     this.signals.delete(key);
     this.pending.delete(key);
     if (!this.isLooking(key) && !this.pendingSeen.has(key)) this.seenRevision.delete(key);
@@ -390,6 +402,7 @@ export class RailUnreadTracker {
       this.phone?.source(!!next);
       // Another Gateway, operator or epoch: nothing shown belongs to it.
       this.marks.clear();
+      this.checkedAgents.clear();
       this.signals.clear();
       this.pendingSeen.clear();
       for (const timer of this.agentTimers.values()) clearTimeout(timer);
@@ -494,6 +507,9 @@ export class RailUnreadTracker {
       for (const [key, revision] of revisions) {
         // Seen (or looked at) since the question was asked: the answer is old.
         if (!this.tracked.has(key) || (this.seenRevision.get(key) ?? 0) !== revision || this.isLooking(key)) continue;
+        if (!failed && this.tracked.get(key)?.conversation.kind === "agent") {
+          this.checkedAgents.add(key);
+        }
         // Asked but not answered, or the read failed: unknown, so no mark.
         const mark = parsed.get(key) ?? null;
         if (mark) this.marks.set(key, mark);

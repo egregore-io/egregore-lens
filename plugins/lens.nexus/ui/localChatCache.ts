@@ -16,7 +16,7 @@
 
 import { phoneCacheActive, phoneRead, phoneWrite } from "@/lib/phoneCache";
 import type { NexusConversationRow } from "./chatContract";
-import { sortRecordedRowsByPactOrder } from "./deliveryOrder";
+import { orderConversationRows, sameRowOrder } from "./deliveryOrder";
 
 export const LOCAL_CHAT_CACHE_LIMIT = 50;
 export const LOCAL_CHAT_CACHE_MAX_CONVERSATIONS = 64;
@@ -118,7 +118,11 @@ function sameCachedRow(a: NexusConversationRow, b: NexusConversationRow): boolea
     (a.occurrenceId ?? null) !== (b.occurrenceId ?? null) ||
     (a.nativeMessageId ?? null) !== (b.nativeMessageId ?? null) ||
     (a.nativeTurnId ?? null) !== (b.nativeTurnId ?? null) ||
-    (a.channel ?? null) !== (b.channel ?? null)
+    (a.clientMessageId ?? null) !== (b.clientMessageId ?? null) ||
+    (a.rowSource ?? null) !== (b.rowSource ?? null) ||
+    (a.channel ?? null) !== (b.channel ?? null) ||
+    !sameRowOrder(a.order, b.order) ||
+    !sameRowOrder(a.pactOrder, b.pactOrder)
   ) {
     return false;
   }
@@ -201,7 +205,7 @@ export function reconcileCachedConversationRows(
     reconciled = merged;
   }
 
-  reconciled = sortRecordedRowsByPactOrder(reconciled);
+  reconciled = orderConversationRows(reconciled);
 
   if (options.limit !== undefined && options.limit > 0 && reconciled.length > options.limit) {
     reconciled = reconciled.slice(-options.limit);
@@ -224,6 +228,9 @@ export function sanitizeRowForLocalCache(row: NexusConversationRow): NexusConver
   if (typeof row.author !== "string" || typeof row.body !== "string") return null;
   const clean: NexusConversationRow = {
     key: row.key,
+    rowSource: row.rowSource ?? "cache",
+    ...(row.order ? { order: row.order } : {}),
+    ...(row.pactOrder ? { pactOrder: row.pactOrder } : {}),
     author: row.author,
     authorKind: typeof row.authorKind === "string" ? row.authorKind : (row.mine ? "human" : "agent"),
     sessionId: typeof row.sessionId === "string" ? row.sessionId : null,
@@ -232,6 +239,9 @@ export function sanitizeRowForLocalCache(row: NexusConversationRow): NexusConver
     when: Number.isFinite(row.when) ? row.when : 0,
     ...(typeof row.summary === "string" ? { summary: row.summary } : {}),
     ...(typeof row.messageId === "string" && row.messageId.trim() ? { messageId: row.messageId.trim() } : {}),
+    ...(typeof row.clientMessageId === "string" && row.clientMessageId.trim()
+      ? { clientMessageId: row.clientMessageId.trim() }
+      : {}),
     ...(typeof row.occurrenceId === "string" && row.occurrenceId.trim()
       ? { occurrenceId: row.occurrenceId.trim() }
       : {}),

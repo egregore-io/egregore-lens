@@ -60,6 +60,7 @@ import {
 } from "lucide-react";
 import { PromptDialog } from "@/ui/design/patterns";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { PhoneNotificationOptIn } from "@/ui/features/notifications/phoneWebPush";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import {
   requestNarrowRightRailHide,
@@ -1135,6 +1136,7 @@ export function ProjectsRail({
                   )}
                   New project…
                 </button>
+                {leftDrawer && <PhoneNotificationOptIn />}
               </>
             }
             bottomAction={

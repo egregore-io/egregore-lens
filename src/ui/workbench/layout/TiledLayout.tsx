@@ -28,6 +28,7 @@ import { TileFrame } from "./TileFrame";
 import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 import { regionContainsSurface, type RenderSurface } from "./TiledRegion";
 import { refusePaneTabDrop } from "./paneTabStripModel";
+import { WarmTabRegistryProvider } from "./warmTabs";
 import "./tiling.css";
 import "./plates.css";
 
@@ -401,6 +402,7 @@ export function TiledLayout({
   const bottomChrome = regionChromeForWorkbenchChrome(chrome, "bottom", "tile-frame");
 
   return (
+    <WarmTabRegistryProvider>
     <div
       ref={rootRef}
       className="lens-tiled-root"
@@ -581,6 +583,7 @@ export function TiledLayout({
         renderSurface={renderSurface}
       />}
     </div>
+    </WarmTabRegistryProvider>
   );
 }
 

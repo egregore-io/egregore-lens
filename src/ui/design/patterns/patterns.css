@@ -126,6 +126,19 @@
     gap: var(--lens-space-1);
   }
 
+  /* The tab and its actions share a clipped shell. Keep keyboard focus inside it. */
+  .lens-tab-strip-item .lens-button:focus-visible {
+    outline: 2px solid var(--lens-border-focus);
+    outline-offset: -2px;
+    box-shadow: none;
+  }
+
+  @media (pointer: fine) {
+    .lens-tab-strip-item > .lens-button[role="tab"] {
+      font-size: var(--lens-text-xs);
+    }
+  }
+
   .lens-window-frame,
   .lens-modal-frame,
   .lens-popover-frame,
@@ -379,5 +392,91 @@
 
   .lens-toast[data-lens-tone="success"] {
     border-color: color-mix(in srgb, var(--lens-good) 35%, transparent);
+  }
+}
+
+/* Modal dialog & Radix menu/popover component variants (T-1730).
+   Placed in @layer lens-features so they outrank base/components/utilities
+   without !important while yielding to @layer lens-theme, @layer lens-user,
+   component-owned modal variants, and unlayered plugin stylesheets. */
+@layer lens-features {
+  .lens-modal-overlay {
+    background: color-mix(in srgb, var(--lens-chrome-bg) 72%, transparent);
+    backdrop-filter: blur(4px);
+  }
+
+  .lens-modal-panel {
+    border-color: var(--lens-border-strong);
+    border-radius: var(--lens-radius-xl);
+    /* Obsidian Void — modals sit on pure black, not a raised grey (Owner). */
+    /* lens-style-allow: pre-hydration fallback for the registered pure-black modal token. */
+    background: var(--lens-bg-primary, #000);
+    color: var(--lens-text-secondary);
+    box-shadow:
+      0 24px 72px color-mix(in srgb, var(--lens-chrome-bg) 62%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 3.5%, transparent);
+  }
+
+  .lens-modal-titlebar {
+    border-color: var(--lens-border-strong);
+    background: transparent;
+  }
+
+  .lens-modal-panel :where(input, textarea, select) {
+    border-color: var(--lens-border-strong);
+    border-radius: var(--lens-radius-control);
+    background: var(--lens-surface-panel-alt);
+    color: var(--lens-text-primary);
+    transition:
+      border-color 200ms ease,
+      background-color 200ms ease,
+      box-shadow 200ms ease;
+  }
+
+  .lens-modal-panel :where(input:focus, textarea:focus, select:focus) {
+    /* Focus feedback is the border brightening only — no glow halo (Owner). */
+    border-color: var(--lens-text-muted);
+    box-shadow: none;
+  }
+
+  .lens-modal-panel :where(button:not([class*="bg-destructive"]):not(.nx-btn):not(.nx-hc-btn)) {
+    border-color: var(--lens-surface-muted);
+    transition:
+      border-color 200ms ease,
+      background-color 200ms ease,
+      color 200ms ease,
+      opacity 200ms ease;
+  }
+
+  .lens-modal-panel :where(button[type="submit"]:not([class*="bg-destructive"]):not(.nx-btn):not(.nx-hc-btn)) {
+    background: var(--lens-surface-muted);
+    color: var(--lens-text-muted);
+    border-color: var(--lens-border-strong);
+    font-weight: 600;
+  }
+
+  .lens-modal-panel :where(button[type="submit"]:not([class*="bg-destructive"]):not(.nx-btn):not(.nx-hc-btn):hover:not(:disabled)) {
+    background: var(--lens-border-strong);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-modal-panel :where(button[type="submit"]:not([class*="bg-destructive"]):not(.nx-btn):not(.nx-hc-btn):disabled) {
+    background: var(--lens-row-selected);
+    color: var(--lens-text-muted);
+  }
+
+  :where(
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="context-menu-content"],
+    [data-slot="context-menu-sub-content"],
+    [data-slot="popover-content"]
+  ) {
+    border-color: var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    background: color-mix(in srgb, var(--lens-surface-raised) 94%, var(--lens-bg-primary));
+    box-shadow:
+      0 20px 48px color-mix(in srgb, var(--lens-bg-primary) 62%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2%, transparent);
   }
 }

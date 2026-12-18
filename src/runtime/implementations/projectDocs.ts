@@ -565,6 +565,33 @@ export type ProjectPageEnrollment = Readonly<{
   baseline_commit: string | null;
   deferred: readonly string[];
 }>;
+export type ProjectPageCaptureOutcome = Readonly<{
+  state: "recorded" | "pending" | "failed" | "partial" | "unknown" | "held" | "not_queued" | "not_enrolled" | "not_tracked";
+  commit: string | null;
+  reason: string | null;
+}>;
+export type ProjectPageCapturePending = Readonly<{
+  outcomes: readonly ProjectPageCaptureOutcome[];
+}>;
+export type ProjectPageState = Readonly<{
+  repository: "absent" | "lens" | "foreign" | "invalid" | "unknown";
+  history_branch: string | null;
+  head_branch: string | null;
+  detached: boolean | null;
+  head_commit: string | null;
+  history_tip: string | null;
+  operation: string | null;
+  index_locked: boolean | null;
+  publisher_active: boolean | null;
+  staged_paths: readonly string[] | null;
+  differs_from_history: readonly string[] | null;
+  modified_pages: readonly string[] | null;
+  unreadable_pages: readonly string[] | null;
+  interrupted: readonly string[] | null;
+  hooks: readonly string[] | null;
+  signing_configured: boolean | null;
+  identity_configured: boolean | null;
+}>;
 
 export function readProjectPageHistory(input: ProjectPageKey & { before?: string; limit?: number }) {
   return withProjectPageRefusals(() => invokeBackend<ProjectPageHistory>("projects.project_page_history", { ...input }));
@@ -577,4 +604,13 @@ export function readProjectPageInventory(project_id: string) {
 }
 export function enrollProjectPages(project_id: string, digest: string) {
   return withProjectPageRefusals(() => invokeBackend<ProjectPageEnrollment>("projects.project_page_enroll", { project_id, digest, confirmed: true }));
+}
+export function readProjectPageState(project_id: string) {
+  return withProjectPageRefusals(() => invokeBackend<ProjectPageState>("projects.project_page_state", { project_id }));
+}
+export function capturePendingProjectPages(project_id: string) {
+  return withProjectPageRefusals(() => invokeBackend<ProjectPageCapturePending>("projects.project_page_capture_pending", { project_id }));
+}
+export function finishPartialProjectPage(project_id: string, action_id: string) {
+  return withProjectPageRefusals(() => invokeBackend<ProjectPageCaptureOutcome>("projects.project_page_finish_partial", { project_id, action_id, confirmed: true }));
 }

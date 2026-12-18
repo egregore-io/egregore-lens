@@ -403,7 +403,8 @@ const CONTRIBUTES_FIELDS = [
   "settings",
   "panePicker",
   "referenceKinds",
-  "fileEditors"
+  "fileEditors",
+  "peeks"
 ] as const;
 const SURFACE_FIELDS = [
   "id",
@@ -528,6 +529,18 @@ const FILE_EDITOR_FIELDS = [
 ] as const;
 const FILE_EDITOR_EXTENSION_PATTERN = new RegExp("^\\.[a-z0-9][a-z0-9._-]{0,31}$");
 const FILE_EDITOR_MAX_EDIT_BYTES_MAX = 1073741824;
+const PEEK_FIELDS = [
+  "id",
+  "version",
+  "mode",
+  "referenceKind"
+] as const;
+const PEEK_ID_PATTERN = new RegExp("^[a-z][a-z0-9-]{0,31}$");
+const PEEK_VERSION = 1 as const;
+export const PEEK_MODES = [
+  "description",
+  "custom"
+] as const;
 const SETTING_FIELDS = [
   "id",
   "title",
@@ -775,6 +788,33 @@ const GATE_FIXES = {
   },
   "referenceKindSurfaceUnknown": {
     "fix": "Reference a surface declared under contributes.surfaces"
+  },
+  "peekObject": {
+    "violation": "peek contribution must be an object",
+    "fix": "Declare { id, version: 1, mode: \"description\" | \"custom\" }"
+  },
+  "peekIdInvalid": {
+    "violation": "peek id must be a lowercase letter, then letters, digits or dashes (at most 32)",
+    "fix": "Use an id such as \"ticket\" or \"track\""
+  },
+  "peekDuplicate": {
+    "violation": "duplicate peek id",
+    "fix": "Give each peek contribution a unique id within the plugin"
+  },
+  "peekVersionInvalid": {
+    "violation": "peek version must be 1",
+    "fix": "Use \"version\": 1"
+  },
+  "peekModeInvalid": {
+    "violation": "peek mode must be \"description\" or \"custom\"",
+    "fix": "Use \"description\" for host-rendered sections or \"custom\" for a UI Body component"
+  },
+  "peekReferenceKindUnknown": {
+    "fix": "Reference a kind declared under contributes.referenceKinds by this same plugin"
+  },
+  "peekCustomModeRequiresFrontend": {
+    "violation": "custom peek mode requires a frontend UI entry",
+    "fix": "Declare frontend.entry or use \"mode\": \"description\" for plain-data-only plugins"
   },
   "fileEditorObject": {
     "violation": "file editor contribution must be an object",
@@ -1366,6 +1406,16 @@ export interface PluginFileEditorContribution {
   maxEditBytes: number;
 }
 
+export type PluginPeekMode = "description" | "custom";
+
+/** A component peek contributed under the shared peek protocol (T-1739). */
+export interface PluginPeekContribution {
+  id: string;
+  version: 1;
+  mode: PluginPeekMode;
+  referenceKind?: string;
+}
+
 export type PluginPanePickerRegion = "main" | "right" | "floating";
 export type PluginPanePickerPlacement = "tab" | "split";
 
@@ -1427,6 +1477,7 @@ export interface PluginContributes {
   panePicker?: readonly PluginPanePickerContribution[];
   referenceKinds?: readonly PluginReferenceKindContribution[];
   fileEditors?: readonly PluginFileEditorContribution[];
+  peeks?: readonly PluginPeekContribution[];
 }
 
 export type SidecarRestartPolicy = (typeof SIDECAR_RESTART_POLICIES)[number];
@@ -1479,6 +1530,7 @@ export interface RawPluginManifest {
     panePicker?: PluginPanePickerContribution[];
     referenceKinds?: PluginReferenceKindContribution[];
     fileEditors?: PluginFileEditorContribution[];
+    peeks?: PluginPeekContribution[];
   };
   capabilities?: string[];
   frontend?: { entry: string };
@@ -2033,6 +2085,42 @@ export function validateRawPluginManifest(
         editor.maxEditBytes > FILE_EDITOR_MAX_EDIT_BYTES_MAX
       ) {
         return fail(folder, `${locus}.maxEditBytes`, "fileEditorMaxEditBytesInvalid");
+      }
+    }
+
+    const seenPeekIds = new Set<string>();
+    const hasFrontendEntry = isRecord(raw.frontend) && !!stringValue(raw.frontend.entry);
+    for (const [index, peek] of ((raw.contributes.peeks ?? []) as unknown[]).entries()) {
+      const locus = `lens-plugin.json#contributes.peeks[${index}]`;
+      if (!isRecord(peek)) return fail(folder, locus, "peekObject");
+      const extra = firstExtraKey(peek, PEEK_FIELDS);
+      if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
+      if (typeof peek.id !== "string" || !PEEK_ID_PATTERN.test(peek.id)) {
+        return fail(folder, `${locus}.id`, "peekIdInvalid");
+      }
+      if (seenPeekIds.has(peek.id)) {
+        return fail(folder, locus, "peekDuplicate", `duplicate peek id "${peek.id}"`);
+      }
+      seenPeekIds.add(peek.id);
+      if (peek.version !== PEEK_VERSION) {
+        return fail(folder, `${locus}.version`, "peekVersionInvalid");
+      }
+      if (typeof peek.mode !== "string" || !(PEEK_MODES as readonly string[]).includes(peek.mode)) {
+        return fail(folder, `${locus}.mode`, "peekModeInvalid");
+      }
+      if (peek.mode === "custom" && !hasFrontendEntry) {
+        return fail(folder, `${locus}.mode`, "peekCustomModeRequiresFrontend");
+      }
+      if (peek.referenceKind !== undefined) {
+        const refKind = stringValue(peek.referenceKind);
+        if (!refKind || !seenReferenceKindIds.has(refKind)) {
+          return fail(
+            folder,
+            `${locus}.referenceKind`,
+            "peekReferenceKindUnknown",
+            `unknown referenceKind "${String(peek.referenceKind ?? "")}"`,
+          );
+        }
       }
     }
 

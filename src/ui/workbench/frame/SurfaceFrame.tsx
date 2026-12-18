@@ -6,7 +6,10 @@
  * Work-area panes always draw their own row (T-910).
  */
 import {
+  useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   type CSSProperties,
   type HTMLAttributes,
   type ReactNode,
@@ -19,6 +22,14 @@ import {
 } from "./surfaceHeader";
 import { surfaceFrameActions, surfaceFrameMenuActions, type SurfaceFramePolicyInput } from "./surfaceFrameActions";
 import { SurfaceFrameRow } from "./SurfaceFrameRow";
+
+export type SurfaceFramePanel = Readonly<{
+  id: string;
+  active: boolean;
+  bodyClassName?: string;
+  bodyStyle?: CSSProperties;
+  content: ReactNode;
+}>;
 
 export type SurfaceFrameProps = Omit<HTMLAttributes<HTMLElement>, "title"> & {
   /** The store key: the surface id (or a frame-local id for a non-layout surface). */
@@ -50,8 +61,138 @@ export type SurfaceFrameProps = Omit<HTMLAttributes<HTMLElement>, "title"> & {
   extraTools?: ReactNode;
   /** Drawn just before the row's corner capsule (the chat's Brief button). */
   beforeCapsule?: ReactNode;
-  children: ReactNode;
+  /**
+   * T-1827: Optional bounded keep-warm panels for tabbed panes. Panels stay in
+   * stable insertion order with per-panel SurfaceFrameContext; inactive warm
+   * panels are hidden and inert while preserving React state and scroll offsets.
+   */
+  warmPanels?: readonly SurfaceFramePanel[];
+  children?: ReactNode;
 };
+
+const MAX_SAVED_SCROLL_CONTAINERS = 64;
+
+function SurfaceWarmPanel({
+  panel,
+  placement,
+  underAppHeader,
+  defaultBodyClassName,
+  defaultBodyStyle,
+}: {
+  panel: SurfaceFramePanel;
+  placement: SurfacePlacement;
+  underAppHeader: boolean;
+  defaultBodyClassName?: string;
+  defaultBodyStyle?: CSSProperties;
+}) {
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const savedScrollsRef = useRef<Map<HTMLElement, { top: number; left: number }>>(new Map());
+  const wasActiveRef = useRef(panel.active);
+  const context = useMemo(
+    () => ({ key: panel.id, placement, underAppHeader }),
+    [panel.id, placement, underAppHeader],
+  );
+
+  // Track live scroll positions while active so display:none on tab switch
+  // never loses scrollTop/scrollLeft in Chromium (Rule 4: State survives).
+  useLayoutEffect(() => {
+    const el = panelRef.current;
+    if (!el) return;
+    el.inert = !panel.active;
+    if (panel.active) {
+      if (!wasActiveRef.current) {
+        for (const [node, pos] of savedScrollsRef.current.entries()) {
+          if (node.isConnected) {
+            node.scrollTop = pos.top;
+            node.scrollLeft = pos.left;
+          } else {
+            savedScrollsRef.current.delete(node);
+          }
+        }
+      }
+      wasActiveRef.current = true;
+      const record = (node: HTMLElement) => {
+        const map = savedScrollsRef.current;
+        if (node.scrollTop === 0 && node.scrollLeft === 0) {
+          map.delete(node);
+          return;
+        }
+        map.delete(node);
+        map.set(node, { top: node.scrollTop, left: node.scrollLeft });
+        while (map.size > MAX_SAVED_SCROLL_CONTAINERS) {
+          const oldest = map.keys().next().value;
+          if (!oldest) break;
+          map.delete(oldest);
+        }
+      };
+      const onScroll = (event: Event) => {
+        if (event.target instanceof HTMLElement && el.contains(event.target)) {
+          record(event.target);
+        }
+      };
+      el.addEventListener("scroll", onScroll, { capture: true, passive: true });
+      return () => {
+        el.removeEventListener("scroll", onScroll, true);
+        // Capture programmatic scrollTop writes (e.g. direct scrollTop = N) if
+        // still nonzero before display:none clears layout scroll offsets.
+        if (el.scrollTop > 0 || el.scrollLeft > 0) {
+          record(el);
+        }
+      };
+    }
+
+    // Transitioned active -> warm: blur focus inside the hidden panel so
+    // keyboard shortcuts never target an off-screen tab.
+    wasActiveRef.current = false;
+    if (
+      typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLElement &&
+      el.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
+    return undefined;
+  }, [panel.active]);
+
+  // Guard against external `aria-hidden` managers (e.g. a closing Radix
+  // context menu whose `hideOthers` cleanup runs in a later commit after this
+  // panel became warm and strips `aria-hidden`). Observing only `aria-hidden`
+  // on this element while inactive has negligible cost and keeps hidden warm
+  // panels deterministically `aria-hidden="true"`.
+  useEffect(() => {
+    const el = panelRef.current;
+    if (!el || panel.active) return undefined;
+    const enforce = () => {
+      if (el.getAttribute("aria-hidden") !== "true") {
+        el.setAttribute("aria-hidden", "true");
+      }
+    };
+    enforce();
+    if (typeof MutationObserver === "undefined") return undefined;
+    const observer = new MutationObserver(enforce);
+    observer.observe(el, { attributes: true, attributeFilter: ["aria-hidden"] });
+    return () => observer.disconnect();
+  }, [panel.active]);
+
+  return (
+    <SurfaceFrameContext.Provider value={context}>
+      <div
+        ref={panelRef}
+        className={cn(
+          panel.active ? "lens-surface-frame-body" : "lens-surface-frame-body-warm",
+          panel.bodyClassName ?? defaultBodyClassName,
+        )}
+        style={panel.bodyStyle ?? defaultBodyStyle}
+        data-warm-panel={panel.active ? "active" : "warm"}
+        data-surface-panel-id={panel.id}
+        hidden={!panel.active || undefined}
+        aria-hidden={!panel.active || undefined}
+      >
+        {panel.content}
+      </div>
+    </SurfaceFrameContext.Provider>
+  );
+}
 
 export function SurfaceFrame({
   frameKey,
@@ -71,6 +212,7 @@ export function SurfaceFrame({
   identityFallback,
   extraTools,
   beforeCapsule,
+  warmPanels,
   className,
   children,
   ...sectionProps
@@ -112,13 +254,26 @@ export function SurfaceFrame({
             {...rowProps}
           />
         ) : null}
-        <div
-          key={frameKey}
-          className={cn("lens-surface-frame-body", bodyClassName)}
-          style={bodyStyle}
-        >
-          {children}
-        </div>
+        {warmPanels ? (
+          warmPanels.map((panel) => (
+            <SurfaceWarmPanel
+              key={panel.id}
+              panel={panel}
+              placement={placement}
+              underAppHeader={underAppHeader}
+              defaultBodyClassName={bodyClassName}
+              defaultBodyStyle={bodyStyle}
+            />
+          ))
+        ) : (
+          <div
+            key={frameKey}
+            className={cn("lens-surface-frame-body", bodyClassName)}
+            style={bodyStyle}
+          >
+            {children}
+          </div>
+        )}
         {frameOverlay}
       </section>
     </SurfaceFrameContext.Provider>

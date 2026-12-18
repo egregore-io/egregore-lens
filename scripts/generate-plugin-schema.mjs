@@ -88,6 +88,10 @@ const context = {
   fileEditorFields: fieldNames(defs.fileEditor),
   fileEditorExtensionPattern: defs.fileEditor.properties.extensions.items.pattern,
   fileEditorMaxEditBytesMax: defs.fileEditor.properties.maxEditBytes.maximum,
+  peekFields: fieldNames(defs.peek),
+  peekIdPattern: defs.peek.properties.id.pattern,
+  peekVersion: defs.peek.properties.version.const,
+  peekModes: defs.peek.properties.mode.enum,
   sectionFields: fieldNames(defs.setting.properties.sections.items),
   rowFields: fieldNames(defs.setting.properties.rows.items),
   settingFields: fieldNames(defs.setting),
@@ -182,6 +186,10 @@ const REFERENCE_KIND_PREFIX_PATTERN = new RegExp(${q(c.referenceKindPrefixPatter
 const FILE_EDITOR_FIELDS = ${json(c.fileEditorFields)} as const;
 const FILE_EDITOR_EXTENSION_PATTERN = new RegExp(${q(c.fileEditorExtensionPattern)});
 const FILE_EDITOR_MAX_EDIT_BYTES_MAX = ${c.fileEditorMaxEditBytesMax};
+const PEEK_FIELDS = ${json(c.peekFields)} as const;
+const PEEK_ID_PATTERN = new RegExp(${q(c.peekIdPattern)});
+const PEEK_VERSION = ${c.peekVersion} as const;
+export const PEEK_MODES = ${json(c.peekModes)} as const;
 const SETTING_FIELDS = ${json(c.settingFields)} as const;
 const SETTING_RAIL_FIELDS = ${json(c.settingRailFields)} as const;
 const BACKEND_PYTHON_FIELDS = ${json(c.backendPythonFields)} as const;
@@ -326,6 +334,16 @@ export interface PluginFileEditorContribution {
   maxEditBytes: number;
 }
 
+export type PluginPeekMode = ${c.peekModes.map((value) => q(value)).join(" | ")};
+
+/** A component peek contributed under the shared peek protocol (T-1739). */
+export interface PluginPeekContribution {
+  id: string;
+  version: 1;
+  mode: PluginPeekMode;
+  referenceKind?: string;
+}
+
 export type PluginPanePickerRegion = ${c.panePickerRegions.map((value) => q(value)).join(" | ")};
 export type PluginPanePickerPlacement = ${c.panePickerPlacements.map((value) => q(value)).join(" | ")};
 
@@ -387,6 +405,7 @@ export interface PluginContributes {
   panePicker?: readonly PluginPanePickerContribution[];
   referenceKinds?: readonly PluginReferenceKindContribution[];
   fileEditors?: readonly PluginFileEditorContribution[];
+  peeks?: readonly PluginPeekContribution[];
 }
 
 export type SidecarRestartPolicy = (typeof SIDECAR_RESTART_POLICIES)[number];
@@ -439,6 +458,7 @@ export interface RawPluginManifest {
     panePicker?: PluginPanePickerContribution[];
     referenceKinds?: PluginReferenceKindContribution[];
     fileEditors?: PluginFileEditorContribution[];
+    peeks?: PluginPeekContribution[];
   };
   capabilities?: string[];
   frontend?: { entry: string };
@@ -993,6 +1013,42 @@ export function validateRawPluginManifest(
         editor.maxEditBytes > FILE_EDITOR_MAX_EDIT_BYTES_MAX
       ) {
         return fail(folder, \`\${locus}.maxEditBytes\`, "fileEditorMaxEditBytesInvalid");
+      }
+    }
+
+    const seenPeekIds = new Set<string>();
+    const hasFrontendEntry = isRecord(raw.frontend) && !!stringValue(raw.frontend.entry);
+    for (const [index, peek] of ((raw.contributes.peeks ?? []) as unknown[]).entries()) {
+      const locus = \`lens-plugin.json#contributes.peeks[\${index}]\`;
+      if (!isRecord(peek)) return fail(folder, locus, "peekObject");
+      const extra = firstExtraKey(peek, PEEK_FIELDS);
+      if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
+      if (typeof peek.id !== "string" || !PEEK_ID_PATTERN.test(peek.id)) {
+        return fail(folder, \`\${locus}.id\`, "peekIdInvalid");
+      }
+      if (seenPeekIds.has(peek.id)) {
+        return fail(folder, locus, "peekDuplicate", \`duplicate peek id "\${peek.id}"\`);
+      }
+      seenPeekIds.add(peek.id);
+      if (peek.version !== PEEK_VERSION) {
+        return fail(folder, \`\${locus}.version\`, "peekVersionInvalid");
+      }
+      if (typeof peek.mode !== "string" || !(PEEK_MODES as readonly string[]).includes(peek.mode)) {
+        return fail(folder, \`\${locus}.mode\`, "peekModeInvalid");
+      }
+      if (peek.mode === "custom" && !hasFrontendEntry) {
+        return fail(folder, \`\${locus}.mode\`, "peekCustomModeRequiresFrontend");
+      }
+      if (peek.referenceKind !== undefined) {
+        const refKind = stringValue(peek.referenceKind);
+        if (!refKind || !seenReferenceKindIds.has(refKind)) {
+          return fail(
+            folder,
+            \`\${locus}.referenceKind\`,
+            "peekReferenceKindUnknown",
+            \`unknown referenceKind "\${String(peek.referenceKind ?? "")}"\`,
+          );
+        }
       }
     }
 
@@ -1729,6 +1785,10 @@ REFERENCE_KIND_PREFIX_PATTERN = re.compile(${q(c.referenceKindPrefixPattern)})
 FILE_EDITOR_FIELDS = frozenset(${pyTuple(c.fileEditorFields)})
 FILE_EDITOR_EXTENSION_PATTERN = re.compile(${q(c.fileEditorExtensionPattern)})
 FILE_EDITOR_MAX_EDIT_BYTES_MAX = ${c.fileEditorMaxEditBytesMax}
+PEEK_FIELDS = frozenset(${pyTuple(c.peekFields)})
+PEEK_ID_PATTERN = re.compile(${q(c.peekIdPattern)})
+PEEK_VERSION = ${c.peekVersion}
+PEEK_MODES = frozenset(${pyTuple(c.peekModes)})
 SETTING_FIELDS = frozenset(${pyTuple(c.settingFields)})
 SETTING_RAIL_FIELDS = frozenset(${pyTuple(c.settingRailFields)})
 BACKEND_PYTHON_FIELDS = frozenset(${pyTuple(c.backendPythonFields)})
@@ -1889,6 +1949,13 @@ class FileEditorContribution(_Model):
     max_edit_bytes: int = Field(ge=1, le=${c.fileEditorMaxEditBytesMax}, alias="maxEditBytes")
 
 
+class PeekContribution(_Model):
+    id: str = Field(min_length=1)
+    version: Literal[${c.peekVersion}]
+    mode: Literal${pyLiteral(c.peekModes)}
+    reference_kind: str | None = Field(default=None, alias="referenceKind")
+
+
 class SettingsRailContribution(_Model):
     label: str
     icon: str | None = None
@@ -1943,6 +2010,7 @@ class Contributions(_Model):
     file_editors: list[FileEditorContribution] = Field(
         default_factory=list, alias="fileEditors"
     )
+    peeks: list[PeekContribution] = Field(default_factory=list)
 
 
 class BackendDecl(_Model):
@@ -2367,6 +2435,47 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 or max_edit_bytes > FILE_EDITOR_MAX_EDIT_BYTES_MAX
             ):
                 return _gate(folder, f"{locus}.maxEditBytes", "fileEditorMaxEditBytesInvalid")
+
+        seen_peek_ids: set[str] = set()
+        frontend_rec = _record(raw.get("frontend"))
+        has_frontend_entry = bool(frontend_rec and _string(frontend_rec.get("entry")))
+        for index, peek in enumerate(contributes_record.get("peeks", [])):
+            locus = f"lens-plugin.json#contributes.peeks[{index}]"
+            peek_record = _record(peek)
+            if peek_record is None:
+                return _gate(folder, locus, "peekObject")
+            extra = _extra_key(peek_record, PEEK_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            peek_id = peek_record.get("id")
+            if not isinstance(peek_id, str) or not PEEK_ID_PATTERN.fullmatch(peek_id):
+                return _gate(folder, f"{locus}.id", "peekIdInvalid")
+            if peek_id in seen_peek_ids:
+                return _gate(
+                    folder,
+                    locus,
+                    "peekDuplicate",
+                    f'duplicate peek id "{peek_id}"',
+                )
+            seen_peek_ids.add(peek_id)
+            peek_version = peek_record.get("version")
+            if isinstance(peek_version, bool) or peek_version != PEEK_VERSION:
+                return _gate(folder, f"{locus}.version", "peekVersionInvalid")
+            peek_mode = peek_record.get("mode")
+            if not isinstance(peek_mode, str) or peek_mode not in PEEK_MODES:
+                return _gate(folder, f"{locus}.mode", "peekModeInvalid")
+            if peek_mode == "custom" and not has_frontend_entry:
+                return _gate(folder, f"{locus}.mode", "peekCustomModeRequiresFrontend")
+            if "referenceKind" in peek_record:
+                ref_kind = _string(peek_record.get("referenceKind"))
+                if not ref_kind or ref_kind not in seen_reference_kind_ids:
+                    raw_rk = peek_record.get("referenceKind")
+                    return _gate(
+                        folder,
+                        f"{locus}.referenceKind",
+                        "peekReferenceKindUnknown",
+                        f'unknown referenceKind "{raw_rk if isinstance(raw_rk, str) else ""}"',
+                    )
 
         for index, rail in enumerate(contributes_record.get("rail", [])):
             locus = f"lens-plugin.json#contributes.rail[{index}]"

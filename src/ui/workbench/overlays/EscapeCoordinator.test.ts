@@ -49,6 +49,7 @@ import {
   buildEscapeCoordinator,
   registerFloatingEscapeDismissal,
   registerModalEscapeDismissal,
+  registerWindowEscapeDismissal,
   type EscapeCoordinatorTarget,
 } from "./escapeCoordinator";
 
@@ -610,3 +611,45 @@ describe("EscapeCoordinator", () => {
     });
   });
 });
+
+describe("a real OS pop-out window is Escape's last step", () => {
+  it("closes the pop-out only when no overlay, floating window, takeover or exclusive exit takes Escape", () => {
+    const target = makeStubTarget();
+    const windowClose = vi.fn();
+    const exit = vi.fn();
+    let exclusiveExit: (() => void) | null = exit;
+    const cleanup = buildEscapeCoordinator({ target, getExclusiveRegionExit: () => exclusiveExit });
+    const unregisterWindow = registerWindowEscapeDismissal(windowClose);
+
+    // A floating window inside the pop-out closes first.
+    const floatClose = vi.fn();
+    const unregisterFloat = registerFloatingEscapeDismissal(floatClose);
+    target.fire("Escape");
+    expect(floatClose).toHaveBeenCalledTimes(1);
+    expect(windowClose).not.toHaveBeenCalled();
+    unregisterFloat();
+
+    // A takeover exits before the window closes.
+    vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue("settings");
+    target.fire("Escape");
+    expect(requestWorkbenchViewDeactivation).toHaveBeenCalledWith("settings");
+    expect(windowClose).not.toHaveBeenCalled();
+    vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue(null);
+
+    // An exclusive region exit too.
+    target.fire("Escape");
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(windowClose).not.toHaveBeenCalled();
+    exclusiveExit = null;
+
+    // Nothing else: the pop-out window closes.
+    target.fire("Escape");
+    expect(windowClose).toHaveBeenCalledTimes(1);
+
+    unregisterWindow();
+    target.fire("Escape");
+    expect(windowClose).toHaveBeenCalledTimes(1);
+    cleanup();
+  });
+});
+

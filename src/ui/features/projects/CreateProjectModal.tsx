@@ -1,3 +1,4 @@
+import "./projects-rail.css";
 import { useMemo, useRef, useState } from "react";
 import { COVERS, ProjectLandscape } from "@/ui/design/ProjectLandscape";
 import { Folder, FolderPlus, Plus, Trash2 } from "lucide-react";

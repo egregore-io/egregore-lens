@@ -383,6 +383,7 @@ export function MarkdownPathLink({
             <a
               className={cn("lens-markdown-link lens-markdown-link-web", className)}
               href={href}
+              title={props.title ?? webUrl}
               onClick={(event) => {
                 onClick?.(event);
                 if (event.defaultPrevented) return;

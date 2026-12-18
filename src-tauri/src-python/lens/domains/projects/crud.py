@@ -319,16 +319,65 @@ def _read_project_work_links(project_id: str) -> list[ProjectWorkLink]:
 
 
 def _read_project_detail(project_id: str) -> ProjectDetail:
-    project = _read_project(project_id)
-    if project is None:
-        raise RuntimeError(f"project not found: {project_id}")
+    project_id = _validate_project_id(project_id)
+    with closing(_connect_ui_cache_db()) as conn, conn:
+        row = conn.execute(
+            f"SELECT {_PROJECT_FIELDS} FROM projects WHERE id = ?",
+            (project_id,),
+        ).fetchone()
+        if row is None:
+            raise RuntimeError(f"project not found: {project_id}")
+        project = _project_from_row(row)
+
     _ensure_project_internal_workspace(project.id, project.name)
+
+    with closing(_connect_ui_cache_db()) as conn, conn:
+        res_rows = conn.execute(
+            """
+            SELECT id, project_id, kind, label, uri, path,
+                   external_source, external_id, role, trust_level,
+                   metadata_json, created_at, updated_at
+            FROM project_resources
+            WHERE project_id = ?
+            ORDER BY role ASC, kind ASC, label COLLATE NOCASE ASC
+            """,
+            (project.id,),
+        ).fetchall()
+        rel_rows = conn.execute(
+            """
+            SELECT id, project_id, from_resource_id, to_resource_id,
+                   relation, metadata_json, created_at
+            FROM project_resource_relations
+            WHERE project_id = ?
+            ORDER BY created_at DESC
+            """,
+            (project.id,),
+        ).fetchall()
+        rt_rows = conn.execute(
+            f"""
+            SELECT {_RUNTIME_LINK_COLUMNS}
+            FROM project_runtime_links
+            WHERE project_id = ?
+            ORDER BY updated_at DESC, id ASC
+            """,
+            (project.id,),
+        ).fetchall()
+        wl_rows = conn.execute(
+            """
+            SELECT id, project_id, source, target_id, role,
+                   metadata_json, created_at, updated_at
+            FROM project_work_links
+            WHERE project_id = ?
+            ORDER BY updated_at DESC
+            """,
+            (project.id,),
+        ).fetchall()
     return ProjectDetail(
         project=project,
-        resources=_read_project_resources(project.id),
-        resource_relations=_read_project_resource_relations(project.id),
-        runtime_links=_read_project_runtime_links(project.id),
-        work_links=_read_project_work_links(project.id),
+        resources=[_project_resource_from_row(r) for r in res_rows],
+        resource_relations=[_project_resource_relation_from_row(r) for r in rel_rows],
+        runtime_links=[_project_runtime_link_from_row(r) for r in rt_rows],
+        work_links=[_project_work_link_from_row(r) for r in wl_rows],
         sessions=[],  # session list deferred (needs session_manager / appspace)
     )
 
@@ -340,7 +389,9 @@ def _read_project_detail(project_id: str) -> ProjectDetail:
 async def list_projects_impl(
     app_handle: "AppHandle",
 ) -> ProjectListResult:
-    return ProjectListResult(projects=_read_projects_list())
+    from lens.stores.blocking import run_blocking
+
+    return ProjectListResult(projects=await run_blocking(_read_projects_list))
 
 
 async def create_project_impl(
@@ -384,7 +435,9 @@ async def get_project_impl(
     body: GetProjectArgs,
     app_handle: "AppHandle",
 ) -> ProjectDetail:
-    return _read_project_detail(body.project_id)
+    from lens.stores.blocking import run_blocking
+
+    return await run_blocking(lambda: _read_project_detail(body.project_id))
 
 
 async def update_project_impl(

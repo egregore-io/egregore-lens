@@ -14,9 +14,11 @@ wrappers. ``self.store`` is *access*, not a substitute for coordination logic
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import re
 import sys
+import threading
 from abc import ABC
 from functools import wraps
 from typing import Any, Callable
@@ -27,6 +29,104 @@ from lens.json_safety import to_jsonable
 
 #: wire-name (``<namespace>.<method>``) -> bound, ipc-wrapped command.
 _REGISTRY: dict[str, Callable[..., Any]] = {}
+_REGISTRY_LOCK = threading.RLock()
+
+#: domain-name -> one-shot lazy constructor (T-1824 bridge-first boot).
+_LAZY_DOMAIN_LOADERS: dict[str, Callable[[], None]] = {}
+_LAZY_LOCK = threading.RLock()
+#: Single re-entrant lock serializing all lazy domain imports & service init (T-1846).
+#: Prevents concurrent worker threads from racing inside Python's per-module
+#: _ModuleLock machinery (which raises _DeadlockError / half-initialized modules).
+_LAZY_LOAD_LOCK = threading.RLock()
+
+
+def register_lazy_domain(domain: str, loader: Callable[[], None]) -> None:
+    """Register a one-shot lazy domain loader invoked on first command dispatch."""
+    with _LAZY_LOCK:
+        _LAZY_DOMAIN_LOADERS[domain] = loader
+
+
+def clear_lazy_domains() -> None:
+    with _LAZY_LOCK:
+        _LAZY_DOMAIN_LOADERS.clear()
+
+
+def ensure_domain_loaded(domain: str) -> bool:
+    """Load ``domain`` if a lazy loader is still pending; serialized & idempotent.
+
+    All lazy domain loads run under one re-entrant lock (``_LAZY_LOAD_LOCK``) so
+    nested domain loads (e.g. ``plugins`` loading bundled plugin namespaces)
+    re-enter safely while concurrent RPC threads never import shared packages
+    like ``lens.schemas`` in opposite orders. If ``loader()`` raises, the domain
+    remains registered so subsequent callers retry cleanly.
+    """
+    with _LAZY_LOCK:
+        if domain not in _LAZY_DOMAIN_LOADERS:
+            return False
+    with _LAZY_LOAD_LOCK:
+        with _LAZY_LOCK:
+            loader = _LAZY_DOMAIN_LOADERS.get(domain)
+        if loader is None:
+            return False
+        loader()
+        with _LAZY_LOCK:
+            _LAZY_DOMAIN_LOADERS.pop(domain, None)
+        return True
+
+
+def _needs_lazy_load(name: str) -> bool:
+    """True if ``name`` may belong to a domain whose lazy loader has not yet finished.
+
+    Crucially checks ``_LAZY_DOMAIN_LOADERS`` even when ``name`` already appears
+    in ``_REGISTRY``: ``CommandService.__new__`` inserts wires before
+    ``__init__`` and post-init hooks finish, so callers must still wait on the
+    domain's lock until its loader finishes and removes itself from
+    ``_LAZY_DOMAIN_LOADERS``.
+    """
+    with _LAZY_LOCK:
+        if not _LAZY_DOMAIN_LOADERS:
+            return False
+        target_wire = _RENAME_ALIASES.get(name, name)
+        if "." in target_wire:
+            domain = target_wire.split(".", 1)[0]
+            if domain in _LAZY_DOMAIN_LOADERS:
+                return True
+        pending = set(_LAZY_DOMAIN_LOADERS)
+    resolved = _name_index().get(name)
+    if resolved is None:
+        return True
+    if "." in resolved and resolved.split(".", 1)[0] in pending:
+        return True
+    return False
+
+
+def ensure_command_loaded(name: str) -> None:
+    """Ensure the domain owning ``name`` (or fallback remaining domains) has finished loading."""
+    with _LAZY_LOCK:
+        if not _LAZY_DOMAIN_LOADERS:
+            return
+    target_wire = _RENAME_ALIASES.get(name, name)
+    if "." in target_wire:
+        domain = target_wire.split(".", 1)[0]
+        ensure_domain_loaded(domain)
+        if name in _name_index():
+            return
+    else:
+        resolved = _name_index().get(name)
+        if resolved is not None and "." in resolved:
+            ensure_domain_loaded(resolved.split(".", 1)[0])
+            if name in _name_index():
+                return
+    # Fallback for un-namespaced bare command names or alias-only domains.
+    with _LAZY_LOCK:
+        remaining = list(_LAZY_DOMAIN_LOADERS.keys())
+    for domain in remaining:
+        ensure_domain_loaded(domain)
+        resolved = _name_index().get(name)
+        if resolved is not None:
+            if "." in resolved:
+                ensure_domain_loaded(resolved.split(".", 1)[0])
+            return
 
 # --- wire-naming contract (C4, docs/contracts/wire-naming.md) ---------------
 # A wire name exists only as ``<registered-domain>.<method>``. Domains are a
@@ -140,10 +240,14 @@ class CommandService(ABC):
 
     def __new__(cls, *args: Any, **kwargs: Any) -> "CommandService":
         self = super().__new__(cls)
-        for attr, _member in inspect.getmembers(cls, lambda o: getattr(o, "_command", False)):
-            wire = f"{cls.name}.{attr}"
-            # setdefault: the app singleton registers first; for_root/test instances don't clobber.
-            _REGISTRY.setdefault(wire, _ipc_wrap(wire, getattr(self, attr)))
+        entries = [
+            (f"{cls.name}.{attr}", _ipc_wrap(f"{cls.name}.{attr}", getattr(self, attr)))
+            for attr, _member in inspect.getmembers(cls, lambda o: getattr(o, "_command", False))
+        ]
+        with _REGISTRY_LOCK:
+            for wire, wrapped in entries:
+                # setdefault: the app singleton registers first; for_root/test instances don't clobber.
+                _REGISTRY.setdefault(wire, wrapped)
         return self
 
 
@@ -198,29 +302,33 @@ _NAME_INDEX_SIZE = -1
 def _name_index() -> dict[str, str]:
     """frontend command name -> wire. Rebuilt only when the registry grows."""
     global _NAME_INDEX, _NAME_INDEX_SIZE
-    if _NAME_INDEX_SIZE == len(_REGISTRY):
+    with _REGISTRY_LOCK:
+        if _NAME_INDEX_SIZE == len(_REGISTRY):
+            return _NAME_INDEX
+        wires = list(_REGISTRY)
+        wire_set = set(wires)
+        index: dict[str, str] = {}
+        by_method: dict[str, list[str]] = {}
+        for wire in wires:
+            index[wire] = wire  # namespaced names dispatch directly
+            by_method.setdefault(wire.split(".", 1)[1], []).append(wire)
+        for method, method_wires in by_method.items():
+            if len(method_wires) == 1:
+                index.setdefault(method, method_wires[0])  # unique bare method name
+        for old, new in _RENAME_ALIASES.items():
+            if new in wire_set:
+                index[old] = new
+        _NAME_INDEX, _NAME_INDEX_SIZE = index, len(wires)
         return _NAME_INDEX
-    index: dict[str, str] = {}
-    by_method: dict[str, list[str]] = {}
-    for wire in _REGISTRY:
-        index[wire] = wire  # namespaced names dispatch directly
-        by_method.setdefault(wire.split(".", 1)[1], []).append(wire)
-    for method, wires in by_method.items():
-        if len(wires) == 1:
-            index.setdefault(method, wires[0])  # unique bare method name
-    for old, new in _RENAME_ALIASES.items():
-        if new in _REGISTRY:
-            index[old] = new
-    _NAME_INDEX, _NAME_INDEX_SIZE = index, len(_REGISTRY)
-    return index
 
 
 def resolve_wire(name: str) -> str:
     """Resolve a frontend command name (bare/old/namespaced) to a registry wire."""
-    wire = _name_index().get(name)
-    if wire is None or wire not in _REGISTRY:
-        raise KeyError(f"unknown command {name!r}")
-    return wire
+    with _REGISTRY_LOCK:
+        wire = _name_index().get(name)
+        if wire is None or wire not in _REGISTRY:
+            raise KeyError(f"unknown command {name!r}")
+        return wire
 
 
 def _kwargs_for(fn: Callable, args: dict[str, Any], app_handle: Any) -> dict[str, Any]:
@@ -243,7 +351,10 @@ def _kwargs_for(fn: Callable, args: dict[str, Any], app_handle: Any) -> dict[str
 
 async def dispatch(name: str, args: dict[str, Any], app_handle: Any) -> Any:
     """Run a command by frontend name with raw args. The canonical python-side entry."""
-    fn = _REGISTRY[resolve_wire(name)]
+    if _needs_lazy_load(name):
+        await asyncio.to_thread(ensure_command_loaded, name)
+    with _REGISTRY_LOCK:
+        fn = _REGISTRY[resolve_wire(name)]
     result = fn(**_kwargs_for(fn, args, app_handle))
     if inspect.isawaitable(result):
         result = await result

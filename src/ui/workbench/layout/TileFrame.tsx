@@ -11,7 +11,7 @@ import type { LayoutPort } from "@/ports";
 import type { RegionChromeContract } from "@/ui/workbench/contracts";
 import type { RegionId, SurfaceInstance } from "@/ui/workbench/protocol";
 import { mainSurfaceHeaderInset } from "@/ui/workbench/protocol";
-import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
+import { SurfaceFrame, type SurfaceFramePanel } from "@/ui/workbench/frame/SurfaceFrame";
 import { SurfaceMark } from "@/ui/workbench/frame/SurfaceMark";
 import { surfaceFramePolicyFor } from "@/ui/workbench/frame/surfaceFrameLayout";
 import type { SurfacePlacement } from "@/ui/workbench/frame/surfaceHeader";
@@ -37,6 +37,7 @@ export function TileFrame({
   companionOf,
   tabStrip,
   dropLeafId,
+  warmPanels,
   children,
 }: {
   chrome?: RegionChromeContract;
@@ -57,7 +58,9 @@ export function TileFrame({
   tabStrip?: ReactNode;
   /** T-910: this pane takes dropped tabs (its leaf id). */
   dropLeafId?: string;
-  children: ReactNode;
+  /** T-1827: optional bounded keep-warm panels rendered in stable insertion order. */
+  warmPanels?: readonly SurfaceFramePanel[];
+  children?: ReactNode;
 }) {
   const rowExtras = useTileRowExtras();
   const paneRow = seat === "tile" && dropLeafId !== undefined;
@@ -210,6 +213,7 @@ export function TileFrame({
         // takeover seeds and rehydrated layouts can't drop it in transit.
         bodyOffset && "lens-header-offset",
       )}
+      warmPanels={warmPanels}
     >
       {children}
     </SurfaceFrame>

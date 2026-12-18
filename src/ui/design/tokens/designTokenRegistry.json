@@ -1,13 +1,20 @@
 {
   "auditRoots": [
     "src",
-    "plugins/lens.nexus/ui"
+    "plugins/lens.ext.build-queue/ui",
+    "plugins/lens.nexus/ui",
+    "plugins/lens.slides/ui",
+    "plugins/lens.video/ui"
   ],
   "foundationRoots": [
     "src/ui/design/foundations"
   ],
   "legacySemanticAliasRoots": [
-    "src"
+    "src",
+    "plugins/lens.ext.build-queue/ui",
+    "plugins/lens.nexus/ui",
+    "plugins/lens.slides/ui",
+    "plugins/lens.video/ui"
   ],
   "legacySemanticAliases": [
     "background",
@@ -671,12 +678,16 @@
     },
     {
       "name": "--lens-focus-ring",
-      "kind": "border",
-      "source": "foundation",
-      "foundationFiles": [],
+      "kind": "color",
+      "source": "alias",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
       "appearanceKeys": [],
       "runtimeWriter": false,
-      "aliases": [],
+      "aliases": [
+        "--lens-accent"
+      ],
       "consumerScope": "app-wide"
     },
     {
@@ -1756,11 +1767,15 @@
     {
       "name": "--lens-status-danger",
       "kind": "color",
-      "source": "foundation",
-      "foundationFiles": [],
+      "source": "alias",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
       "appearanceKeys": [],
       "runtimeWriter": false,
-      "aliases": [],
+      "aliases": [
+        "--lens-danger"
+      ],
       "consumerScope": "app-wide"
     },
     {

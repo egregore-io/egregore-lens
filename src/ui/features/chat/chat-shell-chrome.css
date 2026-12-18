@@ -1,0 +1,185 @@
+/* Boot-mounted chat chrome styles: ControlRequests overlay cards and
+   LastChatCornerButton trigger. Loaded at boot alongside WorkbenchShell so
+   they never render unstyled before ChatSurface lazy-loads. */
+
+@layer lens-features {
+  /* Control request decision cards (dock above composer + fixed overlay). */
+  /* Obsidian Void surface: a near-black panel defined by a ghostly border, not
+     color or shadow. Reads as part of the workspace, not an alert. */
+  .lens-chat-shell-control-card {
+    width: 100%;
+    border-radius: var(--lens-radius-md);
+    border: var(--lens-border-width) solid var(--lens-border-strong);
+    background: var(--lens-bg-secondary);
+  }
+
+  .lens-chat-shell-control-header {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--lens-space-1);
+    margin-bottom: var(--lens-space-2);
+  }
+
+  /* Category label as a sleek monochrome chip (matches .lens-chip), not a
+     colored eyebrow. */
+  .lens-chat-shell-control-kicker {
+    display: inline-flex;
+    align-items: center;
+    min-height: 20px;
+    padding: 0 var(--lens-space-2);
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-surface-raised);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-micro);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+
+  /* The command is the lead: crisp white, semibold, one step up the scale from
+     the secondary detail below it. */
+  .lens-chat-shell-control-title {
+    max-width: 100%;
+    font-size: var(--lens-text-sm);
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--lens-text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .lens-chat-shell-control-instructions {
+    margin-bottom: var(--lens-space-2);
+    white-space: pre-wrap;
+    font-size: var(--lens-text-xs);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-shell-control-preview {
+    margin-bottom: var(--lens-space-2);
+    max-height: calc(var(--lens-space-8) * 4);
+    overflow: auto;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 60%, transparent);
+    background: color-mix(in srgb, var(--lens-surface-raised) 40%, transparent);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-shell-control-resolution {
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-shell-control-overlay {
+    pointer-events: none;
+    position: fixed;
+    bottom: var(--lens-space-4);
+    right: var(--lens-space-4);
+    /* Must be above the floating-surface plane (--lens-z-floating: 90) so
+       control-request cards are never occluded by a dragged floating window.
+       Using --lens-z-modal (190) gives it the same priority as blocking modals,
+       which is correct: control requests demand user input. */
+    z-index: var(--lens-z-modal);
+    width: 384px; /* lens-style-allow: legacy w-96 overlay width */
+    max-width: 90vw;
+  }
+
+  .lens-chat-shell-control-overlay-item {
+    pointer-events: auto;
+  }
+
+  /* Bottom-right hidden corner trigger for floating last chat (T-594). */
+  .lens-corner-chat-anchor {
+    position: absolute;
+    inset-block-end: var(--lens-space-8);
+    inset-inline-end: var(--lens-space-4);
+    z-index: var(--lens-z-floating);
+    pointer-events: none;
+  }
+
+  /* Slim edge sensor so approaching the bottom-right corner also reveals the
+     trigger over embedded browser webviews without covering the status bar. */
+  .lens-corner-chat-sensor {
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline-end: calc(-1 * var(--lens-space-4));
+    inline-size: var(--lens-space-1);
+    block-size: 3.5rem;
+    pointer-events: auto;
+  }
+
+  .lens-corner-chat-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    max-inline-size: 13.5rem;
+    block-size: 2rem;
+    padding-inline: var(--lens-space-3);
+    border: var(--lens-border-width) solid var(--lens-border-default);
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-bg-secondary);
+    box-shadow: var(--lens-shadow-elevated);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transform: translate3d(0, 6px, 0) scale(0.95);
+    transition:
+      opacity var(--lens-duration-fast) var(--lens-easing-emphasized),
+      transform var(--lens-duration-fast) var(--lens-easing-emphasized),
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      border-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-corner-chat-trigger[data-visible="true"] {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+
+  .lens-corner-chat-trigger[data-visible="true"]:hover {
+    background: var(--lens-bg-hover);
+    border-color: var(--lens-border-strong);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-corner-chat-trigger:focus-visible {
+    background: var(--lens-bg-hover);
+    border-color: var(--lens-border-focus);
+    box-shadow: 0 0 0 1px var(--lens-border-focus), var(--lens-shadow-elevated);
+    color: var(--lens-text-primary);
+    outline: none;
+  }
+
+  .lens-corner-chat-trigger[data-visible="true"]:active {
+    transform: translate3d(0, 0, 0) scale(0.985);
+  }
+
+  .lens-corner-chat-icon {
+    inline-size: 0.875rem;
+    block-size: 0.875rem;
+  }
+
+  .lens-corner-chat-label {
+    min-inline-size: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-corner-chat-trigger {
+      transition: none;
+      transform: none;
+    }
+    .lens-corner-chat-trigger[data-visible="true"]:active {
+      transform: none;
+    }
+  }
+}

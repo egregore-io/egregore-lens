@@ -152,10 +152,54 @@ def _newer(kind: str, stored: dict | None, offered: dict) -> dict:
     return offered if offered["revision"] >= stored["revision"] else stored
 
 
+_INITIALIZED_DBS: set[tuple[str, int, int]] = set()
+
+
 class ReadMarks:
     def __init__(self, directory: Path, *, capacity: int = READ_MARK_CAPACITY):
         self.path = directory / "rail-read-marks.sqlite3"
         self.capacity = capacity
+
+    def _ensure_schema(self, connection: sqlite3.Connection, db_key: tuple[str, int, int]) -> None:
+        if db_key in _INITIALIZED_DBS:
+            return
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("""CREATE TABLE IF NOT EXISTS read_marks (
+            viewer TEXT NOT NULL, conversation TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('thread', 'agent')),
+            anchor TEXT NOT NULL, seen INTEGER NOT NULL,
+            source TEXT NOT NULL CHECK (source IN ('seen', 'baseline')),
+            PRIMARY KEY(viewer, conversation))""")
+        connection.execute("""CREATE INDEX IF NOT EXISTS read_marks_age
+            ON read_marks(viewer, seen)""")
+        # When the rail first saw each viewer: what is newer is new to them.
+        connection.execute("""CREATE TABLE IF NOT EXISTS read_viewers (
+            viewer TEXT PRIMARY KEY, since INTEGER NOT NULL)""")
+        # The lane inbox: when it first saw each agent chat for a viewer,
+        # and the items that viewer opened or dismissed there.
+        connection.execute("""CREATE TABLE IF NOT EXISTS inbox_views (
+            viewer TEXT NOT NULL, conversation TEXT NOT NULL,
+            since INTEGER NOT NULL, seen INTEGER NOT NULL, anchor TEXT,
+            PRIMARY KEY(viewer, conversation))""")
+        # Creation times of inbox items, read from their Gateway once.
+        connection.execute("""CREATE TABLE IF NOT EXISTS inbox_times (
+            gateway TEXT NOT NULL, item TEXT NOT NULL,
+            created INTEGER NOT NULL, seen INTEGER NOT NULL,
+            PRIMARY KEY(gateway, item))""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS inbox_items (
+            viewer TEXT NOT NULL, conversation TEXT NOT NULL, item TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('read', 'dismissed')), seen INTEGER NOT NULL,
+            PRIMARY KEY(viewer, conversation, item))""")
+        # T-1825: persisted computed rail unread marks keyed by (viewer, conversation)
+        # and validated by the caller's exact change signal (lastAt + anchor).
+        connection.execute("""CREATE TABLE IF NOT EXISTS rail_unread_cache (
+            viewer TEXT NOT NULL, conversation TEXT NOT NULL,
+            signal TEXT NOT NULL, mark_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY(viewer, conversation))""")
+        connection.execute("""CREATE INDEX IF NOT EXISTS rail_unread_cache_age
+            ON rail_unread_cache(viewer, updated_at)""")
+        _INITIALIZED_DBS.add(db_key)
 
     @contextmanager
     def _db(self):
@@ -166,41 +210,34 @@ class ReadMarks:
             pass
         else:
             os.close(descriptor)
-        connection = sqlite3.connect(self.path, timeout=2)
+        st = os.stat(self.path)
+        db_key = (str(self.path), st.st_dev, st.st_ino)
+        connection = sqlite3.connect(self.path, timeout=2, isolation_level=None)
         try:
             connection.execute("PRAGMA synchronous=FULL")
-            connection.execute("""CREATE TABLE IF NOT EXISTS read_marks (
-                viewer TEXT NOT NULL, conversation TEXT NOT NULL,
-                kind TEXT NOT NULL CHECK (kind IN ('thread', 'agent')),
-                anchor TEXT NOT NULL, seen INTEGER NOT NULL,
-                source TEXT NOT NULL CHECK (source IN ('seen', 'baseline')),
-                PRIMARY KEY(viewer, conversation))""")
-            connection.execute("""CREATE INDEX IF NOT EXISTS read_marks_age
-                ON read_marks(viewer, seen)""")
-            # When the rail first saw each viewer: what is newer is new to them.
-            connection.execute("""CREATE TABLE IF NOT EXISTS read_viewers (
-                viewer TEXT PRIMARY KEY, since INTEGER NOT NULL)""")
-            # The lane inbox: when it first saw each agent chat for a viewer,
-            # and the items that viewer opened or dismissed there.
-            connection.execute("""CREATE TABLE IF NOT EXISTS inbox_views (
-                viewer TEXT NOT NULL, conversation TEXT NOT NULL,
-                since INTEGER NOT NULL, seen INTEGER NOT NULL, anchor TEXT,
-                PRIMARY KEY(viewer, conversation))""")
-            # Creation times of inbox items, read from their Gateway once.
-            connection.execute("""CREATE TABLE IF NOT EXISTS inbox_times (
-                gateway TEXT NOT NULL, item TEXT NOT NULL,
-                created INTEGER NOT NULL, seen INTEGER NOT NULL,
-                PRIMARY KEY(gateway, item))""")
-            connection.execute("""CREATE TABLE IF NOT EXISTS inbox_items (
-                viewer TEXT NOT NULL, conversation TEXT NOT NULL, item TEXT NOT NULL,
-                state TEXT NOT NULL CHECK (state IN ('read', 'dismissed')), seen INTEGER NOT NULL,
-                PRIMARY KEY(viewer, conversation, item))""")
+            self._ensure_schema(connection, db_key)
             connection.execute("BEGIN IMMEDIATE")
             yield connection
-            connection.commit()
+            connection.execute("COMMIT")
         except BaseException:
-            connection.rollback()
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
+        finally:
+            connection.close()
+
+    @contextmanager
+    def _read_db(self):
+        if not self.path.exists():
+            yield None
+            return
+        st = os.stat(self.path)
+        db_key = (str(self.path), st.st_dev, st.st_ino)
+        connection = sqlite3.connect(self.path, timeout=2, isolation_level=None)
+        try:
+            if db_key not in _INITIALIZED_DBS:
+                self._ensure_schema(connection, db_key)
+            yield connection
         finally:
             connection.close()
 
@@ -235,6 +272,7 @@ class ReadMarks:
             for value in dropped:
                 db.execute("DELETE FROM read_viewers WHERE viewer=?", (value,))
                 db.execute("DELETE FROM read_marks WHERE viewer=?", (value,))
+                db.execute("DELETE FROM rail_unread_cache WHERE viewer=?", (value,))
                 db.execute("DELETE FROM inbox_views WHERE viewer=?", (value,))
                 db.execute("DELETE FROM inbox_items WHERE viewer=?", (value,))
             return now
@@ -257,6 +295,10 @@ class ReadMarks:
                 ON CONFLICT(viewer, conversation) DO UPDATE
                 SET kind=excluded.kind, anchor=excluded.anchor, seen=excluded.seen, source=excluded.source""",
                        (viewer, conversation, kind, json.dumps(kept, sort_keys=True), now, source))
+            db.execute(
+                "DELETE FROM rail_unread_cache WHERE viewer=? AND conversation=?",
+                (viewer, conversation),
+            )
             db.execute("""DELETE FROM read_marks WHERE viewer=? AND rowid NOT IN (
                 SELECT rowid FROM read_marks WHERE viewer=?
                 ORDER BY seen DESC, rowid DESC LIMIT ?)""", (viewer, viewer, self.capacity))
@@ -362,17 +404,92 @@ class ReadMarks:
 
     def anchors(self, viewer: str, conversations: Iterable[tuple[str, str]]) -> dict[str, dict]:
         """The stored anchors for these (kind, conversation) pairs only."""
+        pairs = list(conversations)
+        if not pairs:
+            return {}
         found: dict[str, dict] = {}
-        with self._db() as db:
-            for kind, conversation in conversations:
-                row = db.execute("SELECT kind, anchor FROM read_marks WHERE viewer=? AND conversation=?",
-                                 (viewer, conversation)).fetchone()
-                if row is None or row[0] != kind:
+        with self._read_db() as db:
+            if db is None:
+                return {}
+            keys = list(dict.fromkeys(conv for _, conv in pairs))
+            kind_by_key = {conv: kind for kind, conv in pairs}
+            placeholders = ",".join("?" for _ in keys)
+            rows = db.execute(
+                f"SELECT conversation, kind, anchor FROM read_marks "
+                f"WHERE viewer=? AND conversation IN ({placeholders})",
+                (viewer, *keys),
+            ).fetchall()
+            for conversation, stored_kind, raw_anchor in rows:
+                expected_kind = kind_by_key.get(conversation)
+                if stored_kind != expected_kind:
                     continue
-                anchor = _stored_anchor(kind, row[1])
+                anchor = _stored_anchor(expected_kind, raw_anchor)
                 if anchor is not None:
                     found[conversation] = anchor
         return found
+
+    def cached_marks(self, viewer: str, conversations: Iterable[str]) -> dict[str, tuple[str, dict]]:
+        """Persisted computed rail unread marks keyed by conversation -> (signal, mark)."""
+        keys = list(dict.fromkeys(conversations))
+        if not keys:
+            return {}
+        found: dict[str, tuple[str, dict]] = {}
+        with self._read_db() as db:
+            if db is None:
+                return {}
+            placeholders = ",".join("?" for _ in keys)
+            rows = db.execute(
+                f"SELECT conversation, signal, mark_json FROM rail_unread_cache "
+                f"WHERE viewer=? AND conversation IN ({placeholders})",
+                (viewer, *keys),
+            ).fetchall()
+            for conversation, signal, mark_json in rows:
+                if not isinstance(signal, str):
+                    continue
+                try:
+                    parsed = json.loads(mark_json)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if isinstance(parsed, dict) and parsed.get("state") in ("read", "unread"):
+                    found[conversation] = (signal, parsed)
+        return found
+
+    def put_cached_marks(
+        self,
+        viewer: str,
+        entries: Iterable[tuple[str, str, dict]],
+        *,
+        now: int,
+        current: Callable[[], bool],
+    ) -> None:
+        """Persist computed rail unread marks under the same in-transaction viewer fence."""
+        rows = [
+            (viewer, conversation, signal, json.dumps(mark, sort_keys=True), now)
+            for conversation, signal, mark in entries
+            if isinstance(conversation, str)
+            and conversation
+            and isinstance(signal, str)
+            and isinstance(mark, dict)
+            and mark.get("state") in ("read", "unread")
+        ]
+        if not rows:
+            return
+        with self._db() as db:
+            if not current():
+                raise StaleReadMark("Gateway or operator changed; nothing recorded")
+            db.executemany(
+                """INSERT INTO rail_unread_cache (viewer, conversation, signal, mark_json, updated_at)
+                   VALUES (?,?,?,?,?)
+                   ON CONFLICT(viewer, conversation) DO UPDATE
+                   SET signal=excluded.signal, mark_json=excluded.mark_json, updated_at=excluded.updated_at""",
+                rows,
+            )
+            db.execute(
+                """DELETE FROM rail_unread_cache WHERE viewer=? AND rowid NOT IN (
+                   SELECT rowid FROM rail_unread_cache WHERE viewer=?
+                   ORDER BY updated_at DESC, rowid DESC LIMIT ?)""",
+                (viewer, viewer, self.capacity),
+            )
 
 
 def unknown(reason: str) -> dict:

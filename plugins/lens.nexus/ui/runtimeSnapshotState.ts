@@ -11,6 +11,13 @@ export type RuntimeSnapshotState = {
   awaitingRecovery?: boolean;
   /** Monotonic epoch of the most recent non-live/outage transition; vetoes older cached compaction starts after ready recovery. */
   compactionInvalidatedEpoch?: number;
+  /**
+   * T-562: Separately tracked fail-closed health observation for a valid, source-fenced
+   * snapshot whose model report was rejected (e.g. regressed revision or omitted report).
+   * Prevents retained positive roster state from hiding new `needs_setup`/`not_responding`
+   * evidence or leaving model switching open until a fresh accepted ready frame arrives.
+   */
+  rejectedHealth?: { runtimeId: string; unhealthyReason?: string };
 };
 
 export function normalizeGatewayUrl(gatewayUrl: string): string {
@@ -47,6 +54,7 @@ export function catalogRuntimeCurrent(
 ): boolean {
   if (!snapshot) return true;
   if (snapshot.closed || snapshot.phase === "disconnected") return false;
+  if (snapshot.rejectedHealth?.runtimeId === runtimeId) return false;
   const { observed, runtime } = snapshotRuntimeRow(runtimeId, snapshot);
   if (snapshot.phase === "ready") {
     return Boolean(runtime && isSnapshotRuntimeLive(runtime));
@@ -65,6 +73,9 @@ export function runtimeUnhealthyReason(
   snapshot: RuntimeSnapshotState | null | undefined,
 ): string | undefined {
   if (!runtimeId || !snapshot || snapshot.closed || snapshot.phase === "disconnected") return undefined;
+  if (snapshot.rejectedHealth?.runtimeId === runtimeId && snapshot.rejectedHealth.unhealthyReason) {
+    return snapshot.rejectedHealth.unhealthyReason;
+  }
   const { runtime } = snapshotRuntimeRow(runtimeId, snapshot);
   return runtime ? unhealthyReasonForPresence(runtime.presence) : undefined;
 }
@@ -121,6 +132,22 @@ export function reduceRuntimeSnapshotState(state: RuntimeSnapshotState, value: u
     // socket or after reconnect never overwrite the last accepted roster.
     const reportAccepted = report !== state.report && report.phase === "ready" && !report.invalid;
     if (!reportAccepted) {
+      const incomingUnhealthyReason = runtime ? unhealthyReasonForPresence(runtime.presence) : undefined;
+      const incomingUnhealthy = !runtime || !isSnapshotRuntimeLive(runtime);
+      const alreadyObserved = state.runtime !== undefined || state.runtimes !== undefined;
+      const priorReason =
+        state.rejectedHealth?.runtimeId === binding.runtimeId
+          ? state.rejectedHealth.unhealthyReason
+          : undefined;
+      const rejectedHealth =
+        incomingUnhealthy || alreadyObserved
+          ? {
+              runtimeId: binding.runtimeId,
+              ...(incomingUnhealthyReason || priorReason
+                ? { unhealthyReason: incomingUnhealthyReason ?? priorReason }
+                : {}),
+            }
+          : state.rejectedHealth;
       return {
         ...state,
         phase: "unavailable",
@@ -128,6 +155,7 @@ export function reduceRuntimeSnapshotState(state: RuntimeSnapshotState, value: u
         compactionInvalidatedEpoch: nextCompactionEpoch(),
         sequence: frame.sequence,
         report,
+        rejectedHealth,
       };
     }
     const runtimes = frame.runtimes.map(row => row.runtimeId === binding.runtimeId ? { ...row, modelReport: report.report } : row);
@@ -141,6 +169,7 @@ export function reduceRuntimeSnapshotState(state: RuntimeSnapshotState, value: u
       report,
       runtimes,
       runtime: runtime ? { ...runtime, modelReport: report.report } : undefined,
+      rejectedHealth: undefined,
     };
   } catch {
     return { ...state, phase: "unavailable", awaitingRecovery: true, compactionInvalidatedEpoch: nextCompactionEpoch() };

@@ -59,6 +59,62 @@ class IdentityDetachAccountArgs(_AccountCmdModel):
     )
 
 
+class AccountLoginStartArgs(_AccountCmdModel):
+    harness: str = Field(min_length=1, max_length=32)
+    label: str | None = Field(default=None, min_length=1, max_length=64)
+    account_id: str | None = Field(default=None, min_length=1, max_length=128, alias="accountId")
+    proxy_url: str | None = Field(default=None, max_length=512, alias="proxyUrl")
+    prefer_device_code: StrictBool | None = Field(default=None, alias="preferDeviceCode")
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        hide_input_in_errors=True,
+    )
+
+
+class AccountLoginIdArgs(_AccountCmdModel):
+    login_id: str = Field(min_length=1, max_length=128, alias="loginId")
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        hide_input_in_errors=True,
+    )
+
+
+class AccountSetProxyArgs(_AccountCmdModel):
+    id: str = Field(min_length=1, max_length=128)
+    proxy_url: str | None = Field(default=None, max_length=512, alias="proxyUrl")
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        hide_input_in_errors=True,
+    )
+
+
+class IdentityProxyGetArgs(_AccountCmdModel):
+    agent_id: str = Field(min_length=1, max_length=128, alias="agentId")
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        hide_input_in_errors=True,
+    )
+
+
+class IdentitySetProxyArgs(_AccountCmdModel):
+    agent_id: str = Field(min_length=1, max_length=128, alias="agentId")
+    proxy_url: str | None = Field(default=None, max_length=512, alias="proxyUrl")
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        hide_input_in_errors=True,
+    )
+
+
 class AccountsManagerCommands:
     """Neutral Gateway HTTP command handlers for Nexus Manager.
 
@@ -155,3 +211,79 @@ class AccountsManagerCommands:
             f"/api/v1/identities/{enc_agent}/accounts/{enc_harness}"
         )
         return data if isinstance(data, dict) else {}
+
+    async def accounts_login_harnesses(self) -> dict[str, Any]:
+        transport = await self._transport()
+        data = await transport.get("/api/v1/accounts/login/harnesses")
+        if not isinstance(data, dict):
+            return {"harnesses": []}
+        return {
+            "harnesses": data.get("harnesses") if isinstance(data.get("harnesses"), list) else [],
+        }
+
+    async def accounts_login_start(self, body: AccountLoginStartArgs) -> dict[str, Any]:
+        transport = await self._admin_transport()
+        payload: dict[str, Any] = {"harness": body.harness.strip()}
+        if body.label is not None:
+            payload["label"] = body.label.strip()
+        if body.account_id is not None:
+            payload["accountId"] = body.account_id.strip()
+        if "proxy_url" in body.model_fields_set:
+            payload["proxyUrl"] = body.proxy_url.strip() if isinstance(body.proxy_url, str) else None
+        if body.prefer_device_code is not None:
+            payload["preferDeviceCode"] = bool(body.prefer_device_code)
+        data = await transport.post("/api/v1/accounts/login/start", payload)
+        if not isinstance(data, dict):
+            raise PluginCommandError("Unexpected response from Gateway login start endpoint", kind="user")
+        return data
+
+    async def accounts_login_status(self, body: AccountLoginIdArgs) -> dict[str, Any]:
+        transport = await self._admin_transport()
+        enc = quote(body.login_id.strip(), safe="")
+        data = await transport.get(f"/api/v1/accounts/login/{enc}")
+        if not isinstance(data, dict):
+            raise PluginCommandError("Unexpected response from Gateway login status endpoint", kind="user")
+        return data
+
+    async def accounts_login_cancel(self, body: AccountLoginIdArgs) -> dict[str, Any]:
+        transport = await self._admin_transport()
+        enc = quote(body.login_id.strip(), safe="")
+        data = await transport.post(f"/api/v1/accounts/login/{enc}/cancel", {})
+        if not isinstance(data, dict):
+            raise PluginCommandError("Unexpected response from Gateway login cancel endpoint", kind="user")
+        return data
+
+    async def accounts_set_proxy(self, body: AccountSetProxyArgs) -> dict[str, Any]:
+        transport = await self._admin_transport()
+        enc = quote(body.id.strip(), safe="")
+        proxy_val = body.proxy_url.strip() if isinstance(body.proxy_url, str) and body.proxy_url.strip() else None
+        data = await transport.patch(f"/api/v1/accounts/{enc}/proxy", {"proxyUrl": proxy_val})
+        if not isinstance(data, dict):
+            raise PluginCommandError("Unexpected response from Gateway account proxy endpoint", kind="user")
+        inner = data.get("account")
+        return inner if isinstance(inner, dict) else data
+
+    async def identity_get_proxy(self, body: IdentityProxyGetArgs) -> dict[str, Any]:
+        transport = await self._transport()
+        enc_agent = quote(body.agent_id.strip(), safe="")
+        data = await transport.get(f"/api/v1/identities/{enc_agent}/proxy")
+        if not isinstance(data, dict):
+            return {
+                "agentId": body.agent_id.strip(),
+                "proxyUrl": None,
+                "effectiveProxyUrl": None,
+                "inheritedFromAccountId": None,
+            }
+        return data
+
+    async def identity_set_proxy(self, body: IdentitySetProxyArgs) -> dict[str, Any]:
+        transport = await self._admin_transport()
+        enc_agent = quote(body.agent_id.strip(), safe="")
+        proxy_val = body.proxy_url.strip() if isinstance(body.proxy_url, str) and body.proxy_url.strip() else None
+        data = await transport.patch(
+            f"/api/v1/identities/{enc_agent}/proxy",
+            {"proxyUrl": proxy_val},
+        )
+        if not isinstance(data, dict):
+            raise PluginCommandError("Unexpected response from Gateway identity proxy endpoint", kind="user")
+        return data

@@ -2,7 +2,15 @@
 // conversation data. Everything reaches the kernel exclusively through the
 // frozen ctx.
 import { actionBoardRelayMetadata } from "./actionBoardRelay";
-import { isNexusDeliveryConfirmed } from "./deliveryOrder";
+import {
+  extractNormalizedOrderKey,
+  isNexusDeliveryConfirmed,
+  nexusConfirmationTier,
+  orderConversationRows,
+  pactOrderFromStreamRow,
+  SessionOrderAuditor,
+} from "./deliveryOrder";
+import type { NexusRowOrder, NexusRowPactOrder } from "./chatContract";
 import { routeNexusLaneGap, routeRosterChanged, subscribeNexusLanes } from "./nexusLanes";
 import { emitChatStreamLog } from "./chatStreamLog";
 import { phoneCacheActive, phoneRead, phoneWrite, subscribePhoneCacheReset } from "@/lib/phoneCache";
@@ -89,6 +97,7 @@ import {
   type NexusCompactionEpisode,
   type NexusCompactionKey,
   type NexusCompactionObservation,
+  type NexusDeliveryStatusEvent,
   type NexusLiveSavedCeiling,
   type NexusNativeQueueState,
   type NexusQueueCommand,
@@ -100,7 +109,12 @@ import {
   type NexusStreamRow,
   type NexusTranscriptPageMeta,
 } from "./sessionStreamStore";
-import { SessionOutgoingRows } from "./sessionOutgoing";
+import {
+  SessionOutgoingRows,
+  type OutgoingDeliveryCheckContext,
+  type OutgoingDeliveryCheckResult,
+  type OutgoingDeliveryTier,
+} from "./sessionOutgoing";
 import {
   isHumanMember,
   isLivePresence,
@@ -171,6 +185,19 @@ const LIFECYCLE_SETTLE_TIMEOUT_MS = 1000;
 type ChannelRosterMember = Omit<NexusMember, "agent"> & { agent?: string | null };
 
 export type ConversationMode = "thread" | "session" | "dm";
+
+/** T-1806: an in-progress queued message carried with a session tab to another window. */
+export type CarriedQueueCommand = {
+  commandId: string;
+  clientMessageId?: string;
+  sessionId?: string;
+  text: string;
+  state: string;
+  mode?: string;
+  createdAt: number;
+};
+const CARRIED_QUEUE_STATES: ReadonlySet<string> = new Set(["saving", "queued", "claimed", "started"]);
+const CARRIED_QUEUE_TTL_MS = 30 * 60_000;
 
 export type NexusSessionLaneAuthority = Readonly<{
   agentId: string;
@@ -327,6 +354,9 @@ export type NexusObserveToolCall = {
 
 type HistoryRow = {
   evidence?: RecordingEvidence;
+  rowSource?: "pact" | "live" | "cache" | "channel" | "dm" | "peek";
+  order?: NexusRowOrder;
+  pactOrder?: NexusRowPactOrder;
   projection?: "live-aggregate";
   key: string;
   channel?: "reasoning" | "compaction" | "command" | null;
@@ -540,6 +570,68 @@ export function routeComposerText(
   return { kind: "command", name, args };
 }
 
+export type AcpComposerSlashGuardResult =
+  | { kind: "allow"; text: string }
+  | { kind: "escaped"; text: string }
+  | { kind: "reject"; message: string };
+
+/**
+ * Composer-side guard for headless ACP sessions (T-1852).
+ *
+ * - Non-ACP (headed PTY) sessions and non-slash messages (including messages containing
+ *   Unix paths later in the sentence) pass through unchanged.
+ * - Bare `"/"` or `"/ "` (only whitespace after `"/"`) is refused with a clear inline error
+ *   before creating an outgoing bubble or invoking the backend.
+ * - Leading `"/"` text matching a command advertised in the session's catalog
+ *   (`available_commands` / structured / passthrough) passes through verbatim.
+ * - Leading `"/"` text that does NOT match an advertised command (e.g. `"/unknownword"`,
+ *   `"/ hello"`, `"/path/to/file"`) is escaped as plain text (`"\\/" + rest`) when the
+ *   session catalog is loaded (or always when whitespace follows `"/"`), preventing ACP
+ *   bridges from stalling or hijacking it while remaining idempotent with Nexus's ACP guard.
+ */
+export function guardAcpComposerText(
+  body: string,
+  options: {
+    transport?: string | null;
+    catalog?: NexusCommandCatalog | null;
+  },
+): AcpComposerSlashGuardResult {
+  if (options.transport !== "acp") {
+    return { kind: "allow", text: body };
+  }
+  const trimmed = body.trimStart();
+  if (!trimmed.startsWith("/")) {
+    return { kind: "allow", text: body };
+  }
+  const afterSlash = trimmed.slice(1);
+  if (afterSlash.trim().length === 0) {
+    return {
+      kind: "reject",
+      message:
+        'A bare "/" is not a valid prompt or slash command. Enter a command name or message text.',
+    };
+  }
+  if (/^\s/.test(afterSlash)) {
+    return { kind: "escaped", text: `\\${trimmed}` };
+  }
+  const token = afterSlash.split(/\s+/, 1)[0] ?? "";
+  const commands = options.catalog?.commands;
+  if (!commands) {
+    return { kind: "allow", text: body };
+  }
+  const isAdvertised = commands.some((cmd) => {
+    const normalized = cmd.name.trim().replace(/^\/+/, "");
+    return (
+      normalized.length > 0 &&
+      normalized.toLowerCase() === token.toLowerCase()
+    );
+  });
+  if (isAdvertised) {
+    return { kind: "allow", text: body };
+  }
+  return { kind: "escaped", text: `\\${trimmed}` };
+}
+
 const IDENTITY_KEY = "identity";
 const ARCHIVED_THREADS_KEY = "archivedThreads";
 
@@ -654,10 +746,22 @@ export class NexusUi {
   readonly agentLifecycle: AgentLifecycleTracker;
   readonly sessionStream: NexusSessionStreamStore;
   readonly sessionOutgoing = new SessionOutgoingRows();
+  readonly orderAuditor = new SessionOrderAuditor();
   readonly apiErrorAutoContinue: ApiErrorAutoContinueController<NexusSessionLaneAuthority>;
   readonly sessionModels = new NexusSessionModelState();
+  /**
+   * T-1806: the text of queued messages a chat tab brought from another OS window, by
+   * command id and client message id. The daemon's queue snapshot carries a command's
+   * state but not always its text (the sending window held that), so a moved tab's
+   * queue rows would otherwise show blank. Display only; never sent.
+   */
+  private readonly carriedQueueText = new Map<string, string>();
+  /** T-1806: in-progress queued messages a tab brought, per session lane (see adoptCarriedQueueCommands). */
+  private readonly carriedQueueCommands = new Map<string, Array<NexusQueueCommand & { carriedAt: number }>>();
   private identityListeners = new Set<() => void>();
   private archiveListeners = new Set<() => void>();
+  private static readonly MESSAGE_CACHE_MAX = 256;
+  private static readonly MESSAGE_FAILED_MAX = 512;
   private messageCache = new Map<string, NexusResolvedMessage>();
   private messageInFlight = new Set<string>();
   private messageFailed = new Set<string>();
@@ -785,6 +889,8 @@ export class NexusUi {
   private static readonly WARM_OBSERVER_TTL_MS = 60_000;
   private static readonly WARM_CLOSED_CHAT_MAX = 5;
   private static readonly WARM_CLOSED_ROW_LIMIT = 100;
+  private static readonly INITIAL_SESSION_HEAD_LIMIT = 40;
+  private static readonly SESSION_CATCHUP_LIMIT = 80;
   private static readonly WARM_MODEL_CATALOG_TTL_MS = 15_000;
   /** Insertion-ordered LRU of closed exact lanes retaining a trimmed warm page. */
   private warmTranscriptLanes = new Map<
@@ -1723,6 +1829,7 @@ export class NexusUi {
     this.compactReservationViewer = null;
     this.capturedDmRetryKeys.clear();
     this.sessionOutgoing.clear();
+    this.orderAuditor.clear();
     this.clearCompactPrompts();
     this.clearComposerCompactRequests();
     this.composerCompactListeners.clear();
@@ -4115,6 +4222,7 @@ export class NexusUi {
         return [
           {
             key,
+            rowSource: "dm",
             messageId: entry.messageId ?? null,
             author: PEER_DELIVERY_FAILURE_SENDER,
             authorKind: "system",
@@ -4151,6 +4259,7 @@ export class NexusUi {
       return [
         {
           key,
+          rowSource: "dm",
           messageId: entry.messageId ?? null,
           ...(peerDelivery ?? {}),
           author: entry.from,
@@ -4201,6 +4310,7 @@ export class NexusUi {
       }
       const row: HistoryRow = {
         key,
+        rowSource: "channel",
         messageId: entry.messageId ?? null,
         clientMessageId: entry.fromSelf === true && typeof entry.clientMessageId === "string"
           ? entry.clientMessageId : null,
@@ -4229,6 +4339,13 @@ export class NexusUi {
     await lane.open();
     // Cleared meanwhile (another operator or source): read once for the new one.
     if (lane.isDisposed) await this.channelLanes.lane(gatewayUrl, target).open();
+  }
+
+  /** Synchronously peek at a channel's warm in-memory entries on `gatewayUrl`
+   * without triggering a Gateway read (T-1825 cache-first paint). */
+  peekChannelEntries(target: string, gatewayUrl: string): readonly ChannelEntry[] | null {
+    const peeked = this.channelLanes.peek(gatewayUrl, target);
+    return peeked && peeked.entries.length > 0 ? peeked.entries : null;
   }
 
   /** A channel's held entries on `gatewayUrl` after bringing them up to date. */
@@ -4735,6 +4852,7 @@ export class NexusUi {
     this.clearPhoneSessionWrites();
     this.staleSourceRetriedLanes.clear();
     this.sessionOutgoing.clear();
+    this.orderAuditor.clear();
     this.clearCompactPrompts();
     this.flushWarmSessionObservers();
     this.pendingClosedEvictions.clear();
@@ -5117,13 +5235,17 @@ export class NexusUi {
       // afterCursor; always perform a direct PACT replace so PACT wins.
       wasCachedOnlyDesktop = !phoneCacheActive() && this.cachedOnlyLanes.has(key);
       anchor = wasCachedOnlyDesktop || held.hasAfter ? null : held.afterCursor;
+      const isWarmIncremental = Boolean(anchor && held.pactRevision !== null);
       return this.readSessionHistory(target, authority, {
-        syncLatest: true, limit: 80,
-        ...(anchor && held.pactRevision !== null
+        syncLatest: true,
+        limit: isWarmIncremental
+          ? NexusUi.SESSION_CATCHUP_LIMIT
+          : NexusUi.INITIAL_SESSION_HEAD_LIMIT,
+        ...(isWarmIncremental && anchor
           ? {
               direction: "after",
               anchorRowId: anchor.rowId,
-              anchorSeq: held.pactRevision,
+              anchorSeq: held.pactRevision!,
               ...(held.pactRootId ? { anchorRootId: held.pactRootId } : {}),
             }
           : { direction: "before" }),
@@ -5205,7 +5327,8 @@ export class NexusUi {
       // settled reconciliation below, which moves the cursor with the trim.
       // The tail revision is recorded only with the rows it names: a deferred
       // tail must not be acknowledged, or the next read would omit its rows.
-      const deferTail = tail.events.length > 0 &&
+      const deferTail =
+        tail.events.length > 0 &&
         new Set([...held.keys(), ...tail.events.map(rowIdentity)]).size > SESSION_STREAM_ROW_LIMIT;
       if (tail.tailRevision && !deferTail) this.observedTailRevisions.set(key, tail.tailRevision);
       if (tail.events.length > 0 && !deferTail) {
@@ -5402,6 +5525,9 @@ export class NexusUi {
           (append && !rows.length && !observedOrder?.length && meta && current.pactRevision === meta.headRevision &&
             current.hasAfter === meta.hasAfter && current.afterCursor?.rowId === meta.afterCursor?.rowId);
         if (!unchanged) {
+          if (pactResult.status === "fulfilled" && !append && current.rows.size > 0) {
+            this.orderAuditor.markReload(this.sessionForAgent(target, authority) ?? key);
+          }
           this.sessionStream.seed(
             key,
             rows,
@@ -6039,6 +6165,16 @@ export class NexusUi {
       const entry = rowAnchorMeta.get(row);
       if (entry) mergeSavedProducerOccurrence(entry, occ);
     };
+    const legacyDeliveryTs = new Map<string, number>();
+    for (const ev of events) {
+      if (!ev.evidence) continue;
+      const doc = savedHookDocument(ev);
+      if (doc?.kind !== "delivery_status") continue;
+      const cid = typeof doc.data.clientMessageId === "string" ? doc.data.clientMessageId.trim() : "";
+      if (!cid || legacyDeliveryTs.has(cid)) continue;
+      const tsMs = extractLegacyDataTsMs(doc.data);
+      if (tsMs > 0) legacyDeliveryTs.set(cid, tsMs);
+    }
     for (let eventIndex = 0; eventIndex < events.length; eventIndex++) {
       const event = events[eventIndex]!;
       if (!event.evidence) continue;
@@ -6057,15 +6193,25 @@ export class NexusUi {
       const document = savedHookDocument(event);
       if (!document) {
         openUnkeyed = null;
-        if (unresolved) push(unresolved(event));
+        if (unresolved) {
+          const row = unresolved(event);
+          push({
+            ...row,
+            rowSource: "pact",
+            when: row.when > 0 ? row.when : pactRowWhenMs(event, undefined, legacyDeliveryTs),
+          });
+        }
         continue;
       }
       const { kind, data } = document;
+      const pactOrder = pactOrderFromStreamRow(event);
       const base = {
         key: eventKey,
+        rowSource: "pact" as const,
+        ...(pactOrder ? { order: pactOrder, pactOrder } : {}),
         messageId: null,
         sessionId,
-        when: event.when,
+        when: pactRowWhenMs(event, data, legacyDeliveryTs),
         summary: null,
         model: null,
       };
@@ -6103,6 +6249,20 @@ export class NexusUi {
         const trigger =
           data.trigger === "auto" || data.trigger === "manual"
             ? data.trigger
+            : null;
+        const rawClientMessageId =
+          typeof data.clientMessageId === "string"
+            ? data.clientMessageId
+            : typeof data.client_message_id === "string"
+              ? data.client_message_id
+              : typeof data.requestId === "string"
+                ? data.requestId
+                : typeof data.request_id === "string"
+                  ? data.request_id
+                  : "";
+        const compactionClientMessageId =
+          rawClientMessageId.trim() && rawClientMessageId.trim().length <= 256
+            ? rawClientMessageId.trim()
             : null;
         const startedAt =
           typeof data.startedAt === "number" && Number.isFinite(data.startedAt)
@@ -6199,6 +6359,11 @@ export class NexusUi {
               ...(rawOpId ? { operationId: rawOpId } : {}),
               ...(source ? { source } : {}),
               trigger: trigger ?? existingOpen.compaction.trigger ?? null,
+              ...(compactionClientMessageId
+                ? { clientMessageId: compactionClientMessageId }
+                : existingOpen.compaction.clientMessageId
+                  ? { clientMessageId: existingOpen.compaction.clientMessageId }
+                  : {}),
               ...(existingOpen.compaction.startedAt != null
                 ? { startedAt: existingOpen.compaction.startedAt }
                 : startedAt !== null
@@ -6226,6 +6391,7 @@ export class NexusUi {
             phase: "started",
             ...(source ? { source } : {}),
             ...(trigger ? { trigger } : {}),
+            ...(compactionClientMessageId ? { clientMessageId: compactionClientMessageId } : {}),
             ...(startedAt !== null ? { startedAt } : {}),
           };
           const row: HistoryRow = {
@@ -6332,6 +6498,11 @@ export class NexusUi {
             ...prev,
             phase: "ended",
             trigger: trigger ?? prev.trigger ?? null,
+            ...(compactionClientMessageId
+              ? { clientMessageId: compactionClientMessageId }
+              : prev.clientMessageId
+                ? { clientMessageId: prev.clientMessageId }
+                : {}),
             ...(resolvedEnd !== null ? { endedAt: resolvedEnd } : {}),
             ...(durationMs !== null ? { durationMs } : {}),
           };
@@ -6641,34 +6812,36 @@ export class NexusUi {
         });
       }
       const interruptedByPact = new Map<string, string>();
-      return this.withAutoContinueNotice(
-        key,
-        authority?.sessionId ?? null,
-        this.withAcceptedSentPrompts(
+      return orderConversationRows(
+        this.withAutoContinueNotice(
           key,
-          me,
-          authority,
-          state,
-          annotateInterruptedUserRows(
-            foldBareCompactBubbles(
-              this.historyFollowRows(
-                target,
-                me,
-                authority,
-                events,
-                breaks,
-                undefined,
-                liveAnchors,
-                undefined,
-                interruptedByPact,
+          authority?.sessionId ?? null,
+          this.withAcceptedSentPrompts(
+            key,
+            me,
+            authority,
+            state,
+            annotateInterruptedUserRows(
+              foldBareCompactBubbles(
+                this.historyFollowRows(
+                  target,
+                  me,
+                  authority,
+                  events,
+                  breaks,
+                  undefined,
+                  liveAnchors,
+                  undefined,
+                  interruptedByPact,
+                ),
               ),
+              state.queueCommands,
+              (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
+              interruptedByPact,
+              state.interruptedPrompts,
+              state.resolvedInterruptedPrompts,
+              state.resolvedInterruptedReplacements,
             ),
-            state.queueCommands,
-            (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
-            interruptedByPact,
-            state.interruptedPrompts,
-            state.resolvedInterruptedPrompts,
-            state.resolvedInterruptedReplacements,
           ),
         ),
       );
@@ -6676,26 +6849,28 @@ export class NexusUi {
     const saved = events.filter(event => event.evidence);
     const live = events.filter(event => !event.evidence);
     if (!saved.some(event => savedHookDocument(event))) {
-      return this.withAutoContinueNotice(
-        key,
-        authority?.sessionId ?? null,
-        this.withAcceptedSentPrompts(
+      return orderConversationRows(
+        this.withAutoContinueNotice(
           key,
-          me,
-          authority,
-          state,
-          annotateInterruptedUserRows(
-            foldBareCompactBubbles(
-              dedupeCompactionHistoryRows(
-                events.map(event => this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event)))),
+          authority?.sessionId ?? null,
+          this.withAcceptedSentPrompts(
+            key,
+            me,
+            authority,
+            state,
+            annotateInterruptedUserRows(
+              foldBareCompactBubbles(
+                dedupeCompactionHistoryRows(
+                  events.map(event => this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event)))),
+                ),
               ),
+              state.queueCommands,
+              (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
+              undefined,
+              state.interruptedPrompts,
+              state.resolvedInterruptedPrompts,
+              state.resolvedInterruptedReplacements,
             ),
-            state.queueCommands,
-            (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
-            undefined,
-            state.interruptedPrompts,
-            state.resolvedInterruptedPrompts,
-            state.resolvedInterruptedReplacements,
           ),
         ),
       );
@@ -6807,36 +6982,141 @@ export class NexusUi {
       const matched = savedWithSameOcc[0]!;
       return bodyCompatible(matched) ? matched.index : undefined;
     };
-    // Monotone ID matches delimit ordered intervals. Any non-monotone ID match
-    // is still the same item, so its saved representative is suppressed to avoid
-    // rendering two copies of the same producer ID.
-    const anchors: Array<{ saved: number; live: number }> = [];
-    const suppressedSavedIndices = new Set<number>();
+    // T-1803: Single ordering pipeline via `deliveryOrder.ts` (`orderConversationRows`).
+    // Match every live row to its PACT record by exact producer anchor (never suppressing
+    // PACT on out-of-order live arrival), stamp each row with one unified `order` key
+    // (proxy -> transcript -> pact -> arrival), and delegate all placement to `orderConversationRows`.
+    const matchedLiveBySaved = new Map<number, number>();
+    const matchedLiveIndices = new Set<number>();
     const continuations = new Set<number>();
     live.forEach((row, index) => {
       if (continuations.has(index)) return;
       const split = splitAnchors.get(index);
-      if (split !== undefined && split > (anchors.at(-1)?.saved ?? -1)) {
-        anchors.push({ saved: split, live: index });
-        continuations.add(index + 1);
+      if (split !== undefined) {
+        if (!matchedLiveBySaved.has(split)) {
+          matchedLiveBySaved.set(split, index);
+          matchedLiveIndices.add(index);
+          continuations.add(index + 1);
+        }
         return;
       }
       const anchor = liveAnchorKey(row);
       const at = anchor !== null ? findExactSavedMatch(anchor, row) : undefined;
-      if (at === undefined) return;
-      if (at > (anchors.at(-1)?.saved ?? -1)) {
-        anchors.push({ saved: at, live: index });
-      } else {
-        suppressedSavedIndices.add(at);
+      if (at !== undefined && !matchedLiveBySaved.has(at)) {
+        matchedLiveBySaved.set(at, index);
+        matchedLiveIndices.add(index);
       }
     });
-    const result: HistoryRow[] = [];
-    const intervals = [...anchors, { saved: saved.length, live: live.length }];
-    let scanSaved = 0;
-    let scanLive = 0;
-    let carriedGap = false;
-    let carriedGapWhen: number | null = null;
-    let carriedGapSaved: { rootId: string | null; revision: number } | null = null;
+    const deliveryOrderForClientId = (clientMessageId: string | null | undefined) => {
+      const cid = typeof clientMessageId === "string" ? clientMessageId.trim() : "";
+      return cid ? extractNormalizedOrderKey(state.deliveryEvents.get(cid)) : undefined;
+    };
+    const mergeSavedAndLiveRow = (
+      savedEvent: NexusStreamRow,
+      savedRow: HistoryRow | undefined,
+      liveRow: NexusStreamRow,
+    ): HistoryRow => {
+      const liveProjected = raw(liveRow);
+      const pactOrder = savedRow?.pactOrder ?? pactOrderFromStreamRow(savedEvent);
+      const mergedClientMessageId =
+        liveProjected.clientMessageId ?? savedRow?.clientMessageId ?? undefined;
+      const primaryOrder =
+        (liveProjected.order?.kind === "proxy" || liveProjected.order?.kind === "transcript"
+          ? liveProjected.order
+          : undefined) ?? deliveryOrderForClientId(mergedClientMessageId);
+      const resolvedOrder: NexusRowOrder | undefined = primaryOrder ?? pactOrder ?? liveProjected.order;
+      const liveIncomplete = isLiveRowIncomplete(liveRow);
+      const preferSavedBody =
+        savedRow !== undefined &&
+        !liveRow.tool &&
+        (savedRow.body.length > liveRow.text.length ||
+          (!liveIncomplete && savedRow.body.length >= liveRow.text.length));
+      const savedTextMatchesLive =
+        savedRow !== undefined && savedRow.body === liveProjected.body;
+      const savedNormalizedMatchesLive =
+        savedRow !== undefined &&
+        normalizeSettledBody(savedRow.body) ===
+          normalizeSettledBody(liveProjected.body);
+      const settledViaAnchor =
+        !liveIncomplete &&
+        savedRow !== undefined &&
+        (savedRow.markdownSettled === true ||
+          (liveProjected.markdownSettled === true &&
+            savedNormalizedMatchesLive));
+      const preserveRecordedTurnEnded =
+        !liveIncomplete &&
+        savedRow?.recordedTurnEnded === true &&
+        (Boolean(liveRow.tool) || savedNormalizedMatchesLive);
+      const mergedDelivery =
+        savedRow?.deliveryStatus === "not_delivered"
+          ? {
+              deliveryStatus: "not_delivered" as const,
+              ...(savedRow.deliveryReason
+                ? { deliveryReason: savedRow.deliveryReason }
+                : {}),
+            }
+          : {};
+      const mergedTool =
+        liveProjected.tool &&
+        savedRow?.tool &&
+        liveProjected.tool.status === "running" &&
+        (savedRow.tool.status === "done" || savedRow.tool.status === "error")
+          ? {
+              ...liveProjected.tool,
+              status: savedRow.tool.status,
+              ...(savedRow.tool.args && !liveProjected.tool.args
+                ? { args: savedRow.tool.args }
+                : {}),
+              ...(savedRow.tool.result &&
+              savedRow.tool.result.length >= liveProjected.tool.result.length
+                ? { result: savedRow.tool.result }
+                : {}),
+            }
+          : undefined;
+      const orderFields = {
+        rowSource: "pact" as const,
+        ...(resolvedOrder ? { order: resolvedOrder } : {}),
+        ...(pactOrder ? { pactOrder } : {}),
+      };
+      const mergedWhen =
+        liveProjected.when > 0 ? liveProjected.when : (savedRow?.when ?? 0);
+      if (preferSavedBody) {
+        return {
+          ...liveProjected,
+          ...orderFields,
+          ...(mergedClientMessageId ? { clientMessageId: mergedClientMessageId } : {}),
+          ...mergedDelivery,
+          body: savedRow.body,
+          ...(savedRow.recordedTurnEnded ? { recordedTurnEnded: true } : {}),
+          markdownSettled: savedTextMatchesLive
+            ? liveProjected.markdownSettled
+            : settledViaAnchor
+              ? true
+              : undefined,
+          when: mergedWhen,
+        };
+      }
+      if (preserveRecordedTurnEnded) {
+        return {
+          ...liveProjected,
+          ...orderFields,
+          ...(mergedClientMessageId ? { clientMessageId: mergedClientMessageId } : {}),
+          ...mergedDelivery,
+          ...(mergedTool ? { tool: mergedTool } : {}),
+          when: mergedWhen,
+          recordedTurnEnded: true,
+        };
+      }
+      return {
+        ...liveProjected,
+        ...orderFields,
+        ...(mergedClientMessageId ? { clientMessageId: mergedClientMessageId } : {}),
+        ...mergedDelivery,
+        ...(mergedTool ? { tool: mergedTool } : {}),
+        when: mergedWhen,
+      };
+    };
+
     const isHiddenEvidenceRow = (row: HistoryRow): boolean =>
       Boolean(row.evidence) || row.authorKind === "evidence";
     const stripGap = (row: HistoryRow): HistoryRow => {
@@ -6855,6 +7135,10 @@ export class NexusUi {
         (ceiling.rootId === savedMeta.rootId &&
           ceiling.revision !== null &&
           savedMeta.revision > ceiling.revision));
+
+    let carriedGap = false;
+    let carriedGapWhen: number | null = null;
+    let carriedGapSaved: { rootId: string | null; revision: number } | null = null;
     const recordCarriedGap = (
       when: number,
       savedMeta: { rootId: string | null; revision: number },
@@ -6864,274 +7148,144 @@ export class NexusUi {
         carriedGapWhen = when > 0 ? when : null;
         carriedGapSaved = savedMeta.rootId !== null ? savedMeta : null;
       } else {
-        if (carriedGapWhen === null && when > 0) {
-          carriedGapWhen = when;
-        }
-        if (carriedGapSaved === null && savedMeta.rootId !== null) {
-          carriedGapSaved = savedMeta;
-        }
+        if (carriedGapWhen === null && when > 0) carriedGapWhen = when;
+        if (carriedGapSaved === null && savedMeta.rootId !== null) carriedGapSaved = savedMeta;
       }
     };
-    for (const end of intervals) {
-      // Collect emitted saved rows in [scanSaved, end.saved), carrying any
-      // unread gap across suppressed, invisible (`turn_end`), or hidden
-      // evidence (`commands`, `plan`) records forward to the next actually
-      // drawn saved row, shared anchor, or trailing live continuation.
-      const savedSlice: HistoryRow[] = [];
-      const savedSliceMeta: Array<{ rootId: string | null; revision: number }> = [];
-      for (let i = scanSaved; i < end.saved; i++) {
-        const savedEvent = saved[i]!;
-        const projected = byKey.get(observeEventKey(savedEvent));
-        const hasBreak =
-          breaks.has(rowIdentity(savedEvent)) || Boolean(projected?.gapBefore);
-        const savedMeta = {
-          rootId: savedEvent.evidence?.nativeVersion?.fileIdentity ?? null,
-          revision: savedEvent.evidence?.entry?.revision ?? 0,
-        };
-        if (suppressedSavedIndices.has(i) || !projected) {
-          if (hasBreak) recordCarriedGap(savedEvent.when, savedMeta);
-          continue;
-        }
-        if (isHiddenEvidenceRow(projected)) {
-          if (hasBreak) recordCarriedGap(savedEvent.when, savedMeta);
-          savedSlice.push(stripGap(projected));
-          savedSliceMeta.push(savedMeta);
-          continue;
-        }
-        const row =
-          carriedGap || hasBreak
-            ? projected.gapBefore
-              ? projected
-              : { ...projected, gapBefore: true }
-            : projected;
-        carriedGap = false;
-        carriedGapWhen = null;
-        carriedGapSaved = null;
-        savedSlice.push(row);
-        savedSliceMeta.push(savedMeta);
-      }
-      const liveSlice: HistoryRow[] = [];
-      const liveSliceCeilings: Array<NexusLiveSavedCeiling | undefined> = [];
-      for (let j = scanLive; j < end.live; j++) {
-        if (continuations.has(j)) continue;
-        const liveEvent = live[j]!;
-        liveSlice.push(raw(liveEvent));
-        liveSliceCeilings.push(state.liveSavedCeilings.get(rowIdentity(liveEvent)));
-      }
-      // If the right-window tail ended on invisible/hidden saved records after
-      // an unread break (no drawn saved row and no shared anchor after them),
-      // carry the gap onto the first drawn live continuation not provably
-      // earlier than the gap record (never moving a divider backwards).
-      if (end.live === live.length && carriedGap) {
-        const firstDrawnLive = liveSlice.findIndex(
-          (row, idx) =>
-            !isHiddenEvidenceRow(row) &&
-            !isCeilingBeforeSaved(liveSliceCeilings[idx], carriedGapSaved) &&
-            !(row.when > 0 && carriedGapWhen !== null && row.when < carriedGapWhen),
-        );
-        if (firstDrawnLive >= 0) {
-          const targetLive = liveSlice[firstDrawnLive]!;
-          liveSlice[firstDrawnLive] = targetLive.gapBefore
-            ? targetLive
-            : { ...targetLive, gapBefore: true };
-          carriedGap = false;
-          carriedGapWhen = null;
-          carriedGapSaved = null;
-        }
-      }
-      // Stable two-pointer merge: preserves each source's internal order and
-      // orders cross-source rows by provable causal ceiling (non-destructive
-      // pre-reopen live rows whose saved head strictly precedes later saved
-      // revisions), provable queue command order (T-1021: interrupted live
-      // operator prompts keep their typed order ahead of newer saved prompts),
-      // or provable timestamp (when > 0) instead of unconditionally placing
-      // later saved rows ahead of earlier live rows.
-      const queueOrderForRow = (row: HistoryRow): { createdAt: number; sequence: number } | null => {
-        if (!state.queueCommands.size) return null;
-        const cid = row.clientMessageId?.trim() || "";
-        const mid = typeof row.messageId === "string" ? row.messageId.trim() : "";
-        if (!cid && !mid) return null;
-        for (const cmd of state.queueCommands.values()) {
-          if (
-            (cid && (cmd.clientMessageId === cid || cmd.commandId === cid)) ||
-            (mid && (cmd.clientMessageId === mid || cmd.commandId === mid))
-          ) {
-            return {
-              createdAt: typeof cmd.createdAt === "number" ? cmd.createdAt : 0,
-              sequence: typeof cmd.sequence === "number" ? cmd.sequence : 0,
-            };
-          }
-        }
-        return null;
-      };
-      let si = 0;
-      let li = 0;
-      while (si < savedSlice.length && li < liveSlice.length) {
-        const s = savedSlice[si]!;
-        const l = liveSlice[li]!;
-        const liveBeforeSavedByCeiling = isCeilingBeforeSaved(
-          liveSliceCeilings[li],
-          savedSliceMeta[si]!,
-        );
-        const lq = queueOrderForRow(l);
-        const sq = queueOrderForRow(s);
-        const liveBeforeSavedByQueue =
-          (lq !== null &&
-            sq !== null &&
-            ((lq.createdAt > 0 && sq.createdAt > 0 && lq.createdAt < sq.createdAt) ||
-              (lq.sequence > 0 && sq.sequence > 0 && lq.sequence < sq.sequence))) ||
-          (lq !== null &&
-            lq.createdAt > 0 &&
-            s.when > 0 &&
-            lq.createdAt < s.when &&
-            !(l.when > 0 && l.when > s.when));
-        const liveProvablyEarlier =
-          liveBeforeSavedByCeiling ||
-          liveBeforeSavedByQueue ||
-          (l.when > 0 && s.when > 0 && l.when < s.when) ||
-          (s.gapBefore === true &&
-            scanSaved > 0 &&
-            !(s.when > 0 && l.when > 0 && s.when <= l.when));
-        if (liveProvablyEarlier) {
-          result.push(l);
-          li += 1;
-        } else {
-          result.push(s);
-          si += 1;
-        }
-      }
-      while (si < savedSlice.length) result.push(savedSlice[si++]!);
-      while (li < liveSlice.length) result.push(liveSlice[li++]!);
 
-      if (end.live < live.length) {
-        const liveRow = live[end.live]!;
-        const savedEvent = saved[end.saved]!;
-        const savedRow = byKey.get(observeEventKey(savedEvent));
-        const liveProjected = raw(liveRow);
-        const liveIncomplete = isLiveRowIncomplete(liveRow);
-        const preferSavedBody =
-          savedRow !== undefined &&
-          !liveRow.tool &&
-          (savedRow.body.length > liveRow.text.length ||
-            (!liveIncomplete && savedRow.body.length >= liveRow.text.length));
-        const savedTextMatchesLive =
-          savedRow !== undefined && savedRow.body === liveProjected.body;
-        const savedNormalizedMatchesLive =
-          savedRow !== undefined &&
-          normalizeSettledBody(savedRow.body) ===
-            normalizeSettledBody(liveProjected.body);
-        const settledViaAnchor =
-          !liveIncomplete &&
-          savedRow !== undefined &&
-          (savedRow.markdownSettled === true ||
-            (liveProjected.markdownSettled === true &&
-              savedNormalizedMatchesLive));
-        const preserveRecordedTurnEnded =
-          !liveIncomplete &&
-          savedRow?.recordedTurnEnded === true &&
-          (Boolean(liveRow.tool) || savedNormalizedMatchesLive);
-        const mergedClientMessageId =
-          liveProjected.clientMessageId ?? savedRow?.clientMessageId ?? undefined;
-        const mergedDelivery =
-          savedRow?.deliveryStatus === "not_delivered"
-            ? {
-                deliveryStatus: "not_delivered" as const,
-                ...(savedRow.deliveryReason
-                  ? { deliveryReason: savedRow.deliveryReason }
-                  : {}),
-              }
-            : {};
-        const mergedTool =
-          liveProjected.tool &&
-          savedRow?.tool &&
-          liveProjected.tool.status === "running" &&
-          (savedRow.tool.status === "done" || savedRow.tool.status === "error")
-            ? {
-                ...liveProjected.tool,
-                status: savedRow.tool.status,
-                ...(savedRow.tool.args && !liveProjected.tool.args
-                  ? { args: savedRow.tool.args }
-                  : {}),
-                ...(savedRow.tool.result &&
-                savedRow.tool.result.length >= liveProjected.tool.result.length
-                  ? { result: savedRow.tool.result }
-                  : {}),
-              }
-            : undefined;
-        const merged: HistoryRow = preferSavedBody
-          ? {
-              ...liveProjected,
-              ...(mergedClientMessageId
-                ? { clientMessageId: mergedClientMessageId }
-                : {}),
-              ...mergedDelivery,
-              body: savedRow.body,
-              ...(savedRow.recordedTurnEnded ? { recordedTurnEnded: true } : {}),
-              // Settlement proof belongs to exact rendered bytes, or a
-              // whitespace-equivalent settled live anchor for the same occurrence.
-              markdownSettled: savedTextMatchesLive
-                ? liveProjected.markdownSettled
-                : settledViaAnchor
-                  ? true
-                  : undefined,
-              ...(liveProjected.when <= 0 && savedRow.when > 0
-                ? { when: savedRow.when }
-                : {}),
+    const savedRows: HistoryRow[] = [];
+    const matchedRowKeyByLiveIndex = new Map<number, string>();
+    for (let i = 0; i < saved.length; i++) {
+      const savedEvent = saved[i]!;
+      const projected = byKey.get(observeEventKey(savedEvent));
+      const hasBreak =
+        breaks.has(rowIdentity(savedEvent)) || Boolean(projected?.gapBefore);
+      const savedMeta = {
+        rootId: savedEvent.evidence?.nativeVersion?.fileIdentity ?? null,
+        revision: savedEvent.evidence?.entry?.revision ?? 0,
+      };
+      if (!projected) {
+        if (hasBreak) recordCarriedGap(savedEvent.when, savedMeta);
+        continue;
+      }
+      if (isHiddenEvidenceRow(projected)) {
+        if (hasBreak) recordCarriedGap(savedEvent.when, savedMeta);
+        savedRows.push(stripGap(projected));
+        continue;
+      }
+      const matchedLiveIdx = matchedLiveBySaved.get(i);
+      let baseProjected: HistoryRow;
+      if (matchedLiveIdx !== undefined) {
+        baseProjected = mergeSavedAndLiveRow(savedEvent, projected, live[matchedLiveIdx]!);
+        matchedRowKeyByLiveIndex.set(matchedLiveIdx, baseProjected.key);
+      } else {
+        const deliveryOrder = deliveryOrderForClientId(projected.clientMessageId);
+        baseProjected = deliveryOrder
+          ? { ...projected, order: deliveryOrder, ...(projected.pactOrder ? { pactOrder: projected.pactOrder } : {}) }
+          : projected;
+      }
+      const row =
+        carriedGap || hasBreak
+          ? baseProjected.gapBefore
+            ? baseProjected
+            : { ...baseProjected, gapBefore: true }
+          : baseProjected;
+      carriedGap = false;
+      carriedGapWhen = null;
+      carriedGapSaved = null;
+      savedRows.push(row);
+    }
+
+    const queueOrderForRow = (row: HistoryRow): { createdAt: number; sequence: number } | null => {
+      if (!state.queueCommands.size) return null;
+      const cid = row.clientMessageId?.trim() || "";
+      const mid = typeof row.messageId === "string" ? row.messageId.trim() : "";
+      if (!cid && !mid) return null;
+      for (const cmd of state.queueCommands.values()) {
+        if (
+          (cid && (cmd.clientMessageId === cid || cmd.commandId === cid)) ||
+          (mid && (cmd.clientMessageId === mid || cmd.commandId === mid))
+        ) {
+          return {
+            createdAt: typeof cmd.createdAt === "number" ? cmd.createdAt : 0,
+            sequence: typeof cmd.sequence === "number" ? cmd.sequence : 0,
+          };
+        }
+      }
+      return null;
+    };
+
+    const unmatchedLiveRows: HistoryRow[] = [];
+    let lastMatchedKey: string | null = null;
+    for (let j = 0; j < live.length; j++) {
+      if (continuations.has(j)) continue;
+      if (matchedLiveIndices.has(j)) {
+        lastMatchedKey = matchedRowKeyByLiveIndex.get(j) ?? lastMatchedKey;
+        continue;
+      }
+      const liveEvent = live[j]!;
+      const projected = raw(liveEvent);
+      const ceiling = state.liveSavedCeilings.get(rowIdentity(liveEvent));
+      let nextRow = projected;
+      if (projected.order?.kind !== "proxy" && projected.order?.kind !== "transcript") {
+        const queueOrd = queueOrderForRow(projected);
+        const nextMatchedKey = (() => {
+          for (let k = j + 1; k < live.length; k++) {
+            if (matchedLiveIndices.has(k)) {
+              return matchedRowKeyByLiveIndex.get(k) ?? null;
             }
-          : preserveRecordedTurnEnded
-            ? {
-                ...liveProjected,
-                ...(mergedClientMessageId
-                  ? { clientMessageId: mergedClientMessageId }
-                  : {}),
-                ...mergedDelivery,
-                ...(mergedTool ? { tool: mergedTool } : {}),
-                recordedTurnEnded: true,
-              }
-            : mergedClientMessageId ||
-                savedRow?.deliveryStatus === "not_delivered" ||
-                mergedTool
-              ? {
-                  ...liveProjected,
-                  ...(mergedClientMessageId
-                    ? { clientMessageId: mergedClientMessageId }
-                    : {}),
-                  ...mergedDelivery,
-                  ...(mergedTool ? { tool: mergedTool } : {}),
-                }
-              : liveProjected;
-        const hasAnchorGap =
-          carriedGap ||
-          breaks.has(rowIdentity(savedEvent)) ||
-          Boolean(savedRow?.gapBefore);
+          }
+          return null;
+        })();
+        nextRow = {
+          ...projected,
+          order: {
+            kind: "arrival",
+            tsMs: projected.when > 0 ? projected.when : 0,
+            ...(ceiling ? { beforePact: ceiling } : {}),
+            ...(queueOrd?.createdAt ? { queueCreatedAt: queueOrd.createdAt } : {}),
+            ...(queueOrd?.sequence ? { queueSequence: queueOrd.sequence } : {}),
+            ...(nextMatchedKey && !ceiling ? { beforeAnchor: nextMatchedKey } : {}),
+            ...(lastMatchedKey && nextMatchedKey && !ceiling
+              ? { afterAnchors: [lastMatchedKey] }
+              : {}),
+            placeByOrder: true,
+          },
+        };
+      }
+      if (
+        carriedGap &&
+        !isHiddenEvidenceRow(nextRow) &&
+        !isCeilingBeforeSaved(ceiling, carriedGapSaved) &&
+        !(nextRow.when > 0 && carriedGapWhen !== null && nextRow.when < carriedGapWhen)
+      ) {
+        nextRow = nextRow.gapBefore ? nextRow : { ...nextRow, gapBefore: true };
         carriedGap = false;
         carriedGapWhen = null;
         carriedGapSaved = null;
-        result.push(
-          hasAnchorGap && !merged.gapBefore
-            ? { ...merged, gapBefore: true }
-            : merged,
-        );
       }
-      scanSaved = end.saved + 1;
-      scanLive = end.live + 1;
+      unmatchedLiveRows.push(nextRow);
     }
-    return this.withAutoContinueNotice(
-      key,
-      authority?.sessionId ?? null,
-      this.withAcceptedSentPrompts(
+
+    const result = orderConversationRows([...savedRows, ...unmatchedLiveRows]);
+    return orderConversationRows(
+      this.withAutoContinueNotice(
         key,
-        me,
-        authority,
-        state,
-        annotateInterruptedUserRows(
-          foldBareCompactBubbles(dedupeCompactionHistoryRows(result)),
-          state.queueCommands,
-          (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
-          interruptedByPact,
-          state.interruptedPrompts,
-          state.resolvedInterruptedPrompts,
-          state.resolvedInterruptedReplacements,
+        authority?.sessionId ?? null,
+        this.withAcceptedSentPrompts(
+          key,
+          me,
+          authority,
+          state,
+          annotateInterruptedUserRows(
+            foldBareCompactBubbles(dedupeCompactionHistoryRows(result)),
+            state.queueCommands,
+            (commandId) => this.sessionStream.isQueueCommandDismissed(key, commandId),
+            interruptedByPact,
+            state.interruptedPrompts,
+            state.resolvedInterruptedPrompts,
+            state.resolvedInterruptedReplacements,
+          ),
         ),
       ),
     );
@@ -7221,20 +7375,28 @@ export class NexusUi {
       ) {
         continue;
       }
+      const deliveryOrder = cid
+        ? extractNormalizedOrderKey(state.deliveryEvents.get(cid))
+        : undefined;
+      const when = deliveryOrder?.tsMs ?? (command.createdAt || Date.now());
       extra.push({
         key: `nexus-sent:${command.commandId}`,
         ...(cid ? { clientMessageId: cid } : {}),
+        order: deliveryOrder ?? {
+          kind: "arrival",
+          tsMs: when,
+          placeByOrder: true,
+        },
         author: me || this.identityName() || "me",
         authorKind: "human",
         sessionId: command.sessionId ?? authority?.sessionId ?? null,
         mine: true,
-        when: command.createdAt || Date.now(),
+        when,
         body: command.text,
       });
     }
     if (!extra.length) return rows;
-    extra.sort((a, b) => a.when - b.when);
-    return [...rows, ...extra];
+    return orderConversationRows([...rows, ...extra]);
   }
 
   private static readonly AUTO_CONTINUE_STORAGE_KEY = "lens.nexus.autoContinueOverrides.v1";
@@ -7419,10 +7581,18 @@ export class NexusUi {
   ): HistoryRow {
     const member = this.memberForAgent(target, authority);
     const opInput = event.role === "operator" ? operatorInput(event) : null;
+    const pactOrder = pactOrderFromStreamRow(event);
+    const liveDeliveryOrder =
+      opInput?.clientMessageId
+        ? extractNormalizedOrderKey(state.deliveryEvents.get(opInput.clientMessageId))
+        : undefined;
+    const rowOrder: NexusRowOrder | undefined = liveDeliveryOrder ?? pactOrder;
     return ({
       // A marked row always has a saved row before it (historyBreaks).
       ...(gapBefore ? { gapBefore: true } : {}),
       key: observeEventKey(event),
+      ...(rowOrder ? { order: rowOrder } : {}),
+      ...(pactOrder ? { pactOrder } : {}),
       ...(event.evidence
         ? { evidence: event.evidence }
         : {
@@ -7442,9 +7612,12 @@ export class NexusUi {
       author: event.role === "operator" ? me : member?.name ?? target,
       authorKind:
         event.role === "operator" ? "human" : member?.agent ?? "other",
+      rowSource: event.source ?? (event.evidence ? "pact" : "live"),
       sessionId: this.sessionForAgent(target, authority),
       mine: event.role === "operator",
-      when: event.when,
+      when: event.evidence
+        ? pactRowWhenMs(event)
+        : (typeof event.when === "number" && Number.isFinite(event.when) ? event.when : 0),
       summary: null,
       body: event.text,
       ...(event.channel === "reasoning" ||
@@ -7577,6 +7750,112 @@ export class NexusUi {
     return candidate;
   }
 
+  /** T-1806: the in-progress queued messages of one session lane, for a moving tab. */
+  queuedTextsForLane(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): CarriedQueueCommand[] {
+    const key = this.sessionLaneKey(target, authority);
+    const commands = this.sessionStream.getSnapshot(key).queueCommands ?? new Map();
+    const out: CarriedQueueCommand[] = [];
+    for (const command of commands.values()) {
+      const text = command.text || this.carriedQueueTextFor(command);
+      if (!text || !CARRIED_QUEUE_STATES.has(command.state)) continue;
+      out.push({
+        commandId: command.commandId,
+        ...(command.clientMessageId ? { clientMessageId: command.clientMessageId } : {}),
+        ...(command.sessionId ? { sessionId: command.sessionId } : {}),
+        text,
+        state: command.state,
+        ...(command.mode ? { mode: command.mode } : {}),
+        createdAt: command.createdAt,
+      });
+      if (out.length >= 64) break;
+    }
+    return out;
+  }
+
+  /**
+   * T-1806: a session tab arrived from another OS window with its lane's in-progress
+   * queued messages. The daemon keeps the queue (T-1120), but a window that did not send
+   * them never sees those in-progress commands (its lane snapshot lists none, and their
+   * text was held by the sending window). They are kept here per lane and shown as
+   * not-owned queue rows until the lane itself reports the command, or for 30 minutes.
+   * Display only: the send still settles in the window that sent it.
+   */
+  adoptCarriedQueueCommands(
+    target: string,
+    authority: NexusSessionLaneAuthority | undefined,
+    entries: ReadonlyArray<Record<string, unknown>>,
+  ): void {
+    this.rememberCarriedQueueTexts(entries);
+    const key = this.sessionLaneKey(target, authority);
+    const kept: Array<NexusQueueCommand & { carriedAt: number }> = [...(this.carriedQueueCommands.get(key) ?? [])];
+    for (const entry of entries.slice(0, 64)) {
+      const commandId = typeof entry.commandId === "string" && entry.commandId.length <= 512 ? entry.commandId : "";
+      const state = typeof entry.state === "string" ? (entry.state as NexusQueueCommand["state"]) : null;
+      if (!commandId || !state || !CARRIED_QUEUE_STATES.has(state)) continue;
+      if (typeof entry.text !== "string" || !entry.text || entry.text.length > 65536) continue;
+      const sessionId = typeof entry.sessionId === "string" ? entry.sessionId : authority?.sessionId;
+      if (authority && sessionId && sessionId !== authority.sessionId) continue;
+      if (kept.some((command) => command.commandId === commandId)) continue;
+      kept.push({
+        commandId,
+        ...(typeof entry.clientMessageId === "string" ? { clientMessageId: entry.clientMessageId } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        text: entry.text,
+        state,
+        ...(typeof entry.mode === "string" ? { mode: entry.mode } : {}),
+        createdAt: typeof entry.createdAt === "number" && Number.isFinite(entry.createdAt) ? entry.createdAt : Date.now(),
+        correlationOwned: false,
+        carriedAt: Date.now(),
+      });
+    }
+    if (kept.length > 0) this.carriedQueueCommands.set(key, kept.slice(-64));
+  }
+
+  /** The lane's queue commands, plus carried in-progress ones it has not reported yet. */
+  private withCarriedQueueCommands(key: string, commands: ReadonlyMap<string, NexusQueueCommand>): ReadonlyMap<string, NexusQueueCommand> {
+    const carried = this.carriedQueueCommands.get(key);
+    if (!carried) return commands;
+    const now = Date.now();
+    const live = carried.filter(
+      (command) => now - command.carriedAt < CARRIED_QUEUE_TTL_MS && !commands.has(command.commandId),
+    );
+    if (live.length !== carried.length) {
+      if (live.length > 0) this.carriedQueueCommands.set(key, live);
+      else this.carriedQueueCommands.delete(key);
+    }
+    if (live.length === 0) return commands;
+    const merged = new Map(commands);
+    for (const { carriedAt: _at, ...command } of live) merged.set(command.commandId, command);
+    return merged;
+  }
+
+  /** T-1806: take the queued-message texts a tab brought from another window. */
+  rememberCarriedQueueTexts(entries: ReadonlyArray<{ commandId?: unknown; clientMessageId?: unknown; text?: unknown }>): void {
+    for (const entry of entries.slice(0, 64)) {
+      if (typeof entry.text !== "string" || !entry.text || entry.text.length > 65536) continue;
+      for (const id of [entry.commandId, entry.clientMessageId]) {
+        if (typeof id === "string" && id && id.length <= 512) this.carriedQueueText.set(id, entry.text);
+      }
+    }
+    while (this.carriedQueueText.size > 256) {
+      const oldest = this.carriedQueueText.keys().next();
+      if (oldest.done) break;
+      this.carriedQueueText.delete(oldest.value);
+    }
+  }
+
+  private carriedQueueTextFor(command: { commandId: string; clientMessageId?: string | null; localProjectionId?: string }): string {
+    return (
+      this.carriedQueueText.get(command.commandId) ??
+      (command.clientMessageId ? this.carriedQueueText.get(command.clientMessageId) : undefined) ??
+      (command.localProjectionId ? this.carriedQueueText.get(command.localProjectionId) : undefined) ??
+      ""
+    );
+  }
+
   queueProjection(
     target: string,
     authority?: NexusSessionLaneAuthority,
@@ -7597,7 +7876,7 @@ export class NexusUi {
   } {
     const key = this.sessionLaneKey(target, authority);
     const state = this.sessionStream.getSnapshot(key);
-    const commands = state.queueCommands ?? new Map();
+    const commands = this.withCarriedQueueCommands(key, state.queueCommands ?? new Map());
     const compactPrompts = this.compactPrompts.get(key);
     // Owner's design rule:
     // - Identical phenotype for headed & headless (same composer, queue view, controls).
@@ -7688,7 +7967,7 @@ export class NexusUi {
         ? { clientMessageId: command.clientMessageId }
         : {}),
       ...(command.sessionId ? { sessionId: command.sessionId } : {}),
-      content: command.text,
+      content: command.text || this.carriedQueueTextFor(command),
       timestamp: command.createdAt,
       state: command.state,
       ...(command.mode === "queue" || command.mode === "redirect"
@@ -8102,11 +8381,373 @@ export class NexusUi {
       canonical: this.sessionConversationRows(target, this.identityName(), authority),
       isCurrent,
       activityState,
+      checkDelivered: (clientIds, context) =>
+        this.checkSessionMessageDelivered(target, lane, authority, clientIds, text, context),
       ...(retryable ? {
         retry: (id: string) => operation === "steer"
           ? this.steerSession(target, text, id, authority)
           : this.send("session", target, text, { clientMessageId: id, sessionAuthority: authority }),
       } : {}),
+    });
+  }
+
+  private inspectLocalDeliveryProof(
+    laneKey: string,
+    idSet: ReadonlySet<string>,
+    expectedText?: string,
+    options?: {
+      isManualRetry?: boolean;
+      currentTier?: OutgoingDeliveryTier;
+    },
+  ): OutgoingDeliveryCheckResult {
+    if (!idSet.size) return { delivered: false };
+    const snap = this.sessionStream.getSnapshot(laneKey);
+    const isManualRetry = options?.isManualRetry === true;
+    const currentTier = options?.currentTier;
+    const alreadyHadStrongTier = currentTier === "proxy" || currentTier === "transcript";
+    let bestOrderKey: Extract<NexusRowOrder, { kind: "proxy" | "transcript" }> | undefined;
+    let bestDeliveryTier: OutgoingDeliveryTier | undefined;
+    let bestProvider: string | undefined;
+    let deliveredInContext = false;
+    let deliveredStrong = false;
+    let hasFailedDelivery = false;
+
+    for (const ev of snap.deliveryEvents.values()) {
+      const evCid = typeof ev.clientMessageId === "string" ? ev.clientMessageId.trim() : "";
+      if (!evCid || !idSet.has(evCid)) continue;
+      if (ev.state === "failed") {
+        hasFailedDelivery = true;
+        continue;
+      }
+      if (!isNexusDeliveryConfirmed(ev)) continue;
+      const tier = nexusConfirmationTier(ev);
+      const orderKey = extractNormalizedOrderKey(ev);
+      if (orderKey && (bestOrderKey?.kind !== "proxy" || orderKey.kind === "proxy")) {
+        bestOrderKey = orderKey;
+      }
+      if (ev.provider && !bestProvider) bestProvider = ev.provider;
+      if (ev.state === "in_context") {
+        deliveredInContext = true;
+      } else if (tier === "proxy" || tier === "transcript") {
+        deliveredStrong = true;
+        if (!bestDeliveryTier || tier === "proxy") {
+          bestDeliveryTier = tier;
+        }
+      }
+    }
+
+    for (const row of snap.rows.values()) {
+      const op = operatorInput(row);
+      const cid = typeof op?.clientMessageId === "string" ? op.clientMessageId.trim() : "";
+      const mid = typeof row.messageId === "string" ? row.messageId.trim() : "";
+      const rid = typeof row.id === "string" ? row.id.trim() : "";
+      if (!((cid && idSet.has(cid)) || (mid && idSet.has(mid)) || (rid && idSet.has(rid)))) {
+        continue;
+      }
+      const rowText = op?.text ?? row.text;
+      if (
+        expectedText !== undefined &&
+        typeof rowText === "string" &&
+        rowText.length > 0 &&
+        rowText !== expectedText
+      ) {
+        continue;
+      }
+      if (row.source === "pact" || Boolean(row.evidence) || Boolean(pactOrderFromStreamRow(row))) {
+        return {
+          delivered: true,
+          status: "in_context",
+          tier: "pact",
+          ...(bestOrderKey ? { orderKey: bestOrderKey } : {}),
+          ...(bestProvider ? { provider: bestProvider } : {}),
+        };
+      }
+      deliveredStrong = true;
+      if (!bestDeliveryTier || bestDeliveryTier === "hook") {
+        bestDeliveryTier = "transcript";
+      }
+    }
+
+    // PACT in_context is final authority even after an earlier transient failure.
+    if (deliveredInContext) {
+      return {
+        delivered: true,
+        status: "in_context",
+        tier: "pact",
+        ...(bestOrderKey ? { orderKey: bestOrderKey } : {}),
+        ...(bestProvider ? { provider: bestProvider } : {}),
+      };
+    }
+
+    // A delivery_status failure (e.g. HTTP 429/500) must never be overridden by
+    // non-PACT confirmations or queue handoff state.
+    if (hasFailedDelivery) {
+      return { delivered: false };
+    }
+
+    if (deliveredStrong && !(isManualRetry && alreadyHadStrongTier)) {
+      return {
+        delivered: true,
+        status: "sent",
+        tier: bestDeliveryTier ?? "transcript",
+        ...(bestOrderKey ? { orderKey: bestOrderKey } : {}),
+        ...(bestProvider ? { provider: bestProvider } : {}),
+      };
+    }
+
+    // Only genuinely in-flight queue states suppress a duplicate send; "completed"
+    // only proves daemon handoff and must never override a 429/500 or 30s PACT timeout.
+    if (!(isManualRetry && alreadyHadStrongTier)) {
+      for (const cmd of snap.queueCommands.values()) {
+        const cid = typeof cmd.clientMessageId === "string" ? cmd.clientMessageId.trim() : "";
+        if (!cid || !idSet.has(cid)) continue;
+        if (!this.isCurrentQueueCorrelation(cmd, cid)) continue;
+        if (
+          expectedText !== undefined &&
+          typeof cmd.text === "string" &&
+          cmd.text.length > 0 &&
+          cmd.text !== expectedText
+        ) {
+          continue;
+        }
+        if (cmd.state === "queued" || cmd.state === "claimed" || cmd.state === "started") {
+          return { delivered: true, status: "sent", tier: "hook" };
+        }
+      }
+    }
+
+    return { delivered: false };
+  }
+
+  private async checkSessionMessageDelivered(
+    target: string,
+    laneKey: string,
+    authority: NexusSessionLaneAuthority | undefined,
+    clientMessageIds: readonly string[],
+    expectedText?: string,
+    context?: OutgoingDeliveryCheckContext,
+  ): Promise<OutgoingDeliveryCheckResult> {
+    const idSet = new Set(
+      clientMessageIds
+        .map((id) => (typeof id === "string" ? id.trim() : ""))
+        .filter(Boolean),
+    );
+    if (!idSet.size) return { delivered: false };
+    // Only short-circuit locally when PACT already proved in_context.
+    // Never short-circuit a retry on stale local hook/queue state without checking backend PACT.
+    const localPactCheck = this.inspectLocalDeliveryProof(laneKey, idSet, expectedText, {
+      isManualRetry: true,
+      currentTier: context?.currentTier,
+    });
+    if (localPactCheck.delivered && localPactCheck.status === "in_context") {
+      return localPactCheck;
+    }
+
+    const observeArgs = this.sessionBackendArgs(target, authority);
+    if (!observeArgs) return { delivered: false };
+    const primaryId = [...idSet][0]!;
+    const startSourceEpoch = this.sessionSourceEpoch;
+
+    const [queueSnap, tailSnap, pactSnap] = await Promise.all([
+      this.ctx.backend
+        .invoke<Record<string, unknown>>("queue_snapshot", {
+          ...observeArgs,
+          clientMessageId: primaryId,
+        })
+        .catch(() => null),
+      this.ctx.backend
+        .invoke<{ events?: NexusStreamRow[]; deliveryEvents?: NexusDeliveryStatusEvent[] }>(
+          "observe_tail",
+          observeArgs,
+        )
+        .catch(() => null),
+      this.readSessionHistory(target, authority, {
+        syncLatest: true,
+        limit: NexusUi.INITIAL_SESSION_HEAD_LIMIT,
+        direction: "before",
+      }).catch(() => null),
+    ]);
+
+    if (this.disposed || this.sessionSourceEpoch !== startSourceEpoch) {
+      return { delivered: false };
+    }
+
+    const alreadyHadStrongTier =
+      context?.currentTier === "proxy" || context?.currentTier === "transcript";
+    let bestOrderKey: Extract<NexusRowOrder, { kind: "proxy" | "transcript" }> | undefined;
+    let bestTier: OutgoingDeliveryTier | undefined;
+    let bestProvider: string | undefined;
+    let foundInPact = false;
+    let foundStrongLive = false;
+    let foundInFlightQueue = false;
+    let hasFailedDelivery = false;
+    let matchedPactRow: NexusStreamRow | null = null;
+
+    // Respect local delivery_status failures (e.g. HTTP 429/500 already observed).
+    const localSnap = this.sessionStream.getSnapshot(laneKey);
+    for (const ev of localSnap.deliveryEvents.values()) {
+      const cid = typeof ev.clientMessageId === "string" ? ev.clientMessageId.trim() : "";
+      if (cid && idSet.has(cid) && ev.state === "failed") {
+        hasFailedDelivery = true;
+      }
+    }
+
+    const pactEvents = Array.isArray(pactSnap?.events) ? pactSnap.events : [];
+    for (const row of pactEvents) {
+      if (!row || typeof row !== "object") continue;
+      const op = operatorInput(row);
+      const cid = typeof op?.clientMessageId === "string" ? op.clientMessageId.trim() : "";
+      const mid = typeof row.messageId === "string" ? row.messageId.trim() : "";
+      const rid = typeof row.id === "string" ? row.id.trim() : "";
+      if (!((cid && idSet.has(cid)) || (mid && idSet.has(mid)) || (rid && idSet.has(rid)))) {
+        continue;
+      }
+      const rowText = op?.text ?? row.text;
+      if (
+        expectedText !== undefined &&
+        typeof rowText === "string" &&
+        rowText.length > 0 &&
+        rowText !== expectedText
+      ) {
+        continue;
+      }
+      if (row.source === "pact" || Boolean(row.evidence) || Boolean(pactOrderFromStreamRow(row))) {
+        foundInPact = true;
+        matchedPactRow = row;
+        break;
+      }
+      foundStrongLive = true;
+      if (!bestTier || bestTier === "hook") bestTier = "transcript";
+    }
+
+    const tailDelivery = Array.isArray(tailSnap?.deliveryEvents) ? tailSnap.deliveryEvents : [];
+    for (const ev of tailDelivery) {
+      if (!ev || typeof ev !== "object") continue;
+      const cid = typeof ev.clientMessageId === "string" ? ev.clientMessageId.trim() : "";
+      if (!cid || !idSet.has(cid)) continue;
+      if (ev.state === "failed") {
+        hasFailedDelivery = true;
+        continue;
+      }
+      if (!isNexusDeliveryConfirmed(ev)) continue;
+      const tier = nexusConfirmationTier(ev);
+      const orderKey = extractNormalizedOrderKey(ev);
+      if (orderKey && (bestOrderKey?.kind !== "proxy" || orderKey.kind === "proxy")) {
+        bestOrderKey = orderKey;
+      }
+      if (ev.provider && !bestProvider) bestProvider = ev.provider;
+      if (ev.state === "in_context") {
+        foundInPact = true;
+      } else if (tier === "proxy" || tier === "transcript") {
+        foundStrongLive = true;
+        if (!bestTier || tier === "proxy") {
+          bestTier = tier;
+        }
+      }
+    }
+
+    const tailEvents = Array.isArray(tailSnap?.events) ? tailSnap.events : [];
+    for (const row of tailEvents) {
+      if (!row || typeof row !== "object") continue;
+      const op = operatorInput(row);
+      const cid = typeof op?.clientMessageId === "string" ? op.clientMessageId.trim() : "";
+      const mid = typeof row.messageId === "string" ? row.messageId.trim() : "";
+      const rid = typeof row.id === "string" ? row.id.trim() : "";
+      if (!((cid && idSet.has(cid)) || (mid && idSet.has(mid)) || (rid && idSet.has(rid)))) {
+        continue;
+      }
+      const rowText = op?.text ?? row.text;
+      if (
+        expectedText !== undefined &&
+        typeof rowText === "string" &&
+        rowText.length > 0 &&
+        rowText !== expectedText
+      ) {
+        continue;
+      }
+      if (row.source === "pact" || Boolean(row.evidence) || Boolean(pactOrderFromStreamRow(row))) {
+        foundInPact = true;
+        if (!matchedPactRow) matchedPactRow = row;
+      } else {
+        foundStrongLive = true;
+        if (!bestTier || bestTier === "hook") bestTier = "transcript";
+      }
+    }
+
+    if (queueSnap && typeof queueSnap === "object") {
+      const commands = Array.isArray(queueSnap.commands)
+        ? (queueSnap.commands as Array<Record<string, unknown>>)
+        : [];
+      for (const cmd of commands) {
+        const cid = typeof cmd?.clientMessageId === "string" ? cmd.clientMessageId.trim() : "";
+        const state = typeof cmd?.state === "string" ? cmd.state : "";
+        // Only genuinely in-flight queue states suppress retry; "completed" does not
+        // prove the model/PACT accepted the message (e.g. HTTP 429/500 or 30s drop).
+        if (
+          cid &&
+          idSet.has(cid) &&
+          (state === "queued" || state === "claimed" || state === "started")
+        ) {
+          foundInFlightQueue = true;
+          if (!bestTier) bestTier = "hook";
+        }
+      }
+    }
+
+    const strongProofAccepted = !hasFailedDelivery && !alreadyHadStrongTier && (foundStrongLive || foundInFlightQueue);
+
+    if (foundInPact || strongProofAccepted) {
+      if (matchedPactRow) {
+        this.sessionStream.apply({
+          session: target,
+          laneKey,
+          runtimeSessionId: observeArgs.sessionId,
+          op: "upsert",
+          row: matchedPactRow,
+        });
+      }
+      for (const ev of tailDelivery) {
+        if (!ev || typeof ev !== "object") continue;
+        const cid = typeof ev.clientMessageId === "string" ? ev.clientMessageId.trim() : "";
+        if (!cid || !idSet.has(cid) || !isNexusDeliveryConfirmed(ev)) continue;
+        this.sessionStream.apply({
+          session: target,
+          laneKey,
+          runtimeSessionId: observeArgs.sessionId,
+          op: "delivery_status",
+          delivery: ev,
+        });
+      }
+      if (this.isSessionLaneObserved(laneKey)) {
+        this.sessionBootstraps.delete(laneKey);
+        void this.hydrateLatestSessionPage(target, authority).catch(() => undefined);
+      }
+    }
+
+    if (foundInPact) {
+      return {
+        delivered: true,
+        status: "in_context",
+        tier: "pact",
+        ...(bestOrderKey ? { orderKey: bestOrderKey } : {}),
+        ...(bestProvider ? { provider: bestProvider } : {}),
+      };
+    }
+    if (hasFailedDelivery) {
+      return { delivered: false };
+    }
+    if (strongProofAccepted) {
+      return {
+        delivered: true,
+        status: "sent",
+        tier: bestTier ?? "transcript",
+        ...(bestOrderKey ? { orderKey: bestOrderKey } : {}),
+        ...(bestProvider ? { provider: bestProvider } : {}),
+      };
+    }
+    return this.inspectLocalDeliveryProof(laneKey, idSet, expectedText, {
+      isManualRetry: true,
+      currentTier: context?.currentTier,
     });
   }
 
@@ -8981,14 +9622,15 @@ export class NexusUi {
     if (lane.args.node && !this.isOwnerRemoteNode(lane.args.node)) {
       throw new Error("Cannot steer a non-owner remote peer session.");
     }
+    const safeText = this.prepareSessionPromptText(target, text, authority);
     const sourceEpoch = this.sessionSourceEpoch;
-    this.beginSessionOutgoing(target, text, clientMessageId, authority, "steer");
-    this.markQueueSaving(target, text, clientMessageId, authority);
+    this.beginSessionOutgoing(target, safeText, clientMessageId, authority, "steer");
+    this.markQueueSaving(target, safeText, clientMessageId, authority);
     let result: Record<string, unknown>;
     try {
       result = await this.ctx.backend.invoke<Record<string, unknown>>("steer", {
         ...lane.args,
-        message: text,
+        message: safeText,
         clientMessageId,
       });
     } catch (error) {
@@ -9616,19 +10258,37 @@ export class NexusUi {
    * so the conversation's 2s live-follow tick picks it up next rebuild. */
   resolvedMessage(id: string): NexusResolvedMessage | null {
     const hit = this.messageCache.get(id);
-    if (hit) return hit;
+    if (hit) {
+      this.messageCache.delete(id);
+      this.messageCache.set(id, hit);
+      return hit;
+    }
     if (!this.messageInFlight.has(id) && !this.messageFailed.has(id)) {
       this.messageInFlight.add(id);
       void this.ctx.backend
         .invoke<NexusResolvedMessage>("read_message", { id })
         .then((message) => {
-          if (message) this.messageCache.set(id, message);
+          if (message) {
+            this.messageCache.delete(id);
+            this.messageCache.set(id, message);
+            while (this.messageCache.size > NexusUi.MESSAGE_CACHE_MAX) {
+              const oldest = this.messageCache.keys().next().value;
+              if (oldest === undefined) break;
+              this.messageCache.delete(oldest);
+            }
+          }
         })
         .catch(() => {
           // Routine, not an error: ids outside the operator's read scope
           // won't resolve — the chip keeps its raw payload. Remember the
           // failure so the 2s live-follow tick doesn't retry forever.
+          this.messageFailed.delete(id);
           this.messageFailed.add(id);
+          while (this.messageFailed.size > NexusUi.MESSAGE_FAILED_MAX) {
+            const oldest = this.messageFailed.values().next().value;
+            if (oldest === undefined) break;
+            this.messageFailed.delete(oldest);
+          }
         })
         .finally(() => this.messageInFlight.delete(id));
     }
@@ -12822,6 +13482,13 @@ export class NexusUi {
           );
         return;
       }
+      if (!options.compactNote) {
+        body = this.prepareSessionPromptText(
+          target,
+          body,
+          options.sessionAuthority,
+        );
+      }
       const clientMessageId =
         options.clientMessageId ?? this.createSessionMessageId(target);
       const modelPrompt = options.modelPrompt;
@@ -12861,6 +13528,20 @@ export class NexusUi {
         target,
         options.sessionAuthority,
       );
+      // T-1840 idempotent send guard: if an explicit clientMessageId is already
+      // proven delivered in this lane (delivery status, live transcript, PACT,
+      // or active queue command), repair its display status and never resend.
+      if (options.clientMessageId && !options.compactNote) {
+        const existingDelivery = this.inspectLocalDeliveryProof(
+          originalLaneKey,
+          new Set([clientMessageId]),
+          body,
+        );
+        if (existingDelivery.delivered) {
+          this.sessionOutgoing.repairDelivered(originalLaneKey, clientMessageId, existingDelivery);
+          return;
+        }
+      }
       if (!options.compactNote && !options.reuseInterruptedRow) {
         this.beginSessionOutgoing(
           target, body, clientMessageId, options.sessionAuthority, "prompt", !modelPrompt,
@@ -13171,6 +13852,34 @@ export class NexusUi {
       routeComposerText(this.commandCatalogFor(target, authority), body)
         .kind !== "command"
     );
+  }
+
+  sessionTransportFor(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): string | null {
+    const member = this.memberForAgent(target, authority);
+    if (!member) return null;
+    const runtime = findExactRuntimeForMember(
+      this.store.getSnapshot().runtimes,
+      member,
+    );
+    return runtime?.transport ?? null;
+  }
+
+  prepareSessionPromptText(
+    target: string,
+    body: string,
+    authority?: NexusSessionLaneAuthority,
+  ): string {
+    const guarded = guardAcpComposerText(body, {
+      transport: this.sessionTransportFor(target, authority),
+      catalog: this.commandCatalogFor(target, authority),
+    });
+    if (guarded.kind === "reject") {
+      throw new Error(guarded.message);
+    }
+    return guarded.text;
   }
 
   // -- lookups -------------------------------------------------------------------
@@ -14036,6 +14745,82 @@ function observeEventKey(event: NexusStreamRow): string {
   return rowIdentity(event);
 }
 
+function coercePositiveEpochMs(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 0;
+  return value < 100_000_000_000 ? Math.trunc(value * 1000) : Math.trunc(value);
+}
+
+function createdAtMsToMs(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+    return 0;
+  }
+  return value;
+}
+
+const ASCII_DIGITS_RE = /^[0-9]+$/;
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const NS_PER_MS_BIGINT = 1_000_000n;
+
+function createdAtNsToMs(value: unknown): number {
+  if (typeof value === "string") {
+    if (!ASCII_DIGITS_RE.test(value)) return 0;
+    const ns = BigInt(value);
+    if (ns <= 0n) return 0;
+    const ms = ns / NS_PER_MS_BIGINT;
+    const clamped = ms > 0n ? ms : 1n;
+    return clamped <= MAX_SAFE_BIGINT ? Number(clamped) : 0;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.max(1, Math.floor(value / 1_000_000));
+}
+
+function extractLegacyDataTsMs(data: Record<string, unknown> | undefined): number {
+  if (!data) return 0;
+  const nativePos = data.nativePosition;
+  if (nativePos && typeof nativePos === "object" && !Array.isArray(nativePos)) {
+    const posMs = coercePositiveEpochMs((nativePos as Record<string, unknown>).tsMs);
+    if (posMs > 0) return posMs;
+  }
+  for (const key of ["ts", "timestampMs", "timestamp_ms", "when"] as const) {
+    const ms = coercePositiveEpochMs(data[key]);
+    if (ms > 0) return ms;
+  }
+  return 0;
+}
+
+function pactRowWhenMs(
+  event: NexusStreamRow,
+  data?: Record<string, unknown>,
+  legacyDeliveryTs?: ReadonlyMap<string, number>,
+): number {
+  if (typeof event.when === "number" && Number.isFinite(event.when) && event.when > 0) {
+    return event.when;
+  }
+  const entry = event.evidence?.entry as
+    | {
+        created_at_ms?: unknown;
+        created_at_ns?: unknown;
+        record?: { created_at_ms?: unknown; created_at_ns?: unknown };
+      }
+    | undefined;
+  const entryMs = createdAtMsToMs(entry?.created_at_ms);
+  if (entryMs > 0) return entryMs;
+  const recordMs = createdAtMsToMs(entry?.record?.created_at_ms);
+  if (recordMs > 0) return recordMs;
+  const entryNsMs = createdAtNsToMs(entry?.created_at_ns);
+  if (entryNsMs > 0) return entryNsMs;
+  const recordNsMs = createdAtNsToMs(entry?.record?.created_at_ns);
+  if (recordNsMs > 0) return recordNsMs;
+  const dataMs = extractLegacyDataTsMs(data);
+  if (dataMs > 0) return dataMs;
+  if (data && legacyDeliveryTs && typeof data.clientMessageId === "string") {
+    const cid = data.clientMessageId.trim();
+    const correlated = cid ? legacyDeliveryTs.get(cid) : undefined;
+    if (correlated && correlated > 0) return correlated;
+  }
+  return 0;
+}
+
 function transcriptPageMeta(
   page: NexusTranscriptPageWire,
 ): NexusTranscriptPageMeta {
@@ -14238,6 +15023,11 @@ function reconcilePactAndLiveRows(
       ) {
         rows.set(id, mergeToolOccurrenceRows(row, existing));
       }
+      continue;
+    }
+    // T-1823: an unrecorded live tail row must never downgrade an already-recorded
+    // PACT row sharing the same identity; once PACT catches up, PACT wins in place.
+    if (existing?.evidence && !row.evidence && !existing.tool) {
       continue;
     }
     // Map replacement keeps the durable row's chronological slot.
@@ -14568,7 +15358,8 @@ function dedupeCompactionHistoryRows(rows: HistoryRow[]): HistoryRow[] {
       : null;
   const compatible = (a: NexusCompactionEpisode, b: NexusCompactionEpisode): boolean =>
     (!a.source || !b.source || a.source === b.source) &&
-    (!a.trigger || !b.trigger || a.trigger === b.trigger);
+    (!a.trigger || !b.trigger || a.trigger === b.trigger) &&
+    (!a.clientMessageId || !b.clientMessageId || a.clientMessageId === b.clientMessageId);
   const mergeEpisode = (
     first: HistoryRow,
     second: HistoryRow,
@@ -14586,6 +15377,7 @@ function dedupeCompactionHistoryRows(rows: HistoryRow[]): HistoryRow[] {
       source: primary.source ?? secondary.source ?? null,
       trigger: primary.trigger ?? secondary.trigger ?? null,
       vendorVersion: primary.vendorVersion ?? secondary.vendorVersion ?? null,
+      clientMessageId: primary.clientMessageId ?? secondary.clientMessageId ?? null,
       startedAt: a.startedAt ?? b.startedAt ?? null,
       ...(ended
         ? {
@@ -14680,11 +15472,14 @@ function isBareCompactBubble(row: HistoryRow): boolean {
 }
 
 /**
- * T-650: Fold bare `/compact` operator bubbles into an immediately following
+ * T-650 / T-841: Fold bare `/compact` operator bubbles into an immediately following
  * affirmatively-matched manual compaction episode (`compaction.trigger === "manual"`),
  * preserving any `gapBefore` boundary. Automatic (`trigger: "auto"`) or unlabelled
  * compactions never absorb a bare `/compact` request and never have a manual trigger
- * invented from adjacency alone. `/compact <note>` bubbles stay visible.
+ * invented from adjacency alone. When the compaction episode carries a producer
+ * `clientMessageId` request witness, folding requires an exact witness match with the
+ * bare `/compact` bubble (otherwise both rows stay visible so a manual compaction from
+ * another console cannot swallow an unrelated `/compact`). `/compact <note>` stays visible.
  */
 function foldBareCompactBubbles(rows: HistoryRow[]): HistoryRow[] {
   let hasBareCompact = false;
@@ -14698,26 +15493,39 @@ function foldBareCompactBubbles(rows: HistoryRow[]): HistoryRow[] {
 
   const work = [...rows];
   const out: HistoryRow[] = [];
+  const consumedCompactions = new Set<number>();
   for (let i = 0; i < work.length; i += 1) {
     const row = work[i]!;
     if (!isBareCompactBubble(row)) {
       out.push(row);
       continue;
     }
+    const rowWitness = row.clientMessageId?.trim() || null;
     let compactionIndex = -1;
     for (let j = i + 1; j < work.length; j += 1) {
       const candidate = work[j]!;
       if (candidate.gapBefore) break;
       if (candidate.evidence) continue;
       if (
+        !consumedCompactions.has(j) &&
         candidate.channel === "compaction" &&
         candidate.compaction?.trigger === "manual"
       ) {
-        compactionIndex = j;
+        const compactionWitness =
+          candidate.compaction.clientMessageId?.trim() ||
+          candidate.clientMessageId?.trim() ||
+          null;
+        const witnessCompatible =
+          compactionWitness === null ||
+          (rowWitness !== null && rowWitness === compactionWitness);
+        if (witnessCompatible) {
+          compactionIndex = j;
+        }
       }
       break;
     }
     if (compactionIndex >= 0) {
+      consumedCompactions.add(compactionIndex);
       const target = work[compactionIndex]!;
       work[compactionIndex] = {
         ...target,

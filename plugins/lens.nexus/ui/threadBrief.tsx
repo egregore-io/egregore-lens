@@ -111,9 +111,24 @@ export function ThreadBrief({
   const revision = ownerKey
     ? (snapshot.conversationRevisions[`thread:${name}`] ?? 0)
     : 0;
-  const [historyState, setHistoryState] = useState<OwnedHistoryState | null>(
-    null,
-  );
+  const [historyState, setHistoryState] = useState<OwnedHistoryState | null>(() => {
+    if (!ownerKey || !expectedGatewayUrl || typeof ui.peekChannelEntries !== "function") {
+      return null;
+    }
+    const cached = ui.peekChannelEntries(name, expectedGatewayUrl);
+    if (!cached || cached.length === 0) return null;
+    return {
+      ownerKey,
+      status: "ready",
+      entries: cached.map((entry) => ({
+        messageId: entry.messageId ?? null,
+        from: entry.from,
+        when: entry.when,
+        summary: entry.summary ?? null,
+        body: entry.body,
+      })),
+    };
+  });
   const ownerKeyRef = useRef<string | null>(ownerKey);
   ownerKeyRef.current = ownerKey;
   const requestSeqRef = useRef(0);

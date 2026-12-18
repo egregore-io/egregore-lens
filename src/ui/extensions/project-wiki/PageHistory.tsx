@@ -8,7 +8,8 @@ import { Button } from "@/ui/design/primitives";
 import { DialogFrame } from "@/ui/design/patterns/frames";
 import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import {
-  enrollProjectPages, readProjectPageDiff, readProjectPageHistory, readProjectPageInventory,
+  capturePendingProjectPages, enrollProjectPages, finishPartialProjectPage,
+  readProjectPageDiff, readProjectPageHistory, readProjectPageInventory,
   referenceFor, ReferenceAnchor, usePageRulingsReader,
   type ProjectHistoryEntry, type ProjectPageDiff, type ProjectPageHistory,
   type ProjectPageInventory, type ProjectPageKey,
@@ -20,6 +21,11 @@ import type { PageNode } from "./pageFormat/types";
 import type { PageHistoryDoorProps } from "./pageSlots";
 import { DiffLines } from "./components/Evidence";
 import { errorMessage } from "./planCommentStore";
+import "./components.css";
+import "./page.css";
+import "./DirectoryCover.css";
+import "./nerve-home.css";
+import "./HistoryComparison.css";
 
 // A page can receive Git commits from outside Lens. Present the last confirmed
 // list immediately, then let the backend check the live tip and pending ledger.
@@ -112,6 +118,31 @@ function History({project_id, kind, slug, path, close, returnTo, current}: Proje
     finally { setBusy(false); }
   }
 
+  async function retryPending() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await capturePendingProjectPages(project_id);
+      const stillBlocked = result.outcomes.find(o => o.state !== "recorded" && o.reason);
+      if (stillBlocked?.reason) setError(stillBlocked.reason);
+      reload(n => n + 1);
+    } catch (err) { setError(errorMessage(err, "Could not retry pending history.")); }
+    finally { setBusy(false); }
+  }
+
+  async function finishPartial(actionId: string) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const outcome = await finishPartialProjectPage(project_id, actionId);
+      if (outcome.state !== "recorded") setError(outcome.reason || "Could not finish incomplete capture.");
+      reload(n => n + 1);
+    } catch (err) { setError(errorMessage(err, "Could not finish incomplete capture.")); }
+    finally { setBusy(false); }
+  }
+
   async function restore(content: string, hash: string) {
     if (busy || !current?.restore || current.blocked || current.sha256 !== hash) return;
     setBusy(true);
@@ -159,9 +190,15 @@ function History({project_id, kind, slug, path, close, returnTo, current}: Proje
           <Button variant="primary" size="sm" disabled={busy || !inventory.digest} onClick={enroll}>Start history for this project</Button>
         </> : <p>{inventory?.reason || (inventory ? "Close and reopen to refresh the inventory." : "Checking pages…")}</p>}
       </section>}
-      {history?.pending.map(p => <p key={p.action_id} role="status">
-        {new Date(p.saved_at).toLocaleString()} · {historyByline({state:p.state, savedAt:p.saved_at, reason:p.reason}).text}
-      </p>)}
+      {history?.pending.map(p => <div key={p.action_id} role="status" className="lens-page-pending-row">
+        <span>{new Date(p.saved_at).toLocaleString()} · {historyByline({state:p.state, savedAt:p.saved_at, reason:p.reason}).text}</span>
+        {(p.state === "pending" || p.state === "failed") && (
+          <Button variant="ghost" size="sm" disabled={busy} onClick={retryPending}>Retry pending history</Button>
+        )}
+        {p.state === "partial" && (
+          <Button variant="primary" size="sm" disabled={busy} onClick={() => void finishPartial(p.action_id)}>Finish incomplete capture</Button>
+        )}
+      </div>)}
       {history?.state === "ok" && <div className="lens-page-versions">
         <div>
           {!history.entries.length && <p>No recorded versions.</p>}

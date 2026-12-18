@@ -7,6 +7,7 @@ import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { PhoneTitleSlot } from "../frame/phoneTitleSlot";
 import type { PhoneAgentSwitcher, SurfaceHeaderIdentity, SurfaceHeaderItem } from "../frame/surfaceHeader";
 import { SWITCHER_RISE, useHeaderSwipe } from "./phoneHeaderSwipe";
+import { PhoneNotificationOptIn } from "@/ui/features/notifications/phoneWebPush";
 
 const PHONE_STATUS_RENAMES: Record<string, string> = {
   held: "Paused",
@@ -91,6 +92,7 @@ export function PhoneAgentTitle({ agent, surfaceId, title, identity, items, brie
               if (item.id === "stop-agent") setStopping(true);
               else run(item.onSelect);
             }}>{item.icon}{item.label}</button>)}
+        <PhoneNotificationOptIn />
       </div>
     </PhoneSheet>}
     {switcher && sheet === "switcher" &&

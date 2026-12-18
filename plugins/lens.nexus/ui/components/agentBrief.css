@@ -9,8 +9,25 @@
   line-height: 1.48;
   letter-spacing: -0.005em;
 }
+.nx-ab .nx-ap-hero {
+  padding: 0.875rem 1.125rem;
+}
+.nx-ab .nx-ap-identity {
+  gap: 0.875rem;
+}
+.nx-ab .nx-ap-face {
+  width: 3.5rem;
+}
+.nx-ab .nx-ap-detail {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  row-gap: var(--lens-space-1);
+}
+.nx-ab .nx-ap-buttons {
+  margin-top: 0.875rem;
+}
 .nx-ab .nx-ap-hero h1 {
-  font-size: var(--lens-text-xl);
+  font-size: 1.375rem;
   font-weight: 590;
   letter-spacing: -0.03em;
 }
@@ -518,7 +535,7 @@ small.nx-ab-footnote {
     width: 3.0625rem;
   }
   .nx-ab .nx-ap-hero {
-    padding: 1rem;
+    padding-inline: var(--lens-space-4);
   }
   .nx-ab-msg {
     gap: 0.625rem;

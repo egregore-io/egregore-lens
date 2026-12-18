@@ -18,38 +18,76 @@ import {
   Wrench,
   Plus,
 } from "lucide-react";
-import { registerPaneContribution } from "@/ui/workbench/protocol";
+import { registerPaneContribution, type PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { WorkspaceLanding } from "@/ui/workbench/surfaces/WorkspaceLanding";
 import { WORKSPACE_TITLE } from "@/ui/workbench/surfaces/surfaceForDisplay";
-import { ChatSurface } from "@/ui/features/chat/ChatSurface";
-import { AgentChatSurface } from "@/ui/features/chat/AgentChatSurface";
-import { ChatHeaderRightControls } from "@/ui/workbench/chrome/header/HeaderModelControls";
 import { NewPanePicker } from "@/ui/workbench/surfaces/NewPanePicker";
 import { registerNativePanePickerContributions } from "@/ui/workbench/surfaces/nativePanePickerContributions";
 import { ProjectsRail } from "@/ui/features/projects";
-import { createElement, lazy, Suspense } from "react";
+import { createElement, lazy, Suspense, type ComponentType } from "react";
 import { FILES_SURFACE_ID, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
-import { ContextExplorerSurface } from "@/ui/features/context-explorer";
-import { LogsDockSurface } from "@/ui/features/logs/LogsDockSurface";
-import {
-  AgentsPane,
-  ExtensionsPane,
-  ProfilesPane,
-  ScaffoldsPane,
-  SettingsNavPane,
-  SettingsPane,
-} from "@/ui/features/app-pages";
 import { registerNativeSettingsContributions } from "@/ui/features/app-pages/settings/nativeSettingsContributions";
-import { EgregoreBriefSurface } from "@/ui/features/sessionBrief";
 import { Info } from "lucide-react";
-import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";
-import { ShellSurface } from "./shell/ShellSurface";
-import { TaskListSurface } from "./task_list/TaskListSurface";
 import { registerTerminalPane } from "@/ui/terminal/register";
 import { registerBrowserPane } from "@/ui/features/browser/register";
 import { registerMockupsPane } from "@/ui/features/mockups/register";
+
+function lazyPane(
+  loader: () => Promise<{ default: ComponentType<PaneContributionRenderProps> }>,
+): ComponentType<PaneContributionRenderProps> {
+  const LazyComponent = lazy(loader);
+  return function LazyPaneSurface(props: PaneContributionRenderProps) {
+    return createElement(Suspense, { fallback: null }, createElement(LazyComponent, props));
+  };
+}
+
+const ChatSurface = lazyPane(() =>
+  import("@/ui/features/chat/ChatSurface").then((m) => ({ default: m.ChatSurface })),
+);
+const AgentChatSurface = lazyPane(() =>
+  import("@/ui/features/chat/AgentChatSurface").then((m) => ({ default: m.AgentChatSurface })),
+);
+const ChatHeaderRightControls = lazyPane(() =>
+  import("@/ui/workbench/chrome/header/HeaderModelControls").then((m) => ({ default: m.ChatHeaderRightControls })),
+);
+const EgregoreBriefSurface = lazyPane(() =>
+  import("@/ui/features/sessionBrief").then((m) => ({ default: m.EgregoreBriefSurface })),
+);
+const ContextExplorerSurface = lazyPane(() =>
+  import("@/ui/features/context-explorer").then((m) => ({ default: m.ContextExplorerSurface })),
+);
+const LogsDockSurface = lazyPane(() =>
+  import("@/ui/features/logs/LogsDockSurface").then((m) => ({ default: m.LogsDockSurface })),
+);
+const AgentsPane = lazyPane(() =>
+  import("@/ui/features/app-pages").then((m) => ({ default: m.AgentsPane })),
+);
+const ExtensionsPane = lazyPane(() =>
+  import("@/ui/features/app-pages").then((m) => ({ default: m.ExtensionsPane })),
+);
+const ProfilesPane = lazyPane(() =>
+  import("@/ui/features/app-pages").then((m) => ({ default: m.ProfilesPane })),
+);
+const ScaffoldsPane = lazyPane(() =>
+  import("@/ui/features/app-pages").then((m) => ({ default: m.ScaffoldsPane })),
+);
+const SettingsNavPane = lazyPane(() =>
+  import("@/ui/features/app-pages").then((m) => ({ default: m.SettingsNavPane })),
+);
+const SettingsPane = lazyPane(() =>
+  import("@/ui/features/app-pages").then((m) => ({ default: m.SettingsPane })),
+);
+const InternalNotesSurface = lazyPane(() =>
+  import("./internal_notes/InternalNotesSurface").then((m) => ({ default: m.InternalNotesSurface })),
+);
+const ShellSurface = lazyPane(() =>
+  import("./shell/ShellSurface").then((m) => ({ default: m.ShellSurface })),
+);
+const TaskListSurface = lazyPane(() =>
+  import("./task_list/TaskListSurface").then((m) => ({ default: m.TaskListSurface })),
+);
 
 registerNativePanePickerContributions();
 registerNativeSettingsContributions();

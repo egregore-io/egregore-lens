@@ -215,6 +215,8 @@ class LaneHistoryStore:
         fd = os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600)
         os.close(fd)
         db = sqlite3.connect(self.path, timeout=2)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
         db.execute("""CREATE TABLE IF NOT EXISTS lane_copy (
             viewer TEXT NOT NULL, agent TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL,
             stamp INTEGER NOT NULL, header BLOB NOT NULL, value BLOB NOT NULL,

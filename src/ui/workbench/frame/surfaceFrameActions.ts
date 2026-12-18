@@ -3,11 +3,17 @@
  * The hover buttons, the "more" (⋯) menu, the tab's right-click menu and the
  * keyboard shortcuts all come from `surfaceFrameActions`. Placements differ
  * only by policy: which rows are offered, which show as an icon in the row,
- * and which are greyed with a one-line reason. There is no dock: a popped-out
- * surface only closes, and closing returns it to where it came from.
+ * and which are greyed with a one-line reason.
+ *
+ * T-1806 (T-910 story 4): in the desktop app "Pop out" moves the tab to a new OS
+ * window (a real window with its own tabs and panes); "Move to ... window" moves
+ * it to another open window, one row per window. Where native windows are not
+ * available (the browser build, the phone) Pop out keeps the in-window float,
+ * which only closes, and closing returns it to where it came from.
  */
 import type { LucideIcon } from "lucide-react";
 import {
+  AppWindow,
   ArrowUpToLine,
   Columns2,
   Link2,
@@ -37,6 +43,8 @@ export type SurfaceFrameActionId =
   | "dock-center"
   | "dock-bottom"
   | "pop-out"
+  /** T-1806: one row per other open OS window. */
+  | "move-to-window"
   | "copy-link"
   | "keep-open"
   | "close"
@@ -56,6 +64,8 @@ export const SURFACE_FRAME_SHORTCUTS: Readonly<Partial<Record<SurfaceFrameAction
 
 export type SurfaceFrameAction = Readonly<{
   id: SurfaceFrameActionId;
+  /** Unique among one surface's actions (a "move-to-window" row per window). */
+  key: string;
   label: string;
   icon: LucideIcon;
   shortcut?: string;
@@ -98,6 +108,8 @@ export type SurfaceFramePolicyInput = Readonly<{
   link?: string | null;
   keepOpen?: Readonly<{ kept: boolean }> | null;
   handlers: SurfaceFrameHandlers;
+  /** T-1806: the other open OS windows this tab can move to. */
+  moveToWindows?: ReadonlyArray<Readonly<{ windowId: string; label: string; run: () => void }>>;
 }>;
 
 /** Which rows each placement offers, and which of them sit in the row as icons.
@@ -111,15 +123,15 @@ const POLICY: Readonly<Record<SurfacePlacement, Readonly<{
   // T-910 r2 (Owner): every tab menu offers both moves, each disabled only
   // where the tab already is.
   main: {
-    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "open-as-tab-in-main", "pop-out", "copy-link", "close", "close-others"],
+    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "open-as-tab-in-main", "pop-out", "move-to-window", "copy-link", "close", "close-others"],
     row: ["split-right", "expand", "pop-out", "close"],
   },
   split: {
-    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "open-as-tab-in-main", "pop-out", "copy-link", "close", "close-others"],
+    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "open-as-tab-in-main", "pop-out", "move-to-window", "copy-link", "close", "close-others"],
     row: ["split-right", "expand", "pop-out", "close"],
   },
   rail: {
-    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "open-as-tab-in-main", "pop-out", "copy-link", "keep-open", "close", "close-others"],
+    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "open-as-tab-in-main", "pop-out", "move-to-window", "copy-link", "keep-open", "close", "close-others"],
     row: ["split-right", "expand", "pop-out", "close"],
   },
   overlay: {
@@ -146,6 +158,7 @@ const GROUP: Readonly<Record<SurfaceFrameActionId, SurfaceFrameAction["group"]>>
   "dock-center": 1,
   "dock-bottom": 1,
   "pop-out": 1,
+  "move-to-window": 1,
   "copy-link": 2,
   "keep-open": 2,
   close: 3,
@@ -239,13 +252,15 @@ function describe(
       return {
         label: "Pop out",
         icon: PictureInPicture2,
-        // v23 (B-086): the Brief never floats; neither does the main chat lane.
+        // v23 (B-086): the Brief never pops out; neither does the main chat lane.
         ...(input.inspector
           ? { reason: "the brief stays in the rail" }
           : input.locked
             ? { reason: "main lane stays open" }
             : {}),
       };
+    case "move-to-window":
+      return { label: "Move to another window", icon: AppWindow };
     case "copy-link":
       return {
         label: "Copy link",
@@ -279,13 +294,28 @@ function describe(
 export function surfaceFrameActions(input: SurfaceFramePolicyInput): SurfaceFrameAction[] {
   const policy = POLICY[input.placement];
   const ids = [...new Set([...policy.menu, ...policy.row])];
-  return ids.map((id) => {
+  return ids.flatMap((id): SurfaceFrameAction[] => {
+    if (id === "move-to-window") {
+      // One row per other open window; none when this is the only window.
+      if (input.inspector || input.locked || input.exclusive) return [];
+      return (input.moveToWindows ?? []).map((target) => ({
+        id,
+        key: `${id}:${target.windowId}`,
+        label: `Move to ${target.label}`,
+        icon: AppWindow,
+        enabled: true,
+        inRow: false,
+        group: GROUP[id],
+        run: target.run,
+      }));
+    }
     const { label, icon, reason } = describe(id, input);
     const handler = input.handlers[id];
     const missing = !handler && !reason ? "not available here" : undefined;
     const why = reason ?? missing;
-    return {
+    return [{
       id,
+      key: id,
       label,
       icon,
       ...(SURFACE_FRAME_SHORTCUTS[id] ? { shortcut: SURFACE_FRAME_SHORTCUTS[id] } : {}),
@@ -297,7 +327,7 @@ export function surfaceFrameActions(input: SurfaceFramePolicyInput): SurfaceFram
       run: () => {
         if (why === undefined) handler?.();
       },
-    };
+    }];
   });
 }
 

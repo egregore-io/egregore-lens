@@ -24,15 +24,27 @@ import type { AssistantMarkdownComponents } from "@/ui/features/chat/rendering/x
 import { chatRowsToRenderableTurns } from "../adapters/chatRowsToRenderableTurns";
 import type { LensChatViewModel } from "../adapters/chatContractAdapter";
 import {
+  BOTTOM_UP_PAGE_STEP,
   chatScrollThreadKey,
+  computeInitialScreenfulTurnCount,
   flatTurnsToRender,
   isNearBottom,
   measureRenderedVirtualRows,
   scheduleSettledLayoutMeasure,
   shouldVirtualizeTurns,
+  sliceBottomUpTurns,
 } from "./messageViewLogic";
+import {
+  createChatScrollController,
+  type ChatScrollController,
+  type ChatScrollMode,
+} from "./chatScrollPhysics";
 import { surfaceUserActionError } from "@/stores/userActions";
 import { useChatRowReveal } from "../revealChatRow";
+
+// Eagerly warm the Markdown renderer chunk as soon as the chat view module
+// loads so cold opens paint settled Markdown instead of flashing fallback text.
+void import("@/ui/features/chat/rendering/StreamdownMarkdown").catch(() => undefined);
 
 export type LensMessageViewProps = {
   viewModel: LensChatViewModel;
@@ -63,6 +75,7 @@ export function LensMessageView({
     ReadonlySet<string>
   >(() => new Set());
   const [contentWidth, setContentWidth] = useState(720);
+  const [viewportHeight, setViewportHeight] = useState(0);
   const [rewindSnapshotStatus, setRewindSnapshotStatus] =
     useState<RewindSnapshotStatus>("unavailable");
   // Pinned-to-bottom intent captured from scroll events BEFORE rows grow, so a
@@ -71,6 +84,15 @@ export function LensMessageView({
   const lastScrollTop = useRef(0);
   const wasHiddenRef = useRef(false);
   const seenOutgoingIdsRef = useRef<Set<string> | null>(null);
+  const scrollControllerRef = useRef<ChatScrollController | null>(null);
+  const initialSettleUntilRef = useRef(0);
+  const inFlightRef = useRef(viewModel.inFlight);
+  inFlightRef.current = viewModel.inFlight;
+  const knownTurnKeysRef = useRef<{ threadKey: string; keys: Set<string>; primed: boolean }>({
+    threadKey: "",
+    keys: new Set(),
+    primed: false,
+  });
   const [detached, setDetached] = useState(false);
   const follow = useCallback((enabled: boolean) => {
     if (pinnedRef.current === enabled) return;
@@ -84,7 +106,10 @@ export function LensMessageView({
     scrollHeight: number;
     scrollTop: number;
     turnCount: number;
+    totalTurnCount: number;
+    source: "local" | "remote";
   } | null>(null);
+  const pendingRevealRowIdRef = useRef<string | null>(null);
   // The single inner content wrapper for both the flat and virtual paths; its
   // height growth is the stick-to-bottom signal (see the ResizeObserver below).
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -100,18 +125,95 @@ export function LensMessageView({
     [viewModel.bootError, viewModel.inFlight, viewModel.ready, viewModel.rows],
   );
 
-  const virtualize = shouldVirtualizeTurns(turns.length, scrollEl);
-  const flatTurns = virtualize ? [] : flatTurnsToRender(turns, scrollEl);
+  // Land at the bottom when the THREAD identity changes (new session/chat), not
+  // on every row-key change — two sessions can share a first-row shape, and
+  // hydration can swap rows without changing the first key.
+  const threadKey = chatScrollThreadKey({
+    chatId: viewModel.chatId,
+    sessionId: viewModel.sessionId,
+  });
+
+  // T-1823 / T-1838: measure viewport height and render enough newest turns to
+  // fill the first screenful in ONE commit (batches of 5 up to 20, falling back
+  // to 20 when layout height is 0), pinned bottom-up, paging older turns on scroll-up.
+  const initialScreenfulCount = useMemo(
+    () => computeInitialScreenfulTurnCount(turns, viewportHeight, contentWidth),
+    [contentWidth, turns, viewportHeight],
+  );
+  const [turnWindow, setTurnWindow] = useState<{
+    threadKey: string;
+    limit: number;
+    userExpanded: boolean;
+  }>(() => ({
+    threadKey,
+    limit: initialScreenfulCount,
+    userExpanded: false,
+  }));
+  const visibleTurnLimit =
+    turnWindow.threadKey === threadKey && turnWindow.userExpanded
+      ? turnWindow.limit
+      : initialScreenfulCount;
+  const {
+    turns: visibleTurns,
+    hiddenBeforeCount,
+    startIndex: visibleStartIndex,
+  } = useMemo(
+    () => sliceBottomUpTurns(turns, visibleTurnLimit),
+    [turns, visibleTurnLimit],
+  );
+
+  // Track which turn keys were present on initial open/switch vs newly arriving
+  // live turns so only newly appended messages animate in gently (zero initial flash).
+  const enteringTurnKeys = useMemo(() => {
+    const tracker = knownTurnKeysRef.current;
+    if (tracker.threadKey !== threadKey) {
+      tracker.threadKey = threadKey;
+      tracker.keys = new Set();
+      tracker.primed = false;
+    }
+    if (!viewModel.rows.length) {
+      return new Set<string>();
+    }
+    if (!tracker.primed) {
+      for (const turn of turns) tracker.keys.add(turn.key);
+      tracker.primed = true;
+      return new Set<string>();
+    }
+    const fresh = new Set<string>();
+    const tailKey = turns.at(-1)?.key;
+    for (const turn of turns) {
+      if (!tracker.keys.has(turn.key)) {
+        tracker.keys.add(turn.key);
+        // Only animate genuinely new tail arrivals (never older prepended turns).
+        if (turn.key === tailKey && pendingPrependRef.current === null) {
+          fresh.add(turn.key);
+        }
+      }
+    }
+    return fresh;
+  }, [threadKey, turns, viewModel.rows.length]);
+
+  const measuredVirtualKeysRef = useRef<{ threadKey: string; keys: Set<string> }>({
+    threadKey,
+    keys: new Set(),
+  });
+  if (measuredVirtualKeysRef.current.threadKey !== threadKey) {
+    measuredVirtualKeysRef.current = { threadKey, keys: new Set() };
+  }
+  const virtualize = shouldVirtualizeTurns(visibleTurns.length, scrollEl);
+  const flatTurns = virtualize ? [] : flatTurnsToRender(visibleTurns, scrollEl);
   const rowsCountRef = useRef(viewModel.rows.length);
   rowsCountRef.current = viewModel.rows.length;
   const virtualizer = useVirtualizer({
-    count: virtualize ? turns.length : 0,
+    count: virtualize ? visibleTurns.length : 0,
     getScrollElement: () => scrollEl,
     observeElementOffset: observeVirtualElementOffset,
     estimateSize: () => 240,
+    initialOffset: () =>
+      pinnedRef.current ? visibleTurns.length * 240 : (scrollEl?.scrollTop ?? 0),
     overscan: 6,
     measureElement: (el) => el?.getBoundingClientRect().height ?? 0,
-    getItemKey: (index) => turns[index]?.key ?? index,
+    getItemKey: (index) => visibleTurns[index]?.key ?? index,
   });
   // While pinned to the bottom, scrollToBottom() owns scrollTop; letting
   // TanStack Virtual adjust scrollTop when overscan items above the viewport
@@ -126,28 +228,64 @@ export function LensMessageView({
   };
   const virtualizerRef = useRef(virtualizer);
   virtualizerRef.current = virtualizer;
+  const virtualItems = virtualize ? virtualizer.getVirtualItems() : [];
+  const virtualItemKeySignature = virtualize
+    ? virtualItems.map((item) => String(item.key)).join(",")
+    : "";
   const virtualTotalSize = virtualize ? virtualizer.getTotalSize() : 0;
 
-  const scrollToBottom = useCallback(() => {
-    if (!scrollEl || viewModel.rows.length === 0) return;
-    // Both paths have a full-height wrapper. A virtual scrollToIndex would
-    // keep reconciling on later frames, even after a reader scrolled away.
-    scrollEl.scrollTop = scrollEl.scrollHeight;
-    lastScrollTop.current = scrollEl.scrollTop;
-  }, [scrollEl, viewModel.rows.length]);
+  // TanStack Virtual skips populating itemSizeCache when a newly mounted row's
+  // actual height equals estimateSize (240px, delta === 0). Mark every mounted
+  // row with a positive measured height before paint so exact-240px rows never
+  // stay hidden under data-virtual-unmeasured="true".
+  useLayoutEffect(() => {
+    if (!virtualize || !contentRef.current) return;
+    const rows = contentRef.current.querySelectorAll<HTMLElement>(
+      ".lens-copilot__virtual-row[data-virtual-unmeasured]",
+    );
+    for (const row of rows) {
+      const key = row.dataset.turnKey;
+      if (!key) continue;
+      if (row.getBoundingClientRect().height > 0) {
+        measuredVirtualKeysRef.current.keys.add(key);
+        row.removeAttribute("data-virtual-unmeasured");
+      }
+    }
+  }, [virtualize, threadKey, virtualItemKeySignature, virtualTotalSize]);
 
-  // Responsive content width for renderCodexTurn — measure the centered reading
-  // column, not the full scroll pane, so turns lay out at the width the user sees
-  // instead of stretching to span the whole pane.
+  const scrollToBottom = useCallback(
+    (mode: ChatScrollMode = "instant") => {
+      if (!scrollEl || viewModel.rows.length === 0) return;
+      const controller = scrollControllerRef.current;
+      if (controller && mode !== "instant") {
+        controller.scrollToBottom(mode);
+        return;
+      }
+      controller?.cancel();
+      // Both paths have a full-height wrapper. A virtual scrollToIndex would
+      // keep reconciling on later frames, even after a reader scrolled away.
+      scrollEl.scrollTop = scrollEl.scrollHeight;
+      lastScrollTop.current = scrollEl.scrollTop;
+    },
+    [scrollEl, viewModel.rows.length],
+  );
+
+  // Measure content width AND viewport height synchronously before first paint
+  // (useLayoutEffect) so narrow panes/phones never flash at the 720px default
+  // and the first screenful turn count matches the live viewport height.
   // T-648: Defer width re-measurement while a split drag is active, then flush once
   // when the drag finishes so transcripts never storm-rerender at 180 Hz.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const column = contentRef.current;
     if (!scrollEl || !column) return;
     let pendingAfterDrag = false;
     const measure = () => {
-      const next = Math.max(MIN_CONTENT_WIDTH_PX, column.clientWidth);
-      setContentWidth((prev) => (prev === next ? prev : next));
+      const nextWidth = Math.max(MIN_CONTENT_WIDTH_PX, column.clientWidth);
+      setContentWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+      const nextHeight = Math.max(0, Math.round(scrollEl.clientHeight));
+      if (nextHeight > 0) {
+        setViewportHeight((prev) => (prev === nextHeight ? prev : nextHeight));
+      }
     };
     const onResize = () => {
       if (isPanelDragActive()) {
@@ -159,6 +297,7 @@ export function LensMessageView({
     measure();
     const observer = new ResizeObserver(onResize);
     observer.observe(column);
+    observer.observe(scrollEl);
     const unsubDrag = subscribePanelDragActive((active) => {
       if (!active && pendingAfterDrag) {
         pendingAfterDrag = false;
@@ -177,22 +316,47 @@ export function LensMessageView({
     if (!scrollEl) return;
     const onScroll = () => {
       const pagination = viewModel.pagination;
+      const canExpandLocal = hiddenBeforeCount > 0;
+      const canLoadRemote = Boolean(
+        !canExpandLocal && pagination?.hasBefore && !pagination.loadingBefore,
+      );
       if (
         viewModel.rows.length === 0 ||
         !paginationReadyRef.current ||
-        !pagination?.hasBefore ||
-        pagination.loadingBefore ||
+        (!canExpandLocal && !canLoadRemote) ||
         paginationRequestRef.current ||
+        pendingPrependRef.current !== null ||
         (pinnedRef.current && scrollEl.scrollHeight > scrollEl.clientHeight) ||
         scrollEl.scrollTop > LOAD_BEFORE_PX
       ) {
         return;
       }
+      if (canExpandLocal) {
+        pendingPrependRef.current = {
+          scrollHeight: scrollEl.scrollHeight,
+          scrollTop: scrollEl.scrollTop,
+          turnCount: visibleTurns.length,
+          totalTurnCount: turns.length,
+          source: "local",
+        };
+        setTurnWindow((prev) => ({
+          threadKey,
+          limit:
+            (prev.threadKey === threadKey
+              ? prev.limit
+              : initialScreenfulCount) + BOTTOM_UP_PAGE_STEP,
+          userExpanded: true,
+        }));
+        return;
+      }
+      if (!pagination) return;
       paginationRequestRef.current = true;
       pendingPrependRef.current = {
         scrollHeight: scrollEl.scrollHeight,
         scrollTop: scrollEl.scrollTop,
-        turnCount: turns.length,
+        turnCount: visibleTurns.length,
+        totalTurnCount: turns.length,
+        source: "remote",
       };
       Promise.resolve(pagination.loadBefore())
         .catch((error) => {
@@ -216,23 +380,61 @@ export function LensMessageView({
       }
       scrollEl.removeEventListener("scroll", onScroll);
     };
-  }, [scrollEl, turns.length, viewModel.pagination, viewModel.rows.length]);
-
-  // Land at the bottom when the THREAD identity changes (new session/chat), not
-  // on every row-key change — two sessions can share a first-row shape, and
-  // hydration can swap rows without changing the first key.
-  const threadKey = chatScrollThreadKey({
-    chatId: viewModel.chatId,
-    sessionId: viewModel.sessionId,
-  });
+  }, [
+    hiddenBeforeCount,
+    initialScreenfulCount,
+    scrollEl,
+    threadKey,
+    turns.length,
+    viewModel.pagination,
+    viewModel.rows.length,
+    visibleTurns.length,
+  ]);
 
   useLayoutEffect(() => {
     if (!scrollEl) return;
     lastScrollTop.current = scrollEl.scrollTop;
     let towardEnd: { until: number; height: number; viewport: number } | undefined;
     let touchY: number | undefined;
+    const applyUserScrollPosition = (scrollTop: number, previousTop: number) => {
+      const { scrollHeight, clientHeight } = scrollEl;
+      if (!isNearBottom(scrollHeight, scrollTop, clientHeight, BOTTOM_ROUNDING_PX)) {
+        follow(false);
+      } else if (
+        towardEnd && scrollTop > previousTop && performance.now() < towardEnd.until &&
+        scrollHeight === towardEnd.height && clientHeight === towardEnd.viewport
+      ) {
+        follow(true);
+        towardEnd = undefined;
+      }
+    };
+    const controller = createChatScrollController({
+      scrollEl,
+      contentEl: () => contentRef.current,
+      onSyncScrollTop: (top) => {
+        lastScrollTop.current = top;
+      },
+      onUserDetach: () => follow(false),
+      onUserWheelScroll: (nextTop, deltaPx) => {
+        if (deltaPx > 0) {
+          towardEnd = {
+            until: performance.now() + 900,
+            height: scrollEl.scrollHeight,
+            viewport: scrollEl.clientHeight,
+          };
+        } else if (deltaPx < 0) {
+          towardEnd = undefined;
+        }
+        const previousTop = lastScrollTop.current;
+        if (nextTop === previousTop) return;
+        lastScrollTop.current = nextTop;
+        applyUserScrollPosition(nextTop, previousTop);
+      },
+    });
+    scrollControllerRef.current = controller;
     const intent = (delta: number) => {
       if (!delta) return;
+      controller.cancel();
       // A touch flick may coast after lift-off. Let the gesture carry over
       // only on the same geometry; a late image can move the anchor too.
       towardEnd = delta > 0 ? {
@@ -244,9 +446,18 @@ export function LensMessageView({
       if (delta < 0 && scrollEl.scrollTop > 0) follow(false);
     };
     const wheel = (event: WheelEvent) => {
-      if (!event.ctrlKey) intent(event.deltaY);
+      if (event.ctrlKey) return;
+      if (event.deltaY) {
+        towardEnd = event.deltaY > 0 ? {
+          until: performance.now() + 900,
+          height: scrollEl.scrollHeight,
+          viewport: scrollEl.clientHeight,
+        } : undefined;
+      }
+      controller.onWheel(event);
     };
     const touch = (event: TouchEvent) => {
+      if (event.type === "touchstart") controller.cancel();
       const y = event.touches.length === 1 ? event.touches[0].clientY : undefined;
       if (event.type === "touchmove" && y !== undefined && touchY !== undefined) intent(touchY - y);
       touchY = y;
@@ -284,26 +495,27 @@ export function LensMessageView({
       const previousTop = lastScrollTop.current;
       if (scrollTop === previousTop) return;
       lastScrollTop.current = scrollTop;
-      if (!isNearBottom(scrollHeight, scrollTop, clientHeight, BOTTOM_ROUNDING_PX)) {
-        follow(false);
-      } else if (
-        towardEnd && scrollTop > previousTop && performance.now() < towardEnd.until &&
-        scrollHeight === towardEnd.height && clientHeight === towardEnd.viewport
-      ) {
-        follow(true);
-        towardEnd = undefined;
+      if (controller.isProgrammaticActive()) {
+        return;
       }
+      applyUserScrollPosition(scrollTop, previousTop);
     };
     const events = new AbortController();
-    const opts = { passive: true, signal: events.signal };
-    scrollEl.addEventListener("wheel", wheel, opts);
-    scrollEl.addEventListener("touchstart", touch, opts);
-    scrollEl.addEventListener("touchmove", touch, opts);
-    scrollEl.addEventListener("keydown", key, opts);
-    scrollEl.addEventListener("pointerdown", pointer, opts);
-    scrollEl.addEventListener("pointermove", pointer, opts);
-    scrollEl.addEventListener("scroll", scroll, opts);
-    return () => events.abort();
+    const passiveOpts = { passive: true, signal: events.signal };
+    scrollEl.addEventListener("wheel", wheel, { passive: false, signal: events.signal });
+    scrollEl.addEventListener("touchstart", touch, passiveOpts);
+    scrollEl.addEventListener("touchmove", touch, passiveOpts);
+    scrollEl.addEventListener("keydown", key, passiveOpts);
+    scrollEl.addEventListener("pointerdown", pointer, passiveOpts);
+    scrollEl.addEventListener("pointermove", pointer, passiveOpts);
+    scrollEl.addEventListener("scroll", scroll, passiveOpts);
+    return () => {
+      events.abort();
+      controller.dispose();
+      if (scrollControllerRef.current === controller) {
+        scrollControllerRef.current = null;
+      }
+    };
   }, [follow, scrollEl, threadKey]);
 
   useEffect(() => {
@@ -347,14 +559,22 @@ export function LensMessageView({
     paginationReadyRef.current = false;
     paginationRequestRef.current = false;
     pendingPrependRef.current = null;
+    pendingRevealRowIdRef.current = null;
     wasHiddenRef.current = false;
     seenOutgoingIdsRef.current = null;
+    initialSettleUntilRef.current = performance.now() + 600;
+    scrollControllerRef.current?.cancel();
+    setTurnWindow((prev) =>
+      prev.threadKey === threadKey && prev.limit === initialScreenfulCount && !prev.userExpanded
+        ? prev
+        : { threadKey, limit: initialScreenfulCount, userExpanded: false },
+    );
     follow(true);
     // Drop cached turn heights from the previous thread before re-landing.
     // getItemKey already returns each turn's unique key (derived from row ids),
     // so different threads never reuse a key; measure() guarantees no stale cache.
     virtualizer.measure();
-    scrollToBottom();
+    scrollToBottom("instant");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadKey, scrollEl]);
 
@@ -367,7 +587,8 @@ export function LensMessageView({
   useLayoutEffect(() => {
     paginationReadyRef.current = false;
     if (!scrollEl || !hasRows) return;
-    if (pinnedRef.current) scrollToBottom();
+    initialSettleUntilRef.current = performance.now() + 600;
+    if (pinnedRef.current) scrollToBottom("instant");
     const frame = window.requestAnimationFrame(() => {
       paginationReadyRef.current = true;
       checkPaginationRef.current?.();
@@ -420,9 +641,55 @@ export function LensMessageView({
     scrollToBottom,
     threadKey,
     toolLayout,
-    turns.length,
+    visibleTurns.length,
     virtualize,
   ]);
+
+  // Keep newly prepended remote pages visible (expanding the bottom-up window
+  // when loadBefore brings older turns) and prevent detached readers from losing
+  // their top turn when live messages arrive at the tail.
+  const prevTurnMetaRef = useRef<{
+    threadKey: string;
+    count: number;
+    lastKey: string | undefined;
+  }>({
+    threadKey,
+    count: turns.length,
+    lastKey: turns.at(-1)?.key,
+  });
+  useLayoutEffect(() => {
+    const prev = prevTurnMetaRef.current;
+    const lastKey = turns.at(-1)?.key;
+    prevTurnMetaRef.current = { threadKey, count: turns.length, lastKey };
+    if (prev.threadKey !== threadKey) return;
+    const pending = pendingPrependRef.current;
+    if (pending?.source === "remote" && turns.length > pending.totalTurnCount) {
+      setTurnWindow((cur) => {
+        const curLimit =
+          cur.threadKey === threadKey ? cur.limit : initialScreenfulCount;
+        const target = Math.max(curLimit, turns.length);
+        return cur.threadKey === threadKey && target === curLimit && cur.userExpanded
+          ? cur
+          : { threadKey, limit: target, userExpanded: true };
+      });
+      return;
+    }
+    if (
+      !pinnedRef.current &&
+      hiddenBeforeCount > 0 &&
+      turns.length > prev.count &&
+      lastKey !== prev.lastKey
+    ) {
+      const addedAtTail = turns.length - prev.count;
+      setTurnWindow((cur) => ({
+        threadKey,
+        limit:
+          (cur.threadKey === threadKey ? cur.limit : initialScreenfulCount) +
+          addedAtTail,
+        userExpanded: cur.threadKey === threadKey ? cur.userExpanded : false,
+      }));
+    }
+  }, [hiddenBeforeCount, threadKey, turns]);
 
   // Prepending must not yank the reader to the newly inserted top. Restore
   // the same visual anchor after React and the virtualizer commit the page.
@@ -430,8 +697,10 @@ export function LensMessageView({
     const pending = pendingPrependRef.current;
     if (!scrollEl || !pending) return;
     if (
-      turns.length <= pending.turnCount &&
-      viewModel.pagination?.loadingBefore
+      visibleTurns.length <= pending.turnCount &&
+      (pending.source === "remote"
+        ? viewModel.pagination?.loadingBefore || turns.length > pending.totalTurnCount
+        : false)
     ) {
       return;
     }
@@ -453,10 +722,29 @@ export function LensMessageView({
       pendingPrependRef.current = null;
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [scrollEl, scrollToBottom, turns.length, viewModel.pagination?.loadingBefore, virtualizer]);
+  }, [
+    scrollEl,
+    scrollToBottom,
+    turns.length,
+    viewModel.pagination?.loadingBefore,
+    virtualizer,
+    visibleTurns.length,
+  ]);
 
   // "Jump to message": scroll the turn holding the row into view and stop
   // following the tail, so the jump is not undone by the next growth.
+  const scrollRevealedTurnIntoView = useCallback(
+    (localIndex: number) => {
+      if (virtualize) {
+        virtualizerRef.current.scrollToIndex(localIndex, { align: "center" });
+      } else {
+        contentRef.current?.children[localIndex]?.scrollIntoView?.({
+          block: "center",
+        });
+      }
+    },
+    [virtualize],
+  );
   useEffect(() => {
     if (!scrollEl) return;
     return rowReveal.subscribe((rowId) => {
@@ -471,13 +759,44 @@ export function LensMessageView({
       );
       if (index < 0) return;
       follow(false);
-      if (virtualize) {
-        virtualizerRef.current.scrollToIndex(index, { align: "center" });
-      } else {
-        contentRef.current?.children[index]?.scrollIntoView?.({ block: "center" });
+      if (index < visibleStartIndex) {
+        pendingRevealRowIdRef.current = rowId;
+        const neededLimit = turns.length - index;
+        setTurnWindow((cur) => ({
+          threadKey,
+          limit: Math.max(
+            cur.threadKey === threadKey ? cur.limit : initialScreenfulCount,
+            neededLimit,
+          ),
+          userExpanded: true,
+        }));
+        return;
       }
+      scrollRevealedTurnIntoView(index - visibleStartIndex);
     });
-  }, [follow, rowReveal, scrollEl, turns, virtualize]);
+  }, [
+    follow,
+    rowReveal,
+    scrollEl,
+    scrollRevealedTurnIntoView,
+    threadKey,
+    turns,
+    visibleStartIndex,
+  ]);
+  useLayoutEffect(() => {
+    const rowId = pendingRevealRowIdRef.current;
+    if (!rowId || !scrollEl) return;
+    const index = turns.findIndex(
+      (turn) =>
+        turn.kind === "turn" &&
+        turn.items.some(
+          (item) => item.kind !== "thinking" && item.item.id === rowId,
+        ),
+    );
+    if (index < 0 || index < visibleStartIndex) return;
+    pendingRevealRowIdRef.current = null;
+    scrollRevealedTurnIntoView(index - visibleStartIndex);
+  }, [scrollEl, scrollRevealedTurnIntoView, turns, visibleStartIndex]);
 
   // Re-pin and scroll to the bottom whenever the operator submits a new local
   // outgoing message in this pane (e.g. after mobile keyboard/DPR unpin).
@@ -502,9 +821,9 @@ export function LensMessageView({
     seenOutgoingIdsRef.current = currentSentIds;
     if (!hasNewLocalSend) return;
     follow(true);
-    scrollToBottom();
+    scrollToBottom("smooth");
     const frame = window.requestAnimationFrame(() => {
-      if (pinnedRef.current) scrollToBottom();
+      if (pinnedRef.current) scrollToBottom("smooth");
     });
     return () => window.cancelAnimationFrame(frame);
   }, [follow, scrollToBottom, threadKey, viewModel.messages]);
@@ -539,16 +858,25 @@ export function LensMessageView({
           virtualizerRef.current.measure();
         }
         if (pinnedRef.current) {
-          scrollToBottom();
+          scrollToBottom("instant");
           if (revealFrame !== null) window.cancelAnimationFrame(revealFrame);
           revealFrame = window.requestAnimationFrame(() => {
             revealFrame = null;
-            if (pinnedRef.current) scrollToBottom();
+            if (pinnedRef.current) scrollToBottom("instant");
           });
         }
         return;
       }
-      if (pinnedRef.current) scrollToBottom();
+      if (pinnedRef.current) {
+        const settling = performance.now() < initialSettleUntilRef.current;
+        if (settling) {
+          scrollToBottom("instant");
+        } else if (inFlightRef.current) {
+          scrollToBottom("stream");
+        } else {
+          scrollToBottom("smooth");
+        }
+      }
     });
     if (content) observer.observe(content);
     if (scrollEl) observer.observe(scrollEl);
@@ -746,26 +1074,43 @@ export function LensMessageView({
           }
         >
           {virtualize
-            ? virtualizer.getVirtualItems().map((item) => (
-                <div
-                  key={turns[item.index].key}
-                  data-index={item.index}
-                  ref={virtualizer.measureElement}
-                  style={{
-                    position: "absolute",
-                    insetBlockStart: 0,
-                    insetInlineStart: 0,
-                    inlineSize: "100%",
-                    transform: `translateY(${item.start}px)`,
-                  }}
-                >
-                  <div className="lens-copilot__turn">
-                    {renderTurn(turns[item.index])}
+            ? virtualItems.map((item) => {
+                const turn = visibleTurns[item.index];
+                const measured =
+                  virtualizer.itemSizeCache.has(item.key) ||
+                  measuredVirtualKeysRef.current.keys.has(turn.key);
+                const entering = enteringTurnKeys.has(turn.key);
+                return (
+                  <div
+                    key={turn.key}
+                    data-index={item.index}
+                    data-turn-key={turn.key}
+                    data-virtual-unmeasured={measured ? undefined : "true"}
+                    className="lens-copilot__virtual-row"
+                    ref={virtualizer.measureElement}
+                    style={{
+                      position: "absolute",
+                      insetBlockStart: 0,
+                      insetInlineStart: 0,
+                      inlineSize: "100%",
+                      transform: `translateY(${item.start}px)`,
+                    }}
+                  >
+                    <div
+                      className="lens-copilot__turn"
+                      data-turn-enter={entering ? "true" : undefined}
+                    >
+                      {renderTurn(turn)}
+                    </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             : flatTurns.map((turn) => (
-                <div key={turn.key} className="lens-copilot__turn">
+                <div
+                  key={turn.key}
+                  className="lens-copilot__turn"
+                  data-turn-enter={enteringTurnKeys.has(turn.key) ? "true" : undefined}
+                >
                   {renderTurn(turn)}
                 </div>
               ))}
@@ -777,7 +1122,7 @@ export function LensMessageView({
           messages={viewModel.messages}
           onJump={() => {
             follow(true);
-            scrollToBottom();
+            scrollToBottom("smooth");
           }}
         />
       )}

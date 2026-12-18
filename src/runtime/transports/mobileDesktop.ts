@@ -1,12 +1,20 @@
-import type { LensImageAttachmentWriteInput } from "../LensRuntimeContract";
+import type {
+  LensFileAttachmentWriteInput,
+  LensImageAttachmentWriteInput,
+} from "../LensRuntimeContract";
 
 type Bridge = NonNullable<Window["lensElectron"]>;
 export type DesktopCommand = Extract<keyof Bridge, `terminal${string}`>
-  | "mockupOpen" | "mockupClose" | "getUserHomePath" | "writeFileAttachment" | "writeImageAttachment"
+  | "mockupOpen" | "mockupClose" | "getUserHomePath"
+  | "writeFileAttachment" | "writeImageAttachment"
+  | "uploadAttachmentStart" | "uploadAttachmentChunk" | "uploadAttachmentFinish" | "uploadAttachmentAbort"
   | "readImageDataUrl" | "readWorkspaceImageDataUrl" | "readToolImageThumbnail";
 
 type DesktopRequest = <T>(command: DesktopCommand, args: Record<string, unknown>) => Promise<T>;
-const MAX_FILE_BYTES = 20 * 1024 * 1024;
+
+export const MAX_MOBILE_UPLOAD_BYTES = 100 * 1024 * 1024;
+const SINGLE_FRAME_UPLOAD_MAX_BYTES = 1024 * 1024;
+const DEFAULT_CHUNK_BYTES = 512 * 1024;
 
 // Local PTYs belong to the socket. Their handles cannot follow a reconnect.
 const terminals = new Set<string>();
@@ -21,11 +29,21 @@ export function retireTerminals(emit: (event: string, payload: unknown) => void)
   for (const attachId of retired) emit("terminal:frame", { kind: "exit", attachId });
 }
 
+function formatUploadSizeMb(bytes: number): string {
+  const mb = bytes / (1024 * 1024);
+  return mb >= 10 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`;
+}
+
+function tooLargeMessage(name: string, bytes: number): string {
+  const label = name.trim();
+  const prefix = label ? `"${label}" is too large` : "File is too large";
+  return `${prefix} (${formatUploadSizeMb(bytes)}). Uploads are limited to 100 MB.`;
+}
+
 function encode(bytes: ArrayBuffer): string {
-  if (bytes.byteLength > MAX_FILE_BYTES) throw new Error("Lens uploads are limited to 20 MiB.");
   const data = new Uint8Array(bytes);
   // Whole base64 triplets so only the final chunk has padding.
-  const chunk = 3 * 8192;
+  const chunk = 3 * 4096;
   let result = "";
   for (let i = 0; i < data.length; i += chunk) {
     result += btoa(String.fromCharCode(...data.subarray(i, i + chunk)));
@@ -47,14 +65,68 @@ function selectFile(image: boolean): Promise<File | null> {
 /** Keep the existing image, desktop and C18 terminal consumers on one adapter.
  * No file:// paths, native dialogs or guest webviews exist in this renderer. */
 export function mobileDesktop(request: DesktopRequest): Omit<Bridge, "invoke" | "invokeEnvelope" | "on"> {
-  const upload = (image: boolean, { bytes, name, mimeType }: LensImageAttachmentWriteInput) =>
-    request<string>(image ? "writeImageAttachment" : "writeFileAttachment", { name, mimeType, base64: encode(bytes) });
+  async function upload(
+    image: boolean,
+    input: LensFileAttachmentWriteInput | LensImageAttachmentWriteInput,
+  ): Promise<string> {
+    const { name, mimeType } = input;
+    const file = "file" in input ? input.file : undefined;
+    const bytes = input.bytes;
+    const size = file ? file.size : bytes ? bytes.byteLength : 0;
+    if (size <= 0) {
+      throw new Error("Expected a non-empty file attachment.");
+    }
+    if (size > MAX_MOBILE_UPLOAD_BYTES) {
+      throw new Error(tooLargeMessage(name, size));
+    }
+
+    if (size <= SINGLE_FRAME_UPLOAD_MAX_BYTES) {
+      const buffer = bytes ?? await file!.arrayBuffer();
+      return request<string>(image ? "writeImageAttachment" : "writeFileAttachment", {
+        name,
+        mimeType,
+        base64: encode(buffer),
+      });
+    }
+
+    const started = await request<{ uploadId: string; chunkSize?: number; maxBytes?: number }>(
+      "uploadAttachmentStart",
+      { name, mimeType, size, image },
+    );
+    const uploadId = started.uploadId;
+    const chunkSize =
+      typeof started.chunkSize === "number" && started.chunkSize > 0
+        ? Math.min(started.chunkSize, 4 * 1024 * 1024)
+        : DEFAULT_CHUNK_BYTES;
+
+    try {
+      let offset = 0;
+      while (offset < size) {
+        const end = Math.min(size, offset + chunkSize);
+        const sliceBuffer = file
+          ? await file.slice(offset, end).arrayBuffer()
+          : bytes!.slice(offset, end);
+        await request<{ received: number }>("uploadAttachmentChunk", {
+          uploadId,
+          offset,
+          base64: encode(sliceBuffer),
+        });
+        offset = end;
+      }
+      return await request<string>("uploadAttachmentFinish", { uploadId });
+    } catch (error) {
+      await request<void>("uploadAttachmentAbort", { uploadId }).catch(() => undefined);
+      throw error;
+    }
+  }
 
   async function pick(image: boolean) {
     const file = await selectFile(image);
     if (!file) return null;
-    if (file.size > MAX_FILE_BYTES) throw new Error("Lens uploads are limited to 20 MiB.");
-    return upload(image, { bytes: await file.arrayBuffer(), name: file.name, mimeType: file.type });
+    if (file.size > MAX_MOBILE_UPLOAD_BYTES) {
+      throw new Error(tooLargeMessage(file.name, file.size));
+    }
+    return upload(image, { file, name: file.name, mimeType: file.type });
   }
 
   return {
@@ -76,6 +148,8 @@ export function mobileDesktop(request: DesktopRequest): Omit<Bridge, "invoke" | 
     convertFileSrc: () => "",
     getUserHomePath: () => request("getUserHomePath", {}),
     writeImageAttachment: async (input) => upload(true, input),
+    supportsChunkedFileUpload: true,
+    writeFileAttachment: async (input) => upload(false, input),
     readImageDataUrl: (filePath, mimeType) => request("readImageDataUrl", { filePath, mimeType }),
     readWorkspaceImageDataUrl: (filePath) => request("readWorkspaceImageDataUrl", { filePath }),
     readToolImageThumbnail: (filePath, expectedPath, projectId) =>

@@ -8,6 +8,13 @@
  * `<row>` a declared row id. Any code can call `openSettingsLink(...)`; the
  * mounted workbench binds the opener (SettingsLinkBridge).
  */
+import {
+  JOB_ROLES_SECTION,
+  LEGACY_JOB_ROLES_PAGE,
+  LEGACY_JOB_ROLES_ROWS,
+  PROJECT_JOB_ROLES_PAGE,
+} from "./jobRolesSettingsIds";
+
 export type SettingsTarget = Readonly<{
   pageId: string;
   section?: string;
@@ -16,6 +23,40 @@ export type SettingsTarget = Readonly<{
 }>;
 
 export const SETTINGS_LINK_PREFIX = "lens://settings/";
+
+/**
+ * Pages that moved. A link, palette entry or `setSection` call naming the old
+ * page lands on the new one; old row ids map to their new ids. A project-scoped
+ * target keeps the current (last) project unless the link names one.
+ */
+const LEGACY_SETTINGS_PAGES: Readonly<
+  Record<string, Readonly<{ pageId: string; section?: string; rows?: Readonly<Record<string, string>> }>>
+> = {
+  [LEGACY_JOB_ROLES_PAGE]: {
+    pageId: PROJECT_JOB_ROLES_PAGE,
+    section: JOB_ROLES_SECTION,
+    rows: LEGACY_JOB_ROLES_ROWS,
+  },
+};
+
+/** The page a (possibly removed) page id now lives at. */
+export function currentSettingsPageId(pageId: string): string {
+  return LEGACY_SETTINGS_PAGES[pageId]?.pageId ?? pageId;
+}
+
+/** Rewrite a target that names a removed page to its replacement. */
+export function redirectLegacySettingsTarget(target: SettingsTarget): SettingsTarget {
+  const legacy = LEGACY_SETTINGS_PAGES[target.pageId];
+  if (!legacy) return target;
+  const row = target.row ? legacy.rows?.[target.row] : undefined;
+  const section = target.section && legacy.section ? legacy.section : undefined;
+  return {
+    pageId: legacy.pageId,
+    ...(section ? { section } : {}),
+    ...(row ? { row } : {}),
+    ...(target.projectId ? { projectId: target.projectId } : {}),
+  };
+}
 
 function encodeSegment(value: string): string {
   // Keep plugin page ids readable: ":" and "." are legal in a path segment.

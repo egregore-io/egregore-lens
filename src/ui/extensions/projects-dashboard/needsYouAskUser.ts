@@ -5,9 +5,12 @@
 // (`nexus.dm_agent` via the host's comment delivery). An operator reply clears
 // the agent's conversation items server-side (clearNeedsYouForReply).
 import { useCallback, useMemo, useRef } from "react";
-import type { NeedsYouAskUserSet, NeedsYouItem } from "@/runtime/implementations/tauriDomains";
-import type { AskUserSet } from "@/ui/features/chat/askUser/askUserModel";
-import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
+import {
+  useProjectCommentDelivery,
+  type AskUserSet,
+  type NeedsYouAskUserSet,
+  type NeedsYouItem,
+} from "@/ui/extensions/host";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 
 /** The backend set in the chat card's own shape; null when there is nothing to draw. */

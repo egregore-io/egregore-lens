@@ -13,6 +13,7 @@ vi.mock("./referenceLoaders", () => ({
   aliasLoader: () => async () => ({ status: "ready", data: { kind: "task", task: { id: "t12", ref: "T-12", egregoreProjectId: "p1" } } }),
 }));
 
+import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import { goToSource } from "./referenceSource";
 
 afterEach(() => {
@@ -37,5 +38,35 @@ describe("Go to source", () => {
     expect(to.mock.calls[0]![0]).toMatchObject({ extensionSurfaceId: "projects-dashboard", params: { projectId: "p1", tab: "action-board" } });
     expect(openTaskTab).toHaveBeenCalledWith(layout, "T-12");
     expect(to.mock.invocationCallOrder[0]!).toBeLessThan(openTaskTab.mock.invocationCallOrder[0]!);
+  });
+
+  it("routes file links through the supplied substitute runtime.projects.readDoc", async () => {
+    const projectId = "a1e99d5f62ff425297dff6ae99a220c3";
+    const slug = "t1721-runtime-check";
+    const path = `/home/user/.local/state/lens-projects-dev/projects/${projectId}/docs/${slug}.md`;
+    const to = vi.fn();
+    const readDoc = vi.fn(async () => ({
+      project_id: projectId,
+      kind: "docs",
+      slug,
+      title: "Runtime check",
+      path,
+      content: "# Runtime check\n",
+      sha256: "abc",
+      updated_at: 1,
+    }));
+    const runtime = { projects: { readDoc } } as never;
+
+    const opened = await goToSource({ kind: "file", path }, { navigation: { to }, runtime });
+    expect(opened).toBe(true);
+    expect(readDoc).toHaveBeenCalledWith(projectId, "docs", slug);
+    expect(to).toHaveBeenCalledTimes(1);
+    expect(to).toHaveBeenCalledWith(
+      projectsDashboardViewRef(projectId, {
+        tab: "nerve-center",
+        page: { kind: "docs", slug },
+        section: "documents",
+      }),
+    );
   });
 });

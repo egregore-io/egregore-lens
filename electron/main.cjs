@@ -1,5 +1,6 @@
-const { app, BrowserWindow, ipcMain, dialog, screen, session, shell, webContents } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, nativeTheme, screen, session, shell, webContents } = require("electron");
 const { spawn } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -13,6 +14,27 @@ if (process.env.LENS_ELECTRON_USER_DATA_DIR) {
   fs.mkdirSync(userDataDir, { recursive: true });
   app.setPath("userData", userDataDir);
   app.setPath("sessionData", userDataDir);
+}
+
+// T-662: Bound V8 old-space headroom so Chromium triggers incremental/major GC
+// proactively instead of letting dead JS objects expand toward the 4 GiB default
+// ceiling before collecting. Overridable via LENS_RENDERER_MAX_OLD_SPACE_MB.
+if (app && app.commandLine && typeof app.commandLine.appendSwitch === "function") {
+  const rawMaxOldSpace = Number(process.env.LENS_RENDERER_MAX_OLD_SPACE_MB || 512);
+  const maxOldSpaceMb =
+    Number.isFinite(rawMaxOldSpace) && rawMaxOldSpace >= 256
+      ? Math.round(rawMaxOldSpace)
+      : 512;
+  const existingJsFlags =
+    typeof app.commandLine.getSwitchValue === "function"
+      ? String(app.commandLine.getSwitchValue("js-flags") || "").trim()
+      : "";
+  if (!existingJsFlags.includes("--max-old-space-size")) {
+    const mergedFlags = existingJsFlags
+      ? `${existingJsFlags} --max-old-space-size=${maxOldSpaceMb}`
+      : `--max-old-space-size=${maxOldSpaceMb}`;
+    app.commandLine.appendSwitch("js-flags", mergedFlags);
+  }
 }
 
 const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
@@ -38,6 +60,7 @@ const { createReviewSnapshotHandler } = require("./reviewSnapshot.cjs");
 const { installMockupHost } = require("./mockupHost.cjs");
 const { resolveMockupRoot, readMockupVersion, hardenMockupWebviewPreferences } = require("./mockupHostCore.cjs");
 const { createMockupPicking } = require("./mockupPicker.cjs");
+const { createWorkbenchWindows } = require("./workbenchWindows.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -331,9 +354,11 @@ const lensAppEntry = isDev
   ? { devUrl }
   : { packagedEntry: path.join(rootDir, "dist", "index.html") };
 
-function loadAppWindow(win) {
+function loadAppWindow(win, windowId = null) {
   const params = new URLSearchParams();
   if (legacyChat) params.set("legacyChat", "1");
+  // T-1806: a pop-out loads the same app entry and learns which window it is.
+  if (windowId) params.set("lensWindow", windowId);
   const search = params.toString() ? `?${params.toString()}` : "";
   if (lensAppEntry.devUrl) {
     return win.loadURL(`${lensAppEntry.devUrl}${search}`);
@@ -347,23 +372,48 @@ function loadAppWindow(win) {
 
 const workbenchWindows = new WeakSet();
 
-async function createWindow() {
+/** The one hardening every Lens workbench window gets: the main window and every pop-out
+ * (T-1806) use exactly these preferences and this preload. */
+function workbenchWebPreferences() {
+  return {
+    preload: path.join(__dirname, "preload.cjs"),
+    contextIsolation: true,
+    nodeIntegration: false,
+    sandbox: false,
+    webviewTag: true,
+  };
+}
+
+const DARK_WINDOW_BG = "#000000";
+const LIGHT_WINDOW_BG = "#f6f3ec";
+let resolvedWindowBackgroundColor = null;
+
+function initialWindowBackgroundColor() {
+  if (resolvedWindowBackgroundColor) return resolvedWindowBackgroundColor;
+  return nativeTheme && nativeTheme.shouldUseDarkColors === false
+    ? LIGHT_WINDOW_BG
+    : DARK_WINDOW_BG;
+}
+
+/**
+ * Create and load a Lens workbench window: the main window (no `windowId`) or a pop-out
+ * (`windowId`, T-1806). Both run through here, so a pop-out gets the same webPreferences,
+ * preload, navigation, external-link, guest and permission guards, and the same T-975
+ * document tracking as the main window; it loads the same app entry (same CSP).
+ */
+async function createWindow({ windowId = null, bounds = null, onCreated } = {}) {
+  const popout = Boolean(windowId);
   const win = new BrowserWindow({
     title: "Egregore Lens",
     icon: path.join(iconDir, "lens-icon.png"),
-    width: 1200,
-    height: 800,
-    minWidth: 800,
-    minHeight: 600,
+    width: bounds?.width || (popout ? 980 : 1200),
+    height: bounds?.height || (popout ? 720 : 800),
+    ...(popout && Number.isFinite(bounds?.x) && Number.isFinite(bounds?.y) ? { x: bounds.x, y: bounds.y } : {}),
+    minWidth: popout ? 560 : 800,
+    minHeight: popout ? 420 : 600,
     frame: false,
-    backgroundColor: "#111111",
-    webPreferences: {
-      preload: path.join(__dirname, "preload.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: false,
-      webviewTag: true,
-    },
+    backgroundColor: initialWindowBackgroundColor(),
+    webPreferences: workbenchWebPreferences(),
   });
 
   workbenchWindows.add(win.webContents);
@@ -415,8 +465,11 @@ async function createWindow() {
     });
   });
 
+  if (popout) onCreated?.(win);
+  else osWindows.attachMain(win);
+
   try {
-    await loadAppWindow(win);
+    await loadAppWindow(win, windowId);
     return win;
   } catch (error) {
     if (!win.isDestroyed()) win.destroy();
@@ -424,14 +477,65 @@ async function createWindow() {
   }
 }
 
-ipcMain.handle("lens:invoke", (_event, command, args) =>
-  answerInvoke(
+const OBSERVER_CLIENT_SCOPED_COMMANDS = new Set([
+  "nexus.observe_tail",
+  "nexus.observe_park",
+  "nexus.observe_stop",
+]);
+const desktopObserverClients = new Set();
+
+ipcMain.handle("lens:invoke", (event, command, args) => {
+  if (command === "nexus.observe_release_client") {
+    return answerInvoke(
+      () => Promise.reject(new Error("Observer client release is host-managed.")),
+      command,
+      args,
+      bridge.pending.timeoutMs,
+    );
+  }
+  let invokeArgs = args;
+  if (
+    (command === "nexus.prompt" || command === "nexus.steer") &&
+    args &&
+    typeof args === "object" &&
+    !Array.isArray(args) &&
+    Object.prototype.hasOwnProperty.call(args, "observerClientId")
+  ) {
+    const cleaned = { ...args };
+    delete cleaned.observerClientId;
+    invokeArgs = cleaned;
+  } else if (
+    OBSERVER_CLIENT_SCOPED_COMMANDS.has(command) &&
+    args &&
+    typeof args === "object" &&
+    !Array.isArray(args) &&
+    event?.sender &&
+    typeof event.sender.id === "number"
+  ) {
+    const observerClientId = `desktop-${event.sender.id}`;
+    invokeArgs = { ...args, observerClientId };
+    if (
+      command === "nexus.observe_tail" &&
+      !desktopObserverClients.has(observerClientId)
+    ) {
+      desktopObserverClients.add(observerClientId);
+      if (typeof event.sender.once === "function") {
+        event.sender.once("destroyed", () => {
+          desktopObserverClients.delete(observerClientId);
+          if (!bridge.shuttingDown && !signalQuitRequested) {
+            bridge.invoke("nexus.observe_release_client", { observerClientId }).catch(() => {});
+          }
+        });
+      }
+    }
+  }
+  return answerInvoke(
     (name, payload) => bridge.invoke(name, payload),
     command,
-    args,
+    invokeArgs,
     bridge.pending.timeoutMs,
-  ),
-);
+  );
+});
 
 ipcMain.handle("lens:window-command", (event, command) => {
   const win = BrowserWindow.fromWebContents(event.sender);
@@ -512,12 +616,25 @@ ipcMain.handle("lens:mockup-pick", (event, input) => {
   const sender = event.sender;
   return mockupPicking.set(guest, input?.picking === true, (report) => {
     if (!sender.isDestroyed()) sender.send("lens:mockup-report", { webContentsId: guest.id, ...report });
-  }, input?.targets, input?.focusKey, input?.texts, input?.edit);
+  }, input?.targets, input?.focusKey, input?.texts, input?.edit, input?.theme);
 });
 
 ipcMain.handle("lens:mockup-close", (event, token) => {
   assertWorkbenchMainFrame(event, "close a mock-up");
   if (typeof token === "string") mockups?.host.close(token, event.sender.id);
+});
+
+// T-1726: keep Electron window background aligned with resolved Lens Appearance.
+ipcMain.handle("lens:set-window-appearance", async (event, input) => {
+  assertWorkbenchMainFrame(event, "set window appearance");
+  const bg = typeof input?.backgroundColor === "string" ? input.backgroundColor.trim() : "";
+  const theme = input?.theme;
+  if ((theme !== "light" && theme !== "dark") || !/^#[0-9a-f]{6}$/i.test(bg)) return;
+  resolvedWindowBackgroundColor = bg;
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win && !win.isDestroyed() && typeof win.setBackgroundColor === "function") {
+    win.setBackgroundColor(bg);
+  }
 });
 
 ipcMain.handle("lens:read-workspace-image-data-url", async (_event, filePath) => {
@@ -580,6 +697,31 @@ const terminalIpc = createTerminalIpc({
 });
 terminalIpc.install(ipcMain);
 
+// T-1806: pop-outs are real OS windows; tabs (and a terminal tab's PTY) move between
+// them. The pop-out list (ids, bounds, mirrored layouts) lives beside Chromium's own
+// state in userData; an older build never reads it.
+function popoutStorePath() {
+  return path.join(app.getPath("userData"), "lens-windows.json");
+}
+const osWindows = createWorkbenchWindows({
+  createWindow,
+  send: sendToWindow,
+  terminal: { handOff: terminalIpc.handOff },
+  store: {
+    read() {
+      return JSON.parse(fs.readFileSync(popoutStorePath(), "utf8"));
+    },
+    write(value) {
+      const target = popoutStorePath();
+      const temp = `${target}.tmp`;
+      fs.writeFileSync(temp, JSON.stringify(value));
+      fs.renameSync(temp, target);
+    },
+  },
+  newWindowId: () => `popout-${require("node:crypto").randomUUID()}`,
+});
+osWindows.install(ipcMain);
+
 ipcMain.handle("lens:capture-review-snapshot", createReviewSnapshotHandler({
   captureTrustedDocument: terminalIpc.captureTrustedDocument,
   getWindow: (contents) => BrowserWindow.fromWebContents(contents),
@@ -613,6 +755,39 @@ ipcMain.handle("lens:write-image-attachment", async (_event, input) => {
     allowedRoot: lensTempRoot(),
     baseDir: imageAttachmentTempRoot(),
   });
+});
+
+ipcMain.handle("lens:write-file-attachment", async (event, input) => {
+  assertWorkbenchMainFrame(event, "write file attachment");
+  const raw = input?.bytes;
+  const bytes = Buffer.isBuffer(raw)
+    ? raw
+    : raw instanceof Uint8Array
+      ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
+      : raw instanceof ArrayBuffer
+        ? Buffer.from(raw)
+        : null;
+  const MAX_LOCAL_FILE_BYTES = 100 * 1024 * 1024;
+  if (!bytes || !bytes.length) throw new Error("Expected a non-empty file attachment.");
+  if (bytes.length > MAX_LOCAL_FILE_BYTES) {
+    throw new Error("File is too large. Uploads are limited to 100 MB.");
+  }
+  const rootDir = lensTempRoot();
+  const baseDir = path.join(rootDir, "attachments", "files");
+  await fs.promises.mkdir(baseDir, { recursive: true, mode: 0o700 });
+  const stat = await fs.promises.lstat(baseDir);
+  const realBase = await fs.promises.realpath(baseDir);
+  const realRoot = await fs.promises.realpath(rootDir);
+  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077) ||
+      realBase !== path.join(realRoot, "attachments", "files")) {
+    throw new Error("Lens attachment storage is not private.");
+  }
+  const safe = path.basename(typeof input?.name === "string" && input.name.trim() ? input.name.trim() : "upload")
+    .replace(/[^A-Za-z0-9._-]/g, "-")
+    .slice(-160) || "upload";
+  const file = path.join(baseDir, `${crypto.randomUUID()}-${safe === "." || safe === ".." ? "upload" : safe}`);
+  await fs.promises.writeFile(file, bytes, { mode: 0o600, flag: "wx" });
+  return file;
 });
 
 ipcMain.handle("lens:open-external", async (_event, url) => {
@@ -726,7 +901,10 @@ app.whenReady().then(() => {
     if (bridge.shuttingDown || signalQuitRequested) server?.close();
     else mobileServer = server;
   }).catch(error => console.error("Lens mobile unavailable:", error.message));
-  void createWindow().catch((error) => console.error("Could not open Lens window", error));
+  void createWindow()
+    // T-1806: pop-outs of the last run come back one at a time, after the main window.
+    .then(() => osWindows.restore())
+    .catch((error) => console.error("Could not open Lens window", error));
 });
 
 app.on("window-all-closed", () => {
@@ -740,6 +918,8 @@ app.on("activate", () => {
 });
 
 app.on("before-quit", () => {
+  // T-1806: quitting keeps every pop-out (and its tabs) for the next start.
+  osWindows.beginQuit();
   mobileServer?.close();
   mobileServer = null;
 });

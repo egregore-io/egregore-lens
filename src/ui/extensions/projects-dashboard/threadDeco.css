@@ -136,3 +136,12 @@
     }
   }
 }
+
+@layer lens-features {
+  @container projects-dashboard (width > 62.5rem) and (height >= 36rem) {
+    [data-pc-design="deco"][data-threads-layout="conversation"] .pc-discussions.lens-threads-tab .pc-thread-grid > .pc-thread-detail {
+      min-height: 0;
+      overflow: auto;
+    }
+  }
+}

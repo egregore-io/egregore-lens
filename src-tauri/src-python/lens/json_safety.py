@@ -38,12 +38,50 @@ def count_transport_truncation_markers(text: str) -> int:
     return len(_TRANSPORT_TRUNCATION_RE.findall(text))
 
 
+class JsonReadyDict(dict):
+    """Dict subclass marking an explicitly immutable cached payload whose nested
+    values are already strictly JSON-safe.
+
+    Allows ``to_jsonable`` and ``electron_bridge.serialize`` to skip redundant
+    O(N) recursive tree walks on large cached responses (T-373). Optionally
+    memoizes its compacted JSON wire string atomically as ``(limits_key, json)``
+    (invalidated automatically on top-level dict mutation).
+    """
+
+    _bridge_encoded_cache: tuple[tuple[int, int, int], str] | None = None
+
+    def _invalidate_bridge_cache(self) -> None:
+        self._bridge_encoded_cache = None
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        self._invalidate_bridge_cache()
+        super().__setitem__(key, value)
+
+    def __delitem__(self, key: Any) -> None:
+        self._invalidate_bridge_cache()
+        super().__delitem__(key)
+
+    def clear(self) -> None:
+        self._invalidate_bridge_cache()
+        super().clear()
+
+    def pop(self, *args: Any) -> Any:
+        self._invalidate_bridge_cache()
+        return super().pop(*args)
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        self._invalidate_bridge_cache()
+        super().update(*args, **kwargs)
+
+
 def to_jsonable(value: Any, *, max_depth: int = 24, _depth: int = 0) -> Any:
     """Return a deterministic JSON-shaped copy of ``value``.
 
     This is deliberately stricter than ``json.dumps(default=str)`` because sets
     should survive as arrays, not as irrecoverable strings like ``"{'a'}"``.
     """
+    if type(value) is JsonReadyDict:
+        return value
     if _depth > max_depth:
         return str(value)
     if isinstance(value, _JSON_PRIMITIVES):

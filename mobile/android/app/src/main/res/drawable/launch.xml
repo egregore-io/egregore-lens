@@ -1,4 +1,4 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:drawable="@android:color/black"/>
+    <item android:drawable="@color/lens_surface"/>
     <item android:width="88dp" android:height="88dp" android:gravity="center" android:drawable="@drawable/lens"/>
 </layer-list>

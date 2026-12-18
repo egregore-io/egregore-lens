@@ -252,3 +252,60 @@ test("sanitizes wire-prefixed, Python, HTTP, and busy errors before replying to 
   assert.doesNotMatch(peer.sent[1].envelope.message, /nexus\.dm_agent/);
   peer.close();
 });
+
+test("stamps trusted per-peer observerClientId, blocks direct release, and releases on close", async () => {
+  const calls = [];
+  const peer = setup(async (command, args) => {
+    calls.push({ command, args });
+    return { ok: true };
+  });
+
+  peer.send({
+    type: "invoke",
+    id: "obs-1",
+    command: "nexus.observe_tail",
+    args: { name: "triage", observerClientId: "desktop-1" },
+  });
+  peer.send({
+    type: "invoke",
+    id: "park-1",
+    command: "nexus.observe_park",
+    args: { name: "triage", observerClientId: "spoofed" },
+  });
+  peer.send({
+    type: "invoke",
+    id: "rel-spoof",
+    command: "nexus.observe_release_client",
+    args: { observerClientId: "desktop-1" },
+  });
+  peer.send({
+    type: "invoke",
+    id: "prompt-spoof",
+    command: "nexus.prompt",
+    args: { name: "triage", message: "hi", observerClientId: "spoofed-pin" },
+  });
+  peer.send({
+    type: "invoke",
+    id: "steer-spoof",
+    command: "nexus.steer",
+    args: { name: "triage", message: "pivot", observerClientId: "spoofed-pin" },
+  });
+  await tick();
+
+  assert.equal(calls.length, 4);
+  assert.match(calls[0].args.observerClientId, /^mobile-/);
+  assert.equal(calls[1].args.observerClientId, calls[0].args.observerClientId);
+  assert.notEqual(calls[0].args.observerClientId, "desktop-1");
+  assert.equal(calls[2].command, "nexus.prompt");
+  assert.equal(Object.prototype.hasOwnProperty.call(calls[2].args, "observerClientId"), false);
+  assert.equal(calls[3].command, "nexus.steer");
+  assert.equal(Object.prototype.hasOwnProperty.call(calls[3].args, "observerClientId"), false);
+  const spoofReply = peer.sent.find(frame => frame.id === "rel-spoof");
+  assert.equal(spoofReply?.envelope?.__lensInvokeResult, false);
+
+  peer.close();
+  await tick();
+  assert.equal(calls.length, 5);
+  assert.equal(calls[4].command, "nexus.observe_release_client");
+  assert.deepEqual(calls[4].args, { observerClientId: calls[0].args.observerClientId });
+});

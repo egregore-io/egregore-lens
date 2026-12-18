@@ -1,18 +1,79 @@
-/* Projects rail + create-project modal shard — semantic translation of the
-   former Tailwind utilities (css-migration-briefing.md). Visual identity
-   preserved; rail-wide color overrides live in src/app/styles/projects.css
-   (`@layer base`, !important) and key off .lens-rail-muted /
-   [data-rail-active="true"] / .lens-rail-branch alongside the legacy utility
-   selectors. Imported once from ProjectsRail.tsx. */
+/* Projects rail + create-project modal shard — component-owned styles and
+   rail variants under @layer lens-features without !important (T-1730). */
 
 @layer lens-features {
   /* --- Shared rail vocabulary ----------------------------------------- */
 
-  /* Base muted text; inside .lens-projects-rail the projects.css override
-     (45% text-primary mix, !important) wins, exactly like the old
-     .text-muted-foreground utility did. */
+  .lens-rail-label {
+    font-family: var(--lens-font-ui);
+    font-size: var(--lens-text-xs);
+    font-weight: 520;
+    line-height: 1.35;
+    color: color-mix(in srgb, var(--lens-text-primary) 55%, transparent);
+  }
+
+  .lens-rail-section {
+    font-family: var(--lens-font-ui);
+    font-size: var(--lens-text-xs);
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+    color: color-mix(in srgb, var(--lens-text-primary) 55%, transparent);
+    opacity: 1;
+    line-height: 1.4;
+  }
+
+  .lens-rail-meta {
+    font-family: var(--lens-font-ui);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+  }
+
+  .lens-rail-tiny {
+    font-family: var(--lens-font-ui);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+  }
+
+  .lens-projects-rail .lens-rail-label,
+  .lens-projects-rail .lens-rail-section button,
+  .lens-projects-rail .lens-rail-tiny button {
+    transition:
+      background-color 120ms ease,
+      color 120ms ease,
+      opacity 120ms ease;
+  }
+
+  .lens-projects-rail .lens-rail-label:hover,
+  .lens-projects-rail .lens-rail-section button:hover,
+  .lens-projects-rail .lens-rail-tiny button:hover {
+    background: color-mix(in srgb, var(--lens-bg-hover) 78%, transparent);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-projects-rail .bg-accent,
+  .lens-projects-rail [data-rail-active="true"] {
+    position: relative;
+    background: color-mix(in srgb, var(--lens-text-primary) 7%, transparent);
+    border: 1px solid color-mix(in srgb, var(--lens-text-primary) 9%, transparent);
+    border-radius: var(--lens-radius-xs);
+    color: var(--lens-text-primary);
+  }
+
   .lens-rail-muted {
     color: var(--lens-text-muted);
+  }
+
+  .lens-projects-rail .text-muted-foreground,
+  .lens-projects-rail .lens-rail-muted {
+    color: color-mix(in srgb, var(--lens-text-primary) 45%, transparent);
+  }
+
+  .lens-projects-rail .lens-rail-label:hover .text-muted-foreground,
+  .lens-projects-rail .lens-rail-label.bg-accent .text-muted-foreground,
+  .lens-projects-rail .lens-rail-label:hover .lens-rail-muted,
+  .lens-projects-rail .lens-rail-label[data-rail-active="true"] .lens-rail-muted {
+    color: color-mix(in srgb, var(--lens-text-primary) 80%, transparent);
   }
 
   .lens-rail-strong {
@@ -33,11 +94,16 @@
     );
   }
 
-  /* Tree/branch guide line. Base mirrors the old border-border/50|60
-     utilities; projects.css overrides the color (72% mix) inside the rail. */
+  /* Tree/branch guide line. */
   .lens-rail-branch {
     border-left: 1px solid
       color-mix(in srgb, var(--lens-border-subtle) 60%, transparent);
+  }
+
+  .lens-projects-rail .border-border\/50,
+  .lens-projects-rail .border-border\/60,
+  .lens-projects-rail .lens-rail-branch {
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 72%, transparent);
   }
 
   /* normal-case + tracking-normal pairing used by counters/meta text. */
@@ -1380,6 +1446,206 @@
     display: flex;
     align-items: center;
     gap: var(--lens-space-2);
+  }
+
+  /* Create Project modal surface & control variants (migrated from
+     src/app/styles/projects.css without !important, T-1730). */
+  .lens-create-project-modal {
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-create-project-body {
+    background: var(--lens-surface-panel-alt);
+  }
+
+  .lens-create-project-close {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-create-project-close:hover {
+    background: var(--lens-surface-control-hover);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-create-project-label {
+    display: block;
+    color: var(--lens-text-muted);
+    font-size: 0.875rem;
+    font-weight: 650;
+  }
+
+  .lens-create-project-sub-label {
+    color: var(--lens-text-muted);
+    letter-spacing: 0;
+  }
+
+  .lens-create-project-modal .lens-create-project-input {
+    border-color: transparent;
+    border-radius: var(--lens-radius-control);
+    background: var(--lens-surface-control-hover);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-create-project-modal .lens-create-project-input::placeholder {
+    color: var(--lens-text-muted);
+    opacity: 0.85;
+  }
+
+  .lens-create-project-modal .lens-create-project-input:focus {
+    border-color: var(--lens-accent-hover);
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--lens-accent-hover) 84%, transparent),
+      0 0 0 3px color-mix(in srgb, var(--lens-accent-hover) 16%, transparent);
+  }
+
+  .lens-add-path-button {
+    color: var(--lens-accent-hover);
+  }
+
+  .lens-add-path-button:hover {
+    color: color-mix(
+      in srgb,
+      var(--lens-accent-hover) 78%,
+      var(--lens-text-primary)
+    );
+  }
+
+  .lens-create-project-modal .lens-folder-field {
+    border-color: var(--lens-border-strong);
+    background: var(--lens-surface-control-hover);
+    box-shadow: inset 0 1px 0 var(--lens-border-subtle);
+  }
+
+  .lens-folder-header {
+    border-color: var(--lens-border-strong);
+    color: var(--lens-text-muted);
+    background: var(--lens-surface-control-hover);
+  }
+
+  .lens-folder-count {
+    background: var(--lens-border-strong);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-folder-sample-row,
+  .lens-folder-row {
+    border-color: transparent;
+    background: var(--lens-surface-panel);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-folder-row:hover {
+    border-color: var(--lens-border-strong);
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-create-project-modal .lens-folder-row input {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-create-project-modal .lens-folder-row input::placeholder {
+    color: var(--lens-text-faint);
+  }
+
+  .lens-folder-remove {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-folder-remove:hover {
+    color: var(--lens-danger);
+    background: color-mix(in srgb, var(--lens-danger) 10%, transparent);
+  }
+
+  .lens-create-project-modal .lens-folder-field textarea {
+    border-color: var(--lens-border-strong);
+    background: var(--lens-surface-control-hover);
+    color: var(--lens-text-muted);
+    box-shadow: none;
+  }
+
+  .lens-create-project-modal .lens-folder-field textarea::placeholder {
+    color: var(--lens-text-faint);
+  }
+
+  .lens-create-project-modal .lens-folder-field textarea:focus {
+    border-color: var(--lens-border-strong);
+    box-shadow: none;
+  }
+
+  .lens-create-project-section-title {
+    border-color: var(--lens-border-strong);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-project-swatch-active {
+    box-shadow:
+      0 0 0 2px var(--lens-surface-panel-alt),
+      0 0 0 4px var(--lens-accent-hover);
+  }
+
+  .lens-project-icon-option {
+    border-color: transparent;
+    background: var(--lens-surface-control-hover);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-project-icon-option:hover {
+    border-color: var(--lens-border-strong);
+    background: var(--lens-row-selected);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-project-icon-option-active {
+    border-color: var(--lens-accent);
+    background: var(--lens-accent-faint);
+    color: var(--lens-text-secondary);
+    box-shadow: 0 0 0 1px
+      color-mix(in srgb, var(--lens-accent) 55%, transparent);
+  }
+
+  .lens-create-project-footer {
+    border-color: var(--lens-border-strong);
+    background: var(--lens-surface-panel-alt);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-create-project-cancel {
+    height: 2.25rem;
+    border: 0;
+    border-radius: var(--lens-radius-control);
+    background: transparent;
+    padding: 0 0.75rem;
+    color: var(--lens-text-secondary);
+    font-size: 0.875rem;
+    font-weight: 650;
+  }
+
+  .lens-create-project-cancel:hover:not(:disabled) {
+    background: var(--lens-surface-control-hover);
+  }
+
+  .lens-create-project-modal .lens-create-project-submit {
+    height: 2.5rem;
+    border: 0;
+    border-radius: var(--lens-radius-control);
+    background: var(--lens-surface-control-hover);
+    padding: 0 0.875rem;
+    color: var(--lens-text-muted);
+    font-size: 0.875rem;
+    font-weight: 700;
+  }
+
+  .lens-create-project-modal .lens-create-project-submit:hover:not(:disabled) {
+    background: var(--lens-row-selected);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-create-project-modal .lens-create-project-submit:disabled {
+    cursor: not-allowed;
+    opacity: 0.72;
   }
 }
 

@@ -9,7 +9,7 @@
   container-type: inline-size;
   background: var(--lens-bg-primary);
   color: var(--lens-text-primary);
-  font-size: 13px;
+  font-size: 0.8125rem;
   line-height: 1.45;
 }
 .review-layer[data-notes-layout="floating"] {
@@ -50,7 +50,7 @@
 .review-count,
 .review-pages-count,
 .review-zoom {
-  font: 12px var(--lens-font-code);
+  font: 0.75rem var(--lens-font-code);
   white-space: nowrap;
   color: var(--lens-text-muted);
 }
@@ -146,7 +146,7 @@
 }
 .review-layer .review-segments button {
   padding: 0 7px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--lens-text-muted);
   white-space: nowrap;
   border-radius: var(--lens-radius-xs);
@@ -172,7 +172,7 @@
   flex-shrink: 0;
   min-height: 27px;
   padding: 3px 9px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 550;
   border: 1px solid var(--lens-border-subtle);
   border-radius: var(--lens-radius-control);
@@ -247,7 +247,7 @@
 .review-list h4 {
   padding: 12px 8px 4px;
   margin: 0;
-  font: 600 10.5px var(--lens-font-code);
+  font: 600 0.65625rem var(--lens-font-code);
   text-transform: uppercase;
   letter-spacing: 0.12em;
   color: var(--lens-text-muted);
@@ -275,7 +275,7 @@
   border-radius: var(--lens-radius-full);
   background: var(--lens-text-secondary);
   color: var(--lens-bg-primary);
-  font: 650 11px var(--lens-font-code);
+  font: 650 0.6875rem var(--lens-font-code);
 }
 .review-number[data-outdated="true"] {
   background: transparent;
@@ -303,7 +303,7 @@
   align-items: center;
   gap: 5px;
   color: var(--lens-text-muted);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
 }
 .review-row-meta {
   margin-top: 5px;
@@ -381,7 +381,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--lens-text-muted);
 }
 .review-card-head .review-icon {
@@ -406,7 +406,7 @@
   color: var(--lens-text-primary);
   box-shadow: var(--lens-shadow-popover);
   font: inherit;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 550;
   line-height: 1;
   cursor: pointer;
@@ -437,7 +437,7 @@
   border-radius: var(--lens-radius-control);
   background: var(--lens-bg-tertiary);
   color: var(--lens-text-secondary);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .review-change > span {
   flex: 1;
@@ -455,7 +455,7 @@
 }
 .review-entry small {
   color: var(--lens-text-muted);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .review-entry strong {
   color: var(--lens-text-secondary);
@@ -553,7 +553,7 @@
 .review-host-status {
   padding: 12px;
   color: var(--lens-text-muted);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .review-retry {
   background: transparent;
@@ -690,7 +690,7 @@
   padding: 0 5px;
   border: 1px solid var(--lens-border-subtle);
   border-radius: var(--lens-radius-full);
-  font: 10.5px/15px var(--lens-font-code);
+  font: 0.65625rem/1.429 var(--lens-font-code);
 }
 
 .review-avatar.review-avatar-human {
@@ -701,7 +701,7 @@
   background: var(--lens-surface-inset);
   border: 1px solid var(--lens-border-subtle);
   color: var(--lens-text-primary);
-  font-size: 9.5px;
+  font-size: 0.59375rem;
   font-weight: 600;
   line-height: 1;
   letter-spacing: -0.02em;
@@ -778,7 +778,7 @@
   border-radius: var(--lens-radius-pill);
   background: var(--lens-surface-inset);
   color: var(--lens-text-secondary);
-  font: 550 11px/16px var(--lens-font-code);
+  font: 550 0.6875rem/1.455 var(--lens-font-code);
   white-space: nowrap;
 }
 .review-not-sent-badge {
@@ -789,7 +789,7 @@
   border-radius: var(--lens-radius-full);
   background: var(--lens-warning-faint);
   color: var(--lens-warning);
-  font: 550 10.5px/16px var(--lens-font-code);
+  font: 550 0.65625rem/1.524 var(--lens-font-code);
   white-space: nowrap;
 }
 
@@ -830,20 +830,20 @@
 }
 .review-send-to {
   color: var(--lens-text-muted);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
 }
 .review-send-island .lens-comments-mention-chip {
   padding: 1px 6px 1px 3px;
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   white-space: nowrap;
 }
 .review-send-n {
-  font: 600 10.5px var(--lens-font-code);
+  font: 600 0.65625rem var(--lens-font-code);
   color: var(--lens-text-muted);
 }
 .review-send-why {
   color: var(--lens-warning);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   padding-right: 2px;
 }
 .review-send-island[data-state="sent"] {
@@ -872,7 +872,7 @@
 }
 .review-send-problem {
   color: var(--lens-warning);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   overflow-wrap: anywhere;
 }
 .review-send-done {
@@ -881,7 +881,7 @@
   gap: 5px;
   color: var(--lens-success, var(--lens-text-primary));
   font-weight: 550;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .review-send-spin {
   width: 13px;
@@ -969,7 +969,7 @@
   border: 1px solid var(--lens-border-default);
   border-radius: var(--lens-radius-full);
   color: var(--lens-text-muted);
-  font: 550 10.5px/16px var(--lens-font-code);
+  font: 550 0.65625rem/1.524 var(--lens-font-code);
   white-space: nowrap;
 }
 .review-card-head .review-not-sent-badge,

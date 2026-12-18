@@ -140,6 +140,7 @@ export function useBinaryFileEditing({
   fileVisitRef.current = fileVisit;
   const onDiscardRef = useRef(onDiscardBinaryFileEdit);
   onDiscardRef.current = onDiscardBinaryFileEdit;
+  const discardedGrantIdsRef = useRef<Set<string>>(new Set());
 
   const stateRef = useRef({
     editingPath,
@@ -183,7 +184,8 @@ export function useBinaryFileEditing({
   const discardGrantBestEffort = useCallback(
     (grantId: string, grantVisitId: string | null) => {
       const discarder = onDiscardRef.current;
-      if (!discarder || !grantId) return;
+      if (!discarder || !grantId || discardedGrantIdsRef.current.has(grantId)) return;
+      discardedGrantIdsRef.current.add(grantId);
       try {
         void Promise.resolve(discarder(grantId, grantVisitId)).catch(() => undefined);
       } catch {
@@ -248,7 +250,12 @@ export function useBinaryFileEditing({
         validationError,
         saveError,
         sessionId,
-        onDiscard: () => discardGrantBestEffort(activeGrantId, activeVisitId),
+        onDiscard: () => {
+          discardGrantBestEffort(activeGrantId, activeVisitId);
+          if (mountedRef.current && stateRef.current.binarySession?.grantId === activeGrantId) {
+            clearLocalEditState();
+          }
+        },
       });
     } else if (!isSurfacePreserving(surfaceId)) {
       clearRelocatedBinaryEditSnapshot(surfaceId);

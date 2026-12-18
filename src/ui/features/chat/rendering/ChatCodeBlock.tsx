@@ -3,6 +3,7 @@ import {
   isValidElement,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
@@ -21,7 +22,17 @@ import { javascript } from "@codemirror/lang-javascript";
 import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
 import type { Language } from "@codemirror/language";
-import { classHighlighter, highlightTree } from "@lezer/highlight";
+import { highlightTree } from "@lezer/highlight";
+import {
+  cachedLanguageSupport,
+  extractHighlightLanguage,
+  loadLanguageSupport,
+  syntaxLanguageForFence,
+} from "@/ui/features/editor/core/language";
+import {
+  lensCodeHighlighter,
+  styleForLensTokenClasses,
+} from "@/ui/features/editor/core/syntaxTokens";
 import {
   OperatorCodeRunButton,
   OperatorShellFence,
@@ -40,8 +51,6 @@ type HighlightRange = {
   from: number;
   to: number;
 };
-
-const ITALIC_FONT_STYLE = ["ital", "ic"].join("") as CSSProperties["fontStyle"];
 
 export function ChatCodeBlock(props: ChatCodeBlockProps) {
   const {
@@ -108,6 +117,44 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
     }
   };
 
+  const syntaxLang = syntaxLanguageForFence(languageName);
+  const [loadedLanguage, setLoadedLanguage] = useState<{
+    key: string;
+    language: Language;
+  } | null>(null);
+
+  const syncLanguage = useMemo(() => {
+    const eager = eagerLanguageForName(languageName);
+    if (eager) return eager;
+    if (!syntaxLang) return null;
+    return extractHighlightLanguage(cachedLanguageSupport(syntaxLang));
+  }, [languageName, syntaxLang]);
+
+  useEffect(() => {
+    if (!syntaxLang || syncLanguage) return;
+    let alive = true;
+    void loadLanguageSupport(syntaxLang)
+      .then((ext) => {
+        if (!alive) return;
+        const lang = extractHighlightLanguage(ext);
+        if (lang) setLoadedLanguage({ key: syntaxLang, language: lang });
+      })
+      .catch(() => {
+        // Unknown or failed grammar stays plain text.
+      });
+    return () => {
+      alive = false;
+    };
+  }, [syntaxLang, syncLanguage]);
+
+  const activeLanguage =
+    syncLanguage ?? (loadedLanguage && loadedLanguage.key === syntaxLang ? loadedLanguage.language : null);
+
+  const lines = useMemo(
+    () => highlightCodeLines(code, activeLanguage),
+    [code, activeLanguage],
+  );
+
   if (!dataBlock && !languageName) {
     return (
       <code className={className} {...codeProps}>
@@ -116,7 +163,6 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
     );
   }
 
-  const lines = highlightCodeLines(code, languageName);
   const gutterDigits = String(lines.length).length;
   const runLanguage = resolveOperatorRunLanguage(languageName, code);
 
@@ -181,11 +227,14 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
   );
 }
 
+/* Skip expensive parsing on extremely large blocks so long files stay responsive. */
+const MAX_HIGHLIGHT_CHARS = 120_000;
+
 /* Per-line highlight output: every fenced code-card renders a numbered gutter
  * (wire dcCodeBlock), so tokens are emitted line by line. A token that
  * spans a newline (block comments, template strings) is split across the
  * lines it covers. */
-function highlightCodeLines(code: string, languageName: string): ReactNode[][] {
+function highlightCodeLines(code: string, language: Language | null): ReactNode[][] {
   const lines: ReactNode[][] = [[]];
   let key = 0;
   const pushText = (text: string, className?: string) => {
@@ -199,7 +248,7 @@ function highlightCodeLines(code: string, languageName: string): ReactNode[][] {
           <span
             className={className}
             key={key++}
-            style={styleForTokenClasses(className)}
+            style={styleForLensTokenClasses(className)}
           >
             {part}
           </span>
@@ -210,12 +259,11 @@ function highlightCodeLines(code: string, languageName: string): ReactNode[][] {
     });
   };
 
-  const language = languageForName(languageName);
   const ranges: HighlightRange[] = [];
-  if (language) {
+  if (language && code.length <= MAX_HIGHLIGHT_CHARS) {
     highlightTree(
       language.parser.parse(code),
-      classHighlighter,
+      lensCodeHighlighter,
       (from, to, className) => {
         ranges.push({ className, from, to });
       },
@@ -280,82 +328,14 @@ function fileNameFromFence(
   return null;
 }
 
-function languageForName(name: string): Language | null {
+function eagerLanguageForName(name: string): Language | null {
   if (/^(js|javascript|jsx|mjs|cjs)$/.test(name)) {
     return javascript({ jsx: true }).language;
   }
-  if (/^(ts|typescript|tsx)$/.test(name)) {
+  if (/^(ts|typescript|tsx|mts|cts)$/.test(name)) {
     return javascript({ jsx: true, typescript: true }).language;
   }
-  if (/^(py|python)$/.test(name)) return python().language;
+  if (/^(py|python|pyi)$/.test(name)) return python().language;
   if (/^(md|markdown|mdx)$/.test(name)) return markdown().language;
   return null;
-}
-
-/* The wire's 12-role token map (dcCode): every role rides a --lens-syntax-*
- * token so themes restyle code wholesale. Order matters — a lezer span can
- * carry several tok-* classes (e.g. "tok-function tok-variableName"), and
- * the more specific role must win. */
-function styleForTokenClasses(className: string): CSSProperties | undefined {
-  const classes = new Set(className.split(/\s+/).filter(Boolean));
-  const style: CSSProperties = {};
-
-  if (classes.has("tok-comment")) {
-    style.color = "var(--lens-syntax-comment)";
-    style.fontStyle = ITALIC_FONT_STYLE;
-  } else if (classes.has("tok-keyword")) {
-    style.color = "var(--lens-syntax-keyword)";
-    style.fontWeight = 600;
-  } else if (classes.has("tok-tagName")) {
-    style.color = "var(--lens-syntax-tag)";
-    style.fontWeight = 600;
-  } else if (classes.has("tok-attributeName")) {
-    style.color = "var(--lens-syntax-attr)";
-  } else if (classes.has("tok-function")) {
-    style.color = "var(--lens-syntax-function)";
-    style.fontWeight = 500;
-  } else if (classes.has("tok-className") || classes.has("tok-typeName")) {
-    style.color = "var(--lens-syntax-type)";
-    style.fontWeight = 500;
-  } else if (classes.has("tok-propertyName")) {
-    style.color = "var(--lens-syntax-property)";
-  } else if (classes.has("tok-string") || classes.has("tok-string2")) {
-    style.color = "var(--lens-syntax-string)";
-  } else if (classes.has("tok-escape")) {
-    style.color = "var(--lens-syntax-escape)";
-  } else if (classes.has("tok-number")) {
-    style.color = "var(--lens-syntax-number)";
-  } else if (
-    classes.has("tok-bool") ||
-    classes.has("tok-atom") ||
-    classes.has("tok-null")
-  ) {
-    style.color = "var(--lens-syntax-const)";
-  } else if (classes.has("tok-variableName")) {
-    style.color = "var(--lens-syntax-plain)";
-  } else if (classes.has("tok-heading") || classes.has("tok-strong")) {
-    style.color = "var(--lens-text-primary)";
-    style.fontWeight = 700;
-  } else if (classes.has("tok-emphasis")) {
-    style.color = "var(--lens-text-secondary)";
-    style.fontStyle = ITALIC_FONT_STYLE;
-  } else if (classes.has("tok-link") || classes.has("tok-url")) {
-    style.color = "var(--lens-md-link)";
-  } else if (classes.has("tok-invalid")) {
-    style.color = "var(--lens-danger)";
-  } else if (classes.has("tok-meta")) {
-    style.color = "var(--lens-syntax-comment)";
-  } else if (
-    classes.has("tok-punctuation") ||
-    classes.has("tok-operator") ||
-    classes.has("tok-separator") ||
-    classes.has("tok-paren") ||
-    classes.has("tok-brace") ||
-    classes.has("tok-squareBracket") ||
-    classes.has("tok-angleBracket")
-  ) {
-    style.color = "var(--lens-syntax-punct)";
-  }
-
-  return Object.keys(style).length > 0 ? style : undefined;
 }

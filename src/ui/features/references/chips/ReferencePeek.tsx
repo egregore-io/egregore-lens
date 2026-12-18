@@ -31,7 +31,13 @@ import { usePhoneLayout, usePhonePeekGesture } from "@/ui/design/utils/phonePeek
 import type { DiscussionReference } from "./discussionReference";
 import { PeekReplyProvider } from "./peekReplyDraft";
 import {
+  resolvePeekOwnerForReferenceKind,
+  subscribePeekRegistry,
+  type PeekProtocolTarget,
+} from "../peekProtocol";
+import {
   hasScopedChannelPeekSession,
+  parseScopedReferenceKindOwner,
   scopedPeekKey,
   subscribeScopedReferences,
   type Reference,
@@ -58,7 +64,9 @@ export type PeekTarget =
       state?: string;
     }
   /** A person or agent the app names without a Nexus identity here (an assignee): its name, and what it is to this place. */
-  | { kind: "person"; name: string; role?: string; projectId?: string | null; scope?: ReferenceScope | null; state?: string };
+  | { kind: "person"; name: string; role?: string; projectId?: string | null; scope?: ReferenceScope | null; state?: string }
+  /** Shared peek protocol target (T-1739): resolved via the registered plugin/built-in PeekProvider. */
+  | { kind: "protocol"; target: PeekProtocolTarget; scope: ReferenceScope | null };
 
 export const PEEK_OPEN_DELAY_MS = 350;
 export const PEEK_CLOSE_DELAY_MS = 150;
@@ -78,6 +86,7 @@ function phonePeekKey(target: PeekTarget): string | undefined {
     case "discussion": return key(target.discussion.projectId, target.discussion.ownerId, target.discussion.threadId);
     case "question": return key(target.ownerKey, target.setId, target.questionId);
     case "person": return key(target.projectId, target.scope?.gateway, target.name);
+    case "protocol": return key(target.target.plugin, target.target.kind, target.target.id, target.target.nodeId, target.scope?.gateway, target.scope?.projectId);
   }
 }
 
@@ -176,7 +185,7 @@ const loadPeekCards = async () => {
   return cards;
 };
 const LazyPeekCard = lazy(loadPeekCards);
-function PhonePeekCard(props: ComponentProps<typeof LazyPeekCard>) {
+function WarmPeekCard(props: ComponentProps<typeof LazyPeekCard>) {
   // Keep the component type for this visit. Switching from lazy to warm on
   // a focus render can replace the pressed button before its click arrives.
   const [Card] = useState(() => warmCard ?? LazyPeekCard);
@@ -281,15 +290,29 @@ export function ReferencePeek({
   );
   const isChannelPeek = useSyncExternalStore(subscribeChannelSession, readChannelSession, readChannelSession);
   const opensFullOnHover = isAgentPeek || isChannelPeek;
-  const interactive = target.kind === "ticket" || target.kind === "decision" || target.kind === "question" || isAgentPeek || isChannelPeek;
+  const isScopedProtocol = useSyncExternalStore(
+    target.kind === "scoped" ? subscribePeekRegistry : NO_SUBSCRIPTION,
+    useCallback(() => {
+      if (target.kind !== "scoped") return false;
+      const parsed = parseScopedReferenceKindOwner(target.reference.kind);
+      return Boolean(parsed && resolvePeekOwnerForReferenceKind(parsed.pluginId, parsed.localKind));
+    }, [target]),
+    useCallback(() => {
+      if (target.kind !== "scoped") return false;
+      const parsed = parseScopedReferenceKindOwner(target.reference.kind);
+      return Boolean(parsed && resolvePeekOwnerForReferenceKind(parsed.pluginId, parsed.localKind));
+    }, [target]),
+  );
+  const isProtocolPeek = target.kind === "protocol" || isScopedProtocol;
+  const interactive = target.kind === "ticket" || target.kind === "decision" || target.kind === "question" || isAgentPeek || isChannelPeek || isProtocolPeek;
   const [userPinned, setUserPinned] = useState(false);
   const pinned = phone || userPinned || (opensFullOnHover ? editing : interactive && (popout || discussionOpen || actionOpen || expanded || editing));
   const togglePin = useCallback(() => {
     setUserPinned((value) => !value);
   }, []);
   const peekPinValue = useMemo(
-    () => (isAgentPeek ? { pinned: userPinned, togglePin } : null),
-    [isAgentPeek, togglePin, userPinned],
+    () => (isAgentPeek || isProtocolPeek ? { pinned: userPinned, togglePin } : null),
+    [isAgentPeek, isProtocolPeek, togglePin, userPinned],
   );
   const content = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -457,6 +480,7 @@ export function ReferencePeek({
     return card !== null && !card.contains(content.current);
   };
   const beginVisit = (event: SyntheticEvent<HTMLElement>) => {
+    warmPeekCards();
     if (!anotherPinned(event.currentTarget)) setTrigger(event.currentTarget);
   };
   const escape = (event: { preventDefault(): void; stopPropagation(): void }) => {
@@ -625,7 +649,7 @@ export function ReferencePeek({
         {frameContent(body)}
       </HoverCardContent>
   );
-  const PeekCard = phone ? PhonePeekCard : LazyPeekCard;
+  const PeekCard = WarmPeekCard;
   const preview = open ? (
     target.kind === "scoped" && target.style === "channel" ? (
       <Suspense fallback={phone ? frame(<div className="lens-peek-loading" aria-hidden="true" />) : null}>

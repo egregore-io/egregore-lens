@@ -88,6 +88,12 @@ const MARKERS = [
     owner: "Phase 8 / Phase 9",
     scopes: ["src/ui/extensions/projects-dashboard"],
     pattern: /window\.dispatchEvent/,
+    // T-1728: Cross-surface usage strip preference updates live in the owning
+    // Usage port (`src/ports/usage/UsagePort.ts` -> `usageStripPreferenceStore.ts`
+    // in-process listener set + cross-window `storage` events). Intentional
+    // local window invalidation for Projects Home Refresh lives at the owning
+    // extension-runtime host seam (`requestProjectsHomeRefresh` in
+    // `src/stores/extensions/extensionRuntime.ts`, re-exported via `host.ts`).
     baseline: 0,
   },
 ];

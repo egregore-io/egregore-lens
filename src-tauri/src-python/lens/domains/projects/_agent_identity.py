@@ -34,11 +34,11 @@ EMPTY_LIVE_SNAPSHOT = LiveAgentSnapshot()
 
 def is_durable_agent_id(value: str | None) -> bool:
     """True when ``value`` is an explicit durable Nexus agent identity."""
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str) or len(value) <= 4:
         return False
-    if any(ch.isspace() for ch in value):
+    if not (value.startswith("agt_") or value.startswith("a_s_")):
         return False
-    return (value.startswith("agt_") and len(value) > 4) or (value.startswith("a_s_") and len(value) > 4)
+    return not any(ch.isspace() for ch in value)
 
 
 def _is_human_member(member: dict[str, Any]) -> bool:

@@ -10,6 +10,7 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   CircleHelp,
@@ -28,8 +29,6 @@ import {
 } from "lucide-react";
 import type { WaitingAgentRequest } from "@/ports/attention";
 import type { ControlRequestContract } from "@/ui/workbench/contracts/types";
-import type { NeedsYouItem, NeedsYouResolveResult } from "@/runtime/implementations/tauriDomains";
-import { fireUserAction } from "@/stores/userActions/userActionErrors";
 import { LoadingPlaceholder, StatusBadge } from "@/ui/design/patterns";
 import { Button, IconButton, Identicon } from "@/ui/design/primitives";
 import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
@@ -37,22 +36,25 @@ import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { requestPluginSurfaceOpen } from "@/plugin/registerManifestPlugins";
 import {
-  useHeldControlPressGuard,
-  WaitingControlRequest,
-} from "@/ui/features/chat/composer/AuxiliaryChatBar";
-import {
   ASK_USER_ELEMENT_TYPE,
   askUserElementType,
+  ChatRowRevealContext,
+  fireUserAction,
+  InteractiveElementCard,
+  PhoneNotificationOptIn,
   useAskUserState,
+  useHeldControlPressGuard,
+  usePhoneNeedsYouPush,
+  WaitingControlRequest,
   type AskUserElementPayload,
-} from "@/ui/features/chat/askUser/AskUserElement";
-import type { AskUserSet } from "@/ui/features/chat/askUser/askUserModel";
-import { InteractiveElementCard } from "@/ui/features/chat/interactive/InteractiveElementFrame";
-import type { InteractiveElementInstance } from "@/ui/features/chat/interactive/interactiveElementRegistry";
-import { ChatRowRevealContext, type ChatRowReveal } from "@/ui/features/chat/lens-copilot/revealChatRow";
+  type AskUserSet,
+  type ChatRowReveal,
+  type InteractiveElementInstance,
+  type NeedsYouItem,
+  type NeedsYouResolveResult,
+} from "@/ui/extensions/host";
 import { askUserSetOf, useNeedsYouAnswerDoor } from "./needsYouAskUser";
 import { useNeedsYouQueue, type NeedsYouNotice, type NeedsYouQueue } from "./useNeedsYouQueue";
-import "@/ui/features/attention/waitingAgentRequests.css";
 import "./projects-dashboard.css";
 import "./needsYouBadge.css";
 
@@ -113,6 +115,51 @@ export function mergeNeedsYouEntries(
     ...requests.map((request) => ({ key: `waiting:${request.key}`, source: "waiting" as const, request, openedAtMs: request.openedAtMs })),
   ];
   return entries.sort((a, b) => a.openedAtMs - b.openedAtMs);
+}
+
+// Keep the sheet oldest-first. Select a blocking prompt, then the nearest
+// expiring question, otherwise the oldest item. Ties retain queue order.
+export function phoneLead(entries: readonly NeedsYouEntry[]) {
+  let lead = entries[0];
+  let earliest = Infinity;
+  for (const entry of entries) {
+    if (entry.source === "waiting") return entry;
+    const expires = entry.item.conversation?.ask_user?.expires_at;
+    if (expires && expires > 0 && toMs(expires) < earliest) {
+      earliest = toMs(expires);
+      lead = entry;
+    }
+  }
+  return lead;
+}
+
+const facets = Array.from({ length: 24 }, (_, index) => {
+  const t = index / 23;
+  return `M ${187 + t * 140} -10 L ${288 + t * 32} ${48 - 54 * t} L 399 ${-15 + 97 * t}`;
+}).join(" ");
+
+function PhoneRequestStrip({ entry, total, now, onOpen }: {
+  entry: NeedsYouEntry; total: number; now: number; onOpen(): void;
+}) {
+  const name = entry.source === "waiting" ? entry.request.agent.name : entry.item.agent_name;
+  const title = entry.source === "waiting" ? entry.request.title : entry.item.reason;
+  const age = shortAge(entry.openedAtMs, now);
+  return (
+    <button type="button" className="lens-request-strip" aria-haspopup="dialog"
+      aria-label={`Needs you: ${total} · ${name ? name + " · " : ""}${title} · ${age}`} onClick={onOpen}>
+      <svg className="lens-request-facets" aria-hidden="true" viewBox="0 0 390 44" preserveAspectRatio="none">
+        <path d={facets} />
+      </svg>
+      <svg className="lens-request-sweep" aria-hidden="true">
+        <rect x="0.8" y="0.8" width="100%" height="100%" pathLength="100" />
+      </svg>
+      <span className="lens-request-count"><b>{total}</b>{total === 1 ? "needs" : "need"} you</span>
+      {name && <span className="lens-request-avatar" aria-hidden="true"><Identicon seed={name} /></span>}
+      <span className="lens-request-summary">{name && <><b>{name}</b> · </>}{title}</span>
+      <span className="lens-request-age">{age}</span>
+      <ChevronDown size={15} aria-hidden="true" />
+    </button>
+  );
 }
 
 function useAgeClock(active: boolean) {
@@ -544,7 +591,7 @@ const CORNER_REACH = 48;
 /**
  * The chat whose composer sits in the window's bottom-right corner keeps 28px
  * clear under it, always, so the pill never covers Send and nothing jumps when
- * items come and go. Desktop only: on a phone the pill sits above the bottom bar.
+ * items come and go. Desktop only. Phones reserve a row below the header.
  */
 function useCornerComposerClearance(enabled: boolean) {
   useEffect(() => {
@@ -653,7 +700,7 @@ export function NeedsYouBadge({ requests }: { requests: readonly WaitingAgentReq
     return () => window.clearTimeout(timer);
   }, [held]);
   const active = held?.entry ?? entries[index] ?? null;
-  const now = useAgeClock(open);
+  const now = useAgeClock(open || (phone && total > 0));
 
   const close = useCallback(() => {
     setHeld(null);
@@ -679,12 +726,29 @@ export function NeedsYouBadge({ requests }: { requests: readonly WaitingAgentReq
     setHeld(null);
     setActiveKey(entries[at]?.key ?? null);
   };
+  const openPanelForItem = useCallback((itemId: string | null) => {
+    const current = entriesRef.current;
+    const requestedKey = itemId ? `item:${itemId}` : null;
+    setActiveKey(requestedKey ?? current[0]?.key ?? null);
+    setHeld(null);
+    setCue(null);
+    setOpen(true);
+  }, []);
+  usePhoneNeedsYouPush(
+    phone,
+    total,
+    queue.state === "ready",
+    openPanelForItem,
+    queue.refetch,
+  );
+  const lead = phone ? phoneLead(entries) : undefined;
   const openPanel = () => {
     const cued = cue?.key ? entries.find((entry) => entry.key === cue.key) : undefined;
-    setActiveKey((cued ?? entries[0])?.key ?? null);
+    setActiveKey((lead ?? cued ?? entries[0])?.key ?? null);
     setCue(null);
     setOpen(true);
   };
+
 
   if (queue.state === "unavailable" && requests.length === 0) return null;
   if (!open && total === 0) return null;
@@ -706,14 +770,20 @@ export function NeedsYouBadge({ requests }: { requests: readonly WaitingAgentReq
   );
   const switcher = total > 1 ? <Switcher entries={entries} index={index} onSelect={select} /> : null;
 
-  if (open && phone) {
+  if (phone) {
     return (
-      <PhoneSheet label="Needs you" subtitle={`${total} · oldest first`} onClose={close}>
-        <div className="lens-needs-you-sheet">
-          {body}
-          {switcher}
-        </div>
-      </PhoneSheet>
+      <>
+        {lead && <PhoneRequestStrip entry={lead} total={total} now={now} onOpen={openPanel} />}
+        {open && (
+          <PhoneSheet label="Needs you" subtitle={`${total} · oldest first`} onClose={close}>
+            <div className="lens-needs-you-sheet">
+              {body}
+              {switcher}
+              <PhoneNotificationOptIn />
+            </div>
+          </PhoneSheet>
+        )}
+      </>
     );
   }
   if (open) {
@@ -722,7 +792,6 @@ export function NeedsYouBadge({ requests }: { requests: readonly WaitingAgentReq
         className="lens-projects-home-panel lens-needs-you-panel"
         role="dialog"
         aria-labelledby="lens-needs-you-title"
-        data-phone={phone || undefined}
       >
         <PanelHeader count={total} onClose={close} />
         {body}
@@ -738,7 +807,6 @@ export function NeedsYouBadge({ requests }: { requests: readonly WaitingAgentReq
       type="button"
       className="lens-needs-you-pill"
       data-solo={solo ? "true" : undefined}
-      data-phone={phone || undefined}
       aria-label={solo ? `Needs you: ${solo.label}` : `Needs you: ${total} items`}
       aria-haspopup="dialog"
       onClick={openPanel}

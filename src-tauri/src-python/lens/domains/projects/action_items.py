@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from typing import Any, TYPE_CHECKING
 
 from lens.domains.projects import board_lane
+from lens.domains.projects._agent_identity import is_durable_agent_id as _is_durable_agent_id
 from lens.domains.projects.action_board_rules import ID_MAX, has_control_character, single_line_text
 from lens.domains.comments import lifecycle
 from lens.domains.projects.action_column_rules import ColumnsCache, completion_after, item_scope
@@ -159,7 +160,6 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     raw_assignee_type = str(assignee.get("type") or "user").strip().lower()
     if raw_assignee_type == "agent":
         raw_assignee_type = "profile"
-    from lens.domains.projects._agent_identity import is_durable_agent_id as _is_durable_agent_id
     if assignee_id and _is_durable_agent_id(assignee_id) and raw_assignee_type in ("", "user", "profile"):
         raw_assignee_type = "profile"
     item["assignee"] = {

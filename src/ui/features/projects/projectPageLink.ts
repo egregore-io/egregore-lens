@@ -1,5 +1,5 @@
 // Navigation and backend-verified resolution for Nerve Center project/page links.
-import { readProjectDoc, type ProjectDoc } from "@/runtime/implementations/tauriDomains";
+import type { LensProjectsRuntime } from "@/runtime";
 import { isPhoneWorkbench, setPhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
 import { closeRailPeek } from "@/stores/workbench/railShell";
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
@@ -38,24 +38,27 @@ export type ProjectPageNavigator = Readonly<{
   to(ref: ReturnType<typeof projectsDashboardViewRef>): void;
 }>;
 
-export type ProjectDocReader = (
-  projectId: string,
-  kind: string,
-  slug: string,
-) => Promise<ProjectDoc>;
+/**
+ * The active runtime's project page reader (`runtime.projects.readDoc`). The
+ * host boundary supplies it; there is no concrete-runtime default, so a
+ * substitute runtime is never skipped.
+ */
+export type ProjectDocReader = LensProjectsRuntime["readDoc"];
 
 /**
  * Verify that `rawPath` is actually a Nerve Center page owned by the named
  * project (by matching `doc.path` from `projects.project_doc_read`). Fails
- * closed (returns `null`) for unrelated repos or missing pages.
+ * closed (returns `null`) for unrelated repos, missing pages, or when no
+ * runtime reader was supplied.
  */
 export async function resolveProjectPageFromFilePath(
   rawPath: string,
-  options?: { readDoc?: ProjectDocReader },
+  options: { readDoc?: ProjectDocReader | null },
 ): Promise<ResolvedProjectPage | null> {
   const candidate = parseProjectDataFilePath(rawPath);
   if (!candidate) return null;
-  const readDoc = options?.readDoc ?? readProjectDoc;
+  const readDoc = options.readDoc;
+  if (!readDoc) return null;
   try {
     const doc = await readDoc(candidate.projectId, candidate.kind, candidate.slug);
     if (!doc || typeof doc.path !== "string") return null;
@@ -132,7 +135,7 @@ export async function openProjectPageFromFilePath(
   rawPath: string,
   options: {
     navigation?: ProjectPageNavigator | null;
-    readDoc?: ProjectDocReader;
+    readDoc?: ProjectDocReader | null;
   },
 ): Promise<boolean> {
   if (!options.navigation) return false;

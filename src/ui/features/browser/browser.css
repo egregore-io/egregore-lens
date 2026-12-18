@@ -127,7 +127,7 @@
 
 .browser-web-tab-shell {
   flex: 0 0 auto;
-  max-width: min(180px, 100%);
+  max-width: min(11.25rem, 100%);
   border-radius: var(--lens-radius-sm);
 }
 

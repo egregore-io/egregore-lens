@@ -373,15 +373,45 @@
   }
 
   .lens-chat-quote-text {
-    display: -webkit-box;
-    overflow: hidden;
+    min-width: 0;
+    margin: 0;
     color: var(--lens-text-secondary);
     font-size: var(--lens-text-sm);
     line-height: 1.5;
     overflow-wrap: anywhere;
-    white-space: pre-wrap;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 6;
+    white-space: normal;
+  }
+
+  /* T-1798: quoted words are Markdown, set in the card's quieter type. */
+  .lens-chat-quote-markdown.markdown-body {
+    color: inherit;
+    font-size: inherit;
+    line-height: inherit;
+  }
+
+  .lens-chat-quote-markdown :is(p, ul, ol, pre, blockquote, table) {
+    margin-block: 0 var(--lens-space-1);
+  }
+
+  .lens-chat-quote-markdown :is(p, ul, ol, pre, blockquote, table):last-child {
+    margin-block-end: 0;
+  }
+
+  .lens-chat-quote-markdown li {
+    margin-block-start: var(--lens-space-1);
+  }
+
+  .lens-chat-quote-markdown li:first-child {
+    margin-block-start: 0;
+  }
+
+  /* Text before a run of cards keeps the same gap the cards keep after. */
+  :is(.lens-chat-user-text, .lens-chat-segment-text) + .lens-chat-quotes {
+    margin-top: var(--lens-space-2);
+  }
+
+  .lens-chat-quotes:last-child {
+    margin-bottom: 0;
   }
 
   /* ── v23 A-097..A-099: whole-message Reply chip + sent reply header ──── */

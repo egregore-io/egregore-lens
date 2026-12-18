@@ -123,11 +123,13 @@ vi.mock("@/ui/features/chat/ChatPanel", () => ({
   ChatPanel: ({
     contract,
     header,
+    composer,
   }: {
     contract: { messages?: Array<{ id: string; body: string }> };
     header?: React.ReactNode;
+    composer?: React.ReactNode;
   }) => (
-    <div data-testid="mock-chat-panel">
+    <div data-testid="mock-chat-panel" data-has-composer={composer != null ? "true" : "false"}>
       {header}
       <ul data-testid="mock-chat-messages">
         {(contract?.messages ?? []).map((msg) => (
@@ -343,6 +345,8 @@ describe("local chat cache and reconciliation", () => {
       "second message",
     ]);
     expect(screen.getByTestId("nexus-cached-history-banner").textContent).toMatch(/Cached/i);
+    // T-1810: desktop has no phone link to wait for: the cached chat stays read-only.
+    expect(screen.getByTestId("mock-chat-panel").dataset.hasComposer).toBe("false");
 
     // Gateway comes back with a rotated sourceGeneration ("gen-2"), one edited message, and one new message.
     h.setGatewayDown(false);
@@ -499,6 +503,8 @@ describe("local chat cache and reconciliation", () => {
       "channel update",
     ]);
     expect(screen.getByTestId("nexus-cached-history-banner").textContent).toMatch(/Cached/i);
+    // T-1810: the cached chat keeps its composer while the phone reconnects, so Send can hold.
+    expect(screen.getByTestId("mock-chat-panel").dataset.hasComposer).toBe("true");
 
     // Gateway recovers -> phone WebSocket reconnects -> reconciles cleanly with no duplicates.
     h.setMobileDisconnect(false);

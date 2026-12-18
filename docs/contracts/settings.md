@@ -201,10 +201,41 @@ the page, section and project, and reveals the row.
 
 `scope: "project"` adds a host **Project** picker under the page title (from
 the runtime projects list; it defaults to the first project and remembers the
-last one). The page gets `contract.params.projectId` and keeps a separate last
-section per project. Per triage's working default (b), roles, team rules and
-Board sync stay global for now and must not use this scope until T-1769 and
-T-1770 land.
+last one). Plugin surfaces get `contract.params.projectId`; native pages get
+the `projectId` prop. The page keeps a separate last section per project.
+Team rules and Board sync stay global for now (triage's working default (b));
+job roles are per project since T-1769 (see below).
+
+A deep link that names a project (`?project=<id>`) selects that project before
+the target resolves. On a project-scoped page it keeps a row the registry does
+not list yet, because a page may declare rows per project and that project's
+rows may not be loaded; the reveal gives up quietly if the row never renders.
+
+### Moved pages
+
+A removed page id redirects to its replacement: deep links, palette entries
+and a stale `setSection(<old id>)` land on the new page, and old row ids map to
+new ones (`settingsLinks.ts`, `redirectLegacySettingsTarget`). The only entry
+today is the global Job roles page: `job-roles` -> `project-job-roles`
+(`job-roles` -> `roles`, `new-role` -> `add-role`, `reset-defaults` ->
+`reset-defaults`). A project-scoped target keeps the current (last) project.
+
+### Worked example: per-project Job roles (T-1768)
+
+`core.project-job-roles` is a native Lens page (`owner: "core"`, rail "Job
+roles" under Lens, `scope: "project"`, page id `project-job-roles`). One
+section, `roles` ("Role library"), with rows `roles`, `add-role`,
+`reset-defaults` and one `role-<id>` row per role of the picked project. The
+row list re-registers when the picked project or its roles change, reading
+only that project's cached roles. The page hydrates only the picked project
+(`hydrateProjectJobRoles`) and writes through the per-project role API from
+T-1769; `useJobRoles()` stays for non-project callers. Role assignment lives in
+the project's Team (T-1770): deleting a role retires its id in that project, so
+members holding it show as Unassigned there and nowhere else.
+
+```ts
+openSettingsLink(`lens://settings/project-job-roles/roles/role-designer?project=${projectId}`);
+```
 
 ### Manifest sections and rows (T-1788)
 

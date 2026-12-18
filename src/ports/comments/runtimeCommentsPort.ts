@@ -440,12 +440,18 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
 }
 
 /** The runtime comments port, or `null` outside a runtime. */
+const runtimeCommentsPorts = new WeakMap<CommentsRuntime, CommentsPort>();
+
 export function useRuntimeCommentsPort(): CommentsPort | null {
   const runtime = useLensRuntimeOptional();
-  return useMemo(
-    () => (runtime ? createRuntimeCommentsPort(runtime.comments) : null),
-    [runtime],
-  );
+  return useMemo(() => {
+    if (!runtime) return null;
+    const existing = runtimeCommentsPorts.get(runtime.comments);
+    if (existing) return existing;
+    const created = createRuntimeCommentsPort(runtime.comments);
+    runtimeCommentsPorts.set(runtime.comments, created);
+    return created;
+  }, [runtime]);
 }
 
 function subjectKey(subject: CommentSubjectInput): string {

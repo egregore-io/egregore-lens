@@ -28,7 +28,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from lens.json_safety import to_jsonable, transport_truncation_marker
+from lens.json_safety import JsonReadyDict, to_jsonable, transport_truncation_marker
 from lens.trace_context import (
     emit_lens_nexus_event,
     new_trace_id,
@@ -535,8 +535,8 @@ async def read_stdin(app_handle: ElectronAppHandle) -> None:
 
 
 async def main() -> None:
-    from lens.runtime.app import construct_services
-    from lens.runtime.command import _REGISTRY
+    from lens.runtime.app import construct_services_fast
+    from lens.runtime.command import _REGISTRY, ensure_domain_loaded
 
     # Dev forensics: `kill -USR1 <sidecar pid>` dumps every thread's stack to
     # stderr (→ the Electron log). ptrace is scoped on this box, so py-spy
@@ -552,19 +552,57 @@ async def main() -> None:
 
     loop = asyncio.get_running_loop()
     board_delivery.set_host_async_loop(loop)
-    construct_services()  # populate the command registry
-    _maybe_trim_allocator(force=True)
-    logger.info("[electron-bridge] ready — %d commands registered", len(_REGISTRY))
+    # T-1824: bridge-first boot — register instant kernel doors + lazy loaders
+    # so read_stdin accepts first-paint RPCs immediately, then warm remaining
+    # domains and plugins in the background.
+    warmup_domains, lazy_plugins = construct_services_fast()
+    logger.info(
+        "[electron-bridge] ready — %d eager commands registered (%d lazy domains queued)",
+        len(_REGISTRY),
+        len(warmup_domains),
+    )
     app_handle = ElectronAppHandle()
-    try:
-        from lens.domains.projects.role_skills import ensure_default_team_rules
-
-        ensure_default_team_rules()
-    except Exception:  # noqa: BLE001 - starter rules seed is best-effort
-        logger.warning("[electron-bridge] could not seed default team-rules.md", exc_info=True)
-    await _start_comment_reply_door(app_handle)
-    await _start_mcp_hub_providers(app_handle)
+    # Start serving stdin RPCs immediately (T-373 / T-1824); run non-blocking
+    # background startup chores (domain/plugin warmup, board scheduler, starter
+    # rules, reply door, MCP hub providers) concurrently so first UI paint never
+    # waits on unused services or subprocess startup.
     stdin_task = asyncio.create_task(read_stdin(app_handle), name="electron-bridge-stdin")
+
+    async def _deferred_startup() -> None:
+        # Yield once so immediate first-paint RPCs get the event loop first.
+        await asyncio.sleep(0)
+        failed_warmup: list[str] = []
+        for domain in warmup_domains:
+            try:
+                await asyncio.to_thread(ensure_domain_loaded, domain)
+            except Exception:  # noqa: BLE001 - isolated lazy warmup failure
+                logger.warning("[electron-bridge] lazy warmup failed for domain=%s; will retry", domain, exc_info=True)
+                failed_warmup.append(domain)
+            await asyncio.sleep(0)
+        for domain in failed_warmup:
+            try:
+                await asyncio.to_thread(ensure_domain_loaded, domain)
+            except Exception:  # noqa: BLE001
+                logger.warning("[electron-bridge] lazy warmup retry failed for domain=%s", domain, exc_info=True)
+            await asyncio.sleep(0)
+        try:
+            await asyncio.to_thread(lazy_plugins.reconcile_once)
+        except Exception:  # noqa: BLE001
+            logger.warning("[electron-bridge] plugin reconcile failed", exc_info=True)
+        try:
+            board_scheduler.start_board_scheduler()
+        except Exception:  # noqa: BLE001
+            logger.warning("[electron-bridge] board scheduler startup failed", exc_info=True)
+        try:
+            from lens.domains.projects.role_skills import ensure_default_team_rules
+
+            await asyncio.to_thread(ensure_default_team_rules)
+        except Exception:  # noqa: BLE001 - starter rules seed is best-effort
+            logger.warning("[electron-bridge] could not seed default team-rules.md", exc_info=True)
+        await _start_comment_reply_door(app_handle)
+        await _start_mcp_hub_providers(app_handle)
+
+    startup_task = asyncio.create_task(_deferred_startup(), name="electron-bridge-startup")
     installed_signals: list[int] = []
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
@@ -577,6 +615,12 @@ async def main() -> None:
     except asyncio.CancelledError:
         logger.info("[electron-bridge] shutdown signal received; draining providers")
     finally:
+        if not startup_task.done():
+            startup_task.cancel()
+            try:
+                await startup_task
+            except (asyncio.CancelledError, Exception):
+                pass
         for sig in installed_signals:
             try:
                 loop.remove_signal_handler(sig)
@@ -694,7 +738,48 @@ def write_line(payload: dict[str, Any]) -> None:
     _note_large_payload(encoded_len)
 
 
+_STANDARD_OK_RESPONSE_KEYS = frozenset({"type", "id", "ok", "result"})
+
+
 def _encode_compacted(payload: dict[str, Any]) -> str:
+    # Fast path for cached JsonReadyDict responses: memoize the compacted result
+    # JSON string keyed on the active bridge limits so warm full-board reads skip
+    # both compact_for_bridge() and json.dumps() (T-373).
+    result = payload.get("result")
+    if (
+        type(result) is JsonReadyDict
+        and payload.get("type") == "response"
+        and payload.get("ok") is True
+        and _STANDARD_OK_RESPONSE_KEYS.issuperset(payload.keys())
+    ):
+        limits_key = (MAX_BRIDGE_STRING_CHARS, MAX_BRIDGE_LIST_ITEMS, MAX_BRIDGE_DEPTH)
+        cached_pair = result._bridge_encoded_cache
+        cached_json = cached_pair[1] if cached_pair is not None and cached_pair[0] == limits_key else None
+        if cached_json is None:
+            compacted_result = compact_for_bridge(
+                result,
+                max_string_chars=MAX_BRIDGE_STRING_CHARS,
+                max_list_items=MAX_BRIDGE_LIST_ITEMS,
+                depth=1,
+            )
+            candidate_json = json.dumps(compacted_result, separators=(",", ":"))
+            if len(candidate_json) <= MAX_BRIDGE_LINE_CHARS - 256:
+                result._bridge_encoded_cache = (limits_key, candidate_json)
+                cached_json = candidate_json
+        if cached_json is not None:
+            encoded_id = json.dumps(
+                compact_for_bridge(
+                    payload.get("id"),
+                    max_string_chars=MAX_BRIDGE_STRING_CHARS,
+                    max_list_items=MAX_BRIDGE_LIST_ITEMS,
+                    depth=1,
+                ),
+                separators=(",", ":"),
+            )
+            line = f'{{"type":"response","id":{encoded_id},"ok":true,"result":{cached_json}}}'
+            if len(line) <= MAX_BRIDGE_LINE_CHARS:
+                return line
+
     compacted = compact_for_bridge(payload)
     encoded = json.dumps(compacted, separators=(",", ":"))
     if len(encoded) > MAX_BRIDGE_LINE_CHARS:
@@ -737,22 +822,65 @@ def compact_for_bridge(
         return {"lens_truncated": True, "reason": "max_bridge_depth"}
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    if isinstance(value, BaseModel):
-        return compact_for_bridge(value.model_dump(), max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1)
     if isinstance(value, str):
         if len(value) <= max_string_chars:
             return value
         head = value[:max_string_chars]
         return f"{head}{transport_truncation_marker(len(value) - max_string_chars)}"
     if isinstance(value, list):
-        out = [compact_for_bridge(item, max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1) for item in value[:max_list_items]]
-        if len(value) > max_list_items:
+        truncated_list = len(value) > max_list_items
+        limit = max_list_items if truncated_list else len(value)
+        changed = truncated_list
+        out: list[Any] | None = None
+        next_depth = depth + 1
+        for idx in range(limit):
+            item = value[idx]
+            compacted_item = compact_for_bridge(
+                item,
+                max_string_chars=max_string_chars,
+                max_list_items=max_list_items,
+                depth=next_depth,
+            )
+            if not changed and compacted_item is not item:
+                changed = True
+                out = list(value[:idx])
+            if changed:
+                if out is None:
+                    out = list(value[:idx])
+                out.append(compacted_item)
+        if not changed:
+            return value
+        assert out is not None
+        if truncated_list:
             out.append({"lens_truncated": True, "reason": "max_bridge_list_items", "remaining_items": len(value) - max_list_items})
         return out
+    if isinstance(value, dict):
+        changed = False
+        out_dict: dict[str, Any] | None = None
+        next_depth = depth + 1
+        for k, v in value.items():
+            sk = k if type(k) is str else str(k)
+            compacted_v = compact_for_bridge(
+                v,
+                max_string_chars=max_string_chars,
+                max_list_items=max_list_items,
+                depth=next_depth,
+            )
+            if not changed and (sk is not k or compacted_v is not v):
+                changed = True
+                out_dict = {}
+                for prev_k, prev_v in value.items():
+                    if prev_k is k:
+                        break
+                    out_dict[prev_k] = prev_v
+            if changed:
+                assert out_dict is not None
+                out_dict[sk] = compacted_v
+        return out_dict if changed else value
+    if isinstance(value, BaseModel):
+        return compact_for_bridge(value.model_dump(), max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1)
     if isinstance(value, (tuple, set)):
         return compact_for_bridge(list(value), max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1)
-    if isinstance(value, dict):
-        return {str(k): compact_for_bridge(v, max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1) for k, v in value.items()}
     if hasattr(value, "model_dump"):
         try:
             return compact_for_bridge(value.model_dump(), max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1)
@@ -767,6 +895,8 @@ def compact_for_bridge(
 
 def serialize(value: Any) -> Any:
     if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if type(value) is JsonReadyDict:
         return value
     if isinstance(value, BaseModel):
         return to_jsonable(value)

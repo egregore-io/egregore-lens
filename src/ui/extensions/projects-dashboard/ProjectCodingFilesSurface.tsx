@@ -1,4 +1,7 @@
 import { FolderTree } from "lucide-react";
+import "./projects-dashboard.css";
+import "./project-sections.css";
+import "./projectDeco.css";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { FileTreeNode } from "@/lib/types";
 import {

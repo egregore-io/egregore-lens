@@ -14,8 +14,9 @@ export function runRailSurfaceOpen(deps: {
   closePage: () => void;
 }): string | null {
   const paneId = deps.openExtensionSurface();
+  // Refused placement (null) must leave the active page untouched.
   // Exclusive surfaces are region-replaced by openSurface already; a following
   // closePage would be redundant AND clobber the just-opened surface. Skip it.
-  if (!deps.isExclusive) deps.closePage();
+  if (paneId !== null && !deps.isExclusive) deps.closePage();
   return paneId;
 }

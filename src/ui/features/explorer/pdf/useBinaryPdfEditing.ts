@@ -227,11 +227,19 @@ export function useBinaryPdfEditing({
     editing && hasDigitalSignature && !hasValidSignedWriteConsent,
   );
 
+  const discardedPdfGrantsRef = useRef<Set<string>>(new Set());
+  const discardPdfGrantOnce = useCallback((grantId: string, visitOrOwner: string) => {
+    const discardFn = runtimeRef.current?.workspace?.discardBinaryFileEdit;
+    if (!discardFn || !grantId || discardedPdfGrantsRef.current.has(grantId)) return;
+    discardedPdfGrantsRef.current.add(grantId);
+    void discardFn(grantId, visitOrOwner).catch(() => {});
+  }, []);
+
   // Keep the host-owned PDF edit handoff snapshot up to date while editing.
   useEffect(() => {
     if (!surfaceId) return;
     if (grant) {
-      const discardFn = runtimeRef.current?.workspace?.discardBinaryFileEdit;
+      const hasDiscard = Boolean(runtimeRef.current?.workspace?.discardBinaryFileEdit);
       saveRelocatedPdfEditSnapshot(surfaceId, {
         grant,
         dirty,
@@ -243,10 +251,8 @@ export function useBinaryPdfEditing({
         signedDecisionRequired,
         mutationRevision: mutationRevisionRef.current,
         sessionId,
-        onDiscard: discardFn
-          ? () => {
-              void discardFn(grant.grantId, grant.visitId ?? grant.owner ?? "").catch(() => {});
-            }
+        onDiscard: hasDiscard
+          ? () => discardPdfGrantOnce(grant.grantId, grant.visitId ?? grant.owner ?? "")
           : undefined,
       });
     } else if (!isSurfacePreserving(surfaceId)) {
@@ -255,6 +261,7 @@ export function useBinaryPdfEditing({
   }, [
     confirmingSave,
     dirty,
+    discardPdfGrantOnce,
     error,
     grant,
     hasDigitalSignature,
@@ -278,7 +285,7 @@ export function useBinaryPdfEditing({
         const cur = pdfStateRef.current;
         if (cur.grant) {
           const capturedGrant = cur.grant;
-          const discardFn = runtimeRef.current?.workspace?.discardBinaryFileEdit;
+          const hasDiscard = Boolean(runtimeRef.current?.workspace?.discardBinaryFileEdit);
           saveRelocatedPdfEditSnapshot(sid, {
             grant: capturedGrant,
             dirty: cur.dirty,
@@ -290,13 +297,12 @@ export function useBinaryPdfEditing({
             signedDecisionRequired: cur.signedDecisionRequired,
             mutationRevision: mutationRevisionRef.current,
             sessionId: sessionIdRef.current,
-            onDiscard: discardFn
-              ? () => {
-                  void discardFn(
+            onDiscard: hasDiscard
+              ? () =>
+                  discardPdfGrantOnce(
                     capturedGrant.grantId,
                     capturedGrant.visitId ?? capturedGrant.owner ?? "",
-                  ).catch(() => {});
-                }
+                  )
               : undefined,
           });
         }
@@ -304,7 +310,7 @@ export function useBinaryPdfEditing({
       }
       clearRelocatedPdfEditSnapshot(sid);
     };
-  }, []);
+  }, [discardPdfGrantOnce]);
 
   // Reset digital-signature detection whenever the displayed file path changes.
   const prevSigPathRef = useRef(filePath);

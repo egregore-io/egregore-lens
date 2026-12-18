@@ -33,6 +33,45 @@ export type TerminalShellPreparation =
   | { preparing: true };
 export type TerminalShellPreparationDecision = { endpointId: string; preparationId: string; accept: boolean };
 
+// T-1806: pop-outs are real OS windows; tabs move between them as plain data.
+export type LensWindowTabTransfer = {
+  surfaceId: string;
+  /** The tab's open input; `input.surfaceId` is the tab's own id. */
+  input: Record<string, unknown>;
+  /** What the tab's state carriers exported (draft, queue, scroll, surface state). */
+  state: Record<string, unknown>;
+  terminalEndpointId?: string;
+  /** Set by Lens main: the PTY now belongs to the receiving window. */
+  handedOff?: boolean;
+};
+export type LensWindowTarget =
+  | { kind: "new"; bounds?: { width: number; height: number; x?: number; y?: number } }
+  | { kind: "window"; windowId: string };
+export type LensWindowDelivery = {
+  requestId: string;
+  tabs: LensWindowTabTransfer[];
+  fromWindowId?: string;
+  /** Adopt the tabs a closed pop-out saved (its renderer could not send them). */
+  adoptWindowId?: string;
+  /** That pop-out's layout as Lens main mirrored it (used when storage lost it). */
+  adoptLayout?: string;
+  /** That pop-out is gone: drop its saved layout. */
+  forgetWindowId?: string;
+};
+export type LensWindowSummary = {
+  windowId: string;
+  kind: "main" | "popout";
+  title: string;
+  surfaces: Array<Record<string, unknown>>;
+};
+export type LensWindowInbox = {
+  windowId: string | null;
+  deliveries: LensWindowDelivery[];
+  awaitingTabs?: boolean;
+  /** A pop-out's layout as Lens main last mirrored it (T-1724 pattern fallback). */
+  savedLayout?: string;
+};
+
 declare global {
   interface Window {
     lensElectron?: {
@@ -47,6 +86,22 @@ declare global {
       /** Open a local file or folder in the OS default application via shell.openPath. */
       openPath?(filePath: string): Promise<{ ok: boolean; path: string }>;
       windowCommand(command: "minimize" | "maximize" | "close"): Promise<void>;
+      moveTabsToWindow?(payload: {
+        target: LensWindowTarget;
+        tabs: LensWindowTabTransfer[];
+        closeSource?: boolean;
+      }): Promise<{ ok: true; windowId: string; surfaceIds: string[] }>;
+      takeWindowInbox?(): Promise<LensWindowInbox>;
+      onWindowInbox?(handler: (delivery: LensWindowDelivery) => void): () => void;
+      ackWindowInbox?(ack: { requestId: string; ok: boolean; surfaceIds?: string[]; error?: string }): void;
+      publishWindow?(snapshot: { title: string; surfaces: Array<Record<string, unknown>> }): Promise<LensWindowSummary[]>;
+      saveWindowLayout?(serialized: string): Promise<boolean>;
+      onWindowsChanged?(handler: (windows: LensWindowSummary[]) => void): () => void;
+      focusWindowTab?(input: { windowId: string; surfaceId: string; openFile?: string }): Promise<boolean>;
+      onFocusWindowTab?(handler: (input: { surfaceId?: string; openFile?: string }) => void): () => void;
+      focusWindow?(windowId: string): Promise<boolean>;
+      closeWindowSelf?(): Promise<boolean>;
+      onWindowCloseRequested?(handler: (payload: { windowId?: string }) => void): () => void;
       pickFolderPath(): Promise<string | null>;
       pickFilePath?(): Promise<string | null>;
       createLocalFile?(startDirectory?: string): Promise<import("@/runtime/LensRuntimeContract").LensCreateLocalFileResult>;
@@ -57,6 +112,13 @@ declare global {
       getPathForFile(file: File): string;
       writeImageAttachment(input: {
         bytes: ArrayBuffer;
+        mimeType: string;
+        name: string;
+      }): Promise<string | null>;
+      supportsChunkedFileUpload?: boolean;
+      writeFileAttachment?(input: {
+        bytes?: ArrayBuffer;
+        file?: Blob;
         mimeType: string;
         name: string;
       }): Promise<string | null>;
@@ -71,6 +133,8 @@ declare global {
         token: string; url: string; partition: string; scripts: boolean;
       }>;
       mockupClose?(token: string): Promise<void>;
+      /** T-1726: align Electron window background with resolved Lens Appearance. */
+      setWindowAppearance?(input: { theme: "light" | "dark"; backgroundColor: string }): Promise<void>;
       /** T-332: arm a mock-up webview this window hosts: size reports always, element picks while picking. */
       mockupPick?(input: {
         webContentsId: number; picking: boolean;
@@ -83,6 +147,8 @@ declare global {
           on: true; ops: unknown[]; select: {serial: number; selector?: string; key?: string} | null;
           marks: {n: number; selector: string}[]; hot: string | null;
         };
+        /** T-1727: resolved Lens accent, contrast, and scale for the picker overlay only. */
+        theme?: { accent: string; onAccent: string; scale: number };
       }): Promise<boolean>;
       onMockupReport?(callback: (report:
         | {webContentsId: number; type: "size"; width: number; height: number; top?: number}
@@ -186,6 +252,10 @@ declare global {
       loadURL?: (url: string) => Promise<void>;
       reload?: () => void;
     }>;
+    /** T-1726: Android WebView WebMessageListener bridge for shell bar appearance sync. */
+    lensAppearance?: {
+      postMessage(message: string): void;
+    };
   }
 
   namespace JSX {

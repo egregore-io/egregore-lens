@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   readProjectDocMock,
+  tauriReadProjectDocMock,
   openChatFileInRailMock,
   openFileInAppMock,
   closeRailPeekMock,
@@ -12,6 +13,7 @@ const {
   navigationToMock,
 } = vi.hoisted(() => ({
   readProjectDocMock: vi.fn(),
+  tauriReadProjectDocMock: vi.fn(),
   openChatFileInRailMock: vi.fn(() => true),
   openFileInAppMock: vi.fn(),
   closeRailPeekMock: vi.fn(),
@@ -24,7 +26,8 @@ vi.mock("@/runtime/implementations/tauriDomains", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/runtime/implementations/tauriDomains")>();
   return {
     ...actual,
-    readProjectDoc: readProjectDocMock,
+    // Sentinel: the concrete Tauri reader must never be reached (T-1721).
+    readProjectDoc: tauriReadProjectDocMock,
   };
 });
 
@@ -60,6 +63,7 @@ vi.mock("@/ui/features/references/chips/referenceSource", async (importOriginal)
 vi.mock("@/stores/workbench/explorer", () => ({ requestExplorerFileOpen: vi.fn() }));
 vi.mock("@/ui/workbench/routing", () => ({ requestPaneActivation: vi.fn() }));
 
+import { installLensRuntime, type LensRuntimeContract } from "@/runtime";
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { ChatTurn } from "@/ui/features/chat/rows/ChatTurn";
@@ -92,8 +96,16 @@ const REPRO_DOC = {
   updated_at: 1,
 };
 
+// A substitute (non-Tauri) runtime whose projects reader is the one under test.
+const substituteRuntime = {
+  projects: { readDoc: readProjectDocMock },
+} as unknown as LensRuntimeContract;
+
 beforeEach(() => {
   readProjectDocMock.mockReset();
+  tauriReadProjectDocMock.mockReset();
+  tauriReadProjectDocMock.mockRejectedValue(new Error("concrete Tauri reader used"));
+  installLensRuntime(substituteRuntime);
   openChatFileInRailMock.mockReset();
   openFileInAppMock.mockReset();
   closeRailPeekMock.mockReset();
@@ -150,7 +162,7 @@ describe("projectPageLink parsing and resolution", () => {
     expect(parseProjectDataFilePath(`/home/x/projects/${PROJECT_ID}/reports/.hidden.md`)).toBeNull();
 
     readProjectDocMock.mockResolvedValueOnce(REPRO_DOC);
-    await expect(resolveProjectPageFromFilePath(REPRO_FILE_URL)).resolves.toEqual({
+    await expect(resolveProjectPageFromFilePath(REPRO_FILE_URL, { readDoc: readProjectDocMock })).resolves.toEqual({
       projectId: PROJECT_ID,
       kind: "reports",
       slug: SLUG,
@@ -161,7 +173,7 @@ describe("projectPageLink parsing and resolution", () => {
     // Unrelated repo folder that happens to match /projects/<id>/reports/<slug>.md fails closed.
     readProjectDocMock.mockResolvedValueOnce(REPRO_DOC);
     const unrelated = `/home/developer/code/projects/${PROJECT_ID}/reports/${SLUG}.md`;
-    await expect(resolveProjectPageFromFilePath(unrelated)).resolves.toBeNull();
+    await expect(resolveProjectPageFromFilePath(unrelated, { readDoc: readProjectDocMock })).resolves.toBeNull();
   });
 });
 
@@ -301,10 +313,14 @@ describe("chat routing for canonical and raw file:// Nerve Center links", () => 
       </ChatFileOpenContext.Provider>,
     );
 
-    const canonicalLink = view.container.querySelector<HTMLAnchorElement>(
-      `blockquote.lens-chat-quote-text a[data-lens-project-page-link="${CANONICAL}"]`,
-    );
-    expect(canonicalLink).not.toBeNull();
+    // Quoted words render through the lazy Markdown renderer (T-1798).
+    const canonicalLink = await waitFor(() => {
+      const found = view.container.querySelector<HTMLAnchorElement>(
+        `blockquote.lens-chat-quote-text a[data-lens-project-page-link="${CANONICAL}"]`,
+      );
+      expect(found).not.toBeNull();
+      return found;
+    });
     fireEvent.click(canonicalLink!);
     expect(setPhoneFilesDrawerMock).toHaveBeenCalledWith(null);
     expect(navigationToMock).toHaveBeenCalledWith(
@@ -342,7 +358,7 @@ describe("chat routing for canonical and raw file:// Nerve Center links", () => 
     });
     const opened = await openProjectPageFromFilePath(
       `file:///home/developer/.local/state/lens-projects-dev/projects/${PROJECT_ID}/docs/review-brief.md`,
-      { navigation: { to: navigationToMock } },
+      { navigation: { to: navigationToMock }, readDoc: readProjectDocMock },
     );
     expect(opened).toBe(true);
     expect(navigationToMock).toHaveBeenCalledWith(
@@ -352,5 +368,34 @@ describe("chat routing for canonical and raw file:// Nerve Center links", () => 
         section: "briefs",
       }),
     );
+  });
+
+  it("resolves raw file:// links through the active runtime's projects reader, not the Tauri default", async () => {
+    readProjectDocMock.mockResolvedValue(REPRO_DOC);
+    const view = render(
+      <ChatFileOpenContext.Provider value={true}>
+        <StreamdownMarkdown mode="static" content={`Read [inventory](${REPRO_FILE_URL}).`} />
+      </ChatFileOpenContext.Provider>,
+    );
+    const link = view.container.querySelector<HTMLAnchorElement>("a[data-lens-local-path-link='true']");
+    expect(link).not.toBeNull();
+    fireEvent.click(link!);
+    await waitFor(() => {
+      expect(navigationToMock).toHaveBeenCalledWith(
+        projectsDashboardViewRef(PROJECT_ID, {
+          tab: "nerve-center",
+          page: { kind: "reports", slug: SLUG },
+          section: "reports",
+        }),
+      );
+    });
+    expect(readProjectDocMock).toHaveBeenCalledWith(PROJECT_ID, "reports", SLUG);
+    expect(tauriReadProjectDocMock).not.toHaveBeenCalled();
+    expect(openChatFileInRailMock).not.toHaveBeenCalled();
+  });
+
+  it("fails closed without a runtime reader instead of reaching a concrete runtime", async () => {
+    await expect(resolveProjectPageFromFilePath(REPRO_FILE_URL, {})).resolves.toBeNull();
+    expect(tauriReadProjectDocMock).not.toHaveBeenCalled();
   });
 });

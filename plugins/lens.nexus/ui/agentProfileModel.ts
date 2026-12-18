@@ -158,6 +158,10 @@ export type ServerView = Readonly<{
   tools: readonly ServerTool[];
   /** Tools denied by a `<provider>/<tool>` Hub grant. */
   offTools: ReadonlySet<string>;
+  /** True when the `agent:<id>` scope has an explicit Hub grant override for this server. */
+  hasAgentOverride: boolean;
+  /** Tool names with an explicit `<provider>/<tool>` override on the `agent:<id>` scope. */
+  overriddenTools: ReadonlySet<string>;
   /** The muted subtitle: a custom server's command or URL, a Hub label. */
   summary: string;
 }>;
@@ -196,9 +200,19 @@ export function grantsView(
 ): GrantsView {
   // An older or partial config read may omit `effective`: show nothing granted, never crash.
   const p = config?.effective?.provenance;
+  const agentHubGrants = config?.scopes?.[`agent:${agentId}`]?.hubGrants ?? {};
   const servers: ServerView[] = [
     ...library.hubProviders.map((h): ServerView => {
       const locked = h.id === NEXUS_BUS || Boolean(h.locked);
+      const prefix = `${h.id}/`;
+      const overriddenTools = new Set(
+        locked
+          ? []
+          : Object.keys(agentHubGrants)
+              .filter((k) => k.startsWith(prefix))
+              .map((k) => k.slice(prefix.length))
+              .filter(Boolean),
+      );
       return {
         name: h.id,
         kind: locked ? "nexus" : "hub",
@@ -208,6 +222,8 @@ export function grantsView(
         offTools: new Set(
           locked ? [] : h.tools.map((t) => t.name).filter((t) => hubEffect(p, `${h.id}/${t}`) === "deny"),
         ),
+        hasAgentOverride: !locked && Object.prototype.hasOwnProperty.call(agentHubGrants, h.id),
+        overriddenTools,
         summary: h.label && h.label !== h.id ? h.label : "",
       };
     }),
@@ -223,6 +239,8 @@ export function grantsView(
         on: Boolean(s.locked) || p?.mcpServers?.[s.name]?.enabled === true,
         tools,
         offTools: new Set(),
+        hasAgentOverride: false,
+        overriddenTools: new Set(),
         summary: s.summary,
       };
     }),
@@ -284,6 +302,23 @@ export function toolPatch(
   allow: boolean,
 ): RoleAgentConfigSetScopeInput {
   return { scope: `agent:${agentId}`, hubGrants: { [`${provider}/${tool}`]: allow ? "allow" : "deny" } };
+}
+
+/** Clear an explicit `agent:<id>` Hub grant override for one server back to default. */
+export function serverResetPatch(agentId: string, server: Pick<ServerView, "name">): RoleAgentConfigSetScopeInput {
+  return { scope: `agent:${agentId}`, hubGrants: { [server.name]: null } };
+}
+
+/** Clear explicit `agent:<id>` per-tool Hub grant override(s) back to default. */
+export function toolResetPatch(
+  agentId: string,
+  provider: string,
+  tools: readonly string[],
+): RoleAgentConfigSetScopeInput {
+  return {
+    scope: `agent:${agentId}`,
+    hubGrants: Object.fromEntries(tools.map((tool) => [`${provider}/${tool}`, null])),
+  };
 }
 
 /* ---------- T-1613 read-only access ---------- */

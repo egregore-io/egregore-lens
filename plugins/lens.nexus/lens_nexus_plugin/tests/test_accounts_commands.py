@@ -5,10 +5,15 @@ import pytest
 
 from lens_nexus_plugin.accounts_commands import (
     AccountIdArgs,
+    AccountLoginIdArgs,
+    AccountLoginStartArgs,
     AccountRenameArgs,
+    AccountSetProxyArgs,
     AccountsManagerCommands,
     IdentityAttachAccountArgs,
     IdentityDetachAccountArgs,
+    IdentityProxyGetArgs,
+    IdentitySetProxyArgs,
 )
 
 
@@ -27,7 +32,16 @@ class _StubTransport:
 
     async def patch(self, path: str, payload: dict):
         self.calls.append(("PATCH", path, payload))
-        return {"id": "acc_01TEST", "label": payload["label"], "authRevision": 1}
+        if "label" in payload:
+            return {"id": "acc_01TEST", "label": payload["label"], "authRevision": 1}
+        if path.startswith("/api/v1/accounts/"):
+            return {"account": {"id": "acc_01TEST", "proxyUrl": payload.get("proxyUrl")}}
+        return {
+            "agentId": "agt_01A",
+            "proxyUrl": payload.get("proxyUrl"),
+            "effectiveProxyUrl": payload.get("proxyUrl"),
+            "inheritedFromAccountId": None,
+        }
 
     async def post(self, path: str, payload: dict):
         self.calls.append(("POST", path, payload))
@@ -319,3 +333,83 @@ async def test_end_to_end_backend_accounts_list_uses_narrow_control_token_withou
         ("GET", "/api/v1/accounts", 200),
         ("POST", "/api/v1/accounts/acc_01REAL/pause", 200),
     ]
+
+
+@pytest.mark.asyncio
+async def test_login_and_proxy_commands_routing_and_registration():
+    from lens_nexus_plugin import backend as backend_mod
+
+    read_transport = _StubTransport()
+    admin_transport = _StubTransport()
+    cmds = AccountsManagerCommands(
+        lambda: _async_return(_StubNexus(read_transport)),
+        lambda: _async_return(_StubNexus(admin_transport)),
+    )
+
+    harnesses = await cmds.accounts_login_harnesses()
+    assert harnesses == {"harnesses": []}
+
+    started = await cmds.accounts_login_start(
+        AccountLoginStartArgs(
+            harness="claude",
+            label="Work",
+            proxyUrl="http://10.0.0.5:8080",
+            preferDeviceCode=False,
+        )
+    )
+    assert started["ok"] is True
+
+    await cmds.accounts_login_status(AccountLoginIdArgs(loginId="login_12345678"))
+    await cmds.accounts_login_cancel(AccountLoginIdArgs(loginId="login_12345678"))
+
+    acc_proxy = await cmds.accounts_set_proxy(
+        AccountSetProxyArgs(id="acc_01TEST", proxyUrl="socks5://127.0.0.1:1080")
+    )
+    assert acc_proxy["proxyUrl"] == "socks5://127.0.0.1:1080"
+
+    await cmds.identity_get_proxy(IdentityProxyGetArgs(agentId="agt_01A"))
+    id_proxy = await cmds.identity_set_proxy(
+        IdentitySetProxyArgs(agentId="agt_01A", proxyUrl="http://10.0.0.1:8080")
+    )
+    assert id_proxy["proxyUrl"] == "http://10.0.0.1:8080"
+
+    assert [c[:2] for c in read_transport.calls] == [
+        ("GET", "/api/v1/accounts/login/harnesses"),
+        ("GET", "/api/v1/identities/agt_01A/proxy"),
+    ]
+    assert admin_transport.calls == [
+        (
+            "POST",
+            "/api/v1/accounts/login/start",
+            {
+                "harness": "claude",
+                "label": "Work",
+                "proxyUrl": "http://10.0.0.5:8080",
+                "preferDeviceCode": False,
+            },
+        ),
+        ("GET", "/api/v1/accounts/login/login_12345678", None),
+        ("POST", "/api/v1/accounts/login/login_12345678/cancel", {}),
+        ("PATCH", "/api/v1/accounts/acc_01TEST/proxy", {"proxyUrl": "socks5://127.0.0.1:1080"}),
+        ("PATCH", "/api/v1/identities/agt_01A/proxy", {"proxyUrl": "http://10.0.0.1:8080"}),
+    ]
+
+    class _Host:
+        def __init__(self) -> None:
+            self.commands: list[str] = []
+
+        def command(self, fn) -> None:
+            self.commands.append(fn.__name__)
+
+    host = _Host()
+    backend_mod.register(host)
+    for expected in [
+        "accounts_login_harnesses",
+        "accounts_login_start",
+        "accounts_login_status",
+        "accounts_login_cancel",
+        "accounts_set_proxy",
+        "identity_get_proxy",
+        "identity_set_proxy",
+    ]:
+        assert expected in host.commands

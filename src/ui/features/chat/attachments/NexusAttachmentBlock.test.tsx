@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { NexusAttachmentCards } from "./NexusAttachmentBlock";
+import { NexusAttachmentCards, parseNexusAttachmentBlock } from "./NexusAttachmentBlock";
 import { __resetOverlaysForTest, peekTopModalOverlay } from "@/stores/workbench/overlays/overlayStore";
 
 const { requestExplorerFileOpen, requestPaneActivation } = vi.hoisted(() => ({
@@ -79,5 +79,56 @@ describe("NexusAttachmentCards", () => {
       "/tmp/egregore-lens/attachments/notes.pdf", { targetSurfaceId: "rail-editor" },
     );
     expect(peekTopModalOverlay()).toBeNull();
+  });
+
+  it("parses and renders audio and PDF file attachments without fetching image thumbnails", () => {
+    const readToolImageThumbnail = vi.fn();
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: { readToolImageThumbnail },
+    });
+
+    const parsed = parseNexusAttachmentBlock(
+      [
+        "Please transcribe this",
+        "",
+        "Attachments:",
+        "- voice-memo.m4a: /tmp/lens/voice-memo.m4a",
+        "  type: audio/mp4",
+        "  size: 18 MB",
+        "- spec.pdf: /tmp/lens/spec.pdf",
+        "  type: application/pdf",
+        "  size: 2.4 MB",
+      ].join("\n"),
+    );
+
+    expect(parsed).toEqual({
+      visibleContent: "Please transcribe this",
+      attachments: [
+        {
+          label: "voice-memo.m4a",
+          path: "/tmp/lens/voice-memo.m4a",
+          mimeType: "audio/mp4",
+          sizeLabel: "18 MB",
+        },
+        {
+          label: "spec.pdf",
+          path: "/tmp/lens/spec.pdf",
+          mimeType: "application/pdf",
+          sizeLabel: "2.4 MB",
+        },
+      ],
+    });
+
+    render(<NexusAttachmentCards attachments={parsed!.attachments} />);
+    expect(screen.getByText("M4A · 18 MB")).toBeTruthy();
+    expect(screen.getByText("PDF · 2.4 MB")).toBeTruthy();
+    expect(readToolImageThumbnail).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("link", { name: "Open attachment voice-memo.m4a" }));
+    expect(requestExplorerFileOpen).toHaveBeenCalledWith(
+      "/tmp/lens/voice-memo.m4a",
+      { targetSurfaceId: "rail-editor" },
+    );
   });
 });

@@ -168,6 +168,9 @@ class WorkspaceService(CommandService):
         durable. One action id keeps one receipt. Not a PACT edit, version,
         restore point or context sync.  wire: workspace.save_file_edit
         """
+        from lens.domains.projects.page_history import begin_files_save, finish_files_save
+
+        history_pending = begin_files_save(body.path)
         result = file_edit.save_file_edit(
             grant_id=body.grant_id,
             raw_path=body.path,
@@ -183,12 +186,19 @@ class WorkspaceService(CommandService):
 
             target = project_document_target(result.path)
             if target is not None:
+                commit = finish_files_save(
+                    history_pending,
+                    result.path,
+                    body.content.encode("utf-8"),
+                    body.action_id,
+                )
                 project_id, kind, slug = target
                 emit_change(app_handle, "projects_changed", {
                     "id": project_id,
                     "doc_kind": kind,
                     "slug": slug,
                     "page_saved": True,
+                    **({"commit": commit} if commit else {}),
                     **({"sha256": result.sha256} if result.sha256 else {}),
                 })
         return result

@@ -6,6 +6,7 @@ import type {
   ProjectDashboardScope,
   ProjectDashboardWidgetRenderProps,
 } from "@/ui/extensions/host";
+import { evictProjectDetailCacheSafe, readProjectDetailCachedSafe } from "./projectReadCacheAccess";
 import type { ProjectDetail, ProjectMeta } from "@/runtime/types/projects";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import {
@@ -58,7 +59,7 @@ export function useProjectFleet({
     setLoading(true);
     try {
       if (projectId) {
-        const next = await runtime.projects.get(projectId);
+        const next = await readProjectDetailCachedSafe(runtime.projects, projectId);
         if (isCurrent()) setSessions(next.sessions ?? []);
       } else {
         const next = await runtime.sessions.list({ fallback: false });
@@ -93,7 +94,10 @@ export function useProjectFleet({
     const unsubscribes: Array<() => void> = [];
     runtime.events
       .subscribe("sessions_changed", () => {
-        if (!disposed) void refresh();
+        if (!disposed) {
+          if (projectId) evictProjectDetailCacheSafe(runtime.projects, projectId);
+          void refresh();
+        }
       })
       .then((dispose) => {
         if (disposed) dispose();
@@ -107,13 +111,17 @@ export function useProjectFleet({
           { error, details: { projectId: projectId ?? null } },
         );
       });
-    const refreshFromWindow = () => {
-      if (!disposed) void refresh();
+    const refreshFromWindow = (event: Event) => {
+      if (!disposed) {
+        if (projectId) evictProjectDetailCacheSafe(runtime.projects, projectId, event);
+        void refresh();
+      }
     };
     // Project changes arrive only through the global AG-UI consumer's
     // window event (see useProjectRuntimeLinks).
     const refreshFromProjects = (event: Event) => {
       if (!disposed && (!projectId || projectRefreshConcerns(event, projectId))) {
+        if (projectId) evictProjectDetailCacheSafe(runtime.projects, projectId, event);
         void refresh();
       }
     };

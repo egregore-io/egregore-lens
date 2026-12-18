@@ -7,7 +7,7 @@ import type {
   NeedsYouItem,
   NeedsYouResolveInput,
   NeedsYouResolveResult,
-} from "@/runtime/implementations/tauriDomains";
+} from "@/runtime/types/projects";
 
 /** The most open items one read asks for; the count still comes from `counts.total`. */
 export const NEEDS_YOU_BADGE_LIMIT = 50;

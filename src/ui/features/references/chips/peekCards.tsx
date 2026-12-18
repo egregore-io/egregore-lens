@@ -29,26 +29,49 @@ import {
 } from "@/ui/extensions/action-board/actionBoardModel";
 import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "@/ui/extensions/action-board/ticketOwnerNames";
 import { updateKindSpec } from "@/ui/extensions/action-board/ActionBoardLatestUpdateMark";
-import { useActionBoardTicketUpdater } from "@/ui/extensions/action-board/actionBoardStore";
+import {
+  findAuthoritativeActionBoardItemByRef,
+  useActionBoardTicketUpdater,
+} from "@/ui/extensions/action-board/actionBoardStore";
 import { ticketBrief } from "@/stores/actionables/actionables";
 import { toast } from "@/stores/toasts";
 import { useTicketCloseAction } from "@/stores/extensions/ticketClose";
 import { TicketCloseNoticeBanner, TicketClosePanel } from "@/ui/features/tickets/TicketCloseControls";
-import { useLensRuntimeOptional, type ActionDecision, type PersistedActionItem } from "@/runtime";
+import {
+  lensRuntimeVisit,
+  lensRuntimeVisitFor,
+  useLensRuntimeOptional,
+  type ActionDecision,
+  type LensRuntimeContract,
+  type PersistedActionItem,
+} from "@/runtime";
 import type { ActionItemLatestUpdate } from "@/runtime/types/projects";
 import { useReferenceProjectName } from "../useProjectReferenceScope";
 import { ProjectReferenceScope, ReferenceText } from "../ReferenceLink";
 import {
   hasScopedChannelPeekSession,
+  parseScopedReferenceKindOwner,
   scopedPeekKey,
   subscribeScopedReferences,
   type ReferencePeekData,
   type ReferencePeekMessage,
   type ReferenceScope as ReferenceScopeValue,
 } from "../references";
+import {
+  peekRegistryRevision,
+  resolvePeekOwnerForReferenceKind,
+  subscribePeekRegistry,
+} from "../peekProtocol";
+import { ProtocolPeekCard } from "./ProtocolPeekCard";
 import { PeekMessageBody } from "./PeekMessageBody";
 import { decodePeekMessageText } from "./peekMessageContent";
-import { refreshReferenceData, useReferenceData, type ReferenceDataState } from "./referenceData";
+import {
+  onReferenceDataInvalidate,
+  onReferenceDataResetForTests,
+  refreshReferenceData,
+  useReferenceData,
+  type ReferenceDataState,
+} from "./referenceData";
 import {
   aliasKey,
   useAliasData,
@@ -73,6 +96,8 @@ import { AgentPeekCard } from "./AgentPeekCard";
 import { ChannelPeekCard } from "./ChannelPeekCard";
 import { useCancelPeekAction, usePeekKeepOpen, type PeekActions, type PeekTarget } from "./ReferencePeek";
 
+const NO_PEEK_REG_SUB = () => () => {};
+
 type CardProps = {
   target: PeekTarget;
   channelFrame?: (body: ReactElement) => ReactElement;
@@ -85,6 +110,11 @@ type CardProps = {
 
 export default function PeekCard(props: CardProps) {
   const { target } = props;
+  useSyncExternalStore(
+    target.kind === "scoped" ? subscribePeekRegistry : NO_PEEK_REG_SUB,
+    peekRegistryRevision,
+    peekRegistryRevision,
+  );
   if (target.kind === "discussion") return (
     <ProjectThemeScope projectId={target.discussion.projectId} tab="threads">
       <DiscussionPeek {...props} discussion={target.discussion} />
@@ -107,6 +137,42 @@ export default function PeekCard(props: CardProps) {
     );
   }
   if (target.kind === "person") return <PersonPeek {...props} name={target.name} role={target.role} state={target.state} />;
+  if (target.kind === "protocol") {
+    return (
+      <ProtocolPeekCard
+        target={target.target}
+        scope={target.scope}
+        actions={props.actions}
+        expanded={props.expanded}
+        onExpand={props.onExpand}
+        onClose={props.onClose}
+      />
+    );
+  }
+  if (target.kind === "scoped") {
+    // Dispatch once (T-1739): if the owning plugin bound a shared peek protocol provider for this
+    // reference kind, dispatch exclusively through it (null/denied/error ends the visit cleanly).
+    const parsedOwner = parseScopedReferenceKindOwner(target.reference.kind);
+    const protocolOwner = parsedOwner
+      ? resolvePeekOwnerForReferenceKind(parsedOwner.pluginId, parsedOwner.localKind)
+      : null;
+    if (protocolOwner) {
+      return (
+        <ProtocolPeekCard
+          target={{
+            plugin: protocolOwner.pluginId,
+            kind: protocolOwner.declaration.id,
+            id: target.entry.id,
+          }}
+          scope={target.scope}
+          actions={props.actions}
+          expanded={props.expanded}
+          onExpand={props.onExpand}
+          onClose={props.onClose}
+        />
+      );
+    }
+  }
   if (target.kind === "scoped" && target.style === "agent") {
     return (
       <AgentPeekCard
@@ -145,9 +211,144 @@ function UnavailableFoot({ text }: { text: string }) {
   );
 }
 
+const DISCUSSION_PEEK_CACHE_MAX = 64;
+const DISCUSSION_PEEK_CACHE_TTL_MS = 5 * 60_000;
+type CachedDiscussionPeek = {
+  recent?: DiscussionRecent;
+  threadState?: DiscussionThreadState | null;
+  at: number;
+};
+const discussionPeekCache = new Map<string, CachedDiscussionPeek>();
+
+const FILE_PEEK_CACHE_MAX = 64;
+const FILE_PEEK_CACHE_TTL_MS = 60_000;
+const FILE_PEEK_CACHE_MAX_BYTES = 16 * 1024;
+type CachedFilePeek = Readonly<{
+  state: ReferenceDataState<FilePeek>;
+  canonical: string;
+  at: number;
+}>;
+let filePeekCaches = new WeakMap<LensRuntimeContract, Map<string, CachedFilePeek>>();
+
+onReferenceDataInvalidate((prefixes) => {
+  if (prefixes.some((p) => "ref:discussion:".startsWith(p) || p.startsWith("ref:discussion:"))) {
+    discussionPeekCache.clear();
+  }
+});
+onReferenceDataResetForTests(() => {
+  discussionPeekCache.clear();
+  filePeekCaches = new WeakMap();
+});
+
+function discussionPeekCacheKey(visit: number, discussion: DiscussionReference): string {
+  return `${visit}\0${discussion.threadId}\0${discussion.threadRef}`;
+}
+
+function readDiscussionPeekCache(visit: number, discussion: DiscussionReference): CachedDiscussionPeek | null {
+  const key = discussionPeekCacheKey(visit, discussion);
+  const hit = discussionPeekCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > DISCUSSION_PEEK_CACHE_TTL_MS) {
+    discussionPeekCache.delete(key);
+    return null;
+  }
+  discussionPeekCache.delete(key);
+  discussionPeekCache.set(key, hit);
+  return hit;
+}
+
+function writeDiscussionPeekCache(
+  visit: number,
+  discussion: DiscussionReference,
+  patch: Partial<Pick<CachedDiscussionPeek, "recent" | "threadState">>,
+): void {
+  const key = discussionPeekCacheKey(visit, discussion);
+  const prev = readDiscussionPeekCache(visit, discussion);
+  const next: CachedDiscussionPeek = {
+    ...(prev ?? {}),
+    ...patch,
+    at: Date.now(),
+  };
+  discussionPeekCache.delete(key);
+  discussionPeekCache.set(key, next);
+  while (discussionPeekCache.size > DISCUSSION_PEEK_CACHE_MAX) {
+    const oldest = discussionPeekCache.keys().next().value;
+    if (oldest === undefined) break;
+    discussionPeekCache.delete(oldest);
+  }
+}
+
+function filePeekCacheKey(visit: number, projectId: string | null, path: string, line: number | undefined): string {
+  return `${visit}\0${projectId ?? ""}\0${path}\0${line ?? ""}`;
+}
+
+function estimateFilePeekBytes(data: FilePeek): number {
+  if (data.type === "metadata" || data.type === "folder") return 64;
+  if (data.type === "image") return 64 + (data.src ? 2 * data.src.length : 0);
+  let chars = 0;
+  for (const line of data.lines) chars += line.length;
+  return 64 + 2 * chars;
+}
+
+function readFilePeekCache(
+  runtime: LensRuntimeContract | null,
+  visit: number | null,
+  projectId: string | null,
+  path: string,
+  line: number | undefined,
+): CachedFilePeek | null {
+  if (!runtime || visit === null) return null;
+  const bucket = filePeekCaches.get(runtime);
+  if (!bucket) return null;
+  const key = filePeekCacheKey(visit, projectId, path, line);
+  const hit = bucket.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > FILE_PEEK_CACHE_TTL_MS) {
+    bucket.delete(key);
+    return null;
+  }
+  bucket.delete(key);
+  bucket.set(key, hit);
+  return hit;
+}
+
+function writeFilePeekCache(
+  runtime: LensRuntimeContract | null,
+  visit: number | null,
+  projectId: string | null,
+  path: string,
+  line: number | undefined,
+  state: ReferenceDataState<FilePeek>,
+  canonical: string | null,
+): void {
+  if (!runtime || visit === null) return;
+  const key = filePeekCacheKey(visit, projectId, path, line);
+  const bucket = filePeekCaches.get(runtime);
+  if (state.status !== "ready" || !canonical || estimateFilePeekBytes(state.data) > FILE_PEEK_CACHE_MAX_BYTES) {
+    bucket?.delete(key);
+    return;
+  }
+  const targetBucket = bucket ?? new Map<string, CachedFilePeek>();
+  if (!bucket) filePeekCaches.set(runtime, targetBucket);
+  targetBucket.delete(key);
+  targetBucket.set(key, { state, canonical, at: Date.now() });
+  while (targetBucket.size > FILE_PEEK_CACHE_MAX) {
+    const oldest = targetBucket.keys().next().value;
+    if (oldest === undefined) break;
+    targetBucket.delete(oldest);
+  }
+}
+
 function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: DiscussionReference }) {
-  const [read, setRead] = useState<{ target: DiscussionReference; result: DiscussionRecent }>();
-  const [threadState, setThreadState] = useState<{ target: DiscussionReference; state: DiscussionThreadState | null }>();
+  const runtime = useLensRuntimeOptional();
+  const visit = lensRuntimeVisitFor(runtime) ?? lensRuntimeVisit();
+  const cached = readDiscussionPeekCache(visit, discussion);
+  const [read, setRead] = useState<{ target: DiscussionReference; result: DiscussionRecent } | undefined>(
+    () => (cached?.recent ? { target: discussion, result: cached.recent } : undefined),
+  );
+  const [threadState, setThreadState] = useState<{ target: DiscussionReference; state: DiscussionThreadState | null } | undefined>(
+    () => (cached && cached.threadState !== undefined ? { target: discussion, state: cached.threadState } : undefined),
+  );
   const comments = useRuntimeCommentsPort();
   useEffect(() => {
     let pending: AbortController;
@@ -156,11 +357,24 @@ function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: Disc
       const controller = new AbortController();
       pending = controller;
       const settle = (result: DiscussionRecent) => {
-        if (!controller.signal.aborted) setRead({ target: discussion, result });
+        if (controller.signal.aborted) return;
+        if (result.status !== "unavailable") {
+          writeDiscussionPeekCache(visit, discussion, { recent: result });
+        } else {
+          discussionPeekCache.delete(discussionPeekCacheKey(visit, discussion));
+        }
+        setRead({ target: discussion, result });
       };
       void loadDiscussionRecent(discussion, controller.signal).then(settle, () => settle({ status: "unavailable" }));
       void loadDiscussionThreadState(discussion, controller.signal).then(state => {
-        if (!controller.signal.aborted) setThreadState({ target: discussion, state });
+        if (controller.signal.aborted) return;
+        if (state !== null) {
+          writeDiscussionPeekCache(visit, discussion, { threadState: state });
+        } else {
+          const existing = readDiscussionPeekCache(visit, discussion);
+          if (existing) writeDiscussionPeekCache(visit, discussion, { threadState: null });
+        }
+        setThreadState({ target: discussion, state });
       }, () => undefined);
     }
     const unsubscribe = comments?.subscribe(change => {
@@ -174,11 +388,11 @@ function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: Disc
       unsubscribe?.();
       pending.abort();
     };
-  }, [comments, discussion]);
-  const current = read?.target === discussion ? read.result : null;
+  }, [comments, discussion, visit]);
+  const current = read?.target === discussion ? read.result : (cached?.recent ?? null);
   const recent = current?.status === "entries" ? current : null;
   const replies = recent?.replies ?? null;
-  const thread = threadState?.target === discussion ? threadState.state : null;
+  const thread = threadState?.target === discussion ? threadState.state : (cached?.threadState ?? null);
   const closed = thread ? thread.state === "closed" &&
     !(discussion.ownerKind === "decision" && thread.closedReason === "decision decided") : null;
   return (
@@ -301,21 +515,24 @@ function cleanUpdateBody(raw: string): string {
 
 function TicketLatestUpdate({ task }: { task: PersistedActionItem }) {
   const runtime = useLensRuntimeOptional();
+  const visit = lensRuntimeVisitFor(runtime);
   const direct = task.latestUpdate && !task.latestUpdate.auto ? task.latestUpdate : null;
   const shouldFetchManual = !direct && Boolean(task.latestUpdate?.auto) && (task.updateCount ?? 0) > 1;
-  const [fetched, setFetched] = useState<{ taskId: string; entry: ActionItemLatestUpdate | null } | null>(null);
-
-  useEffect(() => {
-    const listUpdates = runtime?.actionItems?.listUpdates;
-    if (!shouldFetchManual || typeof listUpdates !== "function") return;
-    let cancelled = false;
-    void listUpdates(task.id)
-      .then((result) => {
-        if (cancelled) return;
+  const listUpdates = runtime?.actionItems?.listUpdates;
+  const cacheKey =
+    shouldFetchManual && visit !== null && typeof listUpdates === "function"
+      ? `ref:task-latest-update:${visit}:${task.id}:${task.updatedAt}:${task.updateCount ?? 0}`
+      : null;
+  const fetchedState = useReferenceData<ActionItemLatestUpdate | null>(
+    cacheKey,
+    async () => {
+      if (typeof listUpdates !== "function") return { status: "unavailable" };
+      try {
+        const result = await listUpdates(task.id);
         const manual = result.updates.find((entry) => !entry.auto) ?? null;
-        setFetched({
-          taskId: task.id,
-          entry: manual
+        return {
+          status: "ready",
+          data: manual
             ? {
                 id: manual.id,
                 kind: manual.kind,
@@ -325,16 +542,16 @@ function TicketLatestUpdate({ task }: { task: PersistedActionItem }) {
                 createdAt: manual.createdAt,
               }
             : null,
-        });
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [runtime, shouldFetchManual, task.id]);
+        };
+      } catch {
+        return { status: "unavailable" };
+      }
+    },
+    { priority: "high" },
+  );
 
   const ownerDisplay = useTicketOwnerDisplay();
-  const rawLatest = direct ?? (fetched?.taskId === task.id ? fetched.entry : null);
+  const rawLatest = direct ?? (fetchedState?.status === "ready" ? fetchedState.data : null);
   const latest = rawLatest && !isLegacyCliDuplicateNote(rawLatest) ? rawLatest : null;
   if (!latest) return <div className="lens-peek-updated">Updated {formatRelativeTime(task.updatedAt)}</div>;
   const formatted = formatUpdateSummary(
@@ -370,8 +587,18 @@ function TicketLatestUpdate({ task }: { task: PersistedActionItem }) {
 
 function TicketPeek({ alias, ...props }: CardProps & { alias: string }) {
   const phone = usePhoneLayout();
+  const runtime = useLensRuntimeOptional();
+  const visit = lensRuntimeVisitFor(runtime);
   const state = useAliasData(alias, "task");
-  if (!state || state.status === "loading") return <Loading />;
+  if (!state || state.status === "loading") {
+    const warmTask = findAuthoritativeActionBoardItemByRef(alias, visit);
+    if (!warmTask) return <Loading />;
+    return (
+      <ProjectThemeScope projectId={warmTask.ref === alias ? warmTask.egregoreProjectId : null} tab="board">
+        {phone ? <PhoneTicket {...props} alias={alias} task={warmTask} /> : <TicketBody {...props} alias={alias} task={warmTask} />}
+      </ProjectThemeScope>
+    );
+  }
   if (state.status === "missing") {
     return (
       <Missing
@@ -851,24 +1078,51 @@ function FilePeekCard({
   unavailable?: boolean;
 }) {
   // A permission or a user gesture belongs to this visit, even for a small text preview.
+  // Safe automatic previews (expanded === false) paint from a bounded per-(runtime, visit, project)
+  // cache and refresh in the background; explicit Expand reads never read or write the cache.
   const phone = usePhoneLayout();
   const runtime = useLensRuntimeOptional();
-  const [reply, setReply] = useState<{ path: string; expanded: boolean; state: ReferenceDataState<FilePeek> } | null>(null);
-  const [copiedPath, setCopiedPath] = useState(false);
+  const visit = lensRuntimeVisitFor(runtime);
   const { expanded } = props;
-  const target = useRef<string | null>(null);
+  const cachedAuto = !pending && !unavailable && !expanded
+    ? readFilePeekCache(runtime, visit, projectId, path, line)
+    : null;
+  const [reply, setReply] = useState<{
+    path: string;
+    line: number | undefined;
+    projectId: string | null;
+    expanded: boolean;
+    state: ReferenceDataState<FilePeek>;
+  } | null>(
+    () => (cachedAuto ? { path, line, projectId, expanded: false, state: cachedAuto.state } : null),
+  );
+  const [copiedPath, setCopiedPath] = useState(false);
+  const target = useRef<string | null>(cachedAuto?.canonical ?? null);
   useEffect(() => {
-    target.current = null;
-    setReply(null);
+    const freshAuto = !pending && !unavailable && !expanded
+      ? readFilePeekCache(runtime, visit, projectId, path, line)
+      : null;
+    target.current = freshAuto?.canonical ?? null;
+    setReply(freshAuto ? { path, line, projectId, expanded: false, state: freshAuto.state } : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, line, projectId]);
   useEffect(() => {
     if (pending || unavailable) return;
     const controller = new AbortController();
-    void filePeekLoader(path, line, projectId, expanded, target, runtime)(controller.signal).then(result => {
-      if (!controller.signal.aborted) setReply({ path, expanded, state: result });
+    // Automatic refreshes resolve the current canonical target on disk so a path
+    // updated between hovers refreshes cleanly; explicit Expand stays pinned to
+    // the exact canonical target already shown in this visit.
+    const loaderTarget = expanded ? target : { current: null as string | null };
+    void filePeekLoader(path, line, projectId, expanded, loaderTarget, runtime)(controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      if (!expanded) {
+        if (loaderTarget.current) target.current = loaderTarget.current;
+        writeFilePeekCache(runtime, visit, projectId, path, line, result, loaderTarget.current);
+      }
+      setReply({ path, line, projectId, expanded, state: result });
     });
     return () => controller.abort();
-  }, [path, line, projectId, expanded, pending, unavailable, runtime]);
+  }, [path, line, projectId, expanded, pending, unavailable, runtime, visit]);
   const slash = path.lastIndexOf("/");
   const name = path.slice(slash + 1) || path;
   const folder = slash > 0 ? path.slice(0, slash + 1) : "/";
@@ -884,8 +1138,14 @@ function FilePeekCard({
       />
     );
   }
-  const currentReply = reply?.path === path ? reply : null;
-  const state = currentReply?.state;
+  const currentReply =
+    reply && reply.path === path && reply.line === line && reply.projectId === projectId
+      ? reply
+      : null;
+  // Never keep an explicit expanded preview on screen after Collapse.
+  const state = !expanded && currentReply?.expanded
+    ? cachedAuto?.state
+    : (currentReply?.state ?? cachedAuto?.state);
   if (!state || state.status === "loading") return <Loading />;
   if (state.status === "missing") {
     return <UnavailableFile name={name} folder={folder} line={line} state="Not found" note="No file at this path now." />;

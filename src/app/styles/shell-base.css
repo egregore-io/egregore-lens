@@ -27,7 +27,7 @@
       1.38rem
     );
     --lens-header-pill-radius: 7px;
-    --lens-right-pane-head-height: 28px;
+    --lens-right-pane-head-height: max(24px, var(--lens-space-6));
     /* Text ramp lives ONLY in foundations (rem, scales with the root —
        type-scaling-root-fix.md); the px shadow copy that used to sit here
        silently pinned the scale. */
@@ -183,7 +183,12 @@
   .lens-header-offset {
     padding-top: var(--lens-header-height);
   }
+}
 
+/* Desktop workbench header chrome lives in @layer lens-features so it beats
+   base/components/utilities without !important, keeping only the necessary
+   runtime drag/freeze and container-collapse shell constraints (T-1730). */
+@layer lens-features {
   .lens-app-header {
     --lens-header-rail-closed-width: max(
       8rem,
@@ -207,14 +212,14 @@
     display: flex;
     max-inline-size: 100%;
     min-inline-size: 0;
-    height: var(--lens-header-height) !important;
+    height: var(--lens-header-height);
     font-family: var(--lens-font-ui);
-    font-size: var(--lens-text-sm) !important;
+    font-size: var(--lens-text-sm);
     line-height: 1.35;
     align-items: center;
     overflow: hidden;
     pointer-events: none;
-    background: var(--lens-chrome-bg) !important;
+    background: var(--lens-chrome-bg);
     backdrop-filter: none;
   }
 
@@ -271,25 +276,23 @@
   }
 
   .lens-header-side-slot {
+    position: relative;
     flex: 0 0 var(--lens-header-side-width);
     inline-size: var(--lens-header-side-width);
     max-inline-size: 100%;
-    min-inline-size: min(var(--lens-header-side-width), 16rem) !important;
+    min-inline-size: min(var(--lens-header-side-width), 16rem);
     justify-content: flex-end;
+    contain: layout paint style;
     will-change: width;
     transition: none;
   }
+  /* Necessary shell constraint: suppress transitions during live panel drag. */
   [data-lens-panel-drag-active="true"] .lens-header-edge-slot,
   [data-lens-panel-drag-active="true"] .lens-header-side-slot {
     transition: none !important;
   }
   .lens-header-side-slot[data-side-closing="true"] {
     transition-duration: 360ms;
-  }
-
-  .lens-header-side-slot {
-    position: relative;
-    contain: layout paint style;
   }
 
   .lens-header-side-content {
@@ -313,6 +316,7 @@
     max-inline-size: var(--lens-header-side-width);
   }
 
+  /* Necessary shell constraints: freeze nested animations while side slot collapses. */
   .lens-header-side-slot[data-freezing="true"] {
     transition: none !important;
   }
@@ -427,24 +431,22 @@
     flex-shrink: 0;
     min-inline-size: max-content;
     max-inline-size: 11rem;
-    min-block-size: var(--lens-right-pane-head-height);
     border: 0;
     border-color: transparent;
     border-radius: var(--lens-radius-sm);
 
     color: var(--lens-text-muted);
     padding: 0 var(--lens-space-2);
-    font-size: var(--lens-text-sm) !important;
     font-weight: var(--lens-font-weight-regular);
   }
 
   .lens-header-side-tabs .lens-button:not([aria-selected="true"]) {
-    background: transparent !important;
+    background: transparent;
   }
 
   .lens-header-side-tabs .lens-button:not([aria-selected="true"]):hover {
     border-color: transparent;
-    background: var(--lens-bg-hover) !important;
+    background: var(--lens-bg-hover);
     color: var(--lens-text-primary);
   }
 
@@ -457,13 +459,13 @@
   }
 
   .lens-header-model-group {
-    display: grid !important;
+    display: grid;
     grid-template-columns:
       28px
       28px
       minmax(0, 13rem)
       4.9rem;
-    gap: 2px !important;
+    gap: 2px;
     max-inline-size: min(100%, 320px);
     overflow: hidden;
   }
@@ -473,6 +475,7 @@
     max-inline-size: none;
   }
 
+  /* Necessary responsive shell constraints: collapse header control groups at narrow widths. */
   @container lens-header-right-zone (width < 22rem) {
     .lens-header-builtins-group,
     .lens-header-mode-select {
@@ -494,8 +497,8 @@
   }
 
   .lens-header-button {
-    inline-size: var(--lens-header-control-size) !important;
-    block-size: var(--lens-header-control-size) !important;
+    inline-size: var(--lens-header-control-size);
+    block-size: var(--lens-header-control-size);
     border-radius: clamp(
       0.42rem,
       calc(var(--lens-font-ui-size) * 0.45),
@@ -517,15 +520,15 @@
 
   .lens-header-button > svg,
   .lens-app-header [role="tab"] svg {
-    inline-size: var(--lens-header-icon-size) !important;
-    block-size: var(--lens-header-icon-size) !important;
+    inline-size: var(--lens-header-icon-size);
+    block-size: var(--lens-header-icon-size);
   }
 
   .lens-header-chip,
   .lens-header-select,
   .lens-app-header [role="tab"] {
-    min-block-size: var(--lens-header-control-size) !important;
-    font-size: var(--lens-text-xs) !important;
+    min-block-size: var(--lens-header-control-size);
+    font-size: var(--lens-text-xs);
     line-height: 1.2;
     border-radius: clamp(
       0.35rem,
@@ -535,38 +538,38 @@
   }
 
   .lens-header-select:focus {
-    outline: none !important;
-    border-color: color-mix(in srgb, var(--lens-text-primary) 20%, transparent) !important;
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--lens-text-primary) 5%, transparent) !important;
+    outline: none;
+    border-color: color-mix(in srgb, var(--lens-text-primary) 20%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--lens-text-primary) 5%, transparent);
   }
 
   .lens-header-pill-group .lens-header-button {
-    inline-size: 28px !important;
-    block-size: 24px !important;
-    min-inline-size: 28px !important;
-    min-block-size: 24px !important;
-    border: 0 !important;
-    border-radius: var(--lens-radius-sm) !important;
-    background: transparent !important;
-    background-clip: padding-box !important;
-    box-shadow: none !important;
+    inline-size: 28px;
+    block-size: 24px;
+    min-inline-size: 28px;
+    min-block-size: 24px;
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    background-clip: padding-box;
+    box-shadow: none;
   }
 
   .lens-header-pill-group .lens-header-chip,
   .lens-header-pill-group .lens-header-select {
-    min-block-size: 24px !important;
-    block-size: 24px !important;
-    border: 0 !important;
-    background: transparent !important;
-    background-clip: padding-box !important;
-    box-shadow: none !important;
+    min-block-size: 24px;
+    block-size: 24px;
+    border: 0;
+    background: transparent;
+    background-clip: padding-box;
+    box-shadow: none;
   }
 
   .lens-header-pill-group .lens-header-select {
     /* caret hugs the label ("call ⌄") instead of being pushed to the far
        edge of the fixed-width trigger */
-    justify-content: flex-start !important;
-    padding-inline: 0.65rem 0.5rem !important;
+    justify-content: flex-start;
+    padding-inline: 0.65rem 0.5rem;
   }
 
   .lens-header-pill-group .lens-header-button:hover,
@@ -575,18 +578,8 @@
   .lens-header-pill-group .lens-button[aria-pressed="true"],
   .lens-header-pill-group .lens-button[data-state="open"],
   .lens-header-pill-group .bg-accent {
-    background: var(--lens-bg-hover) !important;
-    color: var(--lens-text-primary) !important;
-  }
-
-  .lens-header-side-tabs .lens-button[role="tab"] {
-    block-size: var(--lens-right-pane-head-height) !important;
-    min-block-size: var(--lens-right-pane-head-height) !important;
-    max-block-size: var(--lens-right-pane-head-height) !important;
-    border-radius: var(--lens-radius-sm) !important;
-    padding: 0 var(--lens-space-2) !important;
-    font-size: var(--lens-text-sm) !important;
-    line-height: var(--lens-line-tight);
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
   }
 
   /* Gate 2 fix 6: a long tab title ends in an ellipsis inside the strip
@@ -595,7 +588,9 @@
      The Brief's icon-only tab keeps its width. */
   .lens-header-side-tabs .lens-button[role="tab"]:not(.lens-header-brief-tab) {
     flex-shrink: 1;
-    min-inline-size: 0;
+    /* Keep room for the mark, a short title and Close. Further tabs
+       scroll within this strip, even when the text scale increases. */
+    min-inline-size: min(5em, 100%);
   }
 
   .lens-header-side-tabs .lens-button[role="tab"] .lens-header-pane-tab-label {
@@ -607,48 +602,18 @@
     min-inline-size: 0;
   }
 
-  .lens-header-side-tabs .lens-button[role="tab"] svg {
-    inline-size: 13px !important;
-    block-size: 13px !important;
-  }
-
   .lens-app-header .bg-secondary,
   .lens-app-header [data-state="open"].bg-secondary {
     background-color: color-mix(
       in srgb,
       var(--lens-bg-tertiary) 72%,
       transparent
-    ) !important;
+    );
   }
 
   .lens-header-chip svg,
   .lens-header-select svg {
-    inline-size: var(--lens-header-icon-size) !important;
-    block-size: var(--lens-header-icon-size) !important;
-  }
-
-  .lens-rail-label {
-    font-family: var(--lens-font-ui);
-    font-size: var(--lens-text-xs);
-    font-weight: 520;
-    line-height: 1.35;
-    color: color-mix(in srgb, var(--lens-text-primary) 55%, transparent) !important;
-  }
-
-  .lens-rail-section {
-    font-family: var(--lens-font-ui);
-    font-size: var(--lens-text-xs) !important;
-    font-weight: 600 !important;
-    letter-spacing: 0 !important;
-    text-transform: none !important;
-    color: color-mix(in srgb, var(--lens-text-primary) 55%, transparent) !important;
-    opacity: 1;
-    line-height: 1.4;
-  }
-
-  .lens-rail-meta {
-    font-family: var(--lens-font-ui);
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
+    inline-size: var(--lens-header-icon-size);
+    block-size: var(--lens-header-icon-size);
   }
 }

@@ -47,16 +47,14 @@
     animation-name: lens-view-enter-right;
   }
 
-  /* Surfaces (ViewTransition `fill`, mounted by SurfaceResolver) animate OPACITY
-     ONLY — never transform. A surface can host position:fixed overlays, and ANY
-     transform on the wrapper — even transiently during the entrance keyframes —
-     establishes a containing block that re-anchors those fixed descendants to the
-     surface instead of the viewport. Content blocks (settings / marketplace, the
-     default non-fill case) keep the directional slide; they host no app-level
-     fixed overlays. Placed AFTER the [data-dir] rules so it wins on a fill+dir
-     specificity tie via source order. */
+  /* T-373: Surfaces (ViewTransition `fill`, mounted by SurfaceResolver) paint
+     at full opacity on frame 1 so switching tabs or opening a view feels
+     instant instead of fading through 240ms of opacity: 0. Content blocks
+     (non-fill modals/panels) keep their directional slide. Placed AFTER the
+     [data-dir] rules so it wins on a fill+dir specificity tie via source order. */
   .lens-view-enter[data-fill="true"] {
-    animation-name: lens-view-fade;
+    animation: none;
+    will-change: auto;
   }
 
   @keyframes lens-view-fade {

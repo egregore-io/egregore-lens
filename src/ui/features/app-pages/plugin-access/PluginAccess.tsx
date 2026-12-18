@@ -47,7 +47,9 @@ export function PluginAccess({ reviewPair, onReviewBack, reviewBackLabel }: {
   }, [pair]);
 
   function openPair(consumerId: string, providerId: string, button: HTMLButtonElement) {
-    const scrollParent = button.closest<HTMLElement>("[data-plugin-access-scroll]");
+    const list = button.closest<HTMLElement>(".lens-extpage-content");
+    const scrollParent = list && getComputedStyle(list).overflowY === "auto"
+      ? list : button.closest<HTMLElement>("[data-plugin-access-scroll]");
     origin.current = { button, scrollParent, scrollTop: scrollParent?.scrollTop ?? 0 };
     setPair({ consumerId, providerId });
     if (scrollParent) scrollParent.scrollTop = 0;

@@ -149,7 +149,7 @@ describe("composer attachment contract", () => {
 
     expect(contract.addOns.attachments).toEqual({
       available: true,
-      kinds: ["image"],
+      kinds: ["image", "file"],
     });
   });
 });

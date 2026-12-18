@@ -140,3 +140,26 @@
     .pc-thread-status button { font-size: .89em; gap: .35em; }
   }
 }
+
+@layer lens-features {
+  @container projects-dashboard (width > 62.5rem) and (height >= 36rem) {
+    .lens-projects-tab-panel[data-threads-layout] .pc-discussions.lens-threads-tab {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      min-height: 0;
+      font-size: var(--lens-text-sm);
+      --pc-form-title: 2rem;
+      & > header { margin-block: var(--lens-space-3); }
+      & > header h2 { font-size: 2rem; }
+      & > :not(.pc-thread-grid) { flex: none; }
+      & .pc-thread-grid {
+        flex: 1;
+        min-height: 14rem;
+        grid-template-rows: minmax(0,1fr);
+        align-items: stretch;
+        & > * { min-height: 0; max-height: none; overflow: auto; }
+      }
+    }
+  }
+}

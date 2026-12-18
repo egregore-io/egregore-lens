@@ -667,6 +667,47 @@ describe("buildNexusChatContract", () => {
     expect(onSteer).not.toHaveBeenCalled();
   });
 
+  it("formats non-image file attachments (audio .m4a and PDF) with type and size", async () => {
+    const onSubmit = vi.fn();
+    const contract = buildNexusChatContract({
+      chatPlane, mode: "thread", target: "team", operatorName: "Owner", rows: [],
+      inFlight: false, ...baseOptions(), onSubmit,
+    });
+    await contract.core.composer.submit({
+      text: "Check these",
+      attachments: [
+        {
+          media_kind: "file",
+          label: "voice-memo.m4a",
+          mime_type: "audio/mp4",
+          bytes: 18 * 1024 * 1024,
+          path: "/tmp/mobile/voice-memo.m4a",
+        },
+        {
+          media_kind: "file",
+          label: "notes.pdf",
+          mime_type: "application/pdf",
+          bytes: 2_516_582,
+          path: "/tmp/mobile/notes.pdf",
+        },
+      ],
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith(
+      [
+        "Check these",
+        "",
+        "Attachments:",
+        "- voice-memo.m4a: /tmp/mobile/voice-memo.m4a",
+        "  type: audio/mp4",
+        "  size: 18 MB",
+        "- notes.pdf: /tmp/mobile/notes.pdf",
+        "  type: application/pdf",
+        "  size: 2.4 MB",
+      ].join("\n"),
+    );
+  });
+
   it.each(["thread", "dm", "session"] as const)("only authored chat text can address a mention in %s", async mode => {
     const onSubmit = vi.fn();
     const contract = buildNexusChatContract({

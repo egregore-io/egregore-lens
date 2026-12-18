@@ -1,5 +1,8 @@
 export {
-  MOBILE_RETRY_DELAYS_MS,
+  MOBILE_RETRY_BASE_MS,
+  MOBILE_RETRY_CAP_MS,
+  getMobileConnectionDetail,
+  mobileRetryDelay,
   getMobileConnectionStatus,
   hasInterruptedSend,
   hasMobileBridge,
@@ -7,5 +10,6 @@ export {
   isMobileAuthRequired,
   retryMobileConnection,
   subscribeMobileConnection,
+  type MobileConnectionDetail,
   type MobileConnectionStatus,
 } from "./transports/mobile";

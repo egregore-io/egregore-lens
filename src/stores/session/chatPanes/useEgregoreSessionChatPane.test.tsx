@@ -370,7 +370,7 @@ describe("useEgregoreSessionChatPane", () => {
 
     expect(result.current.addOns.attachments).toMatchObject({
       available: true,
-      kinds: ["image"],
+      kinds: ["image", "file"],
     });
   });
 

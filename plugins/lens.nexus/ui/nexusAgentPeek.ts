@@ -24,6 +24,7 @@ import { buildTelemetrySummary } from "./telemetryBrief";
 import { parseTaskDiscussion } from "./messageThread";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
 import { sessionDelivery } from "./laneInbox";
+import { orderPeekMessages } from "./deliveryOrder";
 import type { NexusConversationRow } from "./chatContract";
 import { parseRequestedSchema } from "./requestFormSchema";
 import type { NexusSessionStreamStore, NexusStreamRow } from "./sessionStreamStore";
@@ -510,20 +511,9 @@ export function createNexusAgentPeekSession(
         decoded: true,
       });
     }
-    // T-958: insert unprojected pending sends in send-time order rather than
-    // blindly pushing them below a newer agent reply.
-    const insertPending = (msg: AgentPeekMessage) => {
-      const msgWhen = msg.when ?? 0;
-      if (msgWhen > 0) {
-        const laterIdx = messages.findIndex((existing) => {
-          const existingWhen = existing.when ?? 0;
-          return existingWhen > 0 && existingWhen > msgWhen;
-        });
-        if (laterIdx >= 0) {
-          messages.splice(laterIdx, 0, msg);
-          return;
-        }
-      }
+    const pendingIndices = new Set<number>();
+    const appendPending = (msg: AgentPeekMessage) => {
+      pendingIndices.add(messages.length);
       messages.push(msg);
     };
     // Include active/pending queued commands not yet echoed into transcript rows:
@@ -544,7 +534,7 @@ export function createNexusAgentPeekSession(
           continue;
         }
         if (!pending.content.trim()) continue;
-        insertPending({
+        appendPending({
           id: commandId,
           mine: true,
           author: runtime.identityName(),
@@ -573,7 +563,7 @@ export function createNexusAgentPeekSession(
           if (!awaitingNative) continue;
         }
         if (!cmd.text.trim()) continue;
-        insertPending({
+        appendPending({
           id: cmd.commandId,
           mine: true,
           author: runtime.identityName(),
@@ -584,7 +574,10 @@ export function createNexusAgentPeekSession(
         });
       }
     }
-    const bounded = messages.slice(-30);
+    const ordered = pendingIndices.size > 0
+      ? orderPeekMessages(messages, pendingIndices)
+      : messages;
+    const bounded = ordered.slice(-30);
     if (effectiveTurnActive && bounded.length > 0) {
       const lastIndex = bounded.length - 1;
       const last = bounded[lastIndex]!;

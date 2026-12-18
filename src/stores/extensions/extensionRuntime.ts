@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { getLensRuntime, lensRuntimeVisit, useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import type {
   ActionDecisionAnswerInput,
@@ -188,6 +189,21 @@ export const readProjectPageInventory: ProjectsRuntime["pageInventory"] = (...ar
   getLensRuntime().projects.pageInventory(...args);
 export const enrollProjectPages: ProjectsRuntime["enrollPages"] = (...args) =>
   getLensRuntime().projects.enrollPages(...args);
+export const readProjectPageState: NonNullable<ProjectsRuntime["pageState"]> = (...args) => {
+  const fn = getLensRuntime().projects.pageState;
+  if (!fn) return Promise.reject(new Error("Page history state is not available in this runtime."));
+  return fn(...args);
+};
+export const capturePendingProjectPages: NonNullable<ProjectsRuntime["capturePendingPages"]> = (...args) => {
+  const fn = getLensRuntime().projects.capturePendingPages;
+  if (!fn) return Promise.reject(new Error("Retrying pending page history is not available in this runtime."));
+  return fn(...args);
+};
+export const finishPartialProjectPage: NonNullable<ProjectsRuntime["finishPartialPage"]> = (...args) => {
+  const fn = getLensRuntime().projects.finishPartialPage;
+  if (!fn) return Promise.reject(new Error("Finishing incomplete page history is not available in this runtime."));
+  return fn(...args);
+};
 export const reviewProjectPageTemplate: ProjectsRuntime["reviewTemplate"] = (...args) =>
   getLensRuntime().projects.reviewTemplate(...args);
 export const readProjectDecisionBacklinks: ProjectsRuntime["decisionBacklinks"] = (...args) =>
@@ -368,6 +384,23 @@ export const newSession: SessionsRuntime["create"] = (...args) =>
   getLensRuntime().sessions.create(...args);
 export function supportsAgentExecution(): boolean {
   return getLensRuntime().capabilities.supportsAgentExecution;
+}
+
+/**
+ * Intentional local window invalidation for operator-initiated Projects Home
+ * refresh (C-125/C-131, T-1728).
+ *
+ * Unlike a backend mutation or ad-hoc sibling-surface event bus, clicking
+ * Refresh in Projects Home asks every mounted projects/sessions reader in the
+ * current window to evict local read caches and re-query the runtime. Owning
+ * the dispatch at the extension-runtime seam keeps raw browser events out of
+ * extension render surfaces while preserving the canonical invalidation signals
+ * (`LENS_PROJECTS_REFRESH_EVENT` and `"lens:sessions-refresh"`).
+ */
+export function requestProjectsHomeRefresh(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT));
+  window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
 }
 
 export type { RestoredMessage, TurnCompletePayload } from "@/runtime/types/chat";

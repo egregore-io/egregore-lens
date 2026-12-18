@@ -12,7 +12,7 @@
     margin: 0;
     padding: 4px 2px;
     color: var(--lens-text-primary);
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 600;
   }
 
@@ -50,7 +50,7 @@
   .lens-usage-quick-window,
   .lens-usage-quick-freshness {
     color: var(--lens-text-muted);
-    font-size: 11.5px;
+    font-size: 0.71875rem;
   }
 
   .lens-usage-quick-allowances > .lens-usage-quick-freshness { text-align: end; }
@@ -100,13 +100,13 @@
 
   .lens-usage-quick-amount {
     color: var(--lens-text-primary);
-    font: 560 12px var(--lens-font-mono);
+    font: 560 0.75rem var(--lens-font-mono);
     font-variant-numeric: tabular-nums;
   }
 
   .lens-usage-quick-reading[data-reading="last-known"] .lens-usage-quick-amount { color: var(--lens-text-muted); }
 
-  .lens-usage-quick-warning { font-size: 11.5px; color: var(--lens-warning); }
+  .lens-usage-quick-warning { font-size: 0.71875rem; color: var(--lens-warning); }
   .lens-usage-quick-reading[data-tone="alert"] .lens-usage-quick-warning { color: var(--lens-danger); }
 
   .lens-usage-quick-account .lens-usage-quick-signin { justify-self: end; }

@@ -18,9 +18,85 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any
+
+_BOARD_SCHEMA_CACHE_LOCK = threading.Lock()
+_BOARD_SCHEMA_READY: dict[tuple[int, int], int] = {}
+_BOARD_SCHEMA_CACHE_MAX = 32
+
+
+def _conn_file_key(conn: Any) -> tuple[int, int] | None:
+    try:
+        rows = conn.execute("PRAGMA database_list").fetchall()
+    except Exception:
+        return None
+    for row in rows:
+        if len(row) >= 3 and row[1] == "main":
+            path = str(row[2] or "").strip()
+            if not path or path == ":memory:":
+                return None
+            try:
+                st = os.stat(path)
+                return (int(st.st_dev), int(st.st_ino))
+            except OSError:
+                return None
+    return None
+
+
+def _ensure_perf_indexes(conn: Any) -> None:
+    """Create missing read/delta performance indexes (T-373).
+
+    Runs strictly AFTER all ``ALTER TABLE`` statements and checks table/column
+    existence so standalone board-only test databases never fail.
+    """
+    candidates: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+        ("idx_board_items_last_seq", "board_items", ("last_seq",)),
+        ("idx_board_links_kind_to_ref", "board_links", ("kind", "to_type", "to_ref")),
+        ("idx_board_links_kind_created", "board_links", ("kind", "created_at")),
+        ("idx_action_items_last_seq", "action_items", ("last_seq",)),
+        ("idx_action_items_archived_updated", "action_items", ("archived_at", "updated_at", "created_at")),
+        ("idx_action_item_updates_last_seq", "action_item_updates", ("last_seq",)),
+        ("idx_action_item_updates_item_created", "action_item_updates", ("item_id", "created_at")),
+        ("idx_action_item_updates_kind_item_created", "action_item_updates", ("kind", "item_id", "created_at")),
+        ("idx_action_item_documents_last_seq", "action_item_documents", ("last_seq",)),
+        ("idx_action_item_links_last_seq", "action_item_links", ("last_seq",)),
+        ("idx_action_tracks_last_seq", "action_tracks", ("last_seq",)),
+        ("idx_action_columns_last_seq", "action_columns", ("last_seq",)),
+        ("idx_action_decisions_last_seq", "action_decisions", ("last_seq",)),
+    )
+    cols_by_table: dict[str, set[str]] = {}
+    for idx_name, table, cols in candidates:
+        if table not in cols_by_table:
+            if not _table_exists(conn, table):
+                cols_by_table[table] = set()
+            else:
+                cols_by_table[table] = {
+                    str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()
+                }
+        existing = cols_by_table[table]
+        if existing and all(c in existing for c in cols):
+            if idx_name == "idx_action_items_archived_updated":
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_action_items_archived_updated "
+                    "ON action_items (archived_at, updated_at DESC, created_at DESC)"
+                )
+            elif idx_name == "idx_action_item_updates_item_created":
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_action_item_updates_item_created "
+                    "ON action_item_updates (item_id, created_at DESC)"
+                )
+            elif idx_name == "idx_action_item_updates_kind_item_created":
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_action_item_updates_kind_item_created "
+                    "ON action_item_updates (kind, item_id, created_at DESC)"
+                )
+            else:
+                col_sql = ", ".join(cols)
+                conn.execute(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table} ({col_sql})")
 
 
 def coerce_epoch_seconds(value: Any, default: float | None = None) -> float | None:
@@ -1011,9 +1087,47 @@ def backfill_action_item_document_links(conn: Any) -> int:
     return inserted
 
 
+_BOARD_REQUIRED_META_KEYS = (
+    "board_v2_migrated",
+    "board_v2_ts_repaired",
+    "board_v2_git_provenance",
+    "board_v2_pact_ext_cursor",
+    "board_v2_doc_links_synced",
+    "board_v2_brief_links_backfilled",
+    "board_v2_jira_v2_cols",
+    "board_v2_jira_v3_multi",
+    "board_v2_jira_v4_check_ts",
+    "board_v2_perf_indexes_v1",
+    "board_v2_perf_indexes_v2",
+)
+_BOARD_REQUIRED_META_SQL = (
+    "SELECT COUNT(*) FROM board_meta WHERE value = '1' AND key IN ("
+    + ", ".join(f"'{k}'" for k in _BOARD_REQUIRED_META_KEYS)
+    + ")"
+)
+
+
 def ensure_board_schema(conn: Any) -> None:
     """Create Action Board v2 tables/indexes/triggers and run zero-loss local migration
     inside a single BEGIN IMMEDIATE transaction when not yet applied."""
+    file_key = _conn_file_key(conn)
+    if file_key is not None:
+        try:
+            sv_row = conn.execute("PRAGMA schema_version").fetchone()
+            cur_sv = int(sv_row[0]) if sv_row is not None else -1
+        except Exception:
+            cur_sv = -1
+        if cur_sv >= 0:
+            with _BOARD_SCHEMA_CACHE_LOCK:
+                cached_sv = _BOARD_SCHEMA_READY.get(file_key)
+            if cached_sv == cur_sv:
+                try:
+                    cnt_row = conn.execute(_BOARD_REQUIRED_META_SQL).fetchone()
+                    if cnt_row is not None and int(cnt_row[0]) == len(_BOARD_REQUIRED_META_KEYS):
+                        return
+                except Exception:
+                    pass
+
     # Fast read-only check when already migrated and timestamp-repaired (including inbox & §10 tables).
     if (
         _table_exists(conn, "board_meta")
@@ -1034,7 +1148,7 @@ def ensure_board_schema(conn: Any) -> None:
     ):
         meta = dict(
             conn.execute(
-                "SELECT key, value FROM board_meta WHERE key IN ('board_v2_migrated', 'board_v2_ts_repaired', 'board_v2_git_provenance', 'board_v2_pact_ext_cursor', 'board_v2_doc_links_synced', 'board_v2_brief_links_backfilled', 'board_v2_jira_v2_cols', 'board_v2_jira_v3_multi', 'board_v2_jira_v4_check_ts')"
+                "SELECT key, value FROM board_meta WHERE key IN ('board_v2_migrated', 'board_v2_ts_repaired', 'board_v2_git_provenance', 'board_v2_pact_ext_cursor', 'board_v2_doc_links_synced', 'board_v2_brief_links_backfilled', 'board_v2_jira_v2_cols', 'board_v2_jira_v3_multi', 'board_v2_jira_v4_check_ts', 'board_v2_perf_indexes_v1', 'board_v2_perf_indexes_v2')"
             ).fetchall()
         )
         if (
@@ -1047,7 +1161,19 @@ def ensure_board_schema(conn: Any) -> None:
             and meta.get("board_v2_jira_v2_cols") == "1"
             and meta.get("board_v2_jira_v3_multi") == "1"
             and meta.get("board_v2_jira_v4_check_ts") == "1"
+            and meta.get("board_v2_perf_indexes_v1") == "1"
+            and meta.get("board_v2_perf_indexes_v2") == "1"
         ):
+            if file_key is not None:
+                try:
+                    sv_row = conn.execute("PRAGMA schema_version").fetchone()
+                    if sv_row is not None:
+                        with _BOARD_SCHEMA_CACHE_LOCK:
+                            if len(_BOARD_SCHEMA_READY) >= _BOARD_SCHEMA_CACHE_MAX:
+                                _BOARD_SCHEMA_READY.clear()
+                            _BOARD_SCHEMA_READY[file_key] = int(sv_row[0])
+                except Exception:
+                    pass
             return
 
     in_tx = bool(getattr(conn, "in_transaction", False))
@@ -1103,6 +1229,7 @@ def ensure_board_schema(conn: Any) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_jira_issue_links_conn ON jira_issue_links (connection_id, project_id)"
         )
+        _ensure_perf_indexes(conn)
         migrate_legacy_board_schema(conn)
         repair_board_timestamps(conn)
         backfill_action_item_document_links(conn)
@@ -1134,8 +1261,26 @@ def ensure_board_schema(conn: Any) -> None:
             "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_v2_jira_v4_check_ts', '1', ?)",
             (now_ts,),
         )
+        conn.execute(
+            "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_v2_perf_indexes_v1', '1', ?)",
+            (now_ts,),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO board_meta (key, value, updated_at) VALUES ('board_v2_perf_indexes_v2', '1', ?)",
+            (now_ts,),
+        )
         if not in_tx:
             conn.commit()
+        if file_key is not None:
+            try:
+                sv_row = conn.execute("PRAGMA schema_version").fetchone()
+                if sv_row is not None:
+                    with _BOARD_SCHEMA_CACHE_LOCK:
+                        if len(_BOARD_SCHEMA_READY) >= _BOARD_SCHEMA_CACHE_MAX:
+                            _BOARD_SCHEMA_READY.clear()
+                        _BOARD_SCHEMA_READY[file_key] = int(sv_row[0])
+            except Exception:
+                pass
     except Exception:
         if not in_tx:
             conn.rollback()

@@ -1,0 +1,138 @@
+/* Add account / Sign in again dialog and the proxy fields (lens tokens only). */
+.nx-signin-dialog {
+  width: min(27rem, 100%);
+}
+.nx-signin-form,
+.nx-signin-flow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-3);
+}
+.nx-signin-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-1);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+.nx-signin-field .lens-input,
+.nx-signin-field .lens-select {
+  width: 100%;
+}
+.nx-signin-lead {
+  margin: 0;
+  color: var(--lens-text-primary);
+  font-size: var(--lens-text-sm);
+  line-height: 1.45;
+}
+.nx-signin-hint {
+  margin: 0;
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.nx-signin-check {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+.nx-signin-code {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-3);
+  padding: var(--lens-space-3);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-md);
+  background: var(--lens-surface-inset);
+}
+.nx-signin-code code {
+  flex: 1;
+  min-width: 0;
+  color: var(--lens-text-primary);
+  font: 600 var(--lens-text-xl) / 1.2 var(--lens-font-mono);
+  letter-spacing: 0.12em;
+  overflow-wrap: anywhere;
+}
+.nx-signin-code[data-variant="command"] code {
+  font: 400 var(--lens-text-xs) / 1.45 var(--lens-font-mono);
+  letter-spacing: 0;
+}
+.nx-signin-code > svg {
+  flex: none;
+  color: var(--lens-text-muted);
+}
+.nx-signin-result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-1);
+  margin: 0;
+  color: var(--lens-text-primary);
+  font-size: var(--lens-text-sm);
+}
+.nx-signin-result p {
+  margin: 0;
+}
+p.nx-signin-result[data-state="succeeded"] {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--lens-space-2);
+}
+p.nx-signin-result[data-state="succeeded"] svg {
+  color: var(--lens-status-good);
+}
+.nx-signin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--lens-space-2);
+}
+.nx-signin-agent-proxy {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+.nx-signin-agent-proxy .nx-signin-field {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: var(--lens-space-3);
+}
+.nx-signin-agent-proxy .nx-signin-field .lens-input {
+  width: auto;
+  flex: 0 1 15rem;
+  min-width: 0;
+}
+.nx-signin-agent-proxy .nx-signin-hint {
+  flex-basis: 100%;
+  text-align: end;
+}
+.nx-signin-agent-proxy .lens-form-field-error {
+  flex-basis: 100%;
+  text-align: end;
+}
+.nx-ap-proxy {
+  margin-top: var(--lens-space-3);
+  color: var(--nx-ap-dim);
+  font-size: 0.93em;
+}
+.nx-agent-work:has(.nx-agent-signin) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-2);
+}
+.nx-signin-agents {
+  max-block-size: 14rem;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.nx-signin-agents .nx-signin-check {
+  min-block-size: var(--lens-space-8);
+}
+.nx-signin-agents input {
+  accent-color: var(--lens-text-primary);
+}

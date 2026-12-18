@@ -476,12 +476,11 @@ describe("LensMessageView autoscroll", () => {
       expect(transform.mock.calls.length).toBeLessThan(manyRows.length);
       expect(renderedTurns.length).toBeGreaterThan(0);
       expect(renderedTurns.length).toBeLessThan(manyRows.length);
-      // Verify the bounded virtual window actually paints known turns under
-      // nonzero layout (not an empty container) while leaving off-screen turns
-      // unmounted.
+      // T-1823: bottom-up initial render paints the newest 20 turns (d0..d-20)
+      // first while leaving older off-screen turns unmounted until scroll-up.
       const renderedText = view.container.textContent ?? "";
-      expect(renderedText).toContain("Turn 0");
-      expect(renderedText).not.toContain("Turn 199");
+      expect(renderedText).toContain("Turn 199");
+      expect(renderedText).not.toContain("Turn 0");
       view.unmount();
       vi.runOnlyPendingTimers();
     } finally {

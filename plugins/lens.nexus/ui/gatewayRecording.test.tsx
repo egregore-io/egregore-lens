@@ -6,6 +6,7 @@ import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 import { buildNexusChatContract } from "./chatContract";
+import { SESSION_STREAM_ROW_LIMIT } from "./sessionStreamStore";
 
 afterEach(() => vi.useRealTimers());
 
@@ -367,44 +368,47 @@ it("keeps evicted earlier evidence reachable and visible through bounded before 
   const { ui, invoke } = setup();
   await ui.store.refresh();
   const original = invoke.getMockImplementation()!;
+  const cap = SESSION_STREAM_ROW_LIMIT;
+  const total = cap + 60;
+  const tailBeforeStart = total - 79;
   const event = (n: number) => ({ ...row, id: `e${n}`, occurrenceId: `e${n}`,
     evidence: { ...evidence, entry: { ...evidence.entry, revision: n, record: { record_id: `event${n}` } } } });
   invoke.mockImplementation((verb, args) => {
     if (verb === "observe_tail") return Promise.resolve({ events: [] });
     if (verb !== "session_transcript") return original(verb, args);
     const anchor = (args as { anchorRowId?: string }).anchorRowId;
-    const end = anchor && (args as { direction?: string }).direction === "before" ? Number(anchor.slice(1)) - 1 : 5060;
+    const end = anchor && (args as { direction?: string }).direction === "before" ? Number(anchor.slice(1)) - 1 : total;
     const start = Math.max(1, end - 79);
     const events = Array.from({ length: end - start + 1 }, (_, i) => event(start + i));
-    return Promise.resolve({ events, head: { root_id: "file", revision: 5060 },
+    return Promise.resolve({ events, head: { root_id: "file", revision: total },
       cursors: { before: { row_id: `b${start}` }, after: { row_id: `a${end}` } }, has_before: start > 1, has_after: false });
   });
   const authority = { agentId: "a_one", sessionId: "s_one" };
   const key = ui.sessionLaneKey("one", authority);
-  const loaded = Array.from({ length: 5000 }, (_, i) => event(i + 1));
+  const loaded = Array.from({ length: cap }, (_, i) => event(i + 1));
   ui.sessionStream.seed(key, loaded, false, 0, { canonicalRowIds: loaded.map(r => r.id), canonicalContent: loaded,
-    headRootId: "file", headRevision: 5000, beforeCursor: { rowId: "b1" }, afterCursor: { rowId: "a5000" }, hasBefore: false, hasAfter: false });
+    headRootId: "file", headRevision: cap, beforeCursor: { rowId: "b1" }, afterCursor: { rowId: `a${cap}` }, hasBefore: false, hasAfter: false });
   await ui.refreshSessionDelta("one", authority);
-  expect(ui.sessionStream.getSnapshot(key).rows.size).toBe(5000);
+  expect(ui.sessionStream.getSnapshot(key).rows.size).toBe(cap);
   expect(ui.sessionStream.getSnapshot(key).rows.has("e1")).toBe(false);
-  expect(ui.sessionStream.getSnapshot(key)).toMatchObject({ hasBefore: true, beforeCursor: { rowId: "b4981" } });
+  expect(ui.sessionStream.getSnapshot(key)).toMatchObject({ hasBefore: true, beforeCursor: { rowId: `b${tailBeforeStart}` } });
   // Opaque cursors are supplied by the fake Gateway; Lens must not fabricate
   // one for e61 or infer that eviction means the durable beginning is gone.
-  for (let count = 0; count < 64 && ui.sessionStream.getSnapshot(key).hasBefore; count++) {
+  for (let count = 0; count < Math.ceil(total / 80) + 2 && ui.sessionStream.getSnapshot(key).hasBefore; count++) {
     await ui.loadEarlierSessionPage("one", authority);
-    expect(ui.sessionStream.getSnapshot(key).rows.size).toBeLessThanOrEqual(5000);
+    expect(ui.sessionStream.getSnapshot(key).rows.size).toBeLessThanOrEqual(cap);
   }
   const state = ui.sessionStream.getSnapshot(key);
   expect(state.hasBefore).toBe(false);
   for (let n = 1; n <= 60; n++) expect(state.rows.has(`e${n}`)).toBe(true);
-  expect(state.rows.size).toBe(5000);
-  expect(state).toMatchObject({ hasAfter: true, afterCursor: { rowId: "a20" } });
+  expect(state.rows.size).toBe(cap);
+  expect(state).toMatchObject({ hasAfter: true, afterCursor: { rowId: `a${total % 80}` } });
   // A subsequent poll may evict old rows under the same cap, but must not
   // preserve a false "beginning loaded" claim from the backward window.
   await ui.refreshSessionDelta("one", authority);
-  expect(ui.sessionStream.getSnapshot(key)).toMatchObject({ hasBefore: true, hasAfter: false, beforeCursor: { rowId: "b4981" } });
+  expect(ui.sessionStream.getSnapshot(key)).toMatchObject({ hasBefore: true, hasAfter: false, beforeCursor: { rowId: `b${tailBeforeStart}` } });
   expect(ui.sessionStream.getSnapshot(key).rows.has("e1")).toBe(false);
-  expect(ui.sessionStream.getSnapshot(key).rows.size).toBe(5000);
+  expect(ui.sessionStream.getSnapshot(key).rows.size).toBe(cap);
   ui.dispose();
 }, 20000);
 
@@ -412,6 +416,9 @@ it("counts incoming live rows at the cap and retains live/open rows during older
   const { ui, invoke } = setup();
   await ui.store.refresh();
   const original = invoke.getMockImplementation()!;
+  const cap = SESSION_STREAM_ROW_LIMIT;
+  const seedCount = cap - 2;
+  const pageStart = seedCount - 79;
   const event = (n: number) => ({ ...row, id: `e${n}`, occurrenceId: `e${n}`,
     evidence: { ...evidence, entry: { ...evidence.entry, revision: n, record: { record_id: `event${n}` } } } });
   const open = { id: "open", role: "agent", text: "", when: 1,
@@ -420,24 +427,24 @@ it("counts incoming live rows at the cap and retains live/open rows during older
   invoke.mockImplementation((verb, args) => {
     if (verb === "observe_tail") return Promise.resolve({ events: [{ id: "live-new", role: "agent", text: "new live", when: 2 }] });
     if (verb !== "session_transcript") return original(verb, args);
-    return Promise.resolve({ events: Array.from({ length: 80 }, (_, i) => event(4919 + i)), head: { root_id: "file", revision: 4998 },
-      cursors: { before: { row_id: "b4919" }, after: { row_id: "a4998" } }, has_before: true, has_after: false });
+    return Promise.resolve({ events: Array.from({ length: 80 }, (_, i) => event(pageStart + i)), head: { root_id: "file", revision: seedCount },
+      cursors: { before: { row_id: `b${pageStart}` }, after: { row_id: `a${seedCount}` } }, has_before: true, has_after: false });
   });
-  const loaded = Array.from({ length: 4998 }, (_, i) => event(i + 1));
+  const loaded = Array.from({ length: seedCount }, (_, i) => event(i + 1));
   ui.sessionStream.seed("one", [...loaded, open, live], false, 0, { canonicalRowIds: loaded.map(r => r.id), canonicalContent: loaded,
-    headRootId: "file", headRevision: 4998, beforeCursor: { rowId: "b1" }, afterCursor: { rowId: "a4998" }, hasBefore: false });
+    headRootId: "file", headRevision: seedCount, beforeCursor: { rowId: "b1" }, afterCursor: { rowId: `a${seedCount}` }, hasBefore: false });
   await ui.refreshSessionDelta("one");
-  expect(ui.sessionStream.getSnapshot("one")).toMatchObject({ hasBefore: true, beforeCursor: { rowId: "b4919" } });
+  expect(ui.sessionStream.getSnapshot("one")).toMatchObject({ hasBefore: true, beforeCursor: { rowId: `b${pageStart}` } });
   expect(ui.sessionStream.getSnapshot("one").rows.has("e1")).toBe(false);
   // Exercise directional trimming with the actual store and a returned page.
-  ui.sessionStream.prependPage("one", [event(1)], { headRootId: "file", headRevision: 4998,
+  ui.sessionStream.prependPage("one", [event(1)], { headRootId: "file", headRevision: seedCount,
     beforeCursor: { rowId: "b1" }, afterCursor: { rowId: "a1" }, hasBefore: false });
   const current = ui.sessionStream.getSnapshot("one");
   expect(current.rows.has("e1")).toBe(true);
-  expect(current.rows.has("e4998")).toBe(false);
+  expect(current.rows.has(`e${seedCount}`)).toBe(false);
   for (const id of ["tool:open", "live-old", "live-new"]) expect(current.rows.has(id)).toBe(true);
   expect(current).toMatchObject({ hasBefore: false, hasAfter: true, afterCursor: { rowId: "a1" } });
-  expect(current.rows.size).toBe(5000);
+  expect(current.rows.size).toBe(cap);
   ui.dispose();
 });
 
@@ -446,13 +453,14 @@ it("does not acknowledge a live tail deferred at the cap when saved evidence con
   const { ui, invoke } = setup();
   await ui.store.refresh();
   const original = invoke.getMockImplementation()!;
+  const cap = SESSION_STREAM_ROW_LIMIT;
   const event = (n: number) => ({ ...row, id: `e${n}`, occurrenceId: `e${n}`,
     evidence: { ...evidence, entry: { ...evidence.entry, revision: n, record: { record_id: `event${n}` } } } });
-  const loaded = Array.from({ length: 5000 }, (_, i) => event(i + 1));
+  const loaded = Array.from({ length: cap }, (_, i) => event(i + 1));
   ui.sessionStream.seed("one", loaded, false, 0, { canonicalRowIds: loaded.map(r => r.id), canonicalContent: loaded,
-    headRootId: "file", headRevision: 5000, beforeCursor: { rowId: "b1" }, afterCursor: { rowId: "a5000" }, hasBefore: false });
-  const saved = event(5000);
-  const conflicting = { ...saved, evidence: { ...saved.evidence, entry: { ...saved.evidence.entry, record: { record_id: "event5000", payload: "changed" } } } };
+    headRootId: "file", headRevision: cap, beforeCursor: { rowId: "b1" }, afterCursor: { rowId: `a${cap}` }, hasBefore: false });
+  const saved = event(cap);
+  const conflicting = { ...saved, evidence: { ...saved.evidence, entry: { ...saved.evidence, record: { record_id: `event${cap}`, payload: "changed" } } } };
   let repaired = false;
   const tailArgs: Array<Record<string, unknown>> = [];
   invoke.mockImplementation((verb, args) => {
@@ -464,18 +472,18 @@ it("does not acknowledge a live tail deferred at the cap when saved evidence con
       return Promise.resolve({ events: [{ id: "live-new", role: "agent", text: "deferred live reply", when: 2 }], tailRevision: "t1" });
     }
     if (verb !== "session_transcript") return original(verb, args);
-    return Promise.resolve({ events: [repaired ? saved : conflicting], head: { root_id: "file", revision: 5000 },
-      cursors: { before: { row_id: "b5000" }, after: { row_id: "a5000" } }, has_before: true, has_after: false });
+    return Promise.resolve({ events: [repaired ? saved : conflicting], head: { root_id: "file", revision: cap },
+      cursors: { before: { row_id: `b${cap}` }, after: { row_id: `a${cap}` } }, has_before: true, has_after: false });
   });
   try {
     await expect(ui.refreshSessionDelta("one")).rejects.toThrow(/evidence identity conflict/);
-    expect(ui.sessionStream.getSnapshot("one").rows.get("e5000")?.evidence).toEqual(saved.evidence);
+    expect(ui.sessionStream.getSnapshot("one").rows.get(`e${cap}`)?.evidence).toEqual(saved.evidence);
     expect(ui.sessionStream.getSnapshot("one").rows.has("live-new")).toBe(false);
     repaired = true;
     await ui.refreshSessionDelta("one");
     expect(tailArgs[1]?.ifTailUnchanged).not.toBe("t1");
     expect(ui.sessionStream.getSnapshot("one").rows.has("live-new")).toBe(true);
-    expect(ui.sessionStream.getSnapshot("one").rows.get("e5000")?.evidence).toEqual(saved.evidence);
+    expect(ui.sessionStream.getSnapshot("one").rows.get(`e${cap}`)?.evidence).toEqual(saved.evidence);
   } finally { ui.dispose(); }
 });
 

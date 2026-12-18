@@ -289,3 +289,104 @@ def test_listing_plans_reads_one_kind_and_preserves_explicit_index(monkeypatch):
     calls.clear()
     assert ok("project_doc_index", project_id=doc["project_id"])["plans"]
     assert sorted(calls) == ["docs", "plans", "reports"]
+
+
+def test_files_save_hook_captures_local_user_commit_and_retries_when_locked():
+    from lens.domains.workspace.service import WorkspaceService
+
+    WorkspaceService()
+    doc = page("Files hook-up")
+    scope = {"project_id": doc["project_id"]}
+    created = ok("project_doc_write", **doc, content="# Weekly\n\nBaseline\n")
+    path = Path(created["path"])
+    home = path.parent.parent
+
+    # Enroll project explicitly
+    inv = ok("project_page_inventory", **scope)
+    assert ok("project_page_enroll", **scope, digest=inv["digest"], confirmed=True)["status"] == "enrolled"
+    state = ok("project_page_state", **scope)
+    assert state["repository"] == "lens" and state["head_branch"] == "main" and state["index_locked"] is False
+
+    # Save through Files (read_workspace_file -> begin_file_edit -> save_file_edit)
+    assert _bridge("workspace.read_workspace_file", {"path": str(path), "visit_id": "v-files-1"})["ok"]
+    grant = _bridge("workspace.begin_file_edit", {"path": str(path), "visit_id": "v-files-1"})
+    assert grant["ok"] and grant["result"]["editable"], grant
+    saved = _bridge("workspace.save_file_edit", {
+        "grant_id": grant["result"]["grant_id"],
+        "path": str(path),
+        "content": "# Weekly\n\nEdited in Files\n",
+        "action_id": "files-edit-1",
+        "confirmed": True,
+        "visit_id": "v-files-1",
+    })
+    assert saved["ok"] and saved["result"]["status"] == "saved", saved
+    assert path.read_text(encoding="utf-8") == "# Weekly\n\nEdited in Files\n"
+
+    hist = ok("project_page_history", **doc)
+    assert hist["state"] == "ok" and len(hist["entries"]) == 2
+    latest = hist["entries"][0]
+    assert latest["recorded_by_lens"] is True
+    assert latest["source"] == "save"
+    assert latest["writer_kind"] == "local_user"
+    diff = ok("project_page_diff", **doc, commit=latest["commit"])
+    assert "-Baseline\n+Edited in Files" in diff["text"]
+
+    # When git index.lock is held, Files save still succeeds and queues pending history
+    lock = home / ".git" / "index.lock"
+    lock.write_bytes(b"busy")
+    assert _bridge("workspace.read_workspace_file", {"path": str(path), "visit_id": "v-files-2"})["ok"]
+    grant2 = _bridge("workspace.begin_file_edit", {"path": str(path), "visit_id": "v-files-2"})
+    assert grant2["ok"] and grant2["result"]["editable"], grant2
+    saved2 = _bridge("workspace.save_file_edit", {
+        "grant_id": grant2["result"]["grant_id"],
+        "path": str(path),
+        "content": "# Weekly\n\nSaved while locked\n",
+        "action_id": "files-edit-2",
+        "confirmed": True,
+        "visit_id": "v-files-2",
+    })
+    assert saved2["ok"] and saved2["result"]["status"] == "saved", saved2
+    assert path.read_text(encoding="utf-8") == "# Weekly\n\nSaved while locked\n"
+    assert ok("project_page_state", **scope)["index_locked"] is True
+    hist_locked = ok("project_page_history", **doc)
+    assert len(hist_locked["pending"]) == 1 and hist_locked["pending"][0]["state"] == "pending"
+
+    # Once the person removes the lock, explicit capture_pending records the queued save
+    lock.unlink()
+    retried = ok("project_page_capture_pending", **scope)
+    assert [o["state"] for o in retried["outcomes"]] == ["recorded"]
+    hist_after = ok("project_page_history", **doc)
+    assert hist_after["pending"] == [] and len(hist_after["entries"]) == 3
+    assert hist_after["entries"][0]["writer_kind"] == "local_user"
+    diff2 = ok("project_page_diff", **doc, commit=hist_after["entries"][0]["commit"])
+    assert "-Edited in Files\n+Saved while locked" in diff2["text"]
+
+
+def test_finish_partial_wire_command_requires_confirmation():
+    from lens.domains.projects.tests import nerve_history_fixtures as fx
+
+    doc = page("Finish partial wire")
+    scope = {"project_id": doc["project_id"]}
+    created = ok("project_doc_write", **doc, content="# Weekly\n\nV1\n")
+    home = Path(created["path"]).parent.parent
+    inv = ok("project_page_inventory", **scope)
+    assert ok("project_page_enroll", **scope, digest=inv["digest"], confirmed=True)["status"] == "enrolled"
+
+    runner = nh.GitRunner(home)
+    base = nh.save_base(home, "docs/weekly.md", runner=runner)
+    crashing = fx.crash_after(runner, "update-ref")
+    try:
+        nh.capture_save(
+            home, "docs/weekly.md", b"# Weekly\n\nV2\n",
+            action_id="act-wire-partial", saved_at_ms=1700000000000,
+            writer=nh.Writer("local_user"), base=base, runner=crashing,
+        )
+    except fx.SimulatedCrash:
+        pass
+    (home / ".git" / "index.lock").unlink()
+
+    assert ok("project_page_history", **doc)["pending"][0]["state"] == "partial"
+    assert ok("project_page_finish_partial", **scope, action_id="act-wire-partial", confirmed=False)["state"] == "partial"
+    done = ok("project_page_finish_partial", **scope, action_id="act-wire-partial", confirmed=True)
+    assert done["state"] == "recorded" and done["commit"]
+    assert ok("project_page_history", **doc)["pending"] == []

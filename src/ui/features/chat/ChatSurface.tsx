@@ -16,6 +16,7 @@ import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
 import { Composer } from "./composer/Composer";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { visibleScaffoldNames } from "./scaffoldNames";
+import "./chat-shell-chrome.css";
 import "./chat-shell.css";
 import {
   DEFAULT_CHAT_WATERMARK_PLACEMENT,

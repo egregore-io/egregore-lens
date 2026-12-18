@@ -295,6 +295,16 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentMemorySettingsGetArgs,
     NexusAgentMemorySettingsResult,
     NexusAgentMemorySettingsSetArgs,
+    NexusMcpGrantAuditResult,
+    NexusMcpGrantEffectiveResult,
+    NexusMcpGrantListResult,
+    NexusMcpGrantMutationResult,
+    NexusMcpGrantResetResult,
+    NexusMcpGrantsAuditArgs,
+    NexusMcpGrantsEffectiveArgs,
+    NexusMcpGrantsListArgs,
+    NexusMcpGrantsResetArgs,
+    NexusMcpGrantsSetArgs,
     NexusExpectedViewer,
     NexusSetAgentAvatarArgs,
     NexusSetAgentAvatarResult,
@@ -306,6 +316,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusChatCacheWriteArgs,
     NexusHistoryArgs,
     NexusObserveArgs,
+    NexusObserveReleaseClientArgs,
     NexusObserveEvent,
     NexusObserveTailResult,
     NexusReadMessageArgs,
@@ -356,6 +367,8 @@ from lens_nexus_plugin.bridge_models import (
     NexusInboxSeenArgs,
     NexusInboxTimesArgs,
     NexusInboxTimesResult,
+    NexusDmRecencyArgs,
+    NexusDmRecencyResult,
     NexusRailUnreadArgs,
     NexusRailUnreadResult,
     NexusSessionModelCatalogResult,
@@ -457,6 +470,10 @@ def _member_has_nature(member: NexusMember, nature: str) -> bool:
 
 
 _TIMEOUT_S = 5.0
+# T-1811: login start waits for the vendor CLI to print its sign-in URL or
+# device code (the Gateway allows up to 12s), so it gets a longer budget.
+_LOGIN_START_PATH = "/api/v1/accounts/login/start"
+_LOGIN_START_TIMEOUT_S = 30.0
 _LAUNCH_TIMEOUT_S = 15.0
 _REMOTE_PEER_RPC_TIMEOUT_S = 20.0
 _REMOTE_COMPACT_TIMEOUT_S = _REMOTE_PEER_RPC_TIMEOUT_S
@@ -1243,16 +1260,41 @@ _LINK_ADMIN_ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"
 
 
 _ACCOUNT_ADMIN_PATCH_RE = re.compile(
-    r"^/api/v1/accounts/[A-Za-z0-9][A-Za-z0-9_-]*/label$"
+    r"^/api/v1/(?:"
+    r"accounts/[A-Za-z0-9][A-Za-z0-9_-]*/(?:label|proxy)"
+    r"|identities/[A-Za-z0-9][A-Za-z0-9_-]*/proxy"
+    r")$"
+)
+# T-1811: an operator sign-in's status is read over the admin transport.
+_ACCOUNT_ADMIN_GET_RE = re.compile(
+    r"^/api/v1/accounts/login/[A-Za-z0-9][A-Za-z0-9_-]*$"
 )
 _ACCOUNT_ADMIN_POST_RE = re.compile(
     r"^/api/v1/(?:"
     r"accounts/[A-Za-z0-9][A-Za-z0-9_-]*/(?:pause|resume|refresh-usage)"
+    r"|accounts/login/start"
+    r"|accounts/login/[A-Za-z0-9][A-Za-z0-9_-]*/cancel"
     r"|identities/[A-Za-z0-9][A-Za-z0-9_-]*/accounts/attach"
     r")$"
 )
 _ACCOUNT_ADMIN_DELETE_RE = re.compile(
     r"^/api/v1/identities/[A-Za-z0-9][A-Za-z0-9_-]*/accounts/[A-Za-z0-9][A-Za-z0-9_-]*$"
+)
+
+
+_MCP_GRANTS_ADMIN_GET_PATHS = frozenset(
+    {
+        "/api/v1/mcp/grants",
+        "/api/v1/mcp/grants/effective",
+        "/api/v1/mcp/grants/audit",
+    }
+)
+_MCP_GRANTS_ADMIN_POST_PATHS = frozenset(
+    {
+        "/api/v1/mcp/grants/grant",
+        "/api/v1/mcp/grants/revoke",
+        "/api/v1/mcp/grants/reset",
+    }
 )
 
 
@@ -1267,6 +1309,12 @@ def _is_link_admin_path(normalized: str, method: str = "GET") -> bool:
         or normalized == "/api/v1/device-auth/info"
         or normalized == "/api/login"
     ):
+        return True
+    if method == "GET" and normalized in _MCP_GRANTS_ADMIN_GET_PATHS:
+        return True
+    if method == "POST" and normalized in _MCP_GRANTS_ADMIN_POST_PATHS:
+        return True
+    if method == "GET" and _ACCOUNT_ADMIN_GET_RE.fullmatch(normalized):
         return True
     if method == "PATCH" and _ACCOUNT_ADMIN_PATCH_RE.fullmatch(normalized):
         return True
@@ -1448,7 +1496,7 @@ class _LinkAdminTransport:
             async with httpx.AsyncClient(
                 base_url=self._gateway,
                 headers=headers,
-                timeout=_TIMEOUT_S,
+                timeout=_LOGIN_START_TIMEOUT_S if path == _LOGIN_START_PATH else _TIMEOUT_S,
                 trust_env=False,
                 follow_redirects=False,
                 event_hooks={"request": [_on_request]},
@@ -1606,12 +1654,67 @@ class NexusBackend:
         # Rail unread answers by (viewer, conversation): reused while the
         # channel's latest time and the stored anchor are unchanged. Bounded.
         self._rail_cache: OrderedDict[tuple[str, str], tuple[str, dict]] = OrderedDict()
+        # Single-flight coalescer for concurrent GET /api/v1/threads calls on the
+        # exact same (gateway, auth, generation) scope (T-1825).
+        self._threads_list_inflight: dict[tuple[Any, ...], asyncio.Task[Any]] = {}
         self._live_writer_id = uuid.uuid4().hex
         self._live_write_epoch = 0
         self._login_in_progress = 0
         self._operator_lifecycle_auth_cache: dict[
             tuple[str, str | None, str | None, str | None, str | None], bool
         ] = {}
+        self._lane_mirror_tasks: dict[tuple[str, str, str], asyncio.Task[None]] = {}
+
+    def _schedule_lane_mirror(
+        self,
+        lane: tuple[str, str, str],
+        work,
+        *,
+        error_message: str = "lane copy mirror failed (non-authoritative)",
+    ) -> None:
+        """Mirror a validated PACT page into disposable SQLite off the hot return path."""
+        tasks = getattr(self, "_lane_mirror_tasks", None)
+        if tasks is None:
+            tasks = self._lane_mirror_tasks = {}
+        previous = tasks.get(lane)
+
+        async def _runner() -> None:
+            if previous is not None and not previous.done():
+                try:
+                    await previous
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    pass
+            try:
+                await work()
+            except asyncio.CancelledError:
+                raise
+            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                logger.exception(error_message)
+
+        task = asyncio.create_task(_runner())
+        tasks[lane] = task
+
+        def _cleanup(done: asyncio.Task[None]) -> None:
+            if tasks.get(lane) is done:
+                tasks.pop(lane, None)
+
+        task.add_done_callback(_cleanup)
+
+    async def flush_lane_mirrors(self, lane: tuple[str, str, str] | None = None) -> None:
+        """Await pending background SQLite backup mirrors (used on shutdown and backup cache reads)."""
+        tasks = getattr(self, "_lane_mirror_tasks", None)
+        if not tasks:
+            return
+        if lane is not None:
+            task = tasks.get(lane)
+            if task is not None and not task.done():
+                await asyncio.gather(task, return_exceptions=True)
+            return
+        pending = [task for task in list(tasks.values()) if not task.done()]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     def _invalidate_hook_watches(self, *, renewal=None) -> None:
         if not hasattr(self, "_hook_watches"):
@@ -1973,6 +2076,7 @@ class NexusBackend:
             observers.stop_all()
 
     async def shutdown(self) -> None:
+        await self.flush_lane_mirrors()
         self.close()
         if provider := getattr(self, "_speech_provider", None):
             await provider.shutdown()
@@ -3562,12 +3666,40 @@ class NexusBackend:
             # A denial retires the held viewer even if the HTTP read failed.
             check_viewer()
 
+    async def _list_threads_coalesced(
+        self,
+        client: NexusClient,
+        scope_key: tuple[Any, ...] | None,
+    ):
+        """Coalesce concurrent GET /api/v1/threads reads for one captured scope (T-1825)."""
+        if scope_key is None:
+            return await client.threads.list()
+        inflight = getattr(self, "_threads_list_inflight", None)
+        if inflight is None:
+            inflight = {}
+            self._threads_list_inflight = inflight
+        existing = inflight.get(scope_key)
+        if existing is not None and not existing.done():
+            return await asyncio.shield(existing)
+        task = asyncio.create_task(client.threads.list())
+        inflight[scope_key] = task
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if inflight.get(scope_key) is task:
+                inflight.pop(scope_key, None)
+
     async def threads(
         self, body: NexusThreadsArgs, app_handle: "AppHandle"
     ) -> NexusThreadsResult:
         """The thread list. With `expectedGatewayUrl`, only that Gateway's."""
-        async with self._roster_source(body) as (client, _captured):
-            page = await client.threads.list()
+        async with self._roster_source(body) as (client, captured):
+            scope_key = (
+                (captured[0], captured[1].bearer, captured[1].human_cookie, captured[1].csrf_token, self._session_source_generation)
+                if captured is not None
+                else None
+            )
+            page = await self._list_threads_coalesced(client, scope_key)
         return NexusThreadsResult.model_validate(
             page.model_dump(by_alias=True)
         )
@@ -5323,15 +5455,28 @@ class NexusBackend:
                 scoped_viewer = self._scoped_lane_viewer(viewer, body.node)
                 def current():
                     return generation == self._session_source_generation and viewer == self._channel_history_viewer(body.expected_gateway_url)
-                try:
-                    await asyncio.to_thread(lane_history.keep_earlier,
-                        lane_history.LaneHistoryStore(self._host.storage_dir, body.expected_gateway_url),
-                        (scoped_viewer, body.agent_id, body.session_id), page, body.anchor_row_id, current)
-                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
-                    logger.exception("earlier lane page copy unavailable")
                 gateway, _source = await self._resolve_gateway()
                 if gateway != body.expected_gateway_url or not current():
                     raise PluginCommandError("Gateway or operator changed; discard stale earlier page", kind="user")
+                earlier_lane = (scoped_viewer, body.agent_id, body.session_id)
+                earlier_store = lane_history.LaneHistoryStore(self._host.storage_dir, body.expected_gateway_url)
+                earlier_anchor = body.anchor_row_id
+
+                async def _mirror_earlier() -> None:
+                    await asyncio.to_thread(
+                        lane_history.keep_earlier,
+                        earlier_store,
+                        earlier_lane,
+                        page,
+                        earlier_anchor,
+                        current,
+                    )
+
+                self._schedule_lane_mirror(
+                    earlier_lane,
+                    _mirror_earlier,
+                    error_message="earlier lane page copy unavailable",
+                )
             return fitted
         source = await self._transcript_copy_source(body)
         async def read(cursor, limit):
@@ -5366,11 +5511,15 @@ class NexusBackend:
             await check_source()
             if not current():
                 raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")
-            try:
+            # T-1823: SQLite lane-history is a backup copy only; mirror off the
+            # hot PACT head return path so open/switch latency never waits on disk.
+            page_cuts = page.get("_cuts") or {}
+
+            async def _mirror_cold_head() -> None:
                 kept_ids = {row["id"] for row in result["events"]}
                 kept_cuts = {
                     row_id: cut
-                    for row_id, cut in (page.get("_cuts") or {}).items()
+                    for row_id, cut in page_cuts.items()
                     if row_id in kept_ids
                 }
                 kept = await asyncio.to_thread(
@@ -5390,8 +5539,8 @@ class NexusBackend:
                     current,
                     replace=True,
                 )
-            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
-                logger.exception("lane copy mirror failed (non-authoritative)")
+
+            self._schedule_lane_mirror(lane, _mirror_cold_head)
             return result
 
         # Warm incremental sync: when the renderer provides its in-memory PACT
@@ -5438,11 +5587,16 @@ class NexusBackend:
                     result = lane_history.fit_ipc_window(page, "replace")
             except lane_history.IpcPayloadTooLargeError as exc:
                 raise PluginCommandError(str(exc), kind="user") from exc
-            try:
+            # T-1823: mirror warm incremental PACT updates into backup SQLite
+            # in the background so warm switch-back never blocks on disk I/O.
+            page_cuts = page.get("_cuts") or {}
+            anchor_row_id = body.anchor_row_id
+
+            async def _mirror_incremental() -> None:
                 kept_ids = {row["id"] for row in result["events"]}
                 kept_cuts = {
                     row_id: cut
-                    for row_id, cut in (page.get("_cuts") or {}).items()
+                    for row_id, cut in page_cuts.items()
                     if row_id in kept_ids
                 }
                 if result.get("mode") == "append":
@@ -5450,7 +5604,7 @@ class NexusBackend:
                     old_matches = (
                         old_header is not None
                         and old_header.get("head") == caller_header["head"]
-                        and old_header.get("after") == body.anchor_row_id
+                        and old_header.get("after") == anchor_row_id
                     )
                     old_copy = (
                         await asyncio.to_thread(store.read, lane, "saved")
@@ -5516,12 +5670,13 @@ class NexusBackend:
                         current,
                         replace=True,
                     )
-            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
-                logger.exception("lane copy mirror failed (non-authoritative)")
+
+            self._schedule_lane_mirror(lane, _mirror_incremental)
             return result
 
         # Legacy incremental callers (without anchorRootId) fall back to resolving
         # the held head from SQLite metadata while keeping PACT authoritative.
+        await self.flush_lane_mirrors(lane)
         try:
             header = await asyncio.to_thread(store.read, lane, "saved", header=True)
         except (OSError, sqlite3.Error, ValueError):
@@ -5656,6 +5811,7 @@ class NexusBackend:
         if source is None:
             return None
         store, lane, current, check_source = source
+        await self.flush_lane_mirrors(lane)
         try:
             saved, live = await asyncio.gather(asyncio.to_thread(store.read, lane, "saved"),
                                               asyncio.to_thread(store.live_snapshot, lane))
@@ -6229,6 +6385,70 @@ class NexusBackend:
         reader = self._observers.ensure(url, headers, name, protocols=protocols)
         return reader
 
+    def _schedule_observer_ensure_after_send(
+        self,
+        *,
+        gateway: str,
+        name: str,
+        agent_id: str | None,
+        session_id: str | None,
+        node: str | None,
+        generation: str,
+    ) -> None:
+        """Ensure an active ObserveReader exists for the session after a send so
+        live delivery confirmations and replies stream to the sender even when
+        another client (e.g. desktop) is on a different tab, minimized, or locked."""
+        if not gateway or not agent_id or not session_id:
+            return
+
+        def _activate(reader: Any) -> None:
+            note_send = getattr(reader, "note_send_activity", None)
+            if callable(note_send):
+                note_send()
+                return
+            mark_active = getattr(reader, "mark_active", None)
+            if callable(mark_active):
+                mark_active()
+
+        lookup = getattr(self._observers, "lookup", None)
+        if callable(lookup):
+            existing = (
+                lookup(gateway, agent_id, session_id, node)
+                if node is not None
+                else lookup(gateway, agent_id, session_id)
+            )
+            if existing is not None:
+                _activate(existing)
+                return
+
+        async def _ensure() -> None:
+            try:
+                if generation != self._session_source_generation:
+                    return
+                reader = await self._session_reader(
+                    name,
+                    session_id,
+                    agent_id,
+                    expected_gateway_url=gateway,
+                    expected_node=node,
+                )
+                if generation != self._session_source_generation:
+                    return
+                _activate(reader)
+            except Exception:  # noqa: BLE001 — never disrupt a completed send
+                logger.debug(
+                    "background observer ensure after send skipped for %s/%s",
+                    agent_id,
+                    session_id,
+                    exc_info=True,
+                )
+
+        try:
+            asyncio.create_task(_ensure())
+        except RuntimeError:
+            # No running loop (e.g. sync unit harness)
+            return
+
     @_timed_send
     async def prompt(
         self, body: NexusPromptArgs, app_handle: "AppHandle"
@@ -6315,6 +6535,15 @@ class NexusBackend:
                 agent_name=body.name,
                 session_id=body.session_id,
             )
+            if outcome.disposition != "ack_pending_uncertain":
+                self._schedule_observer_ensure_after_send(
+                    gateway=str(gateway),
+                    name=body.name,
+                    agent_id=body.agent_id,
+                    session_id=body.session_id,
+                    node=body_node,
+                    generation=source_generation,
+                )
             return outcome.model_copy(update={"source_generation": source_generation})
         except Exception:  # noqa: BLE001 — admission may already have happened
             return NexusPromptOutcome(
@@ -6385,6 +6614,7 @@ class NexusBackend:
 
     # -- rail unread marks (C35 rail rows) ---------------------------------------
     _RAIL_CACHE_CAPACITY = 256
+    _RAIL_CONCURRENCY = 8
 
     def _read_viewer(self, gateway: str) -> tuple[str, str] | None:
         """(viewer key, operator name) for the PROVED local operator on this
@@ -6429,13 +6659,18 @@ class NexusBackend:
         """Unread marks for the rail's linked conversations on ONE Gateway.
 
         The Gateway has no unread feed. Lens keeps what the operator was last
-        shown (``rail_seen``) and works each mark out here: a channel is read
-        only when it has an anchor, once per change of its latest time (the
-        thread list's ``lastAt``), as its newest page; an agent's chat as the
-        newest page of its exact saved history. Unknown is reported as
-        unknown, never zero. Everything is read through the client captured
-        for ``expectedGatewayUrl``; if the Gateway, credentials or operator
-        moved during the reads, the answer is refused."""
+        shown (``rail_seen``) and works each mark out here (T-1825):
+        - persisted + in-memory mark cache keyed by ``(viewer, key, signal)``
+          so unchanged channels cost zero Gateway history reads even across
+          restarts;
+        - incremental forward-cursor ``after=encode_cursor(...)`` sync against
+          ``ChannelHistoryStore`` when a channel's ``lastAt`` advances, with
+          write-through persistence so opening the channel paints from cache;
+        - bounded concurrent fan-out (``_RAIL_CONCURRENCY``) across both
+          uncached channels and agent transcripts instead of sequential N+1.
+        Unknown is reported as unknown, never zero. Everything is read through
+        the client captured for ``expectedGatewayUrl``; if the Gateway,
+        credentials or operator moved during the reads, the answer is refused."""
         client, gateway, auth = await self._captured_source(
             body.expected_gateway_url, mismatch="rail gateway no longer matches the captured gateway")
         generation = self._session_source_generation
@@ -6465,6 +6700,7 @@ class NexusBackend:
             *(("thread", key) for key in thread_keys.values()),
             *(("agent", key) for key in agent_keys.values()),
         ])
+        disk_cached = store.cached_marks(viewer, thread_keys.values()) if thread_keys else {}
 
         def first_sight(kind: str, key: str, anchor: dict | None) -> dict | None:
             # The rail's first sight of this conversation: a baseline, not a
@@ -6476,64 +6712,191 @@ class NexusBackend:
             except rail_marks.StaleReadMark:
                 return None
 
-        listed: dict[str, int | None] | None = None
-        if thread_keys:
+        ch_viewer = self._channel_history_viewer(gateway)
+        ch_current = (
+            self._channel_history_current(gateway, auth, generation, ch_viewer)
+            if ch_viewer is not None
+            else None
+        )
+        ch_store = ChannelHistoryStore(self._host.storage_dir) if ch_viewer is not None else None
+        sem = asyncio.Semaphore(self._RAIL_CONCURRENCY)
+        scope_key = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token, generation)
+        cache_updates: list[tuple[str, str, dict]] = []
+
+        async def _load_listed() -> dict[str, int | None] | None:
+            if not thread_keys:
+                return None
             try:
-                rows = (await client.threads.list()).threads
+                rows = (await self._list_threads_coalesced(client, scope_key)).threads
                 counts: dict[str, int] = {}
                 for row in rows:
                     counts[row.name] = counts.get(row.name, 0) + 1
                 # A name listed twice is not one channel: neither is matched.
-                listed = {row.name: row.last_at for row in rows if counts[row.name] == 1}
+                return {row.name: row.last_at for row in rows if counts[row.name] == 1}
             except Exception:  # noqa: BLE001 - an unreadable list proves nothing
                 # (a source change is refused once, after the reads, below)
-                listed = None
-        tracked_thread_topics: list[str] = []
-        for name in body.threads:
-            if name == TICKET_UPDATES_CHANNEL:
-                marks.append({"kind": "thread", "name": name, "state": "read"})
-                continue
-            key = thread_keys[name]
+                return None
+
+        async def _check_agent(agent_id: str, session_id: str, key: str) -> dict:
             anchor = anchors.get(key)
-            if listed is None:
-                mark = rail_marks.unknown("channel list unreadable")
-            elif name not in listed:
-                mark = rail_marks.unknown("not on this Gateway")
-            else:
-                tracked_thread_topics.append(f"sys.message.thread.{name}")
-                signal = json.dumps([listed[name], anchor], sort_keys=True)
-                mark = self._rail_cached((viewer, key), signal) if anchor is not None else None
-                if mark is None:
-                    try:
-                        entries = self._kept_newest_page(gateway, name, listed[name],
-                                                         rail_marks.THREAD_PAGE_LIMIT)
-                        if entries is None:
+            async with sem:
+                try:
+                    page = await self._gateway_session_transcript(NexusSessionTranscriptArgs(
+                        name=agent_id, agentId=agent_id, sessionId=session_id,
+                        expectedGatewayUrl=gateway, direction="before", limit=rail_marks.AGENT_PAGE_LIMIT))
+                    if anchor is None:
+                        anchor = first_sight("agent", key, rail_marks.agent_baseline(page))
+                    mark = rail_marks.agent_unread(page, anchor)
+                except Exception:  # noqa: BLE001 - saved history unreadable: unknown
+                    mark = rail_marks.unknown("saved history unreadable")
+            return {"kind": "agent", "agentId": agent_id, "sessionId": session_id, **mark}
+
+        # Run threads.list() concurrently with all agent transcript checks (T-1825).
+        listed_task = asyncio.create_task(_load_listed())
+        agent_tasks = [
+            asyncio.create_task(_check_agent(agent_id, session_id, key))
+            for (agent_id, session_id), key in agent_keys.items()
+        ]
+        listed = await listed_task
+
+        async def _check_thread(name: str, key: str, last_at: int | None) -> dict:
+            anchor = anchors.get(key)
+            signal = json.dumps([last_at, anchor], sort_keys=True)
+            mark = self._rail_cached((viewer, key), signal) if anchor is not None else None
+            if mark is None and anchor is not None:
+                disk_hit = disk_cached.get(key)
+                if disk_hit is not None and disk_hit[0] == signal:
+                    mark = disk_hit[1]
+                    self._rail_remember((viewer, key), signal, mark)
+            if mark is not None:
+                return {"kind": "thread", "name": name, **mark}
+            async with sem:
+                try:
+                    kept: list[dict[str, Any]] | None = None
+                    if ch_store is not None and ch_viewer is not None:
+                        try:
+                            kept = await asyncio.to_thread(
+                                ch_store.read, ch_viewer, name, limit=rail_marks.THREAD_PAGE_LIMIT
+                            )
+                        except Exception:  # noqa: BLE001 — unreadable copy falls back to Gateway
+                            kept = None
+                    entries: list[dict[str, Any]] | None = None
+                    if (
+                        isinstance(last_at, int)
+                        and kept
+                        and max(int(row.get("when", 0)) for row in kept) >= last_at
+                    ):
+                        entries = kept
+                    else:
+                        newest = kept[-1] if kept else None
+                        newest_id = newest.get("messageId") if isinstance(newest, dict) else None
+                        newest_when = newest.get("when") if isinstance(newest, dict) else None
+                        if (
+                            isinstance(last_at, int)
+                            and isinstance(newest_id, str)
+                            and newest_id
+                            and type(newest_when) is int
+                            and newest_when > 0
+                        ):
+                            # Incremental forward-cursor sync (T-1825): fetch only newer messages.
+                            page = await client.threads.history(
+                                name,
+                                limit=rail_marks.THREAD_PAGE_LIMIT,
+                                after=encode_cursor(newest_when, newest_id),
+                            )
+                            delta = [entry.model_dump(by_alias=True) for entry in page.entries]
+                            if all(is_after(e, newest_when, newest_id) for e in delta):
+                                if len(delta) < rail_marks.THREAD_PAGE_LIMIT:
+                                    entries = (kept + delta)[-rail_marks.THREAD_PAGE_LIMIT:]
+                                    if ch_store is not None and ch_viewer is not None and ch_current is not None and delta:
+                                        try:
+                                            await asyncio.to_thread(
+                                                ch_store.merge_after, ch_viewer, name, delta, current=ch_current
+                                            )
+                                        except Exception:  # noqa: BLE001 — keeping copy never fails read
+                                            pass
+                                else:
+                                    # Full delta page: fetch authoritative newest window.
+                                    page = await client.threads.history(name, limit=rail_marks.THREAD_PAGE_LIMIT)
+                                    entries = [entry.model_dump(by_alias=True) for entry in page.entries]
+                                    if ch_store is not None and ch_viewer is not None and ch_current is not None:
+                                        try:
+                                            await asyncio.to_thread(
+                                                ch_store.reconcile_window,
+                                                ch_viewer, name, entries,
+                                                limit=rail_marks.THREAD_PAGE_LIMIT, current=ch_current,
+                                            )
+                                        except Exception:  # noqa: BLE001
+                                            pass
+                            else:
+                                # Server returned full newest page (anchor gone or ?after= unsupported).
+                                entries = delta
+                                if ch_store is not None and ch_viewer is not None and ch_current is not None:
+                                    try:
+                                        await asyncio.to_thread(
+                                            ch_store.reconcile_window,
+                                            ch_viewer, name, entries,
+                                            limit=rail_marks.THREAD_PAGE_LIMIT, current=ch_current,
+                                        )
+                                    except Exception:  # noqa: BLE001
+                                        pass
+                        else:
                             page = await client.threads.history(name, limit=rail_marks.THREAD_PAGE_LIMIT)
                             entries = [entry.model_dump(by_alias=True) for entry in page.entries]
-                        if anchor is None:
-                            anchor = first_sight("thread", key, rail_marks.thread_baseline(entries, since))
-                        mark = rail_marks.thread_unread(entries, anchor, operator,
-                                                        limit=rail_marks.THREAD_PAGE_LIMIT)
-                        if anchor is not None:
-                            self._rail_remember((viewer, key), json.dumps([listed[name], anchor], sort_keys=True), mark)
-                    except Exception:  # noqa: BLE001 - history unreadable: unknown
-                        mark = rail_marks.unknown("history unreadable")
-            marks.append({"kind": "thread", "name": name, **mark})
-        for (agent_id, session_id), key in agent_keys.items():
-            anchor = anchors.get(key)
-            try:
-                page = await self._gateway_session_transcript(NexusSessionTranscriptArgs(
-                    name=agent_id, agentId=agent_id, sessionId=session_id,
-                    expectedGatewayUrl=gateway, direction="before", limit=rail_marks.AGENT_PAGE_LIMIT))
-                if anchor is None:
-                    anchor = first_sight("agent", key, rail_marks.agent_baseline(page))
-                mark = rail_marks.agent_unread(page, anchor)
-            except Exception:  # noqa: BLE001 - saved history unreadable: unknown
-                mark = rail_marks.unknown("saved history unreadable")
-            marks.append({"kind": "agent", "agentId": agent_id, "sessionId": session_id, **mark})
+                            if ch_store is not None and ch_viewer is not None and ch_current is not None:
+                                try:
+                                    await asyncio.to_thread(
+                                        ch_store.reconcile_window,
+                                        ch_viewer, name, entries,
+                                        limit=rail_marks.THREAD_PAGE_LIMIT, current=ch_current,
+                                    )
+                                except Exception:  # noqa: BLE001
+                                    pass
+                    if anchor is None:
+                        anchor = first_sight("thread", key, rail_marks.thread_baseline(entries, since))
+                    mark = rail_marks.thread_unread(entries, anchor, operator,
+                                                    limit=rail_marks.THREAD_PAGE_LIMIT)
+                    if anchor is not None:
+                        final_signal = json.dumps([last_at, anchor], sort_keys=True)
+                        self._rail_remember((viewer, key), final_signal, mark)
+                        if mark.get("state") in ("read", "unread"):
+                            cache_updates.append((key, final_signal, mark))
+                except Exception:  # noqa: BLE001 - history unreadable: unknown
+                    mark = rail_marks.unknown("history unreadable")
+            return {"kind": "thread", "name": name, **mark}
+
+        tracked_thread_topics: list[str] = []
+        thread_results: list[dict | asyncio.Task[dict]] = []
+        for name in body.threads:
+            if name == TICKET_UPDATES_CHANNEL:
+                thread_results.append({"kind": "thread", "name": name, "state": "read"})
+                continue
+            key = thread_keys[name]
+            if listed is None:
+                thread_results.append({"kind": "thread", "name": name, **rail_marks.unknown("channel list unreadable")})
+            elif name not in listed:
+                thread_results.append({"kind": "thread", "name": name, **rail_marks.unknown("not on this Gateway")})
+            else:
+                tracked_thread_topics.append(f"sys.message.thread.{name}")
+                thread_results.append(asyncio.create_task(_check_thread(name, key, listed[name])))
+
+        for item in thread_results:
+            marks.append(await item if isinstance(item, asyncio.Task) else item)
+        for task in agent_tasks:
+            marks.append(await task)
+
         await self._check_captured_source(gateway, auth)
         if generation != self._session_source_generation or self._read_viewer(gateway) != proved:
             raise PluginCommandError("Gateway or operator changed; discard stale marks", kind="user")
+        if cache_updates:
+            try:
+                await asyncio.to_thread(
+                    store.put_cached_marks, viewer, cache_updates, now=_rail_now_ms(), current=current
+                )
+            except rail_marks.StaleReadMark:
+                raise PluginCommandError("Gateway or operator changed; discard stale marks", kind="user") from None
+            except Exception:  # noqa: BLE001 — persisting cache never fails read
+                logger.debug("rail_unread cache persist failed", exc_info=True)
         if tracked_thread_topics:
             try:
                 self._ensure_captured_topics(
@@ -6689,11 +7052,18 @@ class NexusBackend:
 
         # Most arrivals introduce just one unknown timestamp. A point lookup
         # avoids fetching 200 previously seen messages for each new arrival.
+        inbox_sem = asyncio.Semaphore(self._RAIL_CONCURRENCY)
+
+        async def _bounded_read_exact(message_id: str) -> None:
+            async with inbox_sem:
+                await read_exact(message_id)
+
         tried_exact = set()
         if len(missing) <= self._INBOX_DIRECT_BATCH:
             for item in missing:
-                await read_exact(item.id)
                 tried_exact.add(item.id)
+            if missing:
+                await asyncio.gather(*(_bounded_read_exact(item.id) for item in missing))
 
         # For a cold bulk import: the agent's own scope, newest first, a page at a
         # time (one request covers its channels, its DMs and the Nexus
@@ -6718,21 +7088,42 @@ class NexusBackend:
             source = ("thread", item.thread) if item.thread else ("dm", item.sender) if item.sender else None
             if source and source not in sources:
                 sources.append(source)
-        for kind, name in sources[: self._INBOX_TIME_SOURCES]:
-            try:
-                page = (await client.threads.history(name, limit=self._INBOX_TIME_PAGE) if kind == "thread"
-                        else await client.messages.dm_history(name, me=body.owner, limit=self._INBOX_TIME_PAGE))
-            except Exception:  # noqa: BLE001 - an unreadable history dates nothing
-                continue
-            for entry in page.entries:
-                if entry.message_id in wanted and type(entry.when) is int and entry.when > 0:
-                    found[entry.message_id] = entry.when
+
+        async def _read_source(kind: str, name: str) -> None:
+            async with inbox_sem:
+                try:
+                    page = (await client.threads.history(name, limit=self._INBOX_TIME_PAGE) if kind == "thread"
+                            else await client.messages.dm_history(name, me=body.owner, limit=self._INBOX_TIME_PAGE))
+                except Exception:  # noqa: BLE001 - an unreadable history dates nothing
+                    return
+                for entry in page.entries:
+                    if entry.message_id in wanted and type(entry.when) is int and entry.when > 0:
+                        found[entry.message_id] = entry.when
+
+        if sources:
+            await asyncio.gather(*(_read_source(kind, name) for kind, name in sources[: self._INBOX_TIME_SOURCES]))
         remaining = [item.id for item in missing if item.id not in found and item.id not in tried_exact]
-        for message_id in remaining[: self._INBOX_TIME_READS]:
-            await read_exact(message_id)
+        if remaining:
+            await asyncio.gather(*(_bounded_read_exact(mid) for mid in remaining[: self._INBOX_TIME_READS]))
         await self._check_captured_source(gateway, auth)
         store.keep_inbox_times(gateway, found, now=_rail_now_ms())
         return NexusInboxTimesResult(gatewayUrl=gateway, times={**times, **found})
+
+    async def dm_recency(
+        self, body: NexusDmRecencyArgs, app_handle: "AppHandle"
+    ) -> NexusDmRecencyResult:
+        """Read operator DM times once and return only requested roster members."""
+        client, gateway, auth = await self._captured_source(
+            body.expected_gateway_url, mismatch="dm gateway no longer matches the captured gateway")
+        identity = self._channel_history_identity(gateway)
+        me = identity[0] if identity and identity[0] else _local_operator_display_name()
+        if not me:
+            raise PluginCommandError("operator identity unknown; no DM times", kind="user")
+        times = await client.messages.dm_recency(me)
+        await self._check_captured_source(gateway, auth)
+        return NexusDmRecencyResult(
+            gatewayUrl=gateway, times={name: times[name] for name in body.names if name in times}
+        )
 
     async def submission_recovery(
         self, body: NexusSubmissionRecoveryArgs, app_handle: "AppHandle"
@@ -6905,6 +7296,14 @@ class NexusBackend:
                 agent_id=body.agent_id,
                 agent_name=body.name,
                 session_id=body.session_id,
+            )
+            self._schedule_observer_ensure_after_send(
+                gateway=str(gateway),
+                name=body.name,
+                agent_id=body.agent_id,
+                session_id=body.session_id,
+                node=getattr(body, "node", None),
+                generation=generation,
             )
             return result
         except Exception:
@@ -9003,6 +9402,124 @@ class NexusBackend:
             raise _gateway_http_error(path, response)
         return response.json()
 
+    async def mcp_grants_list(
+        self, body: NexusMcpGrantsListArgs, app_handle: "AppHandle"
+    ) -> NexusMcpGrantListResult:
+        """List Nexus-owned MCP Hub access grants (T-921 / T-1156).
+        wire: nexus.mcp_grants_list -> GET /api/v1/mcp/grants"""
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        client = await self._link_client(body.expected_gateway_url)
+        params: dict[str, str] = {}
+        if body.agent is not None and body.agent.strip():
+            params["agent"] = body.agent.strip()
+        if body.provider is not None and body.provider.strip():
+            params["provider"] = body.provider.strip()
+        try:
+            payload = await (await client._transport()).get(
+                "/api/v1/mcp/grants", params=params or None
+            )
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        return NexusMcpGrantListResult.model_validate(payload)
+
+    async def mcp_grants_grant(
+        self, body: NexusMcpGrantsSetArgs, app_handle: "AppHandle"
+    ) -> NexusMcpGrantMutationResult:
+        """Grant an agent access to a Nexus MCP Hub provider or tool (T-921 / T-1156).
+        wire: nexus.mcp_grants_grant -> POST /api/v1/mcp/grants/grant"""
+        return await self._mcp_grants_mutate("/api/v1/mcp/grants/grant", body)
+
+    async def mcp_grants_revoke(
+        self, body: NexusMcpGrantsSetArgs, app_handle: "AppHandle"
+    ) -> NexusMcpGrantMutationResult:
+        """Revoke (deny) an agent's access to a Nexus MCP Hub provider or tool (T-921 / T-1156).
+        wire: nexus.mcp_grants_revoke -> POST /api/v1/mcp/grants/revoke"""
+        return await self._mcp_grants_mutate("/api/v1/mcp/grants/revoke", body)
+
+    async def _mcp_grants_mutate(
+        self, path: str, body: NexusMcpGrantsSetArgs
+    ) -> NexusMcpGrantMutationResult:
+        agent = body.agent.strip()
+        target = body.target.strip()
+        if not agent:
+            raise PluginCommandError("agent must be a non-empty string", kind="user")
+        if not target:
+            raise PluginCommandError("target must be a non-empty string", kind="user")
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        client = await self._link_client(body.expected_gateway_url)
+        request_body: dict[str, Any] = {"agent": agent, "target": target}
+        if body.note is not None and body.note.strip():
+            request_body["note"] = body.note.strip()
+        if body.expected_revision is not None:
+            request_body["expectedRevision"] = body.expected_revision
+        try:
+            payload = await (await client._transport()).post(path, request_body)
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        return NexusMcpGrantMutationResult.model_validate(payload)
+
+    async def mcp_grants_reset(
+        self, body: NexusMcpGrantsResetArgs, app_handle: "AppHandle"
+    ) -> NexusMcpGrantResetResult:
+        """Reset one or all per-agent MCP Hub grant overrides back to default policy (T-921 / T-1156).
+        wire: nexus.mcp_grants_reset -> POST /api/v1/mcp/grants/reset"""
+        agent = body.agent.strip()
+        if not agent:
+            raise PluginCommandError("agent must be a non-empty string", kind="user")
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        client = await self._link_client(body.expected_gateway_url)
+        request_body: dict[str, Any] = {"agent": agent}
+        if body.target is not None and body.target.strip():
+            request_body["target"] = body.target.strip()
+        if body.expected_revision is not None:
+            request_body["expectedRevision"] = body.expected_revision
+        try:
+            payload = await (await client._transport()).post(
+                "/api/v1/mcp/grants/reset", request_body
+            )
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        return NexusMcpGrantResetResult.model_validate(payload)
+
+    async def mcp_grants_effective(
+        self, body: NexusMcpGrantsEffectiveArgs, app_handle: "AppHandle"
+    ) -> NexusMcpGrantEffectiveResult:
+        """Explain effective MCP Hub provider/tool access for one agent (T-921 / T-1156).
+        wire: nexus.mcp_grants_effective -> GET /api/v1/mcp/grants/effective"""
+        agent = body.agent.strip()
+        if not agent:
+            raise PluginCommandError("agent must be a non-empty string", kind="user")
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        client = await self._link_client(body.expected_gateway_url)
+        try:
+            payload = await (await client._transport()).get(
+                "/api/v1/mcp/grants/effective", params={"agent": agent}
+            )
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        return NexusMcpGrantEffectiveResult.model_validate(payload)
+
+    async def mcp_grants_audit(
+        self, body: NexusMcpGrantsAuditArgs, app_handle: "AppHandle"
+    ) -> NexusMcpGrantAuditResult:
+        """Read recent Nexus-owned MCP Hub grant audit entries (T-921 / T-1156).
+        wire: nexus.mcp_grants_audit -> GET /api/v1/mcp/grants/audit"""
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        client = await self._link_client(body.expected_gateway_url)
+        params = {"limit": str(body.limit)} if body.limit is not None else None
+        try:
+            payload = await (await client._transport()).get(
+                "/api/v1/mcp/grants/audit", params=params
+            )
+        except (NexusError, PluginCommandError) as error:
+            self._raise_link_error(error)
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        return NexusMcpGrantAuditResult.model_validate(payload)
+
     async def agent_memory_settings_get(
         self, body: NexusAgentMemorySettingsGetArgs, app_handle: "AppHandle"
     ) -> NexusAgentMemorySettingsResult:
@@ -9293,61 +9810,76 @@ class NexusBackend:
 
                 # 2. Effective Hub grant summary (when agentId given) adds displayName + online status
                 if isinstance(agent_id, str) and agent_id.strip():
+                    eff_body: Any = None
                     try:
-                        eff_resp = await client.get(
-                            f"{url}/api/mcp/grants/effective",
-                            params={"agent": agent_id.strip()},
+                        link_client = await self._link_client(expected_gateway_url)
+                        eff_body = await asyncio.wait_for(
+                            (await link_client._transport()).get(
+                                "/api/v1/mcp/grants/effective",
+                                params={"agent": agent_id.strip()},
+                            ),
                             timeout=3.0,
                         )
-                        if eff_resp.status_code == 200:
+                        if isinstance(eff_body, dict):
                             gateway_reachable = True
-                            eff_body = eff_resp.json()
-                            eff_providers = (
-                                eff_body.get("providers")
-                                if isinstance(eff_body, dict)
+                    except Exception:
+                        eff_body = None
+                    if eff_body is None:
+                        try:
+                            eff_resp = await client.get(
+                                f"{url}/api/mcp/grants/effective",
+                                params={"agent": agent_id.strip()},
+                                timeout=3.0,
+                            )
+                            if eff_resp.status_code == 200:
+                                gateway_reachable = True
+                                eff_body = eff_resp.json()
+                        except Exception:
+                            eff_body = None
+                    eff_providers = (
+                        eff_body.get("providers")
+                        if isinstance(eff_body, dict)
+                        else None
+                    )
+                    if isinstance(eff_providers, list):
+                        for prov in eff_providers:
+                            if not isinstance(prov, dict):
+                                continue
+                            pid = prov.get("providerId")
+                            if not isinstance(pid, str) or not pid.strip():
+                                continue
+                            raw_label = prov.get("displayName")
+                            label = (
+                                raw_label.strip()
+                                if isinstance(raw_label, str) and raw_label.strip()
                                 else None
                             )
-                            if isinstance(eff_providers, list):
-                                for prov in eff_providers:
-                                    if not isinstance(prov, dict):
-                                        continue
-                                    pid = prov.get("providerId")
-                                    if not isinstance(pid, str) or not pid.strip():
-                                        continue
-                                    raw_label = prov.get("displayName")
-                                    label = (
-                                        raw_label.strip()
-                                        if isinstance(raw_label, str) and raw_label.strip()
-                                        else None
+                            online = bool(prov.get("online", False))
+                            entry = _ensure_provider(
+                                pid.strip(), label=label, connected=online
+                            )
+                            for t in prov.get("tools") or []:
+                                if not isinstance(t, dict):
+                                    continue
+                                tname = t.get("toolId")
+                                if not (isinstance(tname, str) and tname.strip()):
+                                    raw_wire = t.get("wireName")
+                                    if isinstance(raw_wire, str) and raw_wire.strip():
+                                        wire_clean = raw_wire.strip()
+                                        prefix_dunder = f"{entry['id']}__"
+                                        raw_prefix_dunder = f"{pid.strip()}__"
+                                        if wire_clean.startswith(prefix_dunder):
+                                            tname = wire_clean[len(prefix_dunder) :]
+                                        elif wire_clean.startswith(raw_prefix_dunder):
+                                            tname = wire_clean[len(raw_prefix_dunder) :]
+                                        else:
+                                            tname = wire_clean
+                                if isinstance(tname, str) and tname.strip():
+                                    clean_t = tname.strip()
+                                    entry["tools"].setdefault(
+                                        clean_t,
+                                        tool_descriptions.get((entry["id"], clean_t)),
                                     )
-                                    online = bool(prov.get("online", False))
-                                    entry = _ensure_provider(
-                                        pid.strip(), label=label, connected=online
-                                    )
-                                    for t in prov.get("tools") or []:
-                                        if not isinstance(t, dict):
-                                            continue
-                                        tname = t.get("toolId")
-                                        if not (isinstance(tname, str) and tname.strip()):
-                                            raw_wire = t.get("wireName")
-                                            if isinstance(raw_wire, str) and raw_wire.strip():
-                                                wire_clean = raw_wire.strip()
-                                                prefix_dunder = f"{entry['id']}__"
-                                                raw_prefix_dunder = f"{pid.strip()}__"
-                                                if wire_clean.startswith(prefix_dunder):
-                                                    tname = wire_clean[len(prefix_dunder) :]
-                                                elif wire_clean.startswith(raw_prefix_dunder):
-                                                    tname = wire_clean[len(raw_prefix_dunder) :]
-                                                else:
-                                                    tname = wire_clean
-                                        if isinstance(tname, str) and tname.strip():
-                                            clean_t = tname.strip()
-                                            entry["tools"].setdefault(
-                                                clean_t,
-                                                tool_descriptions.get((entry["id"], clean_t)),
-                                            )
-                    except Exception:
-                        pass
         except Exception:
             pass
 
@@ -10018,7 +10550,13 @@ class NexusBackend:
         )
         mark_active = getattr(reader, "mark_active", None)
         if callable(mark_active):
-            mark_active(mount_epoch=body.observer_epoch)
+            try:
+                mark_active(
+                    mount_epoch=body.observer_epoch,
+                    client_id=body.observer_client_id,
+                )
+            except TypeError:
+                mark_active(mount_epoch=body.observer_epoch)
         with _lease_reader(reader, self._observers):
             raw_events, snapshot_stream_id, stream_id_cleared = self._snapshot_reader_tail(
                 reader
@@ -10261,10 +10799,39 @@ class NexusBackend:
                     and getattr(target_reader, "source_generation", None) != body.source_generation
                 ):
                     return NexusOkResult()
+                client_epoch_fn = getattr(target_reader, "client_mount_epoch", None)
+                reader_epoch = (
+                    client_epoch_fn(body.observer_client_id)
+                    if callable(client_epoch_fn)
+                    else getattr(target_reader, "mount_epoch", 0)
+                )
                 if (
                     body.observer_epoch is not None
-                    and getattr(target_reader, "mount_epoch", 0) > body.observer_epoch
+                    and reader_epoch > body.observer_epoch
                 ):
+                    return NexusOkResult()
+                other_clients_fn = getattr(target_reader, "has_other_active_clients", None)
+                held_by_other = callable(other_clients_fn) and other_clients_fn(
+                    body.observer_client_id
+                )
+                if held_by_other:
+                    park_fn = getattr(self._observers, "park", None)
+                    if callable(park_fn):
+                        park_kwargs_fast: dict[str, Any] = {
+                            "expected_agent_id": body.agent_id,
+                            "base_url": park_gateway,
+                            "client_id": body.observer_client_id,
+                        }
+                        if body.source_generation is not None:
+                            park_kwargs_fast["expected_source_generation"] = body.source_generation
+                        if body.observer_epoch is not None:
+                            park_kwargs_fast["expected_mount_epoch"] = body.observer_epoch
+                        park_kwargs_fast.update(park_node_scope)
+                        try:
+                            park_fn(body.name, body.session_id, **park_kwargs_fast)
+                        except TypeError:
+                            park_kwargs_fast.pop("client_id", None)
+                            park_fn(body.name, body.session_id, **park_kwargs_fast)
                     return NexusOkResult()
                 with _lease_reader(target_reader):
                     raw_events, snapshot_stream_id, stream_id_cleared = (
@@ -10318,11 +10885,32 @@ class NexusBackend:
                 park_kwargs["expected_source_generation"] = body.source_generation
             if body.observer_epoch is not None:
                 park_kwargs["expected_mount_epoch"] = body.observer_epoch
+            if body.observer_client_id is not None:
+                park_kwargs["client_id"] = body.observer_client_id
             park_kwargs.update(park_node_scope)
-            if body.session_id:
-                park_fn(body.name, body.session_id, **park_kwargs)
-            else:
-                park_fn(body.name, **park_kwargs)
+            try:
+                if body.session_id:
+                    park_fn(body.name, body.session_id, **park_kwargs)
+                else:
+                    park_fn(body.name, **park_kwargs)
+            except TypeError:
+                park_kwargs.pop("client_id", None)
+                if body.session_id:
+                    park_fn(body.name, body.session_id, **park_kwargs)
+                else:
+                    park_fn(body.name, **park_kwargs)
+        return NexusOkResult()
+
+    async def observe_release_client(
+        self, body: NexusObserveReleaseClientArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Release all observer claims held by one disconnected client (e.g. mobile peer).
+
+        wire: nexus.observe_release_client
+        """
+        release_fn = getattr(self._observers, "release_client", None)
+        if callable(release_fn):
+            release_fn(body.observer_client_id)
         return NexusOkResult()
 
     async def observe_stop(
@@ -10354,11 +10942,25 @@ class NexusBackend:
                     and getattr(target_reader, "source_generation", None) != body.source_generation
                 ):
                     return NexusOkResult()
+                client_epoch_fn = getattr(target_reader, "client_mount_epoch", None)
+                reader_epoch = (
+                    client_epoch_fn(body.observer_client_id)
+                    if callable(client_epoch_fn)
+                    else getattr(target_reader, "mount_epoch", 0)
+                )
                 if (
                     body.observer_epoch is not None
-                    and getattr(target_reader, "mount_epoch", 0) > body.observer_epoch
+                    and reader_epoch > body.observer_epoch
                 ):
                     return NexusOkResult()
+                release_client = getattr(target_reader, "release_client", None)
+                if callable(release_client):
+                    accepted, can_stop = release_client(
+                        expected_mount_epoch=body.observer_epoch,
+                        client_id=body.observer_client_id,
+                    )
+                    if not accepted or not can_stop:
+                        return NexusOkResult()
                 raw_events, snapshot_stream_id, stream_id_cleared = (
                     self._snapshot_reader_tail(target_reader)
                 )
@@ -10368,22 +10970,45 @@ class NexusBackend:
                     stop_reader(target_reader)
                     stopped_target = True
         if not stopped_target:
-            stop_node_kwargs = {"expected_node": body.node} if body.node is not None else {}
-            if body.session_id:
-                self._observers.stop(
-                    body.name,
-                    body.session_id,
-                    expected_agent_id=body.agent_id,
-                    base_url=stop_gateway,
-                    **stop_node_kwargs,
-                )
-            else:
-                self._observers.stop(
-                    body.name,
-                    expected_agent_id=body.agent_id,
-                    base_url=stop_gateway,
-                    **stop_node_kwargs,
-                )
+            stop_node_kwargs: dict[str, Any] = {"expected_node": body.node} if body.node is not None else {}
+            if body.observer_epoch is not None:
+                stop_node_kwargs["expected_mount_epoch"] = body.observer_epoch
+            if body.observer_client_id is not None:
+                stop_node_kwargs["client_id"] = body.observer_client_id
+            try:
+                if body.session_id:
+                    self._observers.stop(
+                        body.name,
+                        body.session_id,
+                        expected_agent_id=body.agent_id,
+                        base_url=stop_gateway,
+                        **stop_node_kwargs,
+                    )
+                else:
+                    self._observers.stop(
+                        body.name,
+                        expected_agent_id=body.agent_id,
+                        base_url=stop_gateway,
+                        **stop_node_kwargs,
+                    )
+            except TypeError:
+                stop_node_kwargs.pop("expected_mount_epoch", None)
+                stop_node_kwargs.pop("client_id", None)
+                if body.session_id:
+                    self._observers.stop(
+                        body.name,
+                        body.session_id,
+                        expected_agent_id=body.agent_id,
+                        base_url=stop_gateway,
+                        **stop_node_kwargs,
+                    )
+                else:
+                    self._observers.stop(
+                        body.name,
+                        expected_agent_id=body.agent_id,
+                        base_url=stop_gateway,
+                        **stop_node_kwargs,
+                    )
         if (
             body.session_id
             and body.agent_id
@@ -11352,6 +11977,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.inbox_marks)
     host.command(backend.inbox_seen)
     host.command(backend.inbox_times)
+    host.command(backend.dm_recency)
     host.command(backend.steer)
     host.command(backend.interrupt)
     host.command(backend.stop_diag)
@@ -11375,6 +12001,12 @@ def register(host: BackendHost) -> None:
     host.command(backend.agent_lifecycle_status)
     host.command(backend.agent_memory_settings_get)
     host.command(backend.agent_memory_settings_set)
+    host.command(backend.mcp_grants_list)
+    host.command(backend.mcp_grants_grant)
+    host.command(backend.mcp_grants_revoke)
+    host.command(backend.mcp_grants_reset)
+    host.command(backend.mcp_grants_effective)
+    host.command(backend.mcp_grants_audit)
     host.command(backend.agent_config_read)
     host.command(backend.agent_config_library)
     host.command(backend.agent_access_summary)
@@ -11394,6 +12026,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.list_active_agents)
     host.command(backend.observe_park)
     host.command(backend.observe_stop)
+    host.command(backend.observe_release_client)
     host.command(backend.links_list)
     host.command(backend.link_detail)
     host.command(backend.link_upsert)
@@ -11441,8 +12074,15 @@ def register(host: BackendHost) -> None:
     host.command(accounts_mgr.accounts_pause)
     host.command(accounts_mgr.accounts_resume)
     host.command(accounts_mgr.accounts_refresh_usage)
+    host.command(accounts_mgr.accounts_login_harnesses)
+    host.command(accounts_mgr.accounts_login_start)
+    host.command(accounts_mgr.accounts_login_status)
+    host.command(accounts_mgr.accounts_login_cancel)
+    host.command(accounts_mgr.accounts_set_proxy)
     host.command(accounts_mgr.identity_attach_account)
     host.command(accounts_mgr.identity_detach_account)
+    host.command(accounts_mgr.identity_get_proxy)
+    host.command(accounts_mgr.identity_set_proxy)
     from lens_nexus_plugin.activity_commands import AgentActivityCommands
     activity = AgentActivityCommands(backend._nexus)
     host.command(activity.agent_activity_history)

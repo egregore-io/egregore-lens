@@ -28,6 +28,7 @@ describe("phone Reconnecting… indicator and open chat resume", () => {
 
     vi.doMock("@/runtime/mobile", () => ({
       getMobileConnectionStatus: () => status,
+      getMobileConnectionDetail: () => ({ status, offline: false, refused: false }),
       hasInterruptedSend: () => false,
       installMobileTransport: () => Promise.resolve(),
       isMobileAuthRequired: () => false,
@@ -54,10 +55,13 @@ describe("phone Reconnecting… indicator and open chat resume", () => {
     expect(bar!.hidden).toBe(false);
     expect(bar!.dataset.state).toBe("reconnecting");
     expect(message.hidden).toBe(false);
-    expect(message.textContent).toBe("Reconnecting…");
+    expect(message.textContent).toBe("Reconnecting (trying now)");
 
-    // On reconnect -> hidden immediately.
+    // T-1810: on reconnect it says Connected briefly, then hides.
     setStatus("connected");
+    expect(message.textContent).toBe("Connected");
+    expect(bar!.hidden).toBe(false);
+    vi.advanceTimersByTime(3000);
     expect(bar!.hidden).toBe(true);
   });
 

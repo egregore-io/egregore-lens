@@ -35,7 +35,7 @@ REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
 TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "logo", "kernel", "interop", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "requires", "data", "uses", "lanes", "laneUses"))
-CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrations", "agentTools", "settings", "panePicker", "referenceKinds", "fileEditors"))
+CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrations", "agentTools", "settings", "panePicker", "referenceKinds", "fileEditors", "peeks"))
 SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "header", "presentation", "restorableParams", "listed", "railBehavior", "regionClaim", "companionOf", "cardinality", "initialState"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
 COMMAND_FIELDS = frozenset(("id", "title"))
@@ -70,6 +70,10 @@ REFERENCE_KIND_PREFIX_PATTERN = re.compile("^[a-z]{1,8}_$")
 FILE_EDITOR_FIELDS = frozenset(("id", "title", "extensions", "binaryCapable", "maxEditBytes"))
 FILE_EDITOR_EXTENSION_PATTERN = re.compile("^\\.[a-z0-9][a-z0-9._-]{0,31}$")
 FILE_EDITOR_MAX_EDIT_BYTES_MAX = 1073741824
+PEEK_FIELDS = frozenset(("id", "version", "mode", "referenceKind"))
+PEEK_ID_PATTERN = re.compile("^[a-z][a-z0-9-]{0,31}$")
+PEEK_VERSION = 1
+PEEK_MODES = frozenset(("description", "custom"))
 SETTING_FIELDS = frozenset(("id", "title", "description", "category", "surfaceId", "keywords", "sections", "rows", "sectionTabs", "rail", "dataBoundary"))
 SETTING_RAIL_FIELDS = frozenset(("label", "icon", "group", "order"))
 BACKEND_PYTHON_FIELDS = frozenset(("kind", "module"))
@@ -250,6 +254,33 @@ GATE_FIXES = {
   },
   "referenceKindSurfaceUnknown": {
     "fix": "Reference a surface declared under contributes.surfaces"
+  },
+  "peekObject": {
+    "violation": "peek contribution must be an object",
+    "fix": "Declare { id, version: 1, mode: \"description\" | \"custom\" }"
+  },
+  "peekIdInvalid": {
+    "violation": "peek id must be a lowercase letter, then letters, digits or dashes (at most 32)",
+    "fix": "Use an id such as \"ticket\" or \"track\""
+  },
+  "peekDuplicate": {
+    "violation": "duplicate peek id",
+    "fix": "Give each peek contribution a unique id within the plugin"
+  },
+  "peekVersionInvalid": {
+    "violation": "peek version must be 1",
+    "fix": "Use \"version\": 1"
+  },
+  "peekModeInvalid": {
+    "violation": "peek mode must be \"description\" or \"custom\"",
+    "fix": "Use \"description\" for host-rendered sections or \"custom\" for a UI Body component"
+  },
+  "peekReferenceKindUnknown": {
+    "fix": "Reference a kind declared under contributes.referenceKinds by this same plugin"
+  },
+  "peekCustomModeRequiresFrontend": {
+    "violation": "custom peek mode requires a frontend UI entry",
+    "fix": "Declare frontend.entry or use \"mode\": \"description\" for plain-data-only plugins"
   },
   "fileEditorObject": {
     "violation": "file editor contribution must be an object",
@@ -857,6 +888,13 @@ class FileEditorContribution(_Model):
     max_edit_bytes: int = Field(ge=1, le=1073741824, alias="maxEditBytes")
 
 
+class PeekContribution(_Model):
+    id: str = Field(min_length=1)
+    version: Literal[1]
+    mode: Literal["description", "custom"]
+    reference_kind: str | None = Field(default=None, alias="referenceKind")
+
+
 class SettingsRailContribution(_Model):
     label: str
     icon: str | None = None
@@ -911,6 +949,7 @@ class Contributions(_Model):
     file_editors: list[FileEditorContribution] = Field(
         default_factory=list, alias="fileEditors"
     )
+    peeks: list[PeekContribution] = Field(default_factory=list)
 
 
 class BackendDecl(_Model):
@@ -1335,6 +1374,47 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 or max_edit_bytes > FILE_EDITOR_MAX_EDIT_BYTES_MAX
             ):
                 return _gate(folder, f"{locus}.maxEditBytes", "fileEditorMaxEditBytesInvalid")
+
+        seen_peek_ids: set[str] = set()
+        frontend_rec = _record(raw.get("frontend"))
+        has_frontend_entry = bool(frontend_rec and _string(frontend_rec.get("entry")))
+        for index, peek in enumerate(contributes_record.get("peeks", [])):
+            locus = f"lens-plugin.json#contributes.peeks[{index}]"
+            peek_record = _record(peek)
+            if peek_record is None:
+                return _gate(folder, locus, "peekObject")
+            extra = _extra_key(peek_record, PEEK_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            peek_id = peek_record.get("id")
+            if not isinstance(peek_id, str) or not PEEK_ID_PATTERN.fullmatch(peek_id):
+                return _gate(folder, f"{locus}.id", "peekIdInvalid")
+            if peek_id in seen_peek_ids:
+                return _gate(
+                    folder,
+                    locus,
+                    "peekDuplicate",
+                    f'duplicate peek id "{peek_id}"',
+                )
+            seen_peek_ids.add(peek_id)
+            peek_version = peek_record.get("version")
+            if isinstance(peek_version, bool) or peek_version != PEEK_VERSION:
+                return _gate(folder, f"{locus}.version", "peekVersionInvalid")
+            peek_mode = peek_record.get("mode")
+            if not isinstance(peek_mode, str) or peek_mode not in PEEK_MODES:
+                return _gate(folder, f"{locus}.mode", "peekModeInvalid")
+            if peek_mode == "custom" and not has_frontend_entry:
+                return _gate(folder, f"{locus}.mode", "peekCustomModeRequiresFrontend")
+            if "referenceKind" in peek_record:
+                ref_kind = _string(peek_record.get("referenceKind"))
+                if not ref_kind or ref_kind not in seen_reference_kind_ids:
+                    raw_rk = peek_record.get("referenceKind")
+                    return _gate(
+                        folder,
+                        f"{locus}.referenceKind",
+                        "peekReferenceKindUnknown",
+                        f'unknown referenceKind "{raw_rk if isinstance(raw_rk, str) else ""}"',
+                    )
 
         for index, rail in enumerate(contributes_record.get("rail", [])):
             locus = f"lens-plugin.json#contributes.rail[{index}]"

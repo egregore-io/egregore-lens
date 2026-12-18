@@ -2,7 +2,7 @@ import {
   parseNexusAttachmentRefs,
   stripNexusAttachmentBlock,
 } from "@/ui/features/chat/attachments/NexusAttachmentBlock";
-import { parseQuotedMessage } from "@/ui/features/chat/quotes/chatQuotes";
+import { messageOwnText, parseMessageSegments } from "@/ui/features/chat/quotes/chatQuotes";
 
 const EVIDENCE_PREFIX = /^Saved evidence\s*·\s*[a-z0-9_.-]+\s*·[^\n]+\n(\{[\s\S]*)$/;
 const HOOK_PROTOCOL = "nexus.agent-hook/v1";
@@ -250,7 +250,8 @@ export function peekPreviewSnippet(
   if (!decoded) return "";
   const attachments = parseNexusAttachmentRefs(decoded);
   const stripped = stripNexusAttachmentBlock(decoded);
-  const { quotes, body } = parseQuotedMessage(stripped);
+  const body = messageOwnText(stripped);
+  const quotes = parseMessageSegments(stripped).flatMap((segment) => (segment.kind === "quote" ? [segment.quote] : []));
   const source = body.trim() || quotes.map((q) => q.text).join(" ").trim() || stripped.trim();
   if (!source && attachments.length > 0) {
     const label =

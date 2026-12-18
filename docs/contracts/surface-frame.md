@@ -64,7 +64,7 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    | Move to center | – | menu | menu | – | – |
    | Move to right rail | menu | menu | – | – | – |
    | Pop out | row | row | row | here | – |
-   | Pop out to its own window | disabled | disabled | disabled | – | here |
+   | Move to … window (one row per other OS window) | menu | menu | menu | – | – |
    | Copy link | menu | menu | menu | – | – |
    | Keep tab open | – | – | menu | – | – |
    | Close | row | row | row | row (puts it back) | OS |
@@ -93,6 +93,20 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    explicit Close dismisses it. A locked occupant keeps its slot.
    Pop out makes the floating pane active and focuses its frame. Escape
    or Ctrl+W there returns the pane and focuses its frame in the origin.
+
+   **T-1806 (Owner 2026-12-09: Pop out means a real OS window).** In the
+   desktop app, Pop out (the capsule, ⋯ › Pop out, the tab's right-click
+   menu, Ctrl+K Ctrl+F) and dragging a tab out of the window move the tab,
+   with its state (draft, queue, scroll, surface state, unsaved file edits
+   as kept drafts), to a new OS window; "Move to … window" moves it to
+   another open window. Each OS window has its own layout, saved under its
+   own key and mirrored in Lens main, and restored on the next start. A
+   pop-out's title-bar ×, Esc (when nothing in the window takes it) and the
+   OS close all return its tabs to the main window. The in-window float
+   above stays only where native windows are not available (the browser
+   build, the phone layout). The ticket's own Pop out stays its modal
+   pop-up; the main chat lane (Workspace), the Brief and takeovers never
+   leave their window.
 
    **T-888.** On desktop, Float in an agent row’s context menu uses
    `nav.openSurface` with `floating: true` and the exact conversation binding.

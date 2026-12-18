@@ -70,9 +70,11 @@ async def test_public_lifecycle_restart_delta_and_earlier(tmp_path, monkeypatch)
 
     args = NexusSessionTranscriptArgs(name="Prism", agentId=LANE[1], sessionId=LANE[2],
                                      expectedGatewayUrl="http://127.0.0.1:4100", syncLatest=True, limit=3)
-    first = await backend().session_transcript(args, None)
+    initial_backend = backend()
+    first = await initial_backend.session_transcript(args, None)
     assert [r["id"] for r in first["events"]] == ["first-file-4", "first-file-5", "first-file-6"]
     assert first["mode"] == "replace"
+    await initial_backend.flush_lane_mirrors()
     restarted = backend()
     cached = await restarted.session_transcript_cached(args, None)
     assert cached["events"] == first["events"] and len(recording.reads) == 1
@@ -2310,6 +2312,7 @@ async def test_oversized_initial_page_preserves_anchor_for_held_burst_and_cold_v
     assert first["mode"] == "replace"
     assert len(first["events"]) == 80
     assert len(lanes.encoded(first)) > lanes.MAX_COPY_BYTES
+    await instance.flush_lane_mirrors()
 
     store = lanes.LaneHistoryStore(tmp_path, gateway)
     lane = (channel_viewer(gateway, *identity), LANE[1], LANE[2])
@@ -2534,6 +2537,7 @@ async def test_backend_held_reply_carries_only_new_rows_and_copy_has_no_duplicat
                                       expectedGatewayUrl=gateway, syncLatest=True, limit=80)
     first = await instance.session_transcript(args, None)
     assert first["mode"] == "replace" and len(first["events"]) == 80
+    await instance.flush_lane_mirrors()
     held = args.model_copy(update={"direction": "after", "anchor_row_id": first["cursors"]["after"]["row_id"],
                                    "anchor_seq": first["head"]["revision"]})
     store = lanes.LaneHistoryStore(tmp_path, gateway)
@@ -2690,6 +2694,7 @@ async def test_cold_open_reads_pact_directly_without_reading_or_splicing_sqlite(
     assert recording.reads == [(None, 3, [18, 19, 20])]
 
     # Non-authoritative SQLite mirror was overwritten cleanly with the authoritative PACT page.
+    await instance.flush_lane_mirrors()
     monkeypatch.setattr(lanes.LaneHistoryStore, "read", orig_read)
     mirrored = store.read(lane, "saved")
     assert mirrored is not None
@@ -2837,3 +2842,77 @@ async def test_sqlite_failure_never_breaks_direct_pact_read(tmp_path, monkeypatc
     res_warm = await instance.session_transcript(warm, None)
     assert res_warm["mode"] == "append"
     assert [r["id"] for r in res_warm["events"]] == ["first-file-9", "first-file-10"]
+
+
+@pytest.mark.asyncio
+async def test_session_transcript_returns_without_blocking_on_sqlite_mirror(
+    tmp_path, monkeypatch
+):
+    """T-1823: cold open and warm sync return immediately from PACT without
+    waiting for the backup SQLite mirror write to complete."""
+    import threading
+    from types import SimpleNamespace
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.channel_history import channel_viewer
+
+    gateway = "http://127.0.0.1:4100"
+    identity = ("owner", "default")
+    auth = NexusAuth(gateway=gateway, bearer="test")
+    recording = Recording(20)
+
+    write_started = threading.Event()
+    allow_write = threading.Event()
+    orig_write = lanes.LaneHistoryStore.write
+
+    def slow_write(self, *args, **kwargs):
+        write_started.set()
+        assert allow_write.wait(timeout=5.0)
+        return orig_write(self, *args, **kwargs)
+
+    monkeypatch.setattr(lanes.LaneHistoryStore, "write", slow_write)
+
+    instance = NexusBackend.__new__(NexusBackend)
+    instance._host = SimpleNamespace(storage_dir=tmp_path)
+    instance._session_source_generation = "g"
+    instance._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    instance._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    instance._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        assert expected == gateway
+        return None, gateway, auth
+
+    monkeypatch.setattr(instance, "_captured_source", captured)
+    monkeypatch.setattr(instance, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(
+        instance,
+        "_gateway_session_transcript",
+        lambda body: recording.read(body.anchor_row_id, body.limit),
+    )
+
+    args = NexusSessionTranscriptArgs(
+        name="triage",
+        agentId=LANE[1],
+        sessionId=LANE[2],
+        expectedGatewayUrl=gateway,
+        syncLatest=True,
+        direction="before",
+        limit=20,
+    )
+    # Must return immediately even while slow_write is blocked on allow_write.
+    result = await asyncio.wait_for(instance.session_transcript(args, None), timeout=1.0)
+    assert result["mode"] == "replace"
+    assert len(result["events"]) == 20
+    assert result["events"][-1]["id"] == "first-file-20"
+
+    # Unblock the background backup mirror and verify backup cache catches up.
+    allow_write.set()
+    await instance.flush_lane_mirrors()
+    assert write_started.is_set()
+    store = lanes.LaneHistoryStore(tmp_path, gateway)
+    lane = (channel_viewer(gateway, *identity), LANE[1], LANE[2])
+    mirrored = store.read(lane, "saved")
+    assert mirrored is not None
+    assert [r["id"] for r in mirrored["events"]] == [f"first-file-{i}" for i in range(1, 21)]

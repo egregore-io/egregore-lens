@@ -1757,7 +1757,8 @@ it("partial repair requires positive same-item ID correlation and never substitu
     "Completed final reply",
   ]);
 
-  // 8) Non-monotone matched IDs suppress the duplicate saved copy so each ID renders once.
+  // 8) T-1803: Non-monotone live arrival order reconciles to PACT order so live === reload
+  // and each ID still renders once without duplicate saved copies.
   const outOfOrderTexts = await projectVisible(
     [
       savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
@@ -1772,7 +1773,7 @@ it("partial repair requires positive same-item ID correlation and never substitu
       { id: "live-a", messageId: "native-a", role: "agent", when: 11, text: "Reply A", settled: true },
     ],
   );
-  expect(outOfOrderTexts).toEqual(["Shared question", "Reply C", "Reply A", "Reply D"]);
+  expect(outOfOrderTexts).toEqual(["Shared question", "Reply A", "Reply C", "Reply D"]);
 });
 
 it("coalesces unkeyed Claude MessageDisplay table chunks across followingHistory, saved-only history, and completed saved turns", async () => {

@@ -36,6 +36,7 @@ export {
   newSession,
   supportsAgentExecution,
   readProjectDashboardLayout,
+  requestProjectsHomeRefresh,
   replyProjectPlanComment,
   resolveProjectPlanComment,
   writeProjectDashboardLayout,
@@ -188,9 +189,24 @@ export {
   type ActionColumnsAdmin,
   type ActionColumnsResult,
 } from "@/stores/actionColumns";
-export { surfaceUserActionError } from "@/stores/userActions";
+export { fireUserAction, surfaceUserActionError } from "@/stores/userActions";
 export { registerAgentHealthSource, useAgentHealthAlerts, useWaitingAgentRequests } from "@/stores/attention";
+import "@/ui/features/attention/waitingAgentRequests.css";
 export { AgentHealthGroup, NeedsYouGroupHeading, WaitingAgentGroup } from "@/ui/features/attention";
+export {
+  useHeldControlPressGuard,
+  WaitingControlRequest,
+} from "@/ui/features/chat/composer/AuxiliaryChatBar";
+export {
+  ASK_USER_ELEMENT_TYPE,
+  askUserElementType,
+  useAskUserState,
+  type AskUserElementPayload,
+} from "@/ui/features/chat/askUser/AskUserElement";
+export type { AskUserSet } from "@/ui/features/chat/askUser/askUserModel";
+export { InteractiveElementCard } from "@/ui/features/chat/interactive/InteractiveElementFrame";
+export type { InteractiveElementInstance } from "@/ui/features/chat/interactive/interactiveElementRegistry";
+export { ChatRowRevealContext, type ChatRowReveal } from "@/ui/features/chat/lens-copilot/revealChatRow";
 export { AuthoredMarkdown } from "@/ui/features/chat/rendering/AuthoredMarkdown";
 export { AssistantMarkdown, type AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 // The Markdown link that opens a local path in a Files tab (and a web link in
@@ -617,6 +633,56 @@ export {
 } from "@/stores/roles";
 // Skill files & global team-rules reach extensions through the Projects runtime port.
 export {
+  MAX_PEEK_ACTIONS,
+  MAX_PEEK_ROWS,
+  MAX_PEEK_SECTIONS,
+  PEEK_PROTOCOL_VERSION,
+  PeekRegistrationError,
+  listPeekOwners,
+  peekOwnerKey,
+  peekRegistryRevision,
+  registerBuiltinPeekOwner,
+  registerPeekAssetKeys,
+  registerPeekThemeResolver,
+  resolvePeekOwner,
+  resolvePeekOwnerForReferenceKind,
+  resolvePeekProjectThemeTab,
+  resolvePeekThemeAttributes,
+  subscribePeekRegistry,
+  unregisterPluginPeeks,
+  validatePeekView,
+  type PeekBodyProps,
+  type PeekDeclaration,
+  type PeekField,
+  type PeekFieldValue,
+  type PeekIconKey,
+  type PeekListRow,
+  type PeekMode,
+  type PeekOwner,
+  type PeekPriorityKey,
+  type PeekProtocolAction,
+  type PeekProtocolTarget,
+  type PeekProvider,
+  type PeekSection,
+  type PeekStatusKey,
+  type PeekStreamRow,
+  type PeekThemeSpec,
+  type PeekView,
+  type PeekVisit,
+  type RegisteredPeekEntry,
+  type ValidatedPeekView,
+} from "@/ui/features/references/peekProtocol";
+export {
+  scopedPeekDraftKey,
+  getAgentPeekDraft,
+  hasAgentPeekDraft,
+  setAgentPeekDraft,
+  clearAgentPeekDraft,
+  subscribeAgentPeekDraft,
+  type ScopedPeekDraftScope,
+  type ScopedPeekDraftTarget,
+} from "@/ui/features/references/chips/agentPeekDrafts";
+export {
   readTeamRulesFile,
   saveTeamRulesFile,
   readProjectSkillFile,
@@ -646,6 +712,9 @@ export {
   readProjectStatistics,
   readProjectPageInventory,
   enrollProjectPages,
+  readProjectPageState,
+  capturePendingProjectPages,
+  finishPartialProjectPage,
   reviewProjectPageTemplate,
   usePageRulingsReader,
   readProjectDecisionBacklinks,
@@ -698,3 +767,38 @@ export {
   parseSettingsLink,
   type SettingsTarget,
 } from "@/ui/features/app-pages/settings/settingsLinks";
+export {
+  evictProjectActivityCache,
+  evictProjectDetailCache,
+  evictProjectManagerCache,
+  evictProjectsListCache,
+  evictProjectStatusDigestCache,
+  getCachedProjectActivity,
+  getCachedProjectDetail,
+  getCachedProjectManager,
+  getCachedProjectsList,
+  getCachedProjectStatusDigest,
+  readProjectActivityCached,
+  readProjectDetailCached,
+  readProjectManagerCached,
+  readProjectsListCached,
+  readProjectStatusDigestCached,
+  resetProjectReadCacheForTests,
+  seedProjectActivityCache,
+  seedProjectDetailCache,
+  seedProjectManagerCache,
+  seedProjectsListCache,
+  seedProjectStatusDigestCache,
+} from "@/stores/projects/projectReadCache";
+export {
+  PhoneNotificationOptIn,
+  usePhoneNeedsYouPush,
+} from "@/ui/features/notifications/phoneWebPush";
+export type {
+  NeedsYouAskUserSet,
+  NeedsYouCounts,
+  NeedsYouItem,
+  NeedsYouListResult,
+  NeedsYouResolveInput,
+  NeedsYouResolveResult,
+} from "@/runtime/types/projects";

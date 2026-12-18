@@ -12,6 +12,7 @@ import {
 import type { ProfileMeta } from "@/ports";
 import { selectableProfiles } from "@/stores/ai/profiles/backgroundProfiles";
 import type { AppPaneContributionId } from "@/ui/workbench/protocol";
+import "./header-controls.css";
 
 type AppPage = AppPaneContributionId;
 

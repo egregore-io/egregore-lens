@@ -30,11 +30,13 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
+  Eye,
   GitPullRequest,
   Hash,
   Inbox,
   MapPin,
   MessageSquare,
+  Repeat,
   Reply,
   TriangleAlert,
   X,
@@ -51,6 +53,7 @@ import {
   inboxCounts,
   inboxPlace,
   inboxQuiet,
+  inboxSnippet,
   inboxTabLabel,
   exactTime,
   inboxTitle,
@@ -70,6 +73,7 @@ import {
   type InboxItem,
   type InboxReads,
 } from "./laneInbox";
+import { classifyJobNotice, summarizeStructuredNotice } from "./jobNotice";
 import "./laneInbox.css";
 
 /** The panel's tab per kind, and how an empty one reads. */
@@ -113,6 +117,8 @@ export type LaneInboxProps = {
   onOpen(item: InboxItem): void;
   /** Open an agent's lane (a failed delivery's recipient). */
   onOpenLane(name: string): void;
+  /** Open the Nexus Jobs view filtered to the routine/watcher that sent a notification. */
+  onOpenJob?(source: string): void;
   /** Show where in the conversation the item arrived (briefly marked). */
   onShowInConversation?(item: InboxItem): void;
   /** Each delivery's row key to the drawn message row where it arrived:
@@ -123,11 +129,14 @@ export type LaneInboxProps = {
 
 function SourceIcon({ item }: { item: InboxItem }) {
   const source = item.from.toLowerCase();
+  const job = classifyJobNotice(item.from, item.body);
   const Icon = item.failure ? TriangleAlert
     : /\bpr\b|pull|github/.test(source) ? GitPullRequest
-      : /remind|alarm|timer|schedule/.test(source) ? AlarmClock
-        : /comment/.test(source) ? MessageSquare
-          : Bell;
+      : job.kind === "watcher" ? Eye
+        : job.kind === "reminder" ? AlarmClock
+          : /comment/.test(source) ? MessageSquare
+            : job.kind === "routine" ? Repeat
+              : Bell;
   return <Icon aria-hidden="true" />;
 }
 
@@ -188,6 +197,7 @@ function Row({
   onSelect,
   onReply,
   onOpen,
+  onOpenJob,
   onShow,
   rowRef,
 }: {
@@ -202,12 +212,16 @@ function Row({
   onSelect(): void;
   onReply?(): void;
   onOpen?(): void;
+  onOpenJob?(): void;
   onShow?(): void;
   rowRef?: (node: HTMLButtonElement | null) => void;
 }) {
   const failed = item.failure && needsYou(item, reads);
   const person = isPersonMessage(item);
-  const showQuickActions = Boolean((person && (onReply || onOpen)) || (!person && onShow));
+  const job = !person && !item.failure ? classifyJobNotice(item.from, item.body) : null;
+  const showQuickActions = Boolean(
+    (person && (onReply || onOpen)) || (!person && (onOpenJob || onShow)),
+  );
   return (
     <div
       className="nx-inbox-row-wrap"
@@ -233,6 +247,16 @@ function Row({
           <span className="nx-inbox-line">
             <span className="nx-inbox-who">{person || (peek && !item.failure) ? item.from : inboxTitle(item)}</span>
             <PlaceMark item={item} />
+            {job ? (
+              <span
+                className="nx-inbox-job-chip"
+                data-testid="nexus-inbox-job-chip"
+                data-job-kind={job.kind}
+                title={`Sent by ${job.badgeLabel.toLowerCase()} ${item.from}`}
+              >
+                {job.badgeLabel}
+              </span>
+            ) : null}
             {item.failure ? (
               <span className="nx-inbox-pill" data-tone={failed ? "danger" : undefined}>not delivered</span>
             ) : null}
@@ -240,8 +264,15 @@ function Row({
             <When item={item} now={now} />
           </span>
           <span className="nx-inbox-snip">
-            {item.category === "notification" && (!peek || item.failure) ? <span className="nx-inbox-srcname">{item.from}</span> : null}
-            <ReferenceText code text={firstLine(item.body)} />
+            {item.category === "notification" && (!peek || item.failure) ? (
+              <span
+                className="nx-inbox-srcname"
+                title={job ? `Sent by ${job.badgeLabel.toLowerCase()} ${item.from}` : undefined}
+              >
+                {item.from}
+              </span>
+            ) : null}
+            <ReferenceText code text={inboxSnippet(item)} />
           </span>
         </span>
         {narrow ? <ChevronRight aria-hidden="true" className="nx-inbox-drill" /> : null}
@@ -284,6 +315,21 @@ function Row({
               <kbd aria-hidden="true">O</kbd>
             </button>
           ) : null}
+          {!person && onOpenJob ? (
+            <button
+              type="button"
+              className="nx-inbox-row-act"
+              aria-label={`Open job ${item.from}`}
+              title={`Open ${item.from} in Jobs`}
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenJob();
+              }}
+            >
+              <ExternalLink aria-hidden="true" />
+              <span>Open job</span>
+            </button>
+          ) : null}
           {!person && onShow ? (
             <button
               type="button"
@@ -306,9 +352,10 @@ function Row({
 }
 
 function Detail({
-  item, owner, narrow, now, onBack, onReply, onOpen, onOpenLane, onDismiss, onShow, reads,
+  item, owner, narrow, now, onBack, onReply, onOpen, onOpenLane, onOpenJob, onDismiss, onShow, reads,
 }: {
   onShow?: () => void;
+  onOpenJob?: () => void;
   item: InboxItem;
   owner: string;
   narrow: boolean;
@@ -321,6 +368,9 @@ function Detail({
   onDismiss(): void;
 }) {
   const place = inboxPlace(item);
+  const job = !isPersonMessage(item) && !item.failure ? classifyJobNotice(item.from, item.body) : null;
+  const structured =
+    !isPersonMessage(item) && !item.failure ? summarizeStructuredNotice(item.body, 160) : null;
   const discussion = item.discussion ?? null;
   const fileDiscussion = discussion && isFileDiscussion(discussion) ? discussion : null;
   const fileBadge = fileDiscussion ? formatFileDiscussionBadge(fileDiscussion) : null;
@@ -359,7 +409,18 @@ function Detail({
                 <span>{place.kind === "channel" ? place.label : `DM to ${owner}`}</span>
               )
             ) : (
-              <span className="nx-inbox-srcname">{item.from}</span>
+              <>
+                {job ? (
+                  <span
+                    className="nx-inbox-job-chip"
+                    data-job-kind={job.kind}
+                    title={`Sent by ${job.badgeLabel.toLowerCase()} ${item.from}`}
+                  >
+                    {job.badgeLabel}
+                  </span>
+                ) : null}
+                <span className="nx-inbox-srcname">{item.from}</span>
+              </>
             )}
             {itemTime(item) !== null ? (
               <>
@@ -404,6 +465,21 @@ function Detail({
               ) : null}
             </dl>
           </>
+        ) : structured ? (
+          <>
+            <dl className="nx-inbox-facts" data-testid="nexus-inbox-structured">
+              {structured.fields.map((field) => (
+                <div key={`${field.label}:${field.value}`} className="nx-inbox-fact-row">
+                  <dt>{field.label}</dt>
+                  <dd>{field.value}</dd>
+                </div>
+              ))}
+            </dl>
+            <details className="nx-inbox-raw-details">
+              <summary>Raw payload</summary>
+              <pre className="lens-raw-code">{structured.rawJson}</pre>
+            </details>
+          </>
         ) : (
           <AssistantMarkdown content={item.body} />
         )}
@@ -429,6 +505,15 @@ function Detail({
               <ExternalLink aria-hidden="true" />{narrow ? "Open" : openLabel}
             </button>
           </>
+        ) : onOpenJob ? (
+          <button
+            type="button"
+            className="nx-inbox-act"
+            onClick={onOpenJob}
+            title={`Open ${item.from} in Jobs`}
+          >
+            <ExternalLink aria-hidden="true" />{narrow ? "Job" : `Open ${item.from}`}
+          </button>
         ) : null}
         {onShow ? (
           <button type="button" className="nx-inbox-act" data-quiet="true" onClick={onShow} title="Show where this arrived in the conversation">
@@ -621,7 +706,7 @@ function useMeasuredPlace(rootRef: RefObject<HTMLDivElement | null>) {
 }
 
 export function LaneInbox({
-  owner, items, reads, state, setState, onRead, onDismiss, onReply, onOpen, onOpenLane, onShowInConversation, landings, now: clock,
+  owner, items, reads, state, setState, onRead, onDismiss, onReply, onOpen, onOpenLane, onOpenJob, onShowInConversation, landings, now: clock,
 }: LaneInboxProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const tabRef = useRef<HTMLButtonElement | null>(null);
@@ -1050,6 +1135,11 @@ export function LaneInbox({
                       onSelect={() => select(item.id)}
                       onReply={isPersonMessage(item) ? () => onReply(item) : undefined}
                       onOpen={isPersonMessage(item) ? () => onOpen(item) : undefined}
+                      onOpenJob={
+                        onOpenJob && !isPersonMessage(item) && !item.failure && classifyJobNotice(item.from, item.body).isJobSource
+                          ? () => onOpenJob(item.from)
+                          : undefined
+                      }
                       onShow={onShowInConversation && item.rowKey ? () => onShowInConversation(item) : undefined}
                       rowRef={(node) => {
                         if (node) rowRefs.current.set(item.id, node);
@@ -1088,6 +1178,11 @@ export function LaneInbox({
               onReply={() => onReply(selected)}
               onOpen={() => onOpen(selected)}
               onOpenLane={onOpenLane}
+              onOpenJob={
+                onOpenJob && !isPersonMessage(selected) && !selected.failure && classifyJobNotice(selected.from, selected.body).isJobSource
+                  ? () => onOpenJob(selected.from)
+                  : undefined
+              }
               onDismiss={() => onDismiss(selected.id)}
               {...(onShowInConversation && selected.rowKey ? { onShow: () => onShowInConversation(selected) } : {})}
             />

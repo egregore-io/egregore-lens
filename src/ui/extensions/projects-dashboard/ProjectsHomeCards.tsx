@@ -1,5 +1,5 @@
 import {
-  useId, useLayoutEffect, useRef, useState, type ReactNode,
+  memo, useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode,
 } from "react";
 import {
   ArrowRight, Ban, ListChecks, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CirclePlay, Eye, Milestone, Pin, RotateCcw, UserRound, Inbox, Info, X,
@@ -80,9 +80,10 @@ function Completions({ row }: { row: ProjectsHomeCardRow }) {
   </span>;
 }
 
-function ProjectCard({ row, open, panelId, toggle, onGo, buttonRef }: {
+const ProjectCard = memo(function ProjectCard({ row, open, panelId, onToggleExpand, onGoProject, registerButton }: {
   row: ProjectsHomeCardRow; open: boolean; panelId: string;
-  toggle(): void; onGo(): void; buttonRef(button: HTMLButtonElement | null): void;
+  onToggleExpand(projectId: string): void; onGoProject(projectId: string): void;
+  registerButton(projectId: string, button: HTMLButtonElement | null): void;
 }) {
   const { project, manager } = row;
   const cover = coverIndex(project.id, row.cover);
@@ -90,6 +91,12 @@ function ProjectCard({ row, open, panelId, toggle, onGo, buttonRef }: {
   const linked = [repos && `${repos} repo${repos === 1 ? "" : "s"}`, folders && `${folders} folder${folders === 1 ? "" : "s"}`]
     .filter(Boolean).join(" · ");
   const purpose = row.purpose || project.description;
+  const onGo = useCallback(() => onGoProject(project.id), [onGoProject, project.id]);
+  const toggle = useCallback(() => onToggleExpand(project.id), [onToggleExpand, project.id]);
+  const buttonRef = useCallback(
+    (button: HTMLButtonElement | null) => registerButton(project.id, button),
+    [project.id, registerButton],
+  );
   return <CardSurface role="article" className="ph-project-card" hoverable selected={open}
     style={{ "--ph-tone": projectTone(cover) } as React.CSSProperties}>
     <button className="ph-card-toggle" type="button" aria-label={project.name}
@@ -127,7 +134,7 @@ function ProjectCard({ row, open, panelId, toggle, onGo, buttonRef }: {
         onClick={onGo}><ArrowRight /></IconButton>
     </div>
   </CardSurface>;
-}
+});
 
 /**
  * Gate 2 fix 8: a card shows a counter only when it is above zero, each
@@ -247,19 +254,29 @@ function LoadingCards() {
 
 export function ProjectsHomeCards({ rows, archived, loading = false, expandedId, onExpand, onGo, onRestore, renderNeeds, renderPreview, filter }: CardsProps) {
   const triggers = useRef(new Map<string, HTMLButtonElement>());
+  const expandedIdRef = useRef(expandedId);
+  expandedIdRef.current = expandedId;
   const baseId = useId();
-  const close = () => {
-    if (expandedId) triggers.current.get(expandedId)?.focus();
+  const close = useCallback(() => {
+    const current = expandedIdRef.current;
+    if (current) triggers.current.get(current)?.focus();
     onExpand(null);
-  };
+  }, [onExpand]);
+  const registerButton = useCallback((projectId: string, button: HTMLButtonElement | null) => {
+    if (button) triggers.current.set(projectId, button);
+    else triggers.current.delete(projectId);
+  }, []);
+  const handleToggleExpand = useCallback((projectId: string) => {
+    onExpand(expandedIdRef.current === projectId ? null : projectId);
+  }, [onExpand]);
   // Cards and detail panels share one keyed sibling list. A row is only
   // placement: reflow must never give a project's focused form a new parent.
   const cells: ReactNode[] = [];
   for (const row of rows) {
     cells.push(<ProjectCard key={`card-${row.project.id}`} row={row}
         open={expandedId === row.project.id} panelId={`${baseId}-${row.project.id}`}
-        buttonRef={button => { if (button) triggers.current.set(row.project.id, button); else triggers.current.delete(row.project.id); }}
-        toggle={() => onExpand(expandedId === row.project.id ? null : row.project.id)} onGo={() => onGo(row.project.id)} />);
+        registerButton={registerButton}
+        onToggleExpand={handleToggleExpand} onGoProject={onGo} />);
     cells.push(<Details key={`panel-${row.project.id}`} id={`${baseId}-${row.project.id}`}
         row={row} open={expandedId === row.project.id}
         close={close} onGo={() => onGo(row.project.id)} renderNeeds={renderNeeds} renderPreview={renderPreview} />);

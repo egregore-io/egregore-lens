@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, waitFor, within } from "@testing-library/react";
 import type { PluginInteropAPI } from "@lens/plugin";
 import { VideoEditor, type Workspace } from "./VideoEditor";
 import { importEdit } from "./Handoff";
@@ -113,4 +113,77 @@ it("validates expanded editor controls, handles refusals, and keeps edits bounde
       speed: inside ? 1.5 : 1,
     });
   }
+});
+
+it("surfaces inline Review access on denied interop, refreshes on focus, and honors @Agent mention", async () => {
+  const { store } = memory();
+  let allowed = false;
+  const reviewAccess = vi.fn(async () => { allowed = true; });
+  const invoke = vi.fn(async ({ operation, args }) => {
+    if (!allowed) {
+      const err = Object.assign(new Error("denied"), { code: "denied" });
+      throw err;
+    }
+    if (operation === "editors") {
+      return {
+        editors: [
+          { agentId: "a_vector", sessionId: "s_vector", name: "vector", harness: "antigravity" },
+          { agentId: "a_timber", sessionId: "s_timber", name: "Timber", harness: "codex" },
+        ],
+      };
+    }
+    if (operation === "prepare") {
+      expect(args.agentId).toBe("a_timber");
+      return { agentId: "a_timber", sessionId: "s_timber", target: "tok-timber", name: "Timber" };
+    }
+    return { proposal: "" };
+  });
+  const plugins = { invoke, reviewAccess } as unknown as PluginInteropAPI;
+  render(<VideoEditor store={store} plugins={plugins} />);
+
+  // Initial editors call is denied: Review access button appears inline.
+  const reviewBtn = await screen.findByRole("button", { name: "Review access" });
+  fireEvent.change(screen.getByLabelText("Range comment"), { target: { value: "@Timber add vibrate sound effect here" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send to agent" }));
+  await screen.findByText(/Video needs permission to reach Nexus agents/);
+
+  // Clicking Review access opens access review; returning focus reloads editors and targets @Timber.
+  fireEvent.click(reviewBtn);
+  await waitFor(() => expect(reviewAccess).toHaveBeenCalledWith({ pluginId: "lens.nexus" }));
+  window.dispatchEvent(new Event("focus"));
+  fireEvent.click(await screen.findByRole("button", { name: "Send to Timber" }));
+  await screen.findByText(/Confirm send to Theo/);
+});
+
+it("offers shared Lens @mention autocomplete and resolves picked agent on send", async () => {
+  const { store } = memory();
+  const invoke = vi.fn(async ({ operation, args }) => {
+    if (operation === "editors") {
+      return {
+        editors: [
+          { agentId: "a_vector", sessionId: "s_vector", name: "vector", harness: "antigravity" },
+          { agentId: "a_timber", sessionId: "s_timber", name: "Timber", harness: "codex" },
+        ],
+      };
+    }
+    if (operation === "prepare") {
+      expect(args.agentId).toBe("a_timber");
+      return { agentId: "a_timber", sessionId: "s_timber", target: "tok-timber", name: "Timber" };
+    }
+    return { proposal: "" };
+  });
+  const plugins = { invoke } as unknown as PluginInteropAPI;
+  render(<VideoEditor store={store} plugins={plugins} />);
+
+  // Wait for editors to load so the @ button and autocomplete are active.
+  await screen.findByRole("button", { name: "Mention an agent" });
+  const field = screen.getByLabelText("Range comment") as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: "@Th", selectionStart: 3 } });
+  const listbox = await screen.findByRole("listbox", { name: "Mention an agent" });
+  const option = within(listbox).getByRole("option", { name: /Theo/ });
+  fireEvent.click(option);
+  await waitFor(() => expect(field.value).toBe("@Timber "));
+  fireEvent.change(field, { target: { value: "@Timber add vibrate sound effect here" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Send to Timber" }));
+  await screen.findByText(/Confirm send to Theo/);
 });

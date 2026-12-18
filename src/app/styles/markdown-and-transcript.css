@@ -166,6 +166,8 @@
     border: 1px solid var(--lens-border-subtle);
     color: var(--lens-md-code);
     font-family: var(--lens-font-code);
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
     font-size: 0.8667em; /* wire: 13px at the 15px body */
     font-weight: 500;
     padding: 1px 6px; /* lens-style-allow: wire-spec inline-code chip */
@@ -190,6 +192,8 @@
     color: var(--lens-syntax-plain);
     display: block;
     font-family: var(--lens-font-code);
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
     font-size: var(--lens-font-code-size);
     line-height: 1.55;
     padding: 0;

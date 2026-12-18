@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import postcss, { type Rule } from "postcss";
 import { useMemo } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { LayoutPort } from "@/ports";
 import {
@@ -32,6 +32,7 @@ import { RailRegion } from "@/ui/workbench/layout/RailRegion";
 import { SurfaceFrameRailSeat } from "../SurfaceFrameRailSeat";
 import { SurfaceFrame } from "../SurfaceFrame";
 import { TileRowExtrasContext } from "../tileRowExtras";
+import { buildEscapeCoordinator } from "@/ui/workbench/overlays/escapeCoordinator";
 import {
   resetSurfaceHeadersForTest,
   useSurfaceHeader,
@@ -539,5 +540,215 @@ describe("general controls: the v23 corner capsule (folded dots at rest, opened 
     expect(actionText.decls.get("flex")).toBe("1 0 auto");
     expect(key.decls.get("flex")).toBe("0 1 auto");
     expect(key.decls.get("text-overflow")).toBe("ellipsis");
+  });
+});
+
+// --- T-1799: every pop-out keeps a visible × (desktop, narrow, phone, centre zone)
+
+/** A surface that declares a centre zone (the row wraps its right side). */
+function CenterSurface({ id }: { id: string }) {
+  const decl = useMemo<SurfaceHeaderDeclaration>(
+    () => ({
+      identity: { title: `Centred ${id}` },
+      items: [{ id: "mode", label: "Mode", kind: "center", onSelect: () => {} }],
+    }),
+    [id],
+  );
+  useSurfaceHeader(decl);
+  return <div data-body={id}>body {id}</div>;
+}
+
+function floatedFiles() {
+  const ids = createIdFactory();
+  let state = createDefaultLayout(ids);
+  state = openSurface(state, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" }, ids).state;
+  state = restoreRegion(state, "right", ids);
+  state = floatSurface(state, state.regions.right.activeSurfaceId!, ids);
+  return { state, overlay: state.floating[0]!, port: mockPort(state) };
+}
+
+function renderFloating(center: boolean) {
+  const { state, overlay, port } = floatedFiles();
+  render(
+    <FloatingSurfaceLayer
+      chrome={buildChromeContract({ layout: state })}
+      port={port}
+      renderSurface={(s) => (center ? <CenterSurface id={s.id} /> : <DeclaringSurface id={s.id} />)}
+    />,
+  );
+  const row = document.querySelector<HTMLElement>('[data-floating-overlay] [data-surface-frame-row="overlay"]')!;
+  return { row, overlay, port };
+}
+
+function renderModalPopup(center: boolean) {
+  const close = vi.fn();
+  render(
+    <SurfaceFrame
+      frameKey="modal-popup"
+      placement="overlay"
+      title="T-1799"
+      generalAlwaysVisible
+      policy={() => ({ placement: "overlay", title: "T-1799", handlers: { close } })}
+    >
+      {center ? <CenterSurface id="modal-popup" /> : <DeclaringSurface id="modal-popup" />}
+    </SurfaceFrame>,
+  );
+  const row = document.querySelector<HTMLElement>('[data-frame-shortcut-owner="modal-popup"] [data-surface-frame-row="overlay"]')!;
+  return { row, close };
+}
+
+function expectVisibleClose(row: HTMLElement) {
+  const zone = general(row)!;
+  expect(zone).toBeTruthy();
+  // Marked on the capsule itself: the centre zone's wrapper cannot hide it.
+  expect(zone.dataset.alwaysVisible).toBe("true");
+  const close = within(zone).getByRole("button", { name: "Close" });
+  expect(close.tagName).toBe("BUTTON");
+  return close;
+}
+
+function setRowWidth(width: number) {
+  return vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    () => ({ width, height: 36, x: 0, y: 0, top: 0, left: 0, right: width, bottom: 36, toJSON: () => ({}) }) as DOMRect,
+  );
+}
+
+describe("every pop-out shows a visible × and closes with × and Esc", () => {
+  for (const center of [false, true]) {
+    const zone = center ? "with a centre zone" : "without a centre zone";
+
+    it(`desktop floating pop-out ${zone}: More and ×, shown at rest`, () => {
+      const { row, overlay, port } = renderFloating(center);
+      expect(Boolean(row.querySelector(".lens-surface-frame-zone-right [data-frame-general]"))).toBe(center);
+      expect(generalLabels(row)).toEqual(["more", "close"]);
+      fireEvent.click(expectVisibleClose(row));
+      expect(port.dockFloatingSurface).toHaveBeenCalledWith(overlay.id, "right");
+    });
+
+    it(`desktop modal pop-up (the ticket) ${zone}: × only, shown at rest`, () => {
+      const { row, close } = renderModalPopup(center);
+      expect(generalLabels(row)).toEqual(["close"]);
+      fireEvent.click(expectVisibleClose(row));
+      expect(close).toHaveBeenCalledOnce();
+    });
+  }
+
+  it("a narrow floating pop-out (≤440) folds its row tools into More but keeps ×", () => {
+    const spy = setRowWidth(400);
+    try {
+      const { row, overlay, port } = renderFloating(true);
+      expect(row.dataset.foldLevel).toBe("3");
+      expect(generalLabels(row)).toEqual(["more", "close"]);
+      fireEvent.click(expectVisibleClose(row));
+      expect(port.dockFloatingSurface).toHaveBeenCalledWith(overlay.id, "right");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a narrow docked pane still folds × into More (only pop-outs pin it)", () => {
+    const spy = setRowWidth(400);
+    try {
+      const { ids } = layoutWith();
+      let { state } = layoutWith();
+      state = splitSurface(state, state.activeSurfaceId, "row", { kind: "chat", sessionId: "s2", title: "Second" }, ids).state;
+      render(
+        <TiledRegion
+          renderContext={renderContext("main")}
+          node={state.regions.main.tree!}
+          port={mockPort(state)}
+          renderSurface={(s) => <DeclaringSurface id={s.id} />}
+          activeSurfaceId={state.activeSurfaceId}
+        />,
+      );
+      const rows = [...document.querySelectorAll<HTMLElement>('[data-surface-frame-row="split"]')];
+      expect(rows).toHaveLength(2);
+      expect(rows.map(generalLabels)).toEqual([["more"], ["more"]]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  describe("phone layout", () => {
+    let restoreMatchMedia: (() => void) | null = null;
+    beforeEach(() => {
+      const original = window.matchMedia;
+      window.matchMedia = ((query: string) => ({
+        matches: true, media: query, onchange: null,
+        addEventListener: () => {}, removeEventListener: () => {},
+        addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+      })) as typeof window.matchMedia;
+      document.documentElement.setAttribute("data-lens-mobile", "");
+      document.documentElement.setAttribute("data-lens-phone", "");
+      restoreMatchMedia = () => {
+        window.matchMedia = original;
+        document.documentElement.removeAttribute("data-lens-mobile");
+        document.documentElement.removeAttribute("data-lens-phone");
+      };
+    });
+    afterEach(() => {
+      restoreMatchMedia?.();
+      restoreMatchMedia = null;
+    });
+
+    for (const center of [false, true]) {
+      const zone = center ? "with a centre zone" : "without a centre zone";
+      it(`floating pop-out ${zone}: no window menu, but × stays`, () => {
+        const { row, overlay, port } = renderFloating(center);
+        expect(generalLabels(row)).toEqual(["close"]);
+        fireEvent.click(expectVisibleClose(row));
+        expect(port.dockFloatingSurface).toHaveBeenCalledWith(overlay.id, "right");
+      });
+
+      it(`modal pop-up (the ticket) ${zone}: ×`, () => {
+        const { row, close } = renderModalPopup(center);
+        expect(generalLabels(row)).toEqual(["close"]);
+        fireEvent.click(expectVisibleClose(row));
+        expect(close).toHaveBeenCalledOnce();
+      });
+    }
+  });
+
+  it("Esc closes the topmost pop-out, after an open More menu has taken the first Esc", async () => {
+    const stop = buildEscapeCoordinator(window);
+    try {
+      const { row, overlay, port } = renderFloating(true);
+      const more = within(row).getByRole("button", { name: /^More for/ });
+      fireEvent.keyDown(more, { key: "Enter" });
+      const menu = await screen.findByRole("menu");
+      fireEvent.keyDown(menu, { key: "Escape" });
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(port.dockFloatingSurface).not.toHaveBeenCalled();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(port.dockFloatingSurface).toHaveBeenCalledWith(overlay.id, "right");
+    } finally {
+      stop();
+    }
+  });
+
+  it("Esc consumed by an inner control (an editor, a dialog) leaves the pop-out open", () => {
+    const stop = buildEscapeCoordinator(window);
+    try {
+      const { port } = renderFloating(false);
+      const consumed = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      consumed.preventDefault();
+      window.dispatchEvent(consumed);
+      expect(port.dockFloatingSurface).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it("the stylesheet shows a pop-out's capsule at rest by its own mark, and gives phone × a 44 px target", () => {
+    const shown = '.lens-surface-frame-general[data-always-visible="true"]';
+    expect(reveal()).toContain(shown);
+    expect(reveal()).toContain(`${shown} > *`);
+    // No reveal rule depends on the capsule being the row's direct child.
+    for (const selector of reveal()) expect(selector).not.toMatch(/data-general-visible[^ ]*\] > \.lens-surface-frame-general/);
+    const phoneAction = rules().find((r) => r.selectors.includes(`html[data-lens-phone] ${shown} > .lens-surface-frame-action`))!;
+    expect(phoneAction.decls.get("width")).toBe("44px");
+    expect(phoneAction.decls.get("height")).toBe("44px");
+    const phoneCapsule = rules().find((r) => r.selectors.includes(`html[data-lens-phone] ${shown}`))!;
+    expect(phoneCapsule.decls.get("position")).toMatch(/^sticky$/);
   });
 });

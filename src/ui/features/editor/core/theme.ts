@@ -1,6 +1,6 @@
 import { HighlightStyle } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
-import { tags } from "@lezer/highlight";
+import { LENS_SYNTAX_ROLES } from "./syntaxTokens";
 
 export const lensCodeTheme = EditorView.theme({
   "&": {
@@ -16,6 +16,8 @@ export const lensCodeTheme = EditorView.theme({
   },
   ".cm-scroller": {
     fontFamily: "var(--lens-font-code)",
+    fontVariantLigatures: "none",
+    fontFeatureSettings: '"liga" 0, "calt" 0',
     lineHeight: "1.65",
   },
   ".cm-content": {
@@ -108,97 +110,6 @@ export const lensCodeTheme = EditorView.theme({
   },
 });
 
-export const lensHighlightStyle = HighlightStyle.define([
-  {
-    tag: [tags.comment, tags.lineComment, tags.blockComment],
-    color: "var(--lens-syntax-comment)",
-    fontStyle: "italic",
-  },
-  {
-    tag: [tags.keyword, tags.operatorKeyword, tags.modifier],
-    color: "var(--lens-syntax-keyword)",
-    fontWeight: "600",
-  },
-  {
-    tag: [tags.tagName],
-    color: "var(--lens-syntax-tag)",
-    fontWeight: "600",
-  },
-  {
-    tag: [tags.attributeName],
-    color: "var(--lens-syntax-attr)",
-  },
-  {
-    tag: [tags.function(tags.variableName), tags.function(tags.propertyName)],
-    color: "var(--lens-syntax-function)",
-    fontWeight: "500",
-  },
-  {
-    tag: [tags.definition(tags.name), tags.className, tags.typeName],
-    color: "var(--lens-syntax-type)",
-    fontWeight: "500",
-  },
-  {
-    tag: [tags.propertyName],
-    color: "var(--lens-syntax-property)",
-  },
-  {
-    tag: [tags.string, tags.special(tags.string)],
-    color: "var(--lens-syntax-string)",
-  },
-  {
-    tag: [tags.number],
-    color: "var(--lens-syntax-number)",
-  },
-  {
-    tag: [tags.bool, tags.atom, tags.null, tags.constant(tags.name)],
-    color: "var(--lens-syntax-const)",
-  },
-  {
-    tag: [tags.regexp, tags.escape],
-    color: "var(--lens-syntax-escape)",
-  },
-  {
-    tag: [tags.name, tags.variableName],
-    color: "var(--lens-syntax-plain)",
-  },
-  {
-    tag: [tags.heading, tags.strong],
-    color: "var(--lens-text-primary)",
-    fontWeight: "700",
-  },
-  {
-    tag: [tags.emphasis],
-    color: "var(--lens-text-secondary)",
-    fontStyle: "italic",
-  },
-  {
-    tag: [tags.link, tags.url],
-    color: "var(--lens-md-link)",
-    textDecoration: "none",
-  },
-  {
-    tag: [tags.quote],
-    color: "var(--lens-text-muted)",
-  },
-  {
-    tag: [tags.meta],
-    color: "var(--lens-syntax-comment)",
-  },
-  {
-    tag: [
-      tags.punctuation,
-      tags.operator,
-      tags.separator,
-      tags.paren,
-      tags.brace,
-      tags.squareBracket,
-      tags.angleBracket,
-    ],
-    color: "var(--lens-syntax-punct)",
-  },
-  {
-    tag: [tags.invalid],
-    color: "var(--lens-danger)",
-  },
-]);
+export const lensHighlightStyle = HighlightStyle.define(
+  LENS_SYNTAX_ROLES.map(({ className: _className, ...spec }) => spec),
+);

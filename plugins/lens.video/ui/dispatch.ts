@@ -23,20 +23,56 @@ export type ProposalPollResult = {
   activity?: string;
 };
 
-export async function listEditors(plugins: PluginInteropAPI, signal?: AbortSignal): Promise<EditorAgent[]> {
+export type EditorListResult = {
+  editors: EditorAgent[];
+  accessDenied: boolean;
+};
+
+export class EditorAccessDeniedError extends Error {
+  readonly accessDenied = true;
+  constructor() {
+    super("Video needs permission to reach Nexus agents. Click Review access to allow it.");
+    this.name = "EditorAccessDeniedError";
+  }
+}
+
+function isInteropDenied(err: unknown): boolean {
+  return !!err && typeof err === "object" && (err as { code?: unknown }).code === "denied";
+}
+
+export function extractMentionedAgentName(body: string): string | undefined {
+  const match = body.match(/(?:^|\s)@([A-Za-z0-9][A-Za-z0-9._-]{0,63})\b/);
+  return match?.[1];
+}
+
+export async function listEditorsWithStatus(
+  plugins: PluginInteropAPI,
+  signal?: AbortSignal,
+): Promise<EditorListResult> {
   try {
     const result = await plugins.invoke({ ...route, operation: "editors", args: {} }, { signal });
     if (result && typeof result === "object" && !Array.isArray(result) && Array.isArray(result.editors)) {
-      return result.editors.filter(
+      const editors = result.editors.filter(
         (e: unknown): e is EditorAgent =>
           !!e && typeof e === "object" && !Array.isArray(e) &&
           typeof (e as EditorAgent).agentId === "string" &&
           typeof (e as EditorAgent).sessionId === "string" &&
           typeof (e as EditorAgent).name === "string",
       );
+      return { editors, accessDenied: false };
     }
-  } catch { /* Never expose internal provider diagnostics. */ }
-  return [];
+  } catch (err) {
+    if (isInteropDenied(err)) {
+      return { editors: [], accessDenied: true };
+    }
+    /* Never expose internal provider diagnostics. */
+  }
+  return { editors: [], accessDenied: false };
+}
+
+export async function listEditors(plugins: PluginInteropAPI, signal?: AbortSignal): Promise<EditorAgent[]> {
+  const { editors } = await listEditorsWithStatus(plugins, signal);
+  return editors;
 }
 
 export async function prepareEditor(
@@ -55,8 +91,13 @@ export async function prepareEditor(
       const agentId = typeof result.agentId === "string" ? result.agentId : "";
       return { target: result.target, agentId, sessionId: result.sessionId, name: result.name };
     }
-  } catch { /* Never expose internal provider diagnostics. */ }
-  throw Error("Cannot confirm an editing agent session. Check Nexus and Review access in Video settings.");
+  } catch (err) {
+    if (isInteropDenied(err)) {
+      throw new EditorAccessDeniedError();
+    }
+    /* Never expose internal provider diagnostics. */
+  }
+  throw Error("Cannot confirm an editing agent session. Check Nexus and Plugin access (Plugins › Access).");
 }
 
 export async function dispatchEditor(

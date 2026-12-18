@@ -127,7 +127,7 @@ export type {
 } from "./interopTypes";
 
 // C42 Editor Plane public types and frozen limits (no Editor component or CodeMirror types).
-export { EDITOR_LIMITS, MARK_TONES } from "./editor-plane";
+export { EDITOR_LIMITS, MARK_TONES } from "@/ui/features/editor/core/types";
 export type {
   AcknowledgeSavedResult,
   C39AnchorResult,

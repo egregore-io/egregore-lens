@@ -1,9 +1,21 @@
 @layer lens-features {
+  /* A9 uses a 1240px column including two 64px gutters at full width. */
+  .lens-settings-main:has(.projects-prefs) {
+    & > :is(.lens-settings-shell-head, .lens-settings-content) {
+      box-sizing: border-box;
+      inline-size: min(1112px, 92%); /* lens-style-allow: A9 content measure */
+      margin-inline: auto;
+    }
+    & > .lens-settings-content {
+      padding-inline: 0;
+      padding-block-start: var(--lens-space-5);
+    }
+  }
   .lens-settings-main:has(.projects-prefs) > .lens-settings-shell-head {
     overflow: hidden;
     position: relative;
     isolation: isolate;
-    margin: var(--lens-space-4);
+    margin-block: clamp(var(--lens-space-4), 3%, 44px) 0; /* lens-style-allow: A9 top inset */
     padding: var(--lens-space-5) 36% var(--lens-space-5) var(--lens-space-4);
     background: var(--lens-bg-secondary);
     border: 1px solid var(--lens-border-subtle);

@@ -121,6 +121,44 @@ _NEEDS_YOU_OBJECTS: tuple[tuple[str, str, str], ...] = (
         "needs_you_items.ask_user_json",
         "ALTER TABLE needs_you_items ADD COLUMN ask_user_json TEXT",
     ),
+    (
+        "table",
+        "needs_you_push_subscriptions",
+        """
+        CREATE TABLE IF NOT EXISTS needs_you_push_subscriptions (
+            endpoint_hash TEXT PRIMARY KEY,
+            endpoint TEXT NOT NULL UNIQUE,
+            p256dh TEXT NOT NULL,
+            auth TEXT NOT NULL,
+            label TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            last_success_at REAL,
+            last_error TEXT NOT NULL DEFAULT ''
+        )
+        """,
+    ),
+    (
+        "table",
+        "needs_you_push_deliveries",
+        """
+        CREATE TABLE IF NOT EXISTS needs_you_push_deliveries (
+            endpoint_hash TEXT NOT NULL,
+            dedupe_token TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            sent_at REAL NOT NULL,
+            PRIMARY KEY (endpoint_hash, dedupe_token)
+        )
+        """,
+    ),
+    (
+        "index",
+        "idx_needs_you_push_deliveries_sent",
+        """
+        CREATE INDEX IF NOT EXISTS idx_needs_you_push_deliveries_sent
+        ON needs_you_push_deliveries (sent_at)
+        """,
+    ),
 )
 
 

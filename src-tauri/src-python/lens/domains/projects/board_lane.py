@@ -453,9 +453,9 @@ def hydrated_changes_since(after_seq: int) -> dict[str, Any]:
                 ordered_ids,
             ).fetchall()
             columns = ColumnsCache(conn)
-            summaries = batch_update_summaries(conn)
+            summaries = batch_update_summaries(conn, ordered_ids)
             assigned_map = batch_latest_assigned_at(conn, ordered_ids)
-            active_reviews = batch_project_active_reviews_conn(conn)
+            active_reviews = batch_project_active_reviews_conn(conn, ordered_ids)
             item_models: list[Any] = []
             for row in item_rows:
                 served = served_item(columns, _action_item_from_row(row))

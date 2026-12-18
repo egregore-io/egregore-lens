@@ -69,12 +69,34 @@ describe("design token registry", () => {
     );
     expect(DESIGN_TOKEN_AUDIT_ROOTS).toEqual([
       "src",
+      "plugins/lens.ext.build-queue/ui",
       "plugins/lens.nexus/ui",
+      "plugins/lens.slides/ui",
+      "plugins/lens.video/ui",
     ]);
     expect(DESIGN_TOKEN_FOUNDATION_ROOTS).toEqual([
       "src/ui/design/foundations",
     ]);
     expect(DESIGN_TOKEN_LEGACY_SEMANTIC_ALIASES).toContain("background");
+  });
+
+  it("includes every plugins/*/ui directory on disk in DESIGN_TOKEN_AUDIT_ROOTS", () => {
+    const pluginsDir = path.join(repoRoot, "plugins");
+    const discoveredPluginUis = readdirSync(pluginsDir)
+      .map((entry) => path.join(pluginsDir, entry, "ui"))
+      .filter((uiPath) => {
+        try {
+          return statSync(uiPath).isDirectory();
+        } catch {
+          return false;
+        }
+      })
+      .map((uiPath) => normalize(uiPath))
+      .sort();
+    expect(discoveredPluginUis.length).toBeGreaterThanOrEqual(4);
+    for (const pluginUi of discoveredPluginUis) {
+      expect(DESIGN_TOKEN_AUDIT_ROOTS).toContain(pluginUi);
+    }
   });
 
   it("lets the foundation control the UI, chat and code font defaults", () => {
@@ -103,6 +125,51 @@ describe("design token registry", () => {
     const css = readRepoFile("src/ui/features/chat/composer/composer.css");
     expect(css.match(/\.lens-composer-usage-fill\[data-level="warn"\]\s*\{([^}]+)/)?.[1])
       .toContain("var(--lens-warning)");
+  });
+
+  // T-1717: these names were registered as foundation tokens with no
+  // definition, so error text inherited body ink and PDF Find lost its ring.
+  // Chromium computes the cascade in tests/browser/error-focus-tokens.test.mjs.
+  it("defines the status-danger and focus-ring aliases in both palettes", () => {
+    const tokens = readRepoFile("src/ui/design/foundations/tokens.css");
+    const block = (selector: string) => {
+      const start = tokens.indexOf(`${selector} {`);
+      expect(start, selector).toBeGreaterThanOrEqual(0);
+      return tokens.slice(start, tokens.indexOf("\n  }", start));
+    };
+    const dark = tokens.slice(tokens.indexOf(":root {"), tokens.indexOf(":root[data-surface=\"matte\"] {"));
+    const light = block(':root[data-theme="light"]');
+
+    expect(dark).toContain("--lens-status-danger: var(--lens-danger);");
+    expect(dark).toContain("--lens-danger: #ff5c66;"); // lens-style-allow — asserts the shipped palette value
+    expect(dark).toContain("--lens-focus-ring: color-mix(in srgb, var(--lens-accent) 55%, transparent);");
+    expect(light).toContain("--lens-focus-ring: color-mix(in srgb, var(--lens-accent) 50%, transparent);");
+    for (const palette of [dark, light]) {
+      expect(palette).toContain("--lens-accent-ring: 0 0 0 2px var(--lens-focus-ring);");
+    }
+
+    expect(tokenByName.get("--lens-status-danger")).toMatchObject({
+      source: "alias", aliases: ["--lens-danger"],
+      foundationFiles: ["src/ui/design/foundations/tokens.css"],
+    });
+    expect(tokenByName.get("--lens-focus-ring")).toMatchObject({
+      kind: "color", source: "alias", aliases: ["--lens-accent"],
+      foundationFiles: ["src/ui/design/foundations/tokens.css"],
+    });
+  });
+
+  it("leaves no stylesheet reading the undefined bad or bare border names", () => {
+    // Built from suffixes so the style audit does not count this test as a reader.
+    const retired = ["bad", "border"].map((suffix) => `--lens-${suffix}`);
+    const readers = DESIGN_TOKEN_AUDIT_ROOTS.flatMap((root) =>
+      listFiles(path.join(repoRoot, root)).filter((file) => file.endsWith(".css")),
+    ).flatMap((file) =>
+      Array.from(
+        readFileSync(file, "utf8").matchAll(/var\(\s*(--[a-z-]+)\s*[,)]/g),
+        (match) => match[1],
+      ).filter((name) => retired.includes(name)).map((name) => `${normalize(file)} ${name}`),
+    );
+    expect(readers).toEqual([]);
   });
 
   it("is exhaustive over foundation CSS token definitions", () => {

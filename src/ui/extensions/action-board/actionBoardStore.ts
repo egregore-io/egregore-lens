@@ -117,6 +117,31 @@ export function readActionBoardItems(): ActionItem[] {
   return readCachedItems();
 }
 
+const authoritativeItemsByRef = new WeakMap<readonly PersistedActionItem[], Map<string, PersistedActionItem>>();
+
+/**
+ * O(1) lookup of a ticket by its permanent alias (`T-123`) from the current
+ * runtime visit's authoritative board snapshot, or `null` when the board has
+ * not loaded for `visit`. Used by ticket peeks to paint immediately while
+ * `projects.ref_lookup` confirms/refreshes in the background (T-1826).
+ */
+export function findAuthoritativeActionBoardItemByRef(
+  ref: string,
+  visit: number | null,
+): PersistedActionItem | null {
+  if (!ref || visit === null || !itemReadWitness || itemReadWitness.visit !== visit) return null;
+  const items = itemReadWitness.items;
+  let index = authoritativeItemsByRef.get(items);
+  if (!index) {
+    index = new Map<string, PersistedActionItem>();
+    for (const item of items) {
+      if (item.ref) index.set(item.ref, item);
+    }
+    authoritativeItemsByRef.set(items, index);
+  }
+  return index.get(ref) ?? null;
+}
+
 /**
  * A ticket's project scope in the item cache NOW ("" for none), or `null`
  * when it is not there: what an opened control resolves its target against
@@ -260,7 +285,11 @@ function parseCachedArray(raw: string | null): unknown[] {
 // and an item whose content did not change keeps its object identity, so a
 // refresh that only changed other items does not re-key or reset a view
 // (for example the detail editor's draft) bound to an unchanged one.
-let cachedRead: { fingerprint: string | null; items: ActionItem[] } | null = null;
+let cachedRead: {
+  fingerprint: string | null;
+  fullFingerprint: string | null;
+  items: ActionItem[];
+} | null = null;
 // T-1154: While at least one subscriber holds the `actionBoardStorage` cache
 // listener (same-window custom event + cross-window `storage` event), serve
 // `readCachedItems()` from memory in O(1) instead of copying and FNV-hashing
@@ -268,6 +297,15 @@ let cachedRead: { fingerprint: string | null; items: ActionItem[] } | null = nul
 let cachedReadFresh = false;
 let selfWritingCache = false;
 const itemSerializedCache = new WeakMap<ActionItem, string>();
+const itemCompactCache = new WeakMap<ActionItem, string>();
+
+/** Safe per-key localStorage budget (~1.8 MB UTF-16) so large boards (>5 MB full
+ * JSON) persist cleanly without triggering QuotaExceededError or disabling
+ * incremental `boardHeadSeq` delta sync (T-373). Full uncompacted items always
+ * stay in memory in `cachedRead.items`. */
+export const MAX_LOCAL_CACHE_CHARS = 1_800_000;
+const FALLBACK_LOCAL_CACHE_CHARS = 400_000;
+const TERMINAL_CACHE_STATUSES = new Set(["done", "cancelled", "dropped"]);
 
 function serializedItem(item: ActionItem): string {
   const cached = itemSerializedCache.get(item);
@@ -275,6 +313,100 @@ function serializedItem(item: ActionItem): string {
   const serialized = JSON.stringify(item);
   itemSerializedCache.set(item, serialized);
   return serialized;
+}
+
+function compactItemForLocalCache(item: ActionItem): Record<string, unknown> {
+  const isTerminal = TERMINAL_CACHE_STATUSES.has(item.status);
+  const textLimit = isTerminal ? 120 : 240;
+  const compact: Record<string, unknown> = {
+    id: item.id,
+    title: item.title,
+    status: item.status,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+    statusChangedAt: item.statusChangedAt,
+  };
+  for (const [key, value] of Object.entries(item)) {
+    if (key in compact) continue;
+    if (key === "boardLinks" || key === "links" || key === "linkedDocs") continue;
+    if (value === "" || value === null || value === undefined || value === false) continue;
+    if (Array.isArray(value) && value.length === 0) continue;
+    if (typeof value === "object" && !Array.isArray(value)) {
+      if (key === "latestUpdate") {
+        const lu = value as NonNullable<ActionItem["latestUpdate"]>;
+        compact[key] = {
+          id: lu.id,
+          kind: lu.kind,
+          body: lu.body.length > 160 ? lu.body.slice(0, 160) : lu.body,
+          ...(lu.author ? { author: lu.author } : {}),
+          ...(lu.auto ? { auto: true } : {}),
+          createdAt: lu.createdAt,
+        };
+        continue;
+      }
+      if (Object.keys(value as Record<string, unknown>).length === 0) continue;
+      compact[key] = value;
+      continue;
+    }
+    if ((key === "description" || key === "acceptance_criteria") && typeof value === "string" && value.length > textLimit) {
+      compact[key] = value.slice(0, textLimit);
+      continue;
+    }
+    compact[key] = value;
+  }
+  return compact;
+}
+
+function serializedCompactItem(item: ActionItem): string {
+  const cached = itemCompactCache.get(item);
+  if (cached !== undefined) return cached;
+  const serialized = JSON.stringify(compactItemForLocalCache(item));
+  itemCompactCache.set(item, serialized);
+  return serialized;
+}
+
+function serializeItemsForLocalCache(
+  shared: ActionItem[],
+  fullRaw: string,
+  budgetChars: number,
+): string {
+  if (fullRaw.length <= budgetChars) return fullRaw;
+  const parts = shared.map(serializedCompactItem);
+  let totalChars = 2 + (parts.length > 1 ? parts.length - 1 : 0);
+  for (const part of parts) totalChars += part.length;
+  if (totalChars <= budgetChars) return `[${parts.join(",")}]`;
+
+  // Over budget even after field compaction: keep every active item first, then
+  // pack newest terminal items until the budget is reached.
+  const kept: string[] = [];
+  let used = 2;
+  const activeIndices: number[] = [];
+  const terminalIndices: number[] = [];
+  for (let i = 0; i < shared.length; i += 1) {
+    if (TERMINAL_CACHE_STATUSES.has(shared[i].status)) terminalIndices.push(i);
+    else activeIndices.push(i);
+  }
+  const keptFlags = new Uint8Array(shared.length);
+  for (const idx of activeIndices) {
+    const cost = parts[idx].length + (kept.length > 0 ? 1 : 0);
+    if (used + cost > budgetChars && kept.length > 0) break;
+    keptFlags[idx] = 1;
+    used += cost;
+    kept.push(parts[idx]);
+  }
+  for (const idx of terminalIndices) {
+    const cost = parts[idx].length + (kept.length > 0 ? 1 : 0);
+    if (used + cost > budgetChars) break;
+    keptFlags[idx] = 1;
+    used += cost;
+    kept.push(parts[idx]);
+  }
+  // Preserve original board ordering among the kept items.
+  const ordered: string[] = [];
+  for (let i = 0; i < shared.length; i += 1) {
+    if (keptFlags[i]) ordered.push(parts[i]);
+  }
+  return `[${ordered.join(",")}]`;
 }
 
 function shareUnchangedItems(fresh: ActionItem[]): ActionItem[] {
@@ -311,7 +443,7 @@ function readCachedItems(): ActionItem[] {
     .map(normalizeActionItem)
     .filter(Boolean) as ActionItem[];
   const items = shareUnchangedItems(fresh);
-  cachedRead = { fingerprint, items };
+  cachedRead = { fingerprint, fullFingerprint: null, items };
   if (itemSubscribers > 0) cachedReadFresh = true;
   return items;
 }
@@ -322,21 +454,37 @@ function writeCachedItems(items: ActionItem[]): unknown {
     .map(normalizeActionItem)
     .filter(Boolean) as ActionItem[];
   const shared = shareUnchangedItems(normalized);
-  const raw = `[${shared.map(serializedItem).join(",")}]`;
-  const fingerprint = cacheTextFingerprint(raw);
+  const fullRaw = `[${shared.map(serializedItem).join(",")}]`;
+  const fullFingerprint = cacheTextFingerprint(fullRaw);
+  let persistedRaw = serializeItemsForLocalCache(shared, fullRaw, MAX_LOCAL_CACHE_CHARS);
+  let fingerprint = cacheTextFingerprint(persistedRaw);
   if (currentCacheFingerprint() === fingerprint) {
-    cachedRead = { fingerprint, items: shared };
+    const fullChanged = cachedRead?.fullFingerprint !== fullFingerprint;
+    cachedRead = { fingerprint, fullFingerprint, items: shared };
     cachedReadFresh = itemSubscribers > 0;
+    if (fullChanged) {
+      for (const listener of [...readStatusListeners]) listener();
+    }
     return null;
   }
   const prevRead = cachedRead;
   const prevFresh = cachedReadFresh;
-  cachedRead = { fingerprint, items: shared };
+  cachedRead = { fingerprint, fullFingerprint, items: shared };
   cachedReadFresh = itemSubscribers > 0;
   selfWritingCache = true;
   try {
     if (typeof actionBoardStorage.writeText === "function") {
-      actionBoardStorage.writeText(ITEMS_CACHE_KEY, raw);
+      try {
+        actionBoardStorage.writeText(ITEMS_CACHE_KEY, persistedRaw);
+      } catch (firstError) {
+        // Retry once with a tighter budget if another origin key filled most of localStorage.
+        const fallbackRaw = serializeItemsForLocalCache(shared, fullRaw, FALLBACK_LOCAL_CACHE_CHARS);
+        if (fallbackRaw.length >= persistedRaw.length) throw firstError;
+        persistedRaw = fallbackRaw;
+        fingerprint = cacheTextFingerprint(persistedRaw);
+        cachedRead = { fingerprint, fullFingerprint, items: shared };
+        actionBoardStorage.writeText(ITEMS_CACHE_KEY, persistedRaw);
+      }
     } else {
       actionBoardStorage.writeJson(ITEMS_CACHE_KEY, shared);
     }
@@ -470,8 +618,17 @@ async function readBackendOnce(forceFull = false): Promise<void> {
   const visit = currentActionItemsVisit();
   const startedAtRevision = localRevision;
   const startedAtCache = currentCacheFingerprint();
+  // Only apply incremental deltas on top of an in-memory full (uncompacted)
+  // snapshot matching the current cache; if cachedRead was reloaded from
+  // compacted localStorage (e.g. cold boot or cross-window storage event),
+  // perform a full authoritative read to restore full descriptions & links.
+  const inMemoryUncompacted =
+    cachedRead !== null &&
+    cachedRead.fullFingerprint !== null &&
+    cachedRead.fingerprint === startedAtCache;
   const canDelta =
     !forceFull &&
+    inMemoryUncompacted &&
     boardHeadSeq > 0 &&
     boardHeadOwner === owner &&
     boardHeadVisit === visit &&
@@ -491,11 +648,16 @@ async function readBackendOnce(forceFull = false): Promise<void> {
         refreshRequested = true;
         return;
       }
-      if (!delta.fullReload) {
+      if (
+        !delta.fullReload &&
+        cachedRead !== null &&
+        cachedRead.fullFingerprint !== null &&
+        currentCacheFingerprint() === startedAtCache
+      ) {
         const normalized = delta.items
           .map(normalizeActionItem)
           .filter(Boolean) as ActionItem[];
-        next = patchItemsWithDelta(readCachedItems(), normalized, delta.deletedItemIds ?? []);
+        next = patchItemsWithDelta(cachedRead.items, normalized, delta.deletedItemIds ?? []);
         nextHeadSeq = Math.max(boardHeadSeq, delta.headSeq ?? 0);
       }
     } catch (error) {

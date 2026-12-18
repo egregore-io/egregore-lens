@@ -1359,13 +1359,149 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* SettingsPage — absorbs remaining Tailwind utilities                  */
-  /* (core .lens-settings-* are in src/app/styles/projects.css)          */
+  /* SettingsPage — component-owned styles & surface variants (T-1730)   */
   /* ------------------------------------------------------------------ */
 
   .lens-settings-page {
     width: 100%;
     min-width: 0;
+    /* Denser local ramp, in rem so it still scales with the root zoom. */
+    --lens-font-ui-size: 0.9375rem;
+    --lens-text-micro: 0.6875rem;
+    --lens-text-tiny: 0.75rem;
+    --lens-text-xs: 0.8125rem;
+    --lens-text-sm: 0.9375rem;
+    --lens-text-base: 1rem;
+    --lens-text-xl: 1.375rem;
+    --text-xs: var(--lens-text-xs);
+    --text-sm: var(--lens-text-sm);
+    --text-base: var(--lens-text-base);
+    --text-xl: var(--lens-text-xl);
+    font-size: var(--lens-font-ui-size);
+    background:
+      linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--lens-bg-secondary) 20%, transparent) 0,
+        transparent 13rem
+      ),
+      var(--lens-bg-primary);
+  }
+
+  .lens-settings-sidebar {
+    background: linear-gradient(
+      color-mix(in srgb, var(--lens-text-primary) 5%, var(--lens-bg-secondary)),
+      var(--lens-bg-secondary) 34%
+    );
+    border-color: var(--lens-border-subtle);
+    box-shadow: inset -1px 0 0
+      color-mix(in srgb, var(--lens-text-primary) 3%, transparent);
+  }
+
+  .lens-settings-main {
+    background: transparent;
+  }
+
+  /* settings-final: the wire's content pane FILLS the surface (padding
+     20/26/40, no column clamp) — the old 46rem clamp left the card grid
+     stranded on the left of wide windows. */
+  .lens-settings-content {
+    padding: 20px 26px 40px; /* lens-style-allow: settings-final metrics */
+  }
+
+  .lens-settings-nav-item {
+    border-radius: var(--lens-radius-sm);
+    color: color-mix(in srgb, var(--lens-text-muted) 88%, transparent);
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
+  }
+
+  .lens-settings-nav-item:hover {
+    background: color-mix(
+      in srgb,
+      var(--lens-bg-hover) 86%,
+      transparent
+    );
+    color: var(--lens-text-primary);
+  }
+
+  .lens-settings-drawer .lens-settings-nav-item[data-active="true"] {
+    background: var(--lens-accent-faint);
+    color: var(--lens-text-primary);
+    font-weight: 600;
+    box-shadow: inset 2px 0 0 var(--lens-accent);
+  }
+
+  .lens-settings-drawer .lens-settings-nav-item[data-active="true"] .lens-settings-nav-glyph {
+    color: var(--lens-accent);
+  }
+
+  .lens-settings-page h1,
+  .lens-settings-page h2,
+  .lens-settings-page h3 {
+    letter-spacing: 0;
+  }
+
+  .lens-settings-page .bg-card {
+    background-color: color-mix(
+      in srgb,
+      var(--lens-surface-raised) 94%,
+      transparent
+    );
+  }
+
+  .lens-settings-page .bg-secondary,
+  .lens-settings-page [class*="bg-background/40"],
+  .lens-settings-page [class*="bg-background/50"] {
+    background-color: color-mix(
+      in srgb,
+      var(--lens-bg-tertiary) 86%,
+      transparent
+    );
+  }
+
+  .lens-settings-page .border,
+  .lens-settings-page .border-b,
+  .lens-settings-page .border-t,
+  .lens-settings-page .border-r {
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 72%, transparent);
+  }
+
+  .lens-settings-page .divide-y > :not([hidden]) ~ :not([hidden]) {
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 66%, transparent);
+  }
+
+  .lens-settings-page section.rounded-lg {
+    border-radius: var(--lens-radius-md);
+    box-shadow:
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2.5%, transparent),
+      0 14px 34px color-mix(in srgb, var(--lens-chrome-bg) 16%, transparent);
+  }
+
+  .lens-settings-page :where(input, select, textarea, button[role="combobox"]) {
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 82%, transparent);
+  }
+
+  .lens-settings-page :where(input, select, textarea) {
+    background-color: color-mix(
+      in srgb,
+      var(--lens-bg-tertiary) 88%,
+      transparent
+    );
+  }
+
+  .lens-settings-page :where(input:focus, select:focus, textarea:focus) {
+    border-color: color-mix(
+      in srgb,
+      var(--lens-accent) 70%,
+      var(--lens-border-subtle)
+    );
+    box-shadow: 0 0 0 1px
+      color-mix(in srgb, var(--lens-accent) 36%, transparent);
+  }
+
+  .lens-settings-page .shadow-2xl {
+    box-shadow: var(--lens-shadow-elevated);
   }
 
   /* Only standalone SettingsPage (sidebar + main together) forms a
@@ -1382,8 +1518,10 @@
     flex-shrink: 0;
     flex-direction: column;
     border-right: 1px solid var(--lens-border-subtle);
-    padding-inline: var(--lens-space-2);
-    padding-block: 40px; /* py-10 */
+    min-height: 0;
+    padding: var(--lens-space-4) var(--lens-space-3) var(--lens-space-2);
+    overflow-y: auto;
+    & > * { flex: none; }
   }
 
   .lens-settings-nav {
@@ -1589,5 +1727,29 @@
     font-size: var(--lens-text-sm);
     line-height: 1.45;
     color: var(--lens-danger);
+  }
+}
+
+@layer lens-features {
+  :is(.lens-extpage-root, .lens-agents-gallery) { container: catalogue / inline-size; }
+
+  @container catalogue (min-width: 60rem) {
+    .lens-extpage-well, .lens-agents-gallery > .lens-page-well {
+      height: 100%;
+      gap: var(--lens-space-4);
+      padding-block: var(--lens-space-4);
+      & > * { flex: none; }
+      & > :is(.lens-extpage-content, .lens-agents-sections) {
+        flex: 1;
+        min-height: 12rem;
+        overflow: auto;
+        scrollbar-gutter: stable;
+      }
+    }
+    .lens-agents-gallery-hd { margin-bottom: 0; }
+    .lens-extpage-layout {
+      grid-template-columns: minmax(0, 1fr) 18rem;
+      align-content: start;
+    }
   }
 }

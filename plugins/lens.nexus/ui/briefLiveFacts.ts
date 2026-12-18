@@ -263,37 +263,38 @@ export function resolveBriefContextFact({
     const slot = report.telemetry?.context;
     if (!slot || slot.status !== "observed") return {};
     const observation = slot.observation;
-    const remaining = observation.remainingPercent;
-    const usedPct = observation.usedPercent;
+    const remaining = observation.remainingPercent ?? undefined;
+    const usedPct = observation.usedPercent ?? undefined;
+    const remainingTokens = observation.remainingTokens ?? undefined;
+    const usedTokens = observation.usedTokens ?? undefined;
     const capTokens = observation.effectiveCapacityTokens?.value;
     const derivedFromTokens =
-      capTokens !== undefined && capTokens > 0
-        ? observation.remainingTokens !== undefined
-          ? Math.min(100, Math.max(0, Math.round((observation.remainingTokens.value / capTokens) * 100)))
-          : observation.usedTokens !== undefined
-            ? Math.min(100, Math.max(0, Math.round((Math.max(0, capTokens - observation.usedTokens.value) / capTokens) * 100)))
+      capTokens != null && capTokens > 0
+        ? remainingTokens != null
+          ? Math.min(100, Math.max(0, Math.round((remainingTokens.value / capTokens) * 100)))
+          : usedTokens != null
+            ? Math.min(100, Math.max(0, Math.round((Math.max(0, capTokens - usedTokens.value) / capTokens) * 100)))
             : undefined
         : undefined;
     const remainingPercent =
       remaining?.value ??
-      (usedPct !== undefined ? Math.min(100, Math.max(0, 100 - usedPct.value)) : undefined) ??
+      (usedPct != null ? Math.min(100, Math.max(0, 100 - usedPct.value)) : undefined) ??
       derivedFromTokens;
-    const derived = !remaining && (usedPct !== undefined || derivedFromTokens !== undefined);
+    const derived = !remaining && (usedPct != null || derivedFromTokens !== undefined);
     const primaryMetric =
       remaining ??
       usedPct ??
-      observation.remainingTokens ??
-      observation.usedTokens ??
-      observation.effectiveCapacityTokens;
+      remainingTokens ??
+      usedTokens ??
+      observation.effectiveCapacityTokens ??
+      undefined;
     const provenance =
       derived && primaryMetric?.provenance === "native"
         ? "derived"
         : primaryMetric?.provenance;
     return {
-      ...(observation.usedTokens !== undefined ? { used: observation.usedTokens.value } : {}),
-      ...(observation.effectiveCapacityTokens !== undefined
-        ? { max: observation.effectiveCapacityTokens.value }
-        : {}),
+      ...(usedTokens != null ? { used: usedTokens.value } : {}),
+      ...(capTokens != null ? { max: capTokens } : {}),
       ...(remainingPercent !== undefined ? { remainingPercent } : {}),
       ...(provenance ? { provenance } : {}),
     };

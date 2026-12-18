@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { SquareTerminal } from "lucide-react";
 import type { PaneContribution } from "@/ui/workbench/protocol";
 import { registerPaneContribution } from "@/ui/workbench/protocol";
@@ -6,13 +7,16 @@ import {
   LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
 } from "./provider/electronTerminalProvider";
 import { registerTerminalProvider } from "./provider/terminalProviderRegistry";
-import { TerminalPane } from "./TerminalPane";
+
+const LazyTerminalPane = lazy(() =>
+  import("./TerminalPane").then((m) => ({ default: m.TerminalPane })),
+);
 
 /**
  * Native `terminal` surface. The contribution id matches
- * `SURFACE_TO_PANE_CONTRIBUTION.terminal`. Registering it here makes `TerminalPane` — and
- * therefore the Ghostty WASM adapter — reachable from the app entry, so the production build
- * emits the engine asset.
+ * `SURFACE_TO_PANE_CONTRIBUTION.terminal`. Keeping the dynamic import reachable
+ * from the app entry ensures the production build still emits the Ghostty WASM
+ * engine asset while keeping it out of the initial startup chunk (T-373).
  */
 export const terminalPaneContribution: PaneContribution = {
   id: "terminal",
@@ -21,7 +25,11 @@ export const terminalPaneContribution: PaneContribution = {
   Icon: SquareTerminal,
   headerInset: "offset",
   detachable: true,
-  Render: ({ pane }) => <TerminalPane pane={pane} />,
+  Render: ({ pane }) => (
+    <Suspense fallback={null}>
+      <LazyTerminalPane pane={pane} />
+    </Suspense>
+  ),
 };
 
 export function registerTerminalPane(): void {

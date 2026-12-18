@@ -3,9 +3,10 @@
  *
  * Talks exclusively to Gateway's neutral `/api/v1/accounts*` and
  * `/api/v1/identities/:agentId/accounts/*` surface via `lens.nexus` backend commands.
- * Never hardcodes or names any third-party accounts plugin, has zero login/OAuth flow,
+ * Never hardcodes or names any third-party accounts plugin, handles no OAuth itself,
  * and keys all local UI preferences strictly by opaque `account_ref` (never mutable label
- * or legacy numeric slots).
+ * or legacy numeric slots). Sign-in starts the harness's OWN login through
+ * Nexus (accounts_login_*); Lens never sees or stores credentials.
  */
 import type { PluginContext } from "./plugin-api";
 
@@ -50,6 +51,8 @@ export interface AccountView {
   lastVerifiedAt?: string | null;
   attachedIdentities: AttachedIdentityView[];
   usage: AccountUsageView;
+  /** The CLI proxy this account routes through; null/absent = no proxy. */
+  proxyUrl?: string | null;
 }
 
 export interface AccountDetailView extends AccountView {
@@ -69,6 +72,60 @@ export interface IdentityAttachResponse {
   agentId: string;
   byHarness: Record<string, string>;
   version: number;
+}
+
+/** One harness Nexus can sign in from Lens (accounts_login_harnesses). Only
+ * registered, installed harnesses are listed. `harness` is passed back to
+ * accounts_login_start as is ("antigravity", not "agy"). */
+export interface LoginHarnessView {
+  harness: string;
+  label: string;
+  modes: LoginMode[];
+  defaultMode: LoginMode;
+}
+
+export type LoginMode = "browser" | "device_code" | "terminal";
+export type LoginState = "pending" | "succeeded" | "failed" | "expired" | "cancelled";
+
+export interface LoginStartArgs {
+  harness: string;
+  label?: string;
+  /** Re-sign-in an existing account (token expired or rejected). */
+  accountId?: string;
+  proxyUrl?: string;
+  preferDeviceCode?: boolean;
+}
+
+export interface LoginFlowView {
+  loginId: string;
+  accountId: string;
+  harness: string;
+  mode: LoginMode;
+  url?: string | null;
+  userCode?: string | null;
+  argv?: string[] | null;
+  commandDisplay?: string | null;
+  expiresAt?: string | null;
+}
+
+export interface LoginStartResponse extends LoginFlowView {
+  ok: boolean;
+}
+
+export interface LoginStatusResponse extends LoginFlowView {
+  state: LoginState;
+  accountLabel?: string | null;
+  expectedHandle?: string | null;
+  account?: AccountView | null;
+  error?: string | null;
+}
+
+export interface IdentityProxyView {
+  agentId: string;
+  /** The agent's own override; null = use the account's route. */
+  proxyUrl: string | null;
+  effectiveProxyUrl: string | null;
+  inheritedFromAccountId?: string | null;
 }
 
 export const NEXUS_MANAGER_PREFS_STORAGE_KEY = "lens.nexus.manager.prefs.v1";
@@ -263,6 +320,27 @@ export function createNexusManagerClient(backend: PluginBackend) {
         agentId,
         harness,
       }) as Promise<IdentityAttachResponse>;
+    },
+    loginHarnesses(): Promise<{ harnesses: LoginHarnessView[] }> {
+      return backend.invoke("accounts_login_harnesses", {}) as Promise<{ harnesses: LoginHarnessView[] }>;
+    },
+    loginStart(args: LoginStartArgs): Promise<LoginStartResponse> {
+      return backend.invoke("accounts_login_start", { ...args }) as Promise<LoginStartResponse>;
+    },
+    loginStatus(loginId: string): Promise<LoginStatusResponse> {
+      return backend.invoke("accounts_login_status", { loginId }) as Promise<LoginStatusResponse>;
+    },
+    loginCancel(loginId: string): Promise<unknown> {
+      return backend.invoke("accounts_login_cancel", { loginId });
+    },
+    setAccountProxy(id: string, proxyUrl: string | null): Promise<AccountView> {
+      return backend.invoke("accounts_set_proxy", { id, proxyUrl }) as Promise<AccountView>;
+    },
+    getIdentityProxy(agentId: string): Promise<IdentityProxyView> {
+      return backend.invoke("identity_get_proxy", { agentId }) as Promise<IdentityProxyView>;
+    },
+    setIdentityProxy(agentId: string, proxyUrl: string | null): Promise<IdentityProxyView> {
+      return backend.invoke("identity_set_proxy", { agentId, proxyUrl }) as Promise<IdentityProxyView>;
     },
   };
 }

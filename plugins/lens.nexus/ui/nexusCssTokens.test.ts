@@ -49,8 +49,6 @@ const KNOWN_UNDEFINED_ELSEWHERE = new Set([
   "--lens-bg-base",
   "--lens-bg-elevated",
   "--lens-bg-surface",
-  "--lens-border",
-  "--lens-focus-ring",
   "--lens-shadow-md",
   "--lens-shadow-sm",
   "--lens-success",

@@ -168,6 +168,7 @@ function createTerminalIpc(options) {
   return {
     handlers: terminals.handlers,
     trackWindow,
+    handOff: terminals.handOff,
     // Asynchronous native dialogs must return only to the workbench document
     // that invoked them, even if the same window has since reloaded the entry.
     captureTrustedDocument(event) {
@@ -205,6 +206,29 @@ function createTerminalHandlers({ createHost = createTerminalPtyHost, requireTru
     }
     if (destroyed) host?.closeOwnedBy(sender.id);
     else host?.discardPreparedShells(sender.id);
+  }
+
+  /**
+   * T-1806 (re-ported from T-910 story 4): a terminal tab moved to another Lens window
+   * takes its PTY with it. Lens main (never a renderer) hands the endpoint from the source
+   * window's webContents to the destination's, after the T-975 checks: both are admitted
+   * Lens documents and the source owns the endpoint. The source's attachments to it are
+   * retired, so it can no longer read or type; the destination reattaches through the
+   * normal bounded replay.
+   */
+  function handOff(endpointId, fromContents, toContents) {
+    if (!admittedWitness(fromContents) || !admittedWitness(toContents)) {
+      throw new TerminalAccessError("Terminal access is limited to the Lens window.");
+    }
+    if (!host) return { handedOff: false };
+    const moved = host.transferOwner({ endpointId, fromOwnerId: fromContents.id, toOwnerId: toContents.id });
+    if (!moved) return { handedOff: false };
+    for (const [attachId, entry] of [...attaches]) {
+      if (entry.sender !== fromContents || entry.endpointId !== endpointId) continue;
+      attaches.delete(attachId);
+      entry.handle.detach();
+    }
+    return { handedOff: true };
   }
 
   const handlers = {
@@ -301,6 +325,7 @@ function createTerminalHandlers({ createHost = createTerminalPtyHost, requireTru
   return {
     handlers,
     retire,
+    handOff,
     attachCount: () => attaches.size,
     sessionCount: () => host?.sessionCount() ?? 0,
   };

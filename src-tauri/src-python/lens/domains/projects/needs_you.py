@@ -332,6 +332,7 @@ def _notify_payload(item: NeedsYouItem, *, event_type: str, superseded: bool = F
         "link": item.link,
         "dedupeKey": item.dedupe_key,
         "versionKey": item.version_key,
+        "revision": item.revision,
         "createdAt": item.created_at,
         "updatedAt": item.updated_at,
     }

@@ -7,12 +7,18 @@ union query with deterministic keyset cursor pagination
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 import json
 import math
 import sqlite3
+import threading
 from typing import TYPE_CHECKING, Any
 
 from lens.domains.projects._helpers import _validate_project_id
+from lens.domains.projects._read_cache import (
+    sqlite_change_stamp,
+    sqlite_file_stamp,
+)
 from lens.domains.projects.project_overview_activity import operator_json, overview_creator, overview_cte
 from lens.schemas import (
     ProjectActivityEntry,
@@ -28,6 +34,26 @@ DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
 MAX_ACTORS = 200
 MAX_SUMMARY_CHARS = 300
+_MAX_ACTIVITY_CACHE = 128
+_MAX_FACETS_CACHE = 64
+
+_CACHE_LOCK = threading.Lock()
+_ACTIVITY_CACHE: OrderedDict[tuple[Any, ...], tuple[tuple[Any, ...], ProjectActivityListResult]] = OrderedDict()
+_FACETS_CACHE: OrderedDict[tuple[str, str], tuple[tuple[Any, ...], tuple[list[str], list[str]]]] = OrderedDict()
+
+
+def _clear_project_activity_cache() -> None:
+    with _CACHE_LOCK:
+        _ACTIVITY_CACHE.clear()
+        _FACETS_CACHE.clear()
+
+
+def _lru_put(cache: OrderedDict[Any, Any], key: Any, value: Any, limit: int) -> None:
+    if key in cache:
+        cache.move_to_end(key)
+    cache[key] = value
+    while len(cache) > limit:
+        cache.popitem(last=False)
 
 
 def _clean_line(raw: Any, fallback: str = "") -> str:
@@ -114,12 +140,30 @@ def _existing_tables(conn: sqlite3.Connection) -> set[str]:
     return {str(row[0]) for row in rows}
 
 
-def _build_union_cte(tables: set[str], project_id: str, *, overview: bool = False) -> tuple[str, list[Any]]:
+def _wrap_branch_limit(sql: str, order_by: str, branch_limit: int | None) -> str:
+    if branch_limit is None:
+        return sql
+    return f"SELECT * FROM ({sql}\nORDER BY {order_by}\nLIMIT ?)"
+
+
+def _build_union_cte(
+    tables: set[str],
+    project_id: str,
+    *,
+    overview: bool = False,
+    branch_limit: int | None = None,
+) -> tuple[str, list[Any]]:
     branches: list[str] = []
     params: list[Any] = []
 
+    def _add_branch(sql: str, order_by: str) -> None:
+        branches.append(_wrap_branch_limit(sql, order_by, branch_limit))
+        params.append(project_id)
+        if branch_limit is not None:
+            params.append(branch_limit)
+
     if "action_item_updates" in tables and "action_items" in tables:
-        branches.append(
+        _add_branch(
             """
             SELECT
                 'upd:' || u.id AS row_id,
@@ -137,9 +181,9 @@ def _build_union_cte(tables: set[str], project_id: str, *, overview: bool = Fals
             FROM action_item_updates u
             JOIN action_items i ON i.id = u.item_id
             WHERE i.project_id = ?
-            """
+            """,
+            "u.created_at DESC, u.id DESC",
         )
-        params.append(project_id)
 
     if "action_items" in tables:
         creator = ("lens_activity_creator(i.origin_json)" if overview else
@@ -154,7 +198,7 @@ def _build_union_cte(tables: set[str], project_id: str, *, overview: bool = Fals
                 AND u.kind='status_change' AND u.auto=1 AND u.created_at=i.completed_at
             )"""
         closer = "'Unknown'" if overview else "lens_actor_from_json(i.assignee_json, i.origin_json, 'user')"
-        branches.append(
+        _add_branch(
             f"""
             SELECT
                 'item_created:' || i.id AS row_id,
@@ -171,11 +215,11 @@ def _build_union_cte(tables: set[str], project_id: str, *, overview: bool = Fals
                 CASE WHEN i.ref_number IS NOT NULL THEN 'T-' || i.ref_number ELSE NULL END AS ticket_ref
             FROM action_items i
             WHERE i.project_id = ?
-            """
+            """,
+            "i.created_at DESC, i.id DESC",
         )
-        params.append(project_id)
 
-        branches.append(
+        _add_branch(
             f"""
             SELECT
                 'item_closed:' || i.id AS row_id,
@@ -192,12 +236,12 @@ def _build_union_cte(tables: set[str], project_id: str, *, overview: bool = Fals
                 CASE WHEN i.ref_number IS NOT NULL THEN 'T-' || i.ref_number ELSE NULL END AS ticket_ref
             FROM action_items i
             WHERE i.project_id = ? AND i.completed_at IS NOT NULL {distinct_completion}
-            """
+            """,
+            "i.completed_at DESC, i.id DESC",
         )
-        params.append(project_id)
 
     if "action_decisions" in tables:
-        branches.append(
+        _add_branch(
             """
             SELECT
                 'dec_asked:' || d.id AS row_id,
@@ -214,9 +258,9 @@ def _build_union_cte(tables: set[str], project_id: str, *, overview: bool = Fals
                 NULL AS ticket_ref
             FROM action_decisions d
             WHERE d.project_id = ?
-            """
+            """,
+            "d.created_at DESC, d.id DESC",
         )
-        params.append(project_id)
 
         if "action_decision_events" in tables:
             decision_kind = """CASE e.action
@@ -227,7 +271,7 @@ def _build_union_cte(tables: set[str], project_id: str, *, overview: bool = Fals
             if overview:
                 decision_kind = f"""CASE WHEN lens_activity_operator(e.by_json) AND e.action != 'imported'
                     THEN 'your_decision' ELSE {decision_kind} END"""
-            branches.append(
+            _add_branch(
                 f"""
                 SELECT
                     'dec_evt:' || e.id AS row_id,
@@ -251,9 +295,9 @@ def _build_union_cte(tables: set[str], project_id: str, *, overview: bool = Fals
                 FROM action_decision_events e
                 JOIN action_decisions d ON d.id = e.decision_id
                 WHERE d.project_id = ?
-                """
+                """,
+                "e.created_at DESC, e.id DESC",
             )
-            params.append(project_id)
 
     if "comment_threads" in tables:
         actor_expr = (
@@ -313,7 +357,8 @@ def _build_union_cte(tables: set[str], project_id: str, *, overview: bool = Fals
                 "WHEN ce.author_type='agent' AND ti.project_id=t.project_id THEN 'agent_ticket_comment'"
                 if has_items else ""
             )
-            branches.append(f"""
+            _add_branch(
+                f"""
                 SELECT 'comment:' || ce.id AS row_id, 'comment_entry' AS source_kind,
                        CASE WHEN ce.author_type='user' AND ce.source='local_user' THEN 'your_comment'
                             {ticket_report}
@@ -325,11 +370,12 @@ def _build_union_cte(tables: set[str], project_id: str, *, overview: bool = Fals
                 FROM comment_threads t JOIN comment_entries ce ON ce.thread_id=t.id
                 {join_items} {join_decisions}
                 WHERE t.project_id=?
-            """)
-            params.append(project_id)
+                """,
+                "ce.created_at DESC, ce.id DESC",
+            )
         empty_threads = ("AND NOT EXISTS (SELECT 1 FROM comment_entries ce WHERE ce.thread_id=t.id)"
                          if overview and "comment_entries" in tables else "")
-        branches.append(
+        _add_branch(
             f"""
             SELECT
                 'thread:' || t.id AS row_id,
@@ -354,12 +400,12 @@ def _build_union_cte(tables: set[str], project_id: str, *, overview: bool = Fals
             {join_items}
             {join_decisions}
             WHERE t.project_id = ? {empty_threads}
-            """
+            """,
+            "t.created_at DESC, t.id DESC",
         )
-        params.append(project_id)
 
     if "action_item_documents" in tables and "action_items" in tables:
-        branches.append(
+        _add_branch(
             """
             SELECT
                 'doc:' || d.id AS row_id,
@@ -378,12 +424,12 @@ def _build_union_cte(tables: set[str], project_id: str, *, overview: bool = Fals
             FROM action_item_documents d
             JOIN action_items i ON i.id = d.item_id
             WHERE i.project_id = ?
-            """
+            """,
+            "d.created_at DESC, d.id DESC",
         )
-        params.append(project_id)
 
     if "action_item_links" in tables and "action_items" in tables:
-        branches.append(
+        _add_branch(
             """
             SELECT
                 'link:' || l.id AS row_id,
@@ -403,9 +449,9 @@ def _build_union_cte(tables: set[str], project_id: str, *, overview: bool = Fals
             JOIN action_items src ON src.id = l.source_item_id
             LEFT JOIN action_items tgt ON tgt.id = l.target_item_id
             WHERE src.project_id = ?
-            """
+            """,
+            "l.created_at DESC, l.id DESC",
         )
-        params.append(project_id)
 
     if not branches:
         return "", []
@@ -424,6 +470,7 @@ def query_project_activity(
     kind: str | None = None,
     overview: str | None = None,
     batch_id: str | None = None,
+    include_facets: bool = True,
 ) -> ProjectActivityListResult:
     cleaned_project_id = _validate_project_id(project_id)
     clamped_limit = max(1, min(MAX_LIMIT, int(limit)))
@@ -434,23 +481,65 @@ def query_project_activity(
 
     actor_filter = actor.strip() if isinstance(actor, str) and actor.strip() else None
     kind_filter = kind.strip() if isinstance(kind, str) and kind.strip() else None
+    want_facets = bool(include_facets) and not overview
+
+    db_info = sqlite_change_stamp(conn)
+    cache_key: tuple[Any, ...] | None = None
+    if db_info is not None:
+        db_file, db_stamp = db_info
+        cache_key = (
+            db_file,
+            cleaned_project_id,
+            clamped_limit,
+            before_cursor.strip() if isinstance(before_cursor, str) else "",
+            actor_filter.lower() if actor_filter else "",
+            kind_filter or "",
+            overview or "",
+            batch_id or "",
+            want_facets,
+        )
+        with _CACHE_LOCK:
+            cached = _ACTIVITY_CACHE.get(cache_key)
+            if cached is not None and cached[0] == db_stamp:
+                _ACTIVITY_CACHE.move_to_end(cache_key)
+                return cached[1].model_copy(deep=True)
+    else:
+        db_file, db_stamp = "", ()
 
     conn.create_function("lens_actor_from_json", 3, _extract_actor_from_json, deterministic=True)
     tables = _existing_tables(conn)
     if overview:
         conn.create_function("lens_activity_creator", 1, overview_creator, deterministic=True)
         conn.create_function("lens_activity_operator", 1, operator_json, deterministic=True)
-    cte, base_params = _build_union_cte(tables, cleaned_project_id, overview=bool(overview))
-    if not cte:
+
+    # Every branch carries a unique constant source_kind, so when reading the
+    # unfiltered newest page without overview folding, the global top (limit+1)
+    # rows are mathematically guaranteed to come from each branch's own top
+    # (limit+1) rows ordered by (created_at DESC, row_id DESC).
+    can_push_branch_limit = (
+        not overview
+        and actor_filter is None
+        and kind_filter is None
+        and cursor_tuple is None
+    )
+    page_cte, page_base_params = _build_union_cte(
+        tables,
+        cleaned_project_id,
+        overview=bool(overview),
+        branch_limit=(clamped_limit + 1) if can_push_branch_limit else None,
+    )
+    if not page_cte:
         return ProjectActivityListResult()
 
     source = "activity"
     extra = "NULL, NULL"
     if overview:
-        cte, base_params = overview_cte(conn, tables, cleaned_project_id, cte, base_params, overview, batch_id)
+        page_cte, page_base_params = overview_cte(
+            conn, tables, cleaned_project_id, page_cte, page_base_params, overview, batch_id
+        )
         source, extra = "overview_rows", "batch_id, batch_size"
     where_clauses: list[str] = []
-    query_params: list[Any] = list(base_params)
+    query_params: list[Any] = list(page_base_params)
 
     if actor_filter is not None:
         where_clauses.append("LOWER(actor) = LOWER(?)")
@@ -467,7 +556,7 @@ def query_project_activity(
 
     where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
     sql = (
-        f"{cte}\n"
+        f"{page_cte}\n"
         f"SELECT row_id, source_kind, kind, auto, actor, summary, created_at, "
         f"target_kind, target_id, target_ref, ticket_id, ticket_ref, {extra}\n"
         f"FROM {source}\n"
@@ -506,29 +595,64 @@ def query_project_activity(
         last = page_rows[-1]
         next_cursor = _encode_cursor(float(last[6]), str(last[1]), str(last[0]))
 
-    if overview:
-        return ProjectActivityListResult(items=items, has_more=has_more, next_cursor=next_cursor)
+    if not want_facets:
+        result = ProjectActivityListResult(items=items, has_more=has_more, next_cursor=next_cursor)
+        if cache_key is not None and sqlite_change_stamp(conn) == db_info:
+            with _CACHE_LOCK:
+                _lru_put(_ACTIVITY_CACHE, cache_key, (db_stamp, result.model_copy(deep=True)), _MAX_ACTIVITY_CACHE)
+        return result
 
-    actor_rows = conn.execute(
-        f"{cte}\nSELECT DISTINCT actor FROM activity WHERE actor IS NOT NULL AND TRIM(actor) != '' "
-        f"ORDER BY LOWER(actor) ASC, actor ASC LIMIT ?",
-        [*base_params, MAX_ACTORS],
-    ).fetchall()
-    actors = [str(r[0]) for r in actor_rows]
+    actors: list[str]
+    kinds: list[str]
+    facets_hit: tuple[list[str], list[str]] | None = None
+    facets_key = (db_file, cleaned_project_id) if db_info is not None else None
+    if facets_key is not None:
+        with _CACHE_LOCK:
+            cached_facets = _FACETS_CACHE.get(facets_key)
+            if cached_facets is not None and cached_facets[0] == db_stamp:
+                _FACETS_CACHE.move_to_end(facets_key)
+                facets_hit = (list(cached_facets[1][0]), list(cached_facets[1][1]))
 
-    kind_rows = conn.execute(
-        f"{cte}\nSELECT DISTINCT kind FROM activity WHERE kind IS NOT NULL AND TRIM(kind) != '' ORDER BY kind ASC",
-        base_params,
-    ).fetchall()
-    kinds = [str(r[0]) for r in kind_rows]
+    if facets_hit is not None:
+        actors, kinds = facets_hit
+    else:
+        facet_cte, facet_params = (
+            _build_union_cte(tables, cleaned_project_id, overview=False, branch_limit=None)
+            if can_push_branch_limit
+            else (page_cte, page_base_params)
+        )
+        facet_rows = conn.execute(
+            f"{facet_cte}\n"
+            "SELECT facet, val FROM (\n"
+            "  SELECT 'a' AS facet, actor AS val, LOWER(actor) AS sort_k FROM (\n"
+            "    SELECT DISTINCT actor FROM activity WHERE actor IS NOT NULL AND TRIM(actor) != ''\n"
+            "    ORDER BY LOWER(actor) ASC, actor ASC LIMIT ?\n"
+            "  )\n"
+            "  UNION ALL\n"
+            "  SELECT 'k' AS facet, kind AS val, kind AS sort_k FROM (\n"
+            "    SELECT DISTINCT kind FROM activity WHERE kind IS NOT NULL AND TRIM(kind) != ''\n"
+            "    ORDER BY kind ASC\n"
+            "  )\n"
+            ")",
+            [*facet_params, MAX_ACTORS],
+        ).fetchall()
+        actors = [str(r[1]) for r in facet_rows if r[0] == "a"]
+        kinds = [str(r[1]) for r in facet_rows if r[0] == "k"]
+        if facets_key is not None and sqlite_change_stamp(conn) == db_info:
+            with _CACHE_LOCK:
+                _lru_put(_FACETS_CACHE, facets_key, (db_stamp, (list(actors), list(kinds))), _MAX_FACETS_CACHE)
 
-    return ProjectActivityListResult(
+    result = ProjectActivityListResult(
         items=items,
         has_more=has_more,
         next_cursor=next_cursor,
         actors=actors,
         kinds=kinds,
     )
+    if cache_key is not None and sqlite_change_stamp(conn) == db_info:
+        with _CACHE_LOCK:
+            _lru_put(_ACTIVITY_CACHE, cache_key, (db_stamp, result.model_copy(deep=True)), _MAX_ACTIVITY_CACHE)
+    return result
 
 
 async def project_activity_list_impl(
@@ -536,17 +660,54 @@ async def project_activity_list_impl(
     _app_handle: "AppHandle",
 ) -> ProjectActivityListResult:
     """wire: projects.project_activity_list"""
-    conn = _connect_ui_cache_db()
-    try:
-        return query_project_activity(
-            conn,
-            project_id=body.project_id,
-            limit=body.limit,
-            before_cursor=body.before_cursor,
-            actor=body.actor,
-            kind=body.kind,
-            overview=body.overview,
-            batch_id=body.batch_id,
+    from lens.stores import scaffold_cache
+    from lens.stores.blocking import run_blocking
+
+    # Fast cache-hit path: check the file-backed SQLite stamp before opening a
+    # fresh SQLite connection (avoiding per-call connection + pragma overhead).
+    cleaned_project_id = _validate_project_id(body.project_id)
+    clamped_limit = max(1, min(MAX_LIMIT, int(body.limit)))
+    if body.before_cursor is not None and body.before_cursor.strip() != "":
+        _decode_cursor(body.before_cursor)
+    actor_filter = body.actor.strip() if isinstance(body.actor, str) and body.actor.strip() else None
+    kind_filter = body.kind.strip() if isinstance(body.kind, str) and body.kind.strip() else None
+    want_facets = bool(body.include_facets) and not body.overview
+
+    file_info = sqlite_file_stamp(scaffold_cache.UI_CACHE_DB_PATH)
+    if file_info is not None:
+        db_file, db_stamp = file_info
+        cache_key = (
+            db_file,
+            cleaned_project_id,
+            clamped_limit,
+            body.before_cursor.strip() if isinstance(body.before_cursor, str) else "",
+            actor_filter.lower() if actor_filter else "",
+            kind_filter or "",
+            body.overview or "",
+            body.batch_id or "",
+            want_facets,
         )
-    finally:
-        conn.close()
+        with _CACHE_LOCK:
+            cached = _ACTIVITY_CACHE.get(cache_key)
+            if cached is not None and cached[0] == db_stamp:
+                _ACTIVITY_CACHE.move_to_end(cache_key)
+                return cached[1].model_copy(deep=True)
+
+    def _run() -> ProjectActivityListResult:
+        conn = _connect_ui_cache_db()
+        try:
+            return query_project_activity(
+                conn,
+                project_id=body.project_id,
+                limit=body.limit,
+                before_cursor=body.before_cursor,
+                actor=body.actor,
+                kind=body.kind,
+                overview=body.overview,
+                batch_id=body.batch_id,
+                include_facets=body.include_facets,
+            )
+        finally:
+            conn.close()
+
+    return await run_blocking(_run)

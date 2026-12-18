@@ -14,7 +14,7 @@
 // Surfaces retain the scopes they show (`useActionColumns`,
 // `useActionColumnScopes`); retained scopes are re-read on every Action Board
 // change through the Action Board store's one listener (C38).
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { lensRuntimeVisit, useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import type {
   ActionColumn,
@@ -362,17 +362,49 @@ function useColumnsVisit(enabled: boolean): Visit | null {
 /**
  * The columns of every scope a surface shows (a global board, a list, the
  * filters, the assistant): read when first shown and on every change.
+ *
+ * Scopes are diffed incrementally per visit so expanding `[""]` to `["", "p1"]`
+ * keeps `""` retained without dropping its refcount to 0 and re-fetching it,
+ * while a true unmount still releases all scopes so a later remount re-reads.
  */
 export function useActionColumnScopes(scopes: readonly string[], enabled = true): void {
   const owner = useColumnsVisit(enabled);
   useActionColumnsRevision();
   const key = [...new Set(scopes)].sort().join("\u0000");
   const unique = useMemo(() => (scopes.length === 0 ? [] : key.split("\u0000")), [key, scopes.length === 0]);
+  const heldRef = useRef<{ owner: Visit | null; releases: Map<string, () => void> }>({
+    owner: null,
+    releases: new Map(),
+  });
   useEffect(() => {
+    const held = heldRef.current;
+    if (held.owner !== owner) {
+      for (const release of held.releases.values()) release();
+      held.releases.clear();
+      held.owner = owner;
+    }
     if (!owner) return;
-    return retain(owner, unique);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const desired = new Set(unique);
+    for (const [scope, release] of [...held.releases.entries()]) {
+      if (!desired.has(scope)) {
+        release();
+        held.releases.delete(scope);
+      }
+    }
+    for (const scope of unique) {
+      if (!held.releases.has(scope)) {
+        held.releases.set(scope, retain(owner, [scope]));
+      }
+    }
   }, [owner, unique]);
+  useEffect(() => {
+    return () => {
+      const held = heldRef.current;
+      for (const release of held.releases.values()) release();
+      held.releases.clear();
+      held.owner = null;
+    };
+  }, []);
 }
 
 /** The current runtime installation (the visit a column action, a menu or a form belongs to). */

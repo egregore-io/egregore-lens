@@ -1,12 +1,39 @@
 import type { PaneEdge } from "@/ui/workbench/protocol/paneTabs";
+import { currentWindowId } from "@/stores/workbench/windows/osWindows";
 
 /** The drag payload type of a pane tab (the surface id). Only work-area panes
  * accept it; the left rail refuses it (the rail is navigation, not a pane). */
 export const PANE_TAB_MIME = "application/x-lens-pane-tab";
 
-export function isPaneTabDrag(dataTransfer: DataTransfer | null | undefined): boolean {
+/** T-1806 (T-910 story 4): a tab drag also names its OS window (a drag type is readable
+ * while dragging, its data is not), so another window's panes do not take it: dropped
+ * outside its own window, a tab pops out instead. */
+export const PANE_TAB_WINDOW_MIME_PREFIX = "application/x-lens-pane-tab-window-";
+
+export function paneTabWindowMime(windowId: string): string {
+  return `${PANE_TAB_WINDOW_MIME_PREFIX}${windowId.toLowerCase()}`;
+}
+
+export function isPaneTabDrag(
+  dataTransfer: DataTransfer | null | undefined,
+  windowId: string = currentWindowId(),
+): boolean {
   if (!dataTransfer) return false;
-  return Array.from(dataTransfer.types ?? []).includes(PANE_TAB_MIME);
+  const types = Array.from(dataTransfer.types ?? []);
+  if (!types.includes(PANE_TAB_MIME)) return false;
+  const tagged = types.filter((type) => type.startsWith(PANE_TAB_WINDOW_MIME_PREFIX));
+  return tagged.length === 0 || tagged.includes(paneTabWindowMime(windowId));
+}
+
+/** Where a tab dragged out of the window was let go: outside the window's viewport, with
+ * nothing taking the drop. Then it pops out to a new OS window there (popout-v5 A). */
+export function droppedOutsideWindow(
+  event: { clientX: number; clientY: number; dataTransfer: DataTransfer | null },
+  viewport: { width: number; height: number },
+): boolean {
+  if (event.dataTransfer && event.dataTransfer.dropEffect !== "none") return false;
+  const { clientX: x, clientY: y } = event;
+  return x < 0 || y < 0 || x > viewport.width || y > viewport.height;
 }
 
 /**

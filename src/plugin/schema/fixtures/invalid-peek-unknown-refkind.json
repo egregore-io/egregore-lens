@@ -1,0 +1,21 @@
+{
+  "name": "invalid-peek-unknown-refkind",
+  "folder": "lens.badpeekrefkind",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badpeekrefkind",
+    "contributes.peeks[0].referenceKind",
+    "unknown referenceKind \"missing\""
+  ],
+  "raw": {
+    "id": "lens.badpeekrefkind",
+    "name": "Unknown peek referenceKind",
+    "version": "0.1.0",
+    "contributes": {
+      "peeks": [
+        { "id": "ticket", "version": 1, "mode": "description", "referenceKind": "missing" }
+      ]
+    },
+    "capabilities": []
+  }
+}

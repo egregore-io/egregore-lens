@@ -34,12 +34,18 @@ import { ASK_USER_ELEMENT_TYPE, type AskUserElementPayload } from "@/ui/features
 import { InteractiveElementDock, InteractiveElementsProvider } from "@/ui/features/chat/interactive/InteractiveElementFrame";
 import type { InteractiveElementInstance } from "@/ui/features/chat/interactive/interactiveElementRegistry";
 import { LaneQuestionStatus } from "../LaneQuestionStatus";
-import { isNexusDeliveryConfirmed } from "../deliveryOrder";
+import {
+  isNexusDeliveryConfirmed,
+  orderConversationRows,
+  sameRowOrder,
+} from "../deliveryOrder";
 import { agentAttentionEndpoint } from "../laneAttention";
 import { projectNexusInteractive } from "../interactiveElements";
 import { AuxNoticeStrip } from "@/ui/features/chat/composer/AuxNoticeStrip";
 import { ComposerDraft, composerDraftRegistry } from "@/ui/features/chat/composer/ComposerDraft";
+import { registerTabStateCarrier } from "@/stores/workbench/windows/tabStateCarriers";
 import { Composer } from "@/ui/features/chat/composer/Composer";
+import { getMobileConnectionStatus, hasMobileBridge, subscribeMobileConnection } from "@/runtime/mobile";
 import { VoiceInput } from "./VoiceInput";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceRenderProps } from "../plugin-api";
@@ -84,6 +90,7 @@ import { EMPTY_SESSION_MODEL_SNAPSHOT, nativeSwitchSettled } from "../sessionMod
 import { AgentBrief } from "../agentBrief";
 import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
 import { createRuntimeReportState } from "../runtimeReportState";
+import { normalizeFleetModelReport } from "../runtimeTelemetry";
 import type { RuntimeSnapshotRow } from "../runtimeSnapshot";
 import type { RuntimeSnapshotState } from "../runtimeSnapshotState";
 import { normalizeGatewayUrl } from "../runtimeSnapshotState";
@@ -154,6 +161,7 @@ import {
   findExactRuntimeForMember,
   isRuntimeCompactionLive,
 } from "./CompactingStrip";
+import { SessionWedgeCheckBand } from "./WedgeCheckStrip";
 import {
   compactPhase,
   compactSupport,
@@ -363,6 +371,105 @@ type NexusDraftSeat = {
  *  (most recent 16) after it unmounts. */
 function nexusDrafts(ui: NexusUi) {
   return composerDraftRegistry<NexusDraftSeat, RetainedSurfaceDraft>(ui);
+}
+
+/**
+ * T-1806 (re-ported from T-910 story 4): a Nexus chat tab moving to another OS window takes its draft (keyed by
+ * its tab, `surface:<id>`). The text and the binding it was written for travel; a send in
+ * flight does not (it settles in the window that sent it). The destination retains it
+ * under the same key, so the chat there picks it up; the source lets go of its copy.
+ */
+export function registerNexusDraftCarrier(ui: NexusUi): () => void {
+  return registerTabStateCarrier({
+    id: "nexus-drafts",
+    export(surface) {
+      const key = `surface:${surface.id}`;
+      const registry = nexusDrafts(ui);
+      const seat = registry.seats.get(key);
+      const retained = registry.retained.get(key);
+      const text = seat ? seat.draft.store.getSnapshot().text : retained?.text ?? "";
+      const transferKey = seat ? seat.transferKey : retained?.transferKey ?? null;
+      if (!text || !transferKey) return undefined;
+      return {
+        text,
+        transferKey,
+        viewer: seat ? seat.viewer : retained?.viewer ?? null,
+        gateway: seat ? seat.gateway : retained?.gateway ?? null,
+      };
+    },
+    import(surface, value) {
+      if (!value || typeof value !== "object") return;
+      const entry = value as { text?: unknown; transferKey?: unknown; viewer?: unknown; gateway?: unknown };
+      if (typeof entry.text !== "string" || !entry.text || typeof entry.transferKey !== "string") return;
+      const key = `surface:${surface.id}`;
+      const registry = nexusDrafts(ui);
+      if (registry.seats.has(key)) return;
+      registry.retain(key, {
+        text: entry.text,
+        transferKey: entry.transferKey,
+        // T-1806: a new window resolves its viewer after its chat first mounts; the
+        // draft stays bound by its transfer key (gateway, agent, session) and gateway.
+        viewer: null,
+        gateway: typeof entry.gateway === "string" ? entry.gateway : null,
+        dmAttempt: null,
+        pendingAttemptToken: null,
+        optimisticClearToken: null,
+      });
+    },
+    release(surface) {
+      const key = `surface:${surface.id}`;
+      const registry = nexusDrafts(ui);
+      const transferKey = registry.seats.get(key)?.transferKey ?? registry.retained.get(key)?.transferKey ?? null;
+      registry.seats.delete(key);
+      registry.retained.delete(key);
+      // T-1806: the copy a closing composer also kept under the chat's identity
+      // (T-910 r2) goes too, so the draft lives only in the window that has the tab.
+      if (transferKey) {
+        for (const [held, entry] of [...registry.retained]) {
+          if (!held.startsWith("surface:") && entry.transferKey === transferKey) registry.retained.delete(held);
+        }
+      }
+    },
+  });
+}
+
+/**
+ * T-1806: a Nexus session tab moving to another OS window keeps its queued messages.
+ * The queue lives in the daemon (T-1120); the new window has not seen its in-progress
+ * commands (and their text was held by the sending window), so they travel here and
+ * show in the new window as not-owned rows that the daemon's transitions then update.
+ */
+export function registerNexusQueueTextCarrier(ui: NexusUi): () => void {
+  const laneOf = (surface: { params?: Record<string, unknown> }) => {
+    const params = surface.params ?? {};
+    const target = typeof params.target === "string" ? params.target.trim() : "";
+    const agentId = typeof params.agentId === "string" ? params.agentId.trim() : "";
+    const sessionId = typeof params.sessionId === "string" ? params.sessionId.trim() : "";
+    if (params.mode !== "session" || !target) return null;
+    const gatewayUrl = typeof params.gatewayUrl === "string" && params.gatewayUrl.trim() ? params.gatewayUrl.trim() : undefined;
+    const node = typeof params.node === "string" && params.node.trim() ? params.node.trim() : undefined;
+    const authority = agentId && sessionId ? { agentId, sessionId, ...(gatewayUrl ? { gatewayUrl } : {}), ...(node ? { node } : {}) } : undefined;
+    return { target, authority };
+  };
+  return registerTabStateCarrier({
+    id: "nexus-queue-text",
+    export(surface) {
+      const lane = laneOf(surface);
+      if (!lane) return undefined;
+      const texts = ui.queuedTextsForLane(lane.target, lane.authority);
+      return texts.length > 0 ? texts : undefined;
+    },
+    import(surface, value) {
+      const lane = laneOf(surface);
+      if (!lane || !Array.isArray(value)) return;
+      ui.adoptCarriedQueueCommands(
+        lane.target,
+        lane.authority,
+        value.filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === "object"),
+      );
+    },
+    release: () => undefined,
+  });
 }
 
 function settleDmDraft(
@@ -882,7 +989,7 @@ export function makeConversation(ui: NexusUi) {
     }
     return <MessageVoice ui={ui} active={props.active} epoch={snapshot.sourceEpoch}>
       {snapshot.gatewayOffline
-        ? <OfflineConversation ui={ui} params={params} snapshot={snapshot} />
+        ? <OfflineConversation ui={ui} params={params} snapshot={snapshot} draft={draft} />
         : <LiveConversation {...props} snapshot={snapshot} draft={draft} />}
     </MessageVoice>;
   };
@@ -895,9 +1002,14 @@ const NO_LOCAL_CACHE_VERSION = () => 0;
 // the held transcript windows first, then fall back to Lens's derived local
 // chat cache (desktop SQLite or phone IndexedDB) so sessions, channels and
 // DMs all stay visible throughout a Gateway restart, marked as cached.
-function OfflineConversation({ ui, params, snapshot }: {
-  ui: NexusUi; params: SurfaceRenderProps["params"]; snapshot: NexusSnapshot;
+function OfflineConversation({ ui, params, snapshot, draft }: {
+  ui: NexusUi; params: SurfaceRenderProps["params"]; snapshot: NexusSnapshot; draft?: HeldDraft;
 }) {
+  // T-1810: while the phone's own link reconnects (not refused), keep the
+  // composer so Send can hold the draft; it goes out once from the live chat.
+  const mobileStatus = useSyncExternalStore(subscribeMobileConnection, getMobileConnectionStatus);
+  const holdSends = Boolean(draft) && hasMobileBridge() &&
+    (mobileStatus === "reconnecting" || mobileStatus === "connecting" || mobileStatus === "connected");
   const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
   const needsAppHeaderInset = frameUnderAppHeader ?? true;
   const target = typeof params.target === "string" ? params.target : "";
@@ -995,6 +1107,9 @@ function OfflineConversation({ ui, params, snapshot }: {
           surfaceId={identity.surfaceId}
           className="nx-chat-plane"
           topChromeInsetPx={needsAppHeaderInset ? undefined : 0}
+          composer={holdSends && draft ? (
+            <Composer key={draft.key} draftStore={draft.store} allowMentions={mode !== "session"} />
+          ) : undefined}
           header={
             <div className="nx-conversation-banners" data-testid="nexus-conversation-banners">
               <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
@@ -1711,7 +1826,11 @@ function makeLiveConversation(ui: NexusUi) {
           agentId: sessionAuthority.agentId,
           runtimeId: sessionAuthority.sessionId,
         };
-        const row = telemetryFleetRuntime as unknown as RuntimeSnapshotRow;
+        const normalizedFleetModelReport = normalizeFleetModelReport(telemetryFleetRuntime.modelReport);
+        const row: RuntimeSnapshotRow = {
+          ...(telemetryFleetRuntime as unknown as RuntimeSnapshotRow),
+          modelReport: normalizedFleetModelReport,
+        };
         return {
           phase: "ready",
           generation: 0,
@@ -3372,6 +3491,7 @@ function makeLiveConversation(ui: NexusUi) {
         operator,
         rows,
         sessionAuthority,
+        streamSnapshot.deliveryEvents,
         streamSnapshot.followingHistory,
         streamSnapshot.openRowIds,
         streamSnapshot.queueCommands,
@@ -3409,11 +3529,36 @@ function makeLiveConversation(ui: NexusUi) {
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [localCacheGateway, localCacheScope, localChatCacheVersion, mode, needsLocalCachePreview, target, ui]);
 
+    // T-1823: when online with Gateway PACT, open/switch reads directly from
+    // the PACT head rather than reloading the disk checkpoint cache; keep disk
+    // cache reads strictly as offline/error backup (while in-memory peek stays
+    // synchronous for zero-blank remounts).
+    const sessionDiskCheckpointSuppressed =
+      mode === "session" &&
+      status?.connected === true &&
+      !snapshot.gatewayOffline &&
+      status?.recordingMode === "gateway" &&
+      !loadError;
     useEffect(() => {
-      if (!needsLocalCachePreview || !localCacheScope || !localCacheGateway || localCacheEntry) return;
+      if (
+        !needsLocalCachePreview ||
+        sessionDiskCheckpointSuppressed ||
+        !localCacheScope ||
+        !localCacheGateway ||
+        localCacheEntry
+      ) {
+        return;
+      }
       if (typeof ui.readLocalChatCache !== "function") return;
       void ui.readLocalChatCache(localCacheScope, localCacheGateway);
-    }, [localCacheEntry, localCacheGateway, localCacheScope, needsLocalCachePreview, ui]);
+    }, [
+      localCacheEntry,
+      localCacheGateway,
+      localCacheScope,
+      needsLocalCachePreview,
+      sessionDiskCheckpointSuppressed,
+      ui,
+    ]);
 
     const dmMemoryFallbackRows = useMemo(() => {
       if (mode !== "dm" || rows !== null || linkedSourceBlocked || awaitingGenerationProof) {
@@ -3510,9 +3655,10 @@ function makeLiveConversation(ui: NexusUi) {
         }
         return true;
       });
+      const ordered = orderConversationRows(filtered);
       const stabilized = stabilizeRows(
         prevTranscriptRowsRef.current,
-        filtered,
+        ordered,
         sameConversationRow,
       );
       prevTranscriptRowsRef.current = stabilized;
@@ -3536,6 +3682,31 @@ function makeLiveConversation(ui: NexusUi) {
       ui,
       viewAs,
       withheldQueueMessageIds,
+    ]);
+
+    const auditSessionId =
+      mode === "session"
+        ? (sessionAuthority?.sessionId ?? laneMember?.sessionId ?? target)
+        : `${mode}:${target}`;
+    const prevShowingCachedRef = useRef(showingCachedHistory);
+    useEffect(() => {
+      const wasCached = prevShowingCachedRef.current;
+      prevShowingCachedRef.current = showingCachedHistory;
+      if (!ui.orderAuditor || transcriptRows.length === 0) return;
+      const isReload = wasCached && !showingCachedHistory;
+      ui.orderAuditor.observe(transcriptRows, {
+        session: auditSessionId,
+        harness: laneMember?.agent ?? null,
+        deliveryEvents: streamSnapshot.deliveryEvents,
+        isReload,
+      });
+    }, [
+      auditSessionId,
+      laneMember?.agent,
+      showingCachedHistory,
+      streamSnapshot.deliveryEvents,
+      transcriptRows,
+      ui,
     ]);
 
     // The lane inbox (T-248): what Nexus delivered to this agent, out of the
@@ -4213,11 +4384,16 @@ function makeLiveConversation(ui: NexusUi) {
             ? {
                 onSteer: async (text: string) => {
                   requireSendReady();
+                  const safeText = ui.prepareSessionPromptText(
+                    target,
+                    text,
+                    sessionAuthority,
+                  );
                   const clientMessageId = ui.createSessionMessageId(target);
                   try {
                     await ui.steerSession(
                       target,
-                      text,
+                      safeText,
                       clientMessageId,
                       sessionAuthority,
                     );
@@ -4426,12 +4602,15 @@ function makeLiveConversation(ui: NexusUi) {
             const usesPrompt =
               mode === "session" &&
               ui.sessionTextUsesPrompt(target, text, sessionAuthority);
+            const outboundText = usesPrompt
+              ? ui.prepareSessionPromptText(target, text, sessionAuthority)
+              : text;
             const clientMessageId = usesPrompt
               ? (preparedClientMessageId ?? ui.createSessionMessageId(target))
               : null;
             const frozen =
               clientMessageId && sessionModelSnapshot.desired
-                ? ui.freezeSessionModelPrompt(target, { clientMessageId, text }, sessionAuthority)
+                ? ui.freezeSessionModelPrompt(target, { clientMessageId, text: outboundText }, sessionAuthority)
                 : null;
             if (clientMessageId && sessionModelSnapshot.desired && !frozen) {
               throw new Error("The selected model no longer matches this exact session catalog.");
@@ -4541,7 +4720,7 @@ function makeLiveConversation(ui: NexusUi) {
               }
               ui.markQueueSaving(
                 target,
-                text,
+                outboundText,
                 clientMessageId,
                 sessionAuthority,
               );
@@ -4575,7 +4754,7 @@ function makeLiveConversation(ui: NexusUi) {
                         : mode === "dm" && answersGateway
                           ? { gatewayUrl: answersGateway }
                           : undefined;
-              await ui.send(mode, target, text, voiceContext ? {...sendOptions, ...voice} : sendOptions);
+              await ui.send(mode, target, outboundText, voiceContext ? {...sendOptions, ...voice} : sendOptions);
               await notify?.();
             } catch (error) {
               if (clientMessageId) {
@@ -4586,7 +4765,7 @@ function makeLiveConversation(ui: NexusUi) {
                 );
                 ui.markQueueFailed(
                   target,
-                  text,
+                  outboundText,
                   clientMessageId,
                   error,
                   sessionAuthority,
@@ -5704,6 +5883,20 @@ function makeLiveConversation(ui: NexusUi) {
                       waitingCount={compactionLive ? waitingMessagesCount : 0}
                     />
                   ) : null}
+                  {mode === "session" && !linkedSourceBlocked && allowRemoteSessionRuntime ? (
+                    <SessionWedgeCheckBand
+                      ui={ui}
+                      target={target}
+                      sessionAuthority={sessionAuthority}
+                      laneMember={laneMember}
+                      runtime={telemetrySnapshot?.runtime ?? telemetryFleetRuntime ?? null}
+                      streamSnapshot={streamSnapshot}
+                      liveSubagentsCount={liveSubagents.length}
+                      pendingHitlCount={controlRequests?.requests.length ?? 0}
+                      openTerminal={laneTerminalDoor?.headed ? laneTerminalDoor.openTerminal : null}
+                      active={active !== false}
+                    />
+                  ) : null}
                 </>
               }
               overlays={mode === "session" ? (
@@ -5723,6 +5916,13 @@ function makeLiveConversation(ui: NexusUi) {
                     } else {
                       ui.openSideChat("session", name);
                     }
+                  }}
+                  onOpenJob={(source) => {
+                    ui.ctx.nav.openSurface(
+                      "nexus",
+                      { view: "loops", job: source },
+                      { title: "Nexus" },
+                    );
                   }}
                   landings={inboxLandings.current}
                   onShowInConversation={(item) => {
@@ -6255,6 +6455,9 @@ function sameConversationRow(
   if (
     a.key !== b.key ||
     a.evidence !== b.evidence ||
+    a.rowSource !== b.rowSource ||
+    !sameRowOrder(a.order, b.order) ||
+    !sameRowOrder(a.pactOrder, b.pactOrder) ||
     a.gapBefore !== b.gapBefore ||
     a.projection !== b.projection ||
     a.channel !== b.channel ||

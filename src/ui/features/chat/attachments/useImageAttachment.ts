@@ -19,6 +19,9 @@ export const SUPPORTED_IMAGE_ACCEPT =
   "image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif";
 export const SUPPORTED_IMAGE_TOOLTIP =
   "Attach an image (PNG, JPEG, WebP, or GIF)";
+export const SUPPORTED_ATTACHMENT_TOOLTIP =
+  "Attach a file or image (up to 100 MB)";
+export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
 export const MODEL_CANNOT_READ_IMAGES = "This model can't read images";
 export const SVG_UNSUPPORTED_MESSAGE =
   "SVG images can't be read by AI models. Attach a PNG or JPEG screenshot instead.";
@@ -34,14 +37,136 @@ const SUPPORTED_IMAGE_MIME_TYPES = new Set([
   "image/gif",
 ]);
 
+const IMAGE_FILE_EXTENSIONS = new Set([
+  "png",
+  "jpg",
+  "jpeg",
+  "webp",
+  "gif",
+  "svg",
+  "bmp",
+  "ico",
+  "tif",
+  "tiff",
+  "heic",
+  "heif",
+  "avif",
+]);
+
+const MIME_BY_EXTENSION: Record<string, string> = {
+  m4a: "audio/mp4",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  opus: "audio/opus",
+  flac: "audio/flac",
+  aac: "audio/aac",
+  weba: "audio/webm",
+  pdf: "application/pdf",
+  txt: "text/plain",
+  md: "text/markdown",
+  json: "application/json",
+  csv: "text/csv",
+  xml: "application/xml",
+  yaml: "text/yaml",
+  yml: "text/yaml",
+  zip: "application/zip",
+  gz: "application/gzip",
+  tar: "application/x-tar",
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+};
+
+export function formatAttachmentSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes >= 1024 * 1024) {
+    const mb = bytes / (1024 * 1024);
+    return mb >= 10
+      ? `${Math.round(mb)} MB`
+      : `${mb.toFixed(1).replace(/\.0$/, "")} MB`;
+  }
+  if (bytes >= 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${bytes} B`;
+}
+
+export function attachmentTooLargeMessage(name: string, bytes: number): string {
+  const label = name.trim();
+  const prefix = label ? `"${label}" is too large` : "File is too large";
+  return `${prefix} (${formatAttachmentSize(bytes)}). Uploads are limited to 100 MB.`;
+}
+
+export function isImageAttachmentFile(file: File): boolean {
+  const mimeType = file.type?.toLowerCase().trim() ?? "";
+  if (mimeType.startsWith("image/")) return true;
+  if (mimeType) return false;
+  const ext = fileExtension(file.name || "");
+  return Boolean(ext && IMAGE_FILE_EXTENSIONS.has(ext));
+}
+
+export function inferAttachmentMimeType(file: File): string {
+  const mimeType = file.type?.trim().toLowerCase();
+  if (mimeType) return mimeType;
+  const ext = fileExtension(file.name || "");
+  return (ext && MIME_BY_EXTENSION[ext]) || "application/octet-stream";
+}
+
+export function attachmentTypeBadge(attachment: {
+  label?: string | null;
+  mime_type?: string | null;
+  path?: string | null;
+}): string {
+  const ext = fileExtension(attachment.label || attachment.path || "");
+  if (ext && ext.length <= 6) return ext.toUpperCase();
+  const mime = attachment.mime_type?.toLowerCase().trim() ?? "";
+  if (!mime) return "FILE";
+  const sub = mime.split("/")[1]?.split(";")[0]?.trim() ?? "";
+  if (sub === "pdf") return "PDF";
+  if (sub === "mp4" && mime.startsWith("audio/")) return "M4A";
+  if (sub === "mpeg" && mime.startsWith("audio/")) return "MP3";
+  if (sub === "plain") return "TXT";
+  if (sub && sub !== "octet-stream" && sub.length <= 6) return sub.toUpperCase();
+  if (mime.startsWith("audio/")) return "AUDIO";
+  if (mime.startsWith("video/")) return "VIDEO";
+  return "FILE";
+}
+
+export function isAudioAttachment(attachment: {
+  label?: string | null;
+  mime_type?: string | null;
+  path?: string | null;
+}): boolean {
+  const mime = attachment.mime_type?.toLowerCase().trim() ?? "";
+  if (mime.startsWith("audio/")) return true;
+  const ext = fileExtension(attachment.label || attachment.path || "");
+  return ["m4a", "mp3", "wav", "ogg", "opus", "flac", "aac", "weba"].includes(ext);
+}
+
+function fileExtension(name: string): string {
+  const base = fileNameFromPath(name);
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return "";
+  return base.slice(dot + 1).toLowerCase();
+}
+
 export function useImageAttachment({
   canAttachImages,
+  canAttachFiles = false,
   unsupportedActionReason,
   unavailableReason,
   onAttached,
   draftStore,
 }: {
   canAttachImages: boolean;
+  canAttachFiles?: boolean;
   unsupportedActionReason?: string | null;
   unavailableReason?: string | null;
   onAttached?: () => void;
@@ -82,55 +207,136 @@ export function useImageAttachment({
   const attachImageFile = useCallback(
     async (file: File | null) => {
       if (!file) return;
-      if (!canAttachImages) {
-        const reason = unavailableReason ?? MODEL_CANNOT_READ_IMAGES;
-        setAttachmentError(reason);
-        surfaceUnsupportedImageAttachment(
-          unsupportedActionReason ?? "This model doesn't support images",
-        );
+      const isImage = isImageAttachmentFile(file);
+      if (isImage || !canAttachFiles) {
+        if (!canAttachImages) {
+          const reason = unavailableReason ?? MODEL_CANNOT_READ_IMAGES;
+          setAttachmentError(reason);
+          surfaceUnsupportedImageAttachment(
+            unsupportedActionReason ?? "This model doesn't support images",
+          );
+          return;
+        }
+        const formatError = unsupportedImageFormatMessage(file);
+        if (formatError) {
+          setAttachmentError(formatError);
+          surfaceUnsupportedImageFormat(formatError);
+          return;
+        }
+        if (!runtime) {
+          setAttachmentError("Attachments need the Lens runtime.");
+          return;
+        }
+        try {
+          const compressed = await compressImageForAttachment(file);
+          const originalPath = runtime.windows.getPathForFile(file);
+          if (!originalPath && compressed.bytes > MAX_ATTACHMENT_BYTES) {
+            const msg = attachmentTooLargeMessage(file.name, compressed.bytes);
+            setAttachmentError(msg);
+            surfaceUserActionError(new Error(msg), {
+              action: "attachment.too-large",
+              area: "composer",
+              message: msg,
+            });
+            return;
+          }
+          const storage = await resolveImageAttachmentStorage(
+            runtime.windows,
+            file,
+            compressed,
+          );
+          const attachment: ComposerImageAttachment = {
+            bytes: compressed.bytes,
+            compressed: compressed.compressed,
+            id: `attachment-${crypto.randomUUID()}`,
+            label: file.name || compressed.name,
+            media_kind: "image",
+            mime_type: compressed.mimeType,
+            originalBytes: compressed.originalBytes,
+            ...storage,
+            previewUrl: previewUrlFromBlob(compressed.blob),
+          };
+          setAttachmentError(null);
+          if (draftStore) draftStore.addAttachment(attachment);
+          else setAttachments((current) => [...current, attachment]);
+          onAttached?.();
+        } catch (error) {
+          const message =
+            error instanceof Error && error.message.trim()
+              ? error.message.trim()
+              : "Could not attach image.";
+          setAttachmentError(message);
+          surfaceUserActionError(error, {
+            action: "attachment.pick",
+            area: "composer",
+            message: "Could not attach image.",
+          });
+        }
         return;
       }
-      const formatError = unsupportedImageFormatMessage(file);
-      if (formatError) {
-        setAttachmentError(formatError);
-        surfaceUnsupportedImageFormat(formatError);
-        return;
-      }
+
       if (!runtime) {
         setAttachmentError("Attachments need the Lens runtime.");
         return;
       }
+      if (file.size === 0) {
+        const msg = `"${file.name || "File"}" is empty and cannot be attached.`;
+        setAttachmentError(msg);
+        surfaceUserActionError(new Error(msg), {
+          action: "attachment.empty",
+          area: "composer",
+          message: msg,
+        });
+        return;
+      }
+      const originalPath = runtime.windows.getPathForFile(file);
+      if (!originalPath && file.size > MAX_ATTACHMENT_BYTES) {
+        const msg = attachmentTooLargeMessage(file.name, file.size);
+        setAttachmentError(msg);
+        surfaceUserActionError(new Error(msg), {
+          action: "attachment.too-large",
+          area: "composer",
+          message: msg,
+        });
+        return;
+      }
+      const mimeType = inferAttachmentMimeType(file);
       try {
-        const compressed = await compressImageForAttachment(file);
-        const storage = await resolveImageAttachmentStorage(
+        const storage = await resolveFileAttachmentStorage(
           runtime.windows,
           file,
-          compressed,
+          mimeType,
+          originalPath,
         );
         const attachment: ComposerImageAttachment = {
-          bytes: compressed.bytes,
-          compressed: compressed.compressed,
+          bytes: file.size,
           id: `attachment-${crypto.randomUUID()}`,
-          label: file.name || compressed.name,
-          media_kind: "image",
-          mime_type: compressed.mimeType,
-          originalBytes: compressed.originalBytes,
+          label: file.name || fileNameFromPath(storage.path),
+          media_kind: "file",
+          mime_type: mimeType,
+          originalBytes: file.size,
           ...storage,
-          previewUrl: previewUrlFromBlob(compressed.blob),
+          previewUrl: null,
         };
         setAttachmentError(null);
         if (draftStore) draftStore.addAttachment(attachment);
         else setAttachments((current) => [...current, attachment]);
         onAttached?.();
       } catch (error) {
+        const message =
+          error instanceof Error && error.message.trim()
+            ? error.message.trim()
+            : "Could not attach file.";
+        setAttachmentError(message);
         surfaceUserActionError(error, {
           action: "attachment.pick",
           area: "composer",
-          message: "Could not attach image.",
+          message,
         });
       }
     },
     [
+      canAttachFiles,
       canAttachImages,
       draftStore,
       onAttached,
@@ -143,31 +349,45 @@ export function useImageAttachment({
 
   const handlePaste = useCallback(
     (event: ClipboardEvent<HTMLElement>) => {
-      const file = firstClipboardImageFile(event.clipboardData);
+      const file = canAttachFiles
+        ? firstDataTransferFile(event.clipboardData)
+        : firstClipboardImageFile(event.clipboardData);
       if (!file) return;
       event.preventDefault();
       void attachImageFile(file);
     },
-    [attachImageFile],
+    [attachImageFile, canAttachFiles],
   );
 
   const handleDrop = useCallback(
     (event: DragEvent<HTMLElement>) => {
-      const file = firstDataTransferImageFile(event.dataTransfer);
-      if (!file) return;
+      const files = canAttachFiles
+        ? allDataTransferFiles(event.dataTransfer)
+        : (() => {
+            const img = firstDataTransferImageFile(event.dataTransfer);
+            return img ? [img] : [];
+          })();
+      if (files.length === 0) return;
       event.preventDefault();
-      void attachImageFile(file);
+      void (async () => {
+        for (const file of files) {
+          await attachImageFile(file);
+        }
+      })();
     },
-    [attachImageFile],
+    [attachImageFile, canAttachFiles],
   );
 
   const handleDragOver = useCallback(
     (event: DragEvent<HTMLElement>) => {
-      if (!canAttachImages) return;
-      if (!firstDataTransferImageFile(event.dataTransfer)) return;
+      if (!canAttachImages && !canAttachFiles) return;
+      const hasFile = canAttachFiles
+        ? hasAnyDataTransferFile(event.dataTransfer)
+        : Boolean(firstDataTransferImageFile(event.dataTransfer));
+      if (!hasFile) return;
       event.preventDefault();
     },
-    [canAttachImages],
+    [canAttachFiles, canAttachImages],
   );
 
   const removeAttachment = useCallback((id: string) => {
@@ -251,10 +471,14 @@ export function useImageAttachmentCapability(
 export function stripComposerAttachment(
   attachment: ComposerImageAttachment,
 ): ChatMediaAttachment {
+  const mediaKind = attachment.media_kind ?? "image";
   return {
     label: attachment.label,
-    media_kind: "image",
+    media_kind: mediaKind,
     mime_type: attachment.mime_type,
+    ...(mediaKind === "file" && typeof attachment.bytes === "number"
+      ? { bytes: attachment.bytes }
+      : {}),
     ...(attachment.copied_path ? { copied_path: attachment.copied_path } : {}),
     ...(attachment.original_path
       ? { original_path: attachment.original_path }
@@ -277,6 +501,43 @@ export function imageMimeTypeFromPath(path: string): string | null {
   if (ext === "webp") return "image/webp";
   if (ext === "gif") return "image/gif";
   return null;
+}
+
+function firstDataTransferFile(
+  data: DataTransfer | null | undefined,
+): File | null {
+  return allDataTransferFiles(data)[0] ?? null;
+}
+
+function allDataTransferFiles(
+  data: DataTransfer | null | undefined,
+): File[] {
+  if (!data) return [];
+  if (data.files && data.files.length > 0) {
+    return Array.from(data.files);
+  }
+  if (data.items && data.items.length > 0) {
+    const out: File[] = [];
+    for (const item of Array.from(data.items)) {
+      if (item.kind !== "file") continue;
+      const file = item.getAsFile();
+      if (file) out.push(file);
+    }
+    return out;
+  }
+  return [];
+}
+
+function hasAnyDataTransferFile(
+  data: DataTransfer | null | undefined,
+): boolean {
+  if (!data) return false;
+  if (data.files && data.files.length > 0) return true;
+  if (data.items && Array.from(data.items).some((item) => item.kind === "file")) {
+    return true;
+  }
+  if (data.types && Array.from(data.types).includes("Files")) return true;
+  return false;
 }
 
 function firstClipboardImageFile(
@@ -346,6 +607,35 @@ type ResolvedImageAttachmentStorage = {
   copied_path?: string;
   thumb_path?: string;
 };
+
+async function resolveFileAttachmentStorage(
+  windows: LensWindowsRuntime,
+  file: File,
+  mimeType: string,
+  originalPath: string | null,
+): Promise<ResolvedImageAttachmentStorage> {
+  if (originalPath) {
+    return {
+      original_path: originalPath,
+      path: originalPath,
+    };
+  }
+  if (!windows.writeFileAttachment) {
+    throw new Error("Could not upload file attachment.");
+  }
+  const copiedPath = await windows.writeFileAttachment({
+    file,
+    mimeType,
+    name: file.name || "upload",
+  });
+  if (copiedPath) {
+    return {
+      copied_path: copiedPath,
+      path: copiedPath,
+    };
+  }
+  throw new Error("Could not resolve local file path.");
+}
 
 async function resolveImageAttachmentStorage(
   windows: LensWindowsRuntime,

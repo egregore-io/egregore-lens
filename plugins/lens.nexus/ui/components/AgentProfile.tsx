@@ -26,6 +26,7 @@ import { memberBinding as binding } from "./AgentActionsMenu";
 import { NexusWave } from "./NexusWave";
 import { openAgentPage } from "./NexusDirectory";
 import { StatusPill, agentStatus } from "./kit";
+import { AgentProxyField } from "./AccountSignIn";
 import {
   Access,
   AccountField,
@@ -99,6 +100,9 @@ function Overview({
             <ProfileAccount ui={ui} agentId={m.agentId} harness={harness} onChanged={onChanged} />
           ) : null}
         </div>
+        {!isRemoteMember(m) && m.agentId ? (
+          <AgentProxyField backend={ui.ctx.backend} agentId={m.agentId} className="nx-ap-proxy" onChanged={onChanged} />
+        ) : null}
         <div className="nx-ap-session">
           <Title icon={<Terminal size={17} aria-hidden="true" />}>{offline ? "Saved session" : "Current session"}</Title>
           <button type="button" className="nx-ap-open" onClick={() => ui.openAgentSession(m.name, binding(m))}>
@@ -210,6 +214,11 @@ export function AgentProfile({
           readOnly={grants.readOnly}
           write={grants.write}
           agentId={agentId}
+          ui={ui}
+          agentName={m.name}
+          gatewayUrl={snapshot.status?.gatewayUrl ?? null}
+          sourceGeneration={snapshot.status?.sourceGeneration ?? null}
+          offline={offline}
         />
       ) : (
         <Access snapshot={snapshot} member={m} />

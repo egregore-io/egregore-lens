@@ -5,9 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cachedLanguageSupport,
   createLanguageRegistry,
+  extractHighlightLanguage,
   languageForPath,
   loadLanguageSupport,
   resetLanguageCacheForTesting,
+  syntaxLanguageForFence,
   syntaxLanguageForPath,
   type LanguageLoaderFn,
   type SyntaxLanguage,
@@ -381,5 +383,57 @@ describe("built-in lazy language grammars produce syntax tokens without warnings
     const blockComment = tokens.find((t) => t.text === "/* block comment */");
     expect(lineComment?.classes).toBeTruthy();
     expect(lineComment?.classes).toBe(blockComment?.classes);
+  });
+
+  it("maps Markdown code-fence aliases and extracts a parser Language for all 14 built-in grammars", async () => {
+    const aliasCases: ReadonlyArray<readonly [string, SyntaxLanguage | null]> = [
+      ["bash", "shell"],
+      ["sh", "shell"],
+      ["zsh", "shell"],
+      ["shell", "shell"],
+      ["shellscript", "shell"],
+      ["console", "shell"],
+      ["JSON", "json"],
+      ["jsonc", "json"],
+      ["yml", "yaml"],
+      ["yaml", "yaml"],
+      ["toml", "toml"],
+      ["css", "css"],
+      ["scss", "scss"],
+      ["html", "html"],
+      ["xml", "html"],
+      ["svg", "html"],
+      ["rs", "rust"],
+      ["rust", "rust"],
+      ["go", "go"],
+      ["golang", "go"],
+      ["sql", "sql"],
+      ["py", "python"],
+      ["python", "python"],
+      ["ts", "typescript"],
+      ["tsx", "typescript"],
+      ["typescript", "typescript"],
+      ["js", "javascript"],
+      ["jsx", "javascript"],
+      ["javascript", "javascript"],
+      ["md", "markdown"],
+      ["markdown", "markdown"],
+      ["text", null],
+      ["plaintext", null],
+      ["", null],
+      ["constructor", null],
+      ["__proto__", null],
+    ];
+    for (const [fence, expected] of aliasCases) {
+      expect(syntaxLanguageForFence(fence), fence).toBe(expected);
+    }
+
+    for (const lang of ALL_SYNTAX_LANGUAGES) {
+      const ext = await loadLanguageSupport(lang);
+      const parsed = extractHighlightLanguage(ext);
+      expect(parsed, lang).not.toBeNull();
+      expect(typeof parsed!.parser.parse, lang).toBe("function");
+    }
+    expect(extractHighlightLanguage(null)).toBeNull();
   });
 });

@@ -145,7 +145,7 @@
     .pc-horizon .caption p { max-width: 44%; }
     .pc-horizon .meter { width: min(75%,205px); }
   }
-  @container project-glance (max-width:1100px){
+  @container project-glance (max-width:940px){
     .pc-horizon { grid-template-columns: 1.14fr 1fr; grid-template-areas: "hero hero" "active progress" "feed people"; }
     .pc-horizon .sky { width: 73%; }
     .pc-horizon .meter { width: 165px; }
@@ -215,5 +215,42 @@
   @container project-glance (min-width: 750px) {
     .lens-glance-page[data-arranged] { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
     .lens-glance-page > [data-pc-width=full] { grid-column: 1/-1; }
+  }
+}
+
+@layer lens-features {
+  @container projects-dashboard (width > 62.5rem) {
+    .lens-glance.pc-workspace:has(> .pc-horizon) {
+      --g: clamp(.6rem, 1.4cqb, 1.25rem);
+      --p: clamp(.8rem, 1.9cqb, 1.5rem);
+      & .caption { padding: var(--p); }
+      & .caption h2 { font-size: clamp(2rem, min(3.35cqi, 5cqb), 3.5rem); margin-block: .25em; }
+      & .review, & .by { margin-top: .6em; }
+      & .second { padding: .65em var(--p); }
+      & .meter { width: min(60%, 18cqb, 13rem); }
+      & .meter strong { font-size: clamp(1.5rem, 3.2cqb, 2.5rem); }
+      & .pc-horizon :is(.task,.member,.log) { padding-block: clamp(.25em, .6cqb, .55em); }
+      & .pc-under > details > summary { padding-block: .65em; }
+    }
+  }
+}
+
+@layer lens-features {
+  @container projects-dashboard (width > 62.5rem) and (height < 59rem) {
+    .lens-glance.pc-workspace:has(> .pc-horizon) {
+      --g: .5rem;
+      --p: .7rem;
+      & .pc-horizon > :is(.active,.people,.updates) {
+        max-block-size: 35cqb;
+        overflow: auto;
+      }
+      & .pc-horizon h2 { margin-block-end: .25em; }
+      & .caption h2 { max-width: 18ch; margin-top: .15em; }
+      & .caption p { margin: 0; }
+      & .review { padding-block: .5em; }
+      & .meter { width: min(50%, 15cqb); }
+      & .pc-under > details > summary { padding-block: .45em; }
+      & footer.pc-project-details { padding-block: 0; }
+    }
   }
 }

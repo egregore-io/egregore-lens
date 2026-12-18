@@ -24,6 +24,7 @@ import { __actionColumnsTest, builtInColumns } from "./actionBoardColumns";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 import { ActionBoardList } from "./ActionBoardList";
 import { KanbanBoard } from "./ActionBoardViews";
+import { libraryCounts } from "./boardLibraryModel";
 import { registerTicketPopupOverlay } from "./ActionBoardTicketPopup";
 import { readTicketPopup, resetTicketOpenForTest, useOpenTicket } from "./actionBoardTicketOpen";
 
@@ -307,6 +308,22 @@ describe("the Board card", () => {
       [story.id, "rail", crumb], [story.id, "popup", crumb], [story.id, "popup", crumb],
     ]);
     expect(screen.queryByRole("button", { name: "Open T-1 Parent" })).toBeNull();
+  });
+
+  it("counts a column by the board's one rule: a subtask shown as its own card is no ticket more", () => {
+    const story = ticket("todo", { title: "Story" });
+    const child = ticket("todo", { title: "Subtask", parent_id: story.id });
+    const solo = ticket("backlog", { title: "Solo" });
+    const items = [story, child, solo];
+    render(<KanbanBoard items={items} allItems={items} scope="p1" selectedId={null}
+      onSelect={vi.fn()} onMove={vi.fn()} onOpenDetail={vi.fn()} onOpenTicket={vi.fn()} />);
+    const todo = document.querySelector<HTMLElement>("[data-column=todo]")!;
+    expect(within(todo).getAllByRole("button", { name: /^Open T-/ })).toHaveLength(2);
+    const strip = libraryCounts(items, items);
+    expect(todo.querySelector(".lens-board-kanban-col-count")?.textContent).toBe(String(strip.todo));
+    expect(strip.todo).toBe(1);
+    const backlog = document.querySelector<HTMLElement>("[data-column=backlog]")!;
+    expect(backlog.querySelector(".lens-board-kanban-col-count")?.textContent).toBe(String(strip.backlog));
   });
 
   it("opens the ticket in the rail, outlined, with nothing unfolding in its column", () => {

@@ -582,8 +582,16 @@ async def handle_list_tools() -> list[Tool]:
 
 @server.call_tool()
 async def handle_call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
-    result = await run_tool(name, arguments)
-    return [TextContent(type="text", text=json.dumps(result, default=str, indent=2))]
+    try:
+        result = await run_tool(name, arguments)
+        return [TextContent(type="text", text=json.dumps(result, default=str, indent=2))]
+    finally:
+        try:
+            from lens.runtime.memory_trim import maybe_trim_allocator_if_rss_high
+
+            maybe_trim_allocator_if_rss_high(threshold_mb=120.0)
+        except Exception:  # noqa: BLE001 - best-effort memory hygiene
+            pass
 
 
 async def _run() -> None:

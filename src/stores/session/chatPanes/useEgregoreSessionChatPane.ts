@@ -831,7 +831,7 @@ export function useEgregoreSessionChatPane(options: {
             : {}),
           attachments: {
             available: true,
-            kinds: ["image"],
+            kinds: ["image", "file"],
           },
           ...(sessionId ? { telemetry: boundTelemetry } : {}),
         },

@@ -47,6 +47,14 @@ export type LayoutPort = {
   openTab?(input: SurfaceOpenInput, options?: OpenTabOptions): string;
   /** T-910: move an open tab onto a pane's strip or a pane's edge. */
   moveTab?(surfaceId: string, target: TabDropTarget): void;
+  /** T-1806: the OS window this layout belongs to ("main" or a pop-out's id). */
+  readonly windowId?: string;
+  /** T-1806: tabs arriving from another OS window (each keeps its surface id). */
+  adoptTabs?(inputs: SurfaceOpenInput[]): string[];
+  /** T-1806: tabs that now live in another OS window leave this one entirely. */
+  releaseTabs?(surfaceIds: string[]): void;
+  /** T-1806: a closing pop-out stops saving its layout (with `discard`, without a last save). */
+  suspendPersistence?(options?: { discard?: boolean }): void;
   // Merge params into a mounted surface (e.g. dashboard scope navigation).
   updateSurfaceParams(
     surfaceId: string,

@@ -385,3 +385,24 @@
   background-image: var(--lens-plate-top-light);
   box-shadow: var(--lens-plate-rim);
 }
+
+/* Keep the dashboard destinations reachable while the roster and jobs grow. */
+@container nx-dash (min-width: 54rem) {
+  .nx-landing > .nx-signal {
+    padding-block: var(--lens-space-4);
+    & h1 { margin-block: var(--lens-space-2); }
+    & .nx-hero-acts { margin-top: var(--lens-space-3); }
+  }
+  .nx-landing > .nx-split {
+    flex: 1 1 auto;
+    min-height: 12rem;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    & > .nx-stack {
+      min-height: 0;
+      overflow: auto;
+      scrollbar-gutter: stable;
+      & > * { flex-shrink: 0; }
+    }
+  }
+}

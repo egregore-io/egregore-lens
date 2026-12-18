@@ -238,7 +238,7 @@ describe("CompactionTranscriptMarker", () => {
 });
 
 describe("Left rail compaction badge and waiting count (Mock-up B)", () => {
-  it("shows avatar spinner badge while keeping presence dot, plus waiting count badge", () => {
+  it("shows avatar spinner badge while keeping the harness mark, plus waiting count badge", () => {
     const stream = new NexusSessionStreamStore();
     const laneKey = "exact:prism";
     stream.bindRuntimeSession(laneKey, "s_prism");
@@ -314,6 +314,7 @@ describe("Left rail compaction badge and waiting count (Mock-up B)", () => {
 
     const badges = screen.getAllByTestId("nexus-rail-compacting-badge");
     expect(badges).toHaveLength(1);
+    expect(badges[0]?.parentElement?.querySelector('.nx-av-mark [data-harness="claude"]')).toBeTruthy();
     expect(badges[0]?.getAttribute("title")).toBe("Compacting context · auto");
 
     const waitBadge = screen.getByTestId("nexus-rail-waiting-badge");

@@ -109,6 +109,9 @@
     --lens-tool-nexus: #7c6df2;
     --lens-good: #23c483;
     --lens-danger: #ff5c66;
+    /* Status alias (T-1717): error text and borders read the palette danger,
+       so light and dark follow --lens-danger instead of inheriting body ink. */
+    --lens-status-danger: var(--lens-danger);
     --lens-warning: #f59e0b;
     --lens-warning-faint: rgba(245, 158, 11, 0.15);
     /* Muted presentation mark (C36/C35 mark emphasis): grayscale at this
@@ -222,7 +225,10 @@
     /* "Where you are" accent: the only places the accent appears are the
        active row bar, the focus ring, unread, drafts and resize handles. */
     --lens-accent-wash: color-mix(in srgb, var(--lens-accent) 10%, transparent);
-    --lens-accent-ring: 0 0 0 2px color-mix(in srgb, var(--lens-accent) 55%, transparent);
+    /* Focus ring colour (T-1717): the accent ring's colour as its own token,
+       for outlines and custom ring widths. --lens-accent-ring draws it. */
+    --lens-focus-ring: color-mix(in srgb, var(--lens-accent) 55%, transparent);
+    --lens-accent-ring: 0 0 0 2px var(--lens-focus-ring);
   }
 
   /* Matte finish: same plate geometry, flat solid fills, no bloom or lift. */
@@ -303,7 +309,8 @@
     --lens-plate-lift: 0 14px 30px -20px rgb(24 24 32 / 0.3);
     --lens-plate-top-light: none;
     --lens-accent-wash: color-mix(in srgb, var(--lens-accent) 8%, transparent);
-    --lens-accent-ring: 0 0 0 2px color-mix(in srgb, var(--lens-accent) 50%, transparent);
+    --lens-focus-ring: color-mix(in srgb, var(--lens-accent) 50%, transparent);
+    --lens-accent-ring: 0 0 0 2px var(--lens-focus-ring);
   }
 
   :root[data-theme="light"][data-surface="matte"] {

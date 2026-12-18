@@ -2,6 +2,8 @@ import { UserRound } from "lucide-react";
 import { HarnessIcon } from "@/ui/features/references/chips/HarnessIcon";
 import "./agents.css";
 
+export { formatHarnessLabel } from "@/ui/features/references/chips/HarnessIcon";
+
 /** Keep the mark and accessible harness name in sync with Lens reference chips. */
 export function HarnessMark({
   harness,

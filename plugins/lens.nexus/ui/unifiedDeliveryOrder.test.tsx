@@ -4,7 +4,7 @@ import type { NexusConversationRow } from "./chatContract";
 import {
   isNexusDeliveryConfirmed,
   nexusConfirmationTier,
-  sortRecordedRowsByPactOrder,
+  orderConversationRows,
 } from "./deliveryOrder";
 import { reconcileCachedConversationRows } from "./localChatCache";
 import type { RecordingEvidence } from "./recordingEvidence";
@@ -201,7 +201,7 @@ describe("unified delivery confirmation and PACT-first display ordering", () => 
     });
 
     const scrambled = [reply1, laterReply, oldMic1, oldMic2];
-    expect(sortRecordedRowsByPactOrder(scrambled).map((r) => r.key)).toEqual([
+    expect(orderConversationRows(scrambled).map((r) => r.key)).toEqual([
       "m_mic_1",
       "m_reply_1",
       "m_mic_2",

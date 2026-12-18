@@ -11,10 +11,11 @@ const vm = require("node:vm");
 // No app, Python process, IPC server, window or Browser guest is started.
 function host(production = false, showOpenDialog = async () => {
   throw new Error("must not open a file chooser");
-}, showSaveDialog = async () => { throw new Error("must not open a save chooser"); }) {
+}, showSaveDialog = async () => { throw new Error("must not open a save chooser"); }, opts = {}) {
   const handlers = new Map();
   const windows = [];
   const openedExternal = [];
+  const guestGuarded = [];
   let readyCallback = null;
   let resolveLoad;
   let rejectLoad;
@@ -25,7 +26,13 @@ function host(production = false, showOpenDialog = async () => {
   class BrowserWindow {
     constructor(options = {}) {
       this.icon = options.icon;
+      this.ctorOptions = options;
+      this.backgroundColor = options.backgroundColor;
+      this.backgroundUpdates = [];
       this.webContents = new EventEmitter();
+      this.webContents.setWindowOpenHandler = (handler) => {
+        this.windowOpenHandler = handler;
+      };
       this.webContents.id = windows.length + 1;
       this.webContents.mainFrame = { url: "about:blank" };
       this.webContents.isDestroyed = () => this.destroyed;
@@ -51,6 +58,10 @@ function host(production = false, showOpenDialog = async () => {
     isDestroyed() {
       return this.destroyed;
     }
+    setBackgroundColor(color) {
+      this.backgroundColor = color;
+      this.backgroundUpdates.push(color);
+    }
     destroy() {
       this.destroyed = true;
     }
@@ -65,6 +76,7 @@ function host(production = false, showOpenDialog = async () => {
       on() {},
     },
     BrowserWindow,
+    nativeTheme: { shouldUseDarkColors: opts.shouldUseDarkColors ?? true },
     ipcMain: { handle: (id, handler) => handlers.set(id, handler) },
     dialog: { showOpenDialog, showSaveDialog },
     session: {},
@@ -79,6 +91,12 @@ function host(production = false, showOpenDialog = async () => {
     "./artifactServer.cjs": { createArtifactServerRegistry: () => ({}) },
     "./browserGuestHost.cjs": { createBrowserGuestHost: () => ({}) },
     "./browserGuestSecurity.cjs": { installBrowserGuestSecurity() {} },
+    "./browserGuestSecurity.cjs": {
+      installBrowserGuestSecurity(win) {
+        guestGuarded.push(win);
+      },
+    },
+    // T-332's mock-up host needs a real Electron session; it is inert here.
     "./mockupHost.cjs": {
       installMockupHost: () => ({ isPartition: () => false, guardGuest() {} }),
     },
@@ -128,6 +146,7 @@ function host(production = false, showOpenDialog = async () => {
     handlers,
     windows,
     openedExternal,
+    guestGuarded,
     triggerReady: () => readyCallback?.(),
     resolveLoad,
     rejectLoad,
@@ -329,3 +348,85 @@ for (const production of [false, true]) {
     assert.equal(emitNav("will-navigate", `${entryUrl}#contents`).defaultPrevented, false);
   });
 }
+
+// T-1806 (re-ported from T-910 story 4): pop-outs are real OS windows made by the main window's own creator, so a
+// pop-out gets exactly the main window's hardening: webPreferences (context isolation,
+// sandbox setting, no node integration, the same preload), the external-link (window.open)
+// guard, the guest and permission guards, and T-975 document tracking for its terminals.
+for (const production of [false, true]) {
+  test(`a pop-out window gets the main window's hardening (${production ? "packaged" : "development"})`, async () => {
+    const h = host(production);
+    h.triggerReady();
+    h.resolveLoad();
+    await new Promise((resolve) => setImmediate(resolve));
+    const main = h.windows[0];
+    const move = h.handlers.get("lens:window-move-tabs");
+    assert.equal(typeof move, "function");
+    const moving = move(
+      { sender: main.webContents, senderFrame: main.webContents.mainFrame },
+      {
+        target: { kind: "new" },
+        tabs: [{ surfaceId: "s1", input: { kind: "chat", title: "Timber", sessionId: "x", surfaceId: "s1" }, state: {} }],
+      },
+    );
+    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(h.windows.length, 2);
+    const popout = h.windows[1];
+    assert.deepEqual(popout.ctorOptions.webPreferences, main.ctorOptions.webPreferences);
+    assert.equal(popout.ctorOptions.webPreferences.contextIsolation, true);
+    assert.equal(popout.ctorOptions.webPreferences.nodeIntegration, false);
+    assert.equal(popout.ctorOptions.webPreferences.preload, path.join(__dirname, "preload.cjs"));
+    assert.equal(popout.ctorOptions.frame, false);
+    assert.equal(typeof popout.windowOpenHandler, "function");
+    assert.deepEqual(popout.windowOpenHandler({ url: "file:///etc/passwd" }), { action: "deny" });
+    assert.deepEqual(h.guestGuarded, [main, popout]);
+    // The same pinned app entry, told which window it is.
+    if (production) {
+      assert.equal(popout.file, main.file);
+      assert.match(popout.options.query.lensWindow, /^popout-[0-9a-f-]+$/);
+    } else {
+      const url = new URL(popout.url);
+      assert.equal(url.origin + url.pathname, new URL(main.url).origin + new URL(main.url).pathname);
+      assert.match(url.searchParams.get("lensWindow"), /^popout-[0-9a-f-]+$/);
+    }
+    // T-975: the pop-out's committed Lens document is admitted to terminal access.
+    const pick = h.handlers.get("lens:pick-file-path");
+    assert.notEqual(
+      await pick({ sender: popout.webContents, senderFrame: popout.webContents.mainFrame }).catch((error) => error.message),
+      "Only the Lens workbench can open the file chooser.",
+    );
+    void moving.catch(() => undefined);
+  });
+}
+
+test("initial Electron window follows system light/dark fallback and syncs via lens:set-window-appearance", async () => {
+  const lightHost = host(false, undefined, undefined, { shouldUseDarkColors: false });
+  lightHost.triggerReady();
+  lightHost.resolveLoad();
+  await Promise.resolve();
+  assert.equal(lightHost.windows[0].ctorOptions.backgroundColor, "#f6f3ec");
+
+  const darkHost = host(false, undefined, undefined, { shouldUseDarkColors: true });
+  darkHost.triggerReady();
+  darkHost.resolveLoad();
+  await Promise.resolve();
+  const win = darkHost.windows[0];
+  assert.equal(win.ctorOptions.backgroundColor, "#000000");
+
+  const setAppearance = darkHost.handlers.get("lens:set-window-appearance");
+  assert.equal(typeof setAppearance, "function");
+  const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame };
+  await setAppearance(event, { theme: "light", backgroundColor: "#f6f3ec" });
+  assert.deepEqual(win.backgroundUpdates, ["#f6f3ec"]);
+
+  // Invalid colors or unknown themes are ignored cleanly.
+  await setAppearance(event, { theme: "light", backgroundColor: "javascript:alert(1)" });
+  await setAppearance(event, { theme: "system", backgroundColor: "#ffffff" });
+  assert.deepEqual(win.backgroundUpdates, ["#f6f3ec"]);
+
+  // Subframes are refused.
+  await assert.rejects(
+    () => setAppearance({ sender: win.webContents, senderFrame: { url: "https://evil.example" } }, { theme: "light", backgroundColor: "#ffffff" }),
+    /Only the Lens window can set window appearance/,
+  );
+});

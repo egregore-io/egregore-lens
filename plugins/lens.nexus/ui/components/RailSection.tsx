@@ -62,6 +62,7 @@ import {
   agentActivityLine,
   filterAndSortMembers,
   groupUnlinkedThreads,
+  isHumanMember,
   isLivePresence,
   isRemoteMember,
   isUnreachablePresence,
@@ -99,7 +100,7 @@ import {
 import { useAgentRailFilter, useRemoteRailPrefs } from "../railPrefs";
 import { Identicon } from "../identicon";
 import { classifyRuntimeTransport } from "../sessionRuntimeMode";
-import { HarnessMark } from "./HarnessMark";
+import { formatHarnessLabel, HarnessMark } from "./HarnessMark";
 import { AgentWaitingMark, Presence, RemoteMachineMark } from "../shared";
 import { agentAttentionEndpoint, laneWaitingCount, subscribeLaneAttention, useLaneWaitingCount } from "../laneAttention";
 import {
@@ -1791,10 +1792,20 @@ const AgentRow = memo(function AgentRow({
   const unreachable = isUnreachablePresence(member.presence);
   // T-198: the shared mapping's sign-in state (its dot tone is "sign-in").
   const signIn = resolvedActivity.laneState.id === "sign_in" && !operatorStopped;
-  const presenceTitle = signIn ? SIGN_IN_REQUIRED_LABEL : member.presence;
   const inactiveVeto = resolvedActivity.inactiveVeto;
   const working = resolvedActivity.working;
   const presenceTone = resolvedActivity.presenceTone;
+  // Use the roster's own harness, including for peers whose IDs collide locally.
+  const harness = isHumanMember(member) ? null : member.agent?.trim() || "other";
+  // Keep the same avatar footprint offline. Sign-in and reachability have their own indicators.
+  const badgeHarness = signIn || unreachable ? null : harness;
+  const status = readOnly ? "Status unavailable"
+    : signIn ? SIGN_IN_REQUIRED_LABEL
+    : unreachable ? "Unreachable"
+    : inactiveVeto ? "Offline"
+    : waitingOnYou ? "Waiting on you"
+    : working ? "Working" : "Online";
+  const presenceTitle = harness && harness !== "other" ? `${formatHarnessLabel(harness)} · ${status}` : status;
   if (isRenamingMember(renaming, member)) {
     return (
       <div className="nx-sess-row">
@@ -1872,27 +1883,28 @@ const AgentRow = memo(function AgentRow({
             {...gesture}
             type="button"
             className="nx-sess-open nx-agent-card-row"
+            aria-description={presenceTitle}
             data-unreachable={!readOnly && unreachable ? "true" : undefined}
             data-sign-in={!readOnly && signIn ? "true" : undefined}
             onClick={() => onOpen(member)}
           >
-            <span className="nx-agent-ident-wrap">
+            <span className="nx-agent-ident-wrap" title={presenceTitle}>
               <span className="nx-agent-ident">
                 <Identicon name={member.name} />
               </span>
               <RemoteMachineMark node={remoteNode} />
-              {waitingOnYou ? (
-                <span className="nx-agent-waiting-dot" aria-hidden="true" />
-              ) : !readOnly && remoteAgent ? (
-                <Presence on={isLivePresence(member.presence)} presence={member.presence} />
-              ) : !readOnly && !compact ? (
+              {waitingOnYou && <span className="nx-agent-waiting-dot" aria-hidden="true" />}
+              {!readOnly && (remoteAgent && (unreachable || signIn) ? (
+                <Presence on={false} presence={member.presence} />
+              ) : (
                 <span
-                  className="nx-av-mark"
+                  className={badgeHarness ? "nx-av-mark nx-rail-harness" : "nx-av-mark"}
                   data-presence={presenceTone}
-                  title={presenceTitle}
                   aria-hidden="true"
-                />
-              ) : null}
+                >
+                  {badgeHarness && <HarnessMark harness={badgeHarness} size={12} decorative />}
+                </span>
+              ))}
               {!readOnly && compaction ? (
                 <span
                   className="nx-rail-compact-badge"
@@ -1920,14 +1932,6 @@ const AgentRow = memo(function AgentRow({
                     member.name
                   )}
                 </span>
-                {member.agent && member.agent !== "human" && (
-                  <span aria-hidden="true" className="nx-rail-harness">
-                    <HarnessMark harness={member.agent} size={13} />
-                  </span>
-                )}
-                {compact && !readOnly && !remoteAgent && !waitingOnYou && (
-                  <span className="nx-av-mark" data-presence={presenceTone} title={presenceTitle} aria-hidden />
-                )}
                 {!readOnly && waitingCount > 0 ? (
                   <span
                     className="nx-compact-wait nx-rail-compact-wait"

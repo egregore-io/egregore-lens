@@ -68,6 +68,7 @@ import { useChatQuotes } from "./quotes/useChatQuotes";
 import type { AssistantMarkdownComponents } from "./rendering/xmlRenderers";
 import { OperatorChatTranscript, useOperatorChatShellOpener, type OperatorChatRunScope } from "./rendering/operatorCodeRun";
 import { operatorSessionShellKey, useOperatorShellSelection } from "@/ui/scaffolds/shell/operatorSessionSelection";
+import "./chat-shell-chrome.css";
 import "./chat-shell.css";
 
 export type ChatPanelFooterStatus = {

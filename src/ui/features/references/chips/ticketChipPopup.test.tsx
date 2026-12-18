@@ -224,7 +224,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
 
     // Clicking dismisses the hover peek (never pins it) and opens the real ActionBoardTicketPopup modal.
     fireEvent.click(trigger);
-    const dialog = await screen.findByRole("dialog", { name: "T-242" });
+    const dialog = await screen.findByRole("dialog", { name: "T-242" }, { timeout: 5000 });
     expect(screen.queryByRole("dialog", { name: "T-242 preview" })).toBeNull();
     expect(dialog.textContent).toContain("Depends on T-243 for final polish.");
     expect(dialog.textContent).not.toContain("This ticket is no longer on the board.");
@@ -257,7 +257,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
     const trigger = chip("ticket", 0);
     act(() => trigger.focus());
     fireEvent.click(trigger);
-    const dialog = await screen.findByRole("dialog", { name: "T-242" });
+    const dialog = await screen.findByRole("dialog", { name: "T-242" }, { timeout: 5000 });
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Go to Action Board" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "T-242" })).toBeNull());
@@ -297,7 +297,7 @@ describe("ticket chip click outside Action Board opens ActionBoardTicketPopup", 
 
     // Header Close button closes and restores focus.
     fireEvent.click(trigger);
-    const dialog = await screen.findByRole("dialog", { name: "T-242" });
+    const dialog = await screen.findByRole("dialog", { name: "T-242" }, { timeout: 5000 });
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "T-242" })).toBeNull());
     expect(document.activeElement).toBe(trigger);

@@ -91,6 +91,23 @@ describe("Projects Center header (C-125)", () => {
     expect(first()).toBe("Lens");
   });
 
+  it.each([true, false])("restores project position with a dedicated list scroll area %s", async local => {
+    const returnTo = { current: null };
+    const show = () => render(<div className="lens-projects-dashboard">
+      <style>{local ? ".ph-cards-section { overflow-y: auto; }" : ".ph-cards-section { overflow-y: visible; }"}</style>
+      {home({ returnTo, homeActive: true })}
+    </div>);
+    const selector = local ? ".ph-cards-section" : ".lens-projects-dashboard";
+    const view = show();
+    view.container.querySelector(selector)!.scrollTop = 135;
+    fireEvent.click(view.container.querySelector<HTMLButtonElement>("[data-project-open]")!);
+    expect(returnTo.current).toMatchObject({ top: 135 });
+    view.unmount();
+    const next = show();
+    await waitFor(() => expect(next.container.querySelector(selector)!.scrollTop).toBe(135));
+    expect(document.activeElement?.hasAttribute("data-project-open")).toBe(true);
+  });
+
   it("filters the project cards by name or purpose and clears an empty match", () => {
     render(home());
     const filter = screen.getByRole("searchbox", { name: "Filter projects" });

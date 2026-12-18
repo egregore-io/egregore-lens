@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,10 +41,28 @@ DEFAULT_INCREMENTAL_WALL_MS = 150
 DEFAULT_INCREMENTAL_MAX_FILES = 8
 DEFAULT_INCREMENTAL_MAX_TRACES_PER_FILE = 500
 DEFAULT_INCREMENTAL_MAX_ENVELOPES = 40
+# T-662: Unbounded handle.traces() deserializes every historical trace in a .pact
+# file at once (~25-30x file size in Python/Rust RAM: a 66 MiB agent.pact spikes
+# to ~1.8 GiB RSS + 4.8s CPU). Only fall back to handle.traces() on small legacy
+# files when handle.extensions() is unavailable or corrupt.
+DEFAULT_MAX_TRACE_FALLBACK_BYTES = 4 * 1024 * 1024  # 4 MiB
+DEFAULT_BACKFILL_MAX_TRACE_FALLBACK_BYTES = 16 * 1024 * 1024  # 16 MiB
 
 DEFAULT_BACKFILL_SINCE = "7d"
 DEFAULT_BACKFILL_MAX_FILES = 200
 DEFAULT_BACKFILL_WALL_MS = 30_000
+
+
+def _resolve_max_trace_fallback_bytes(override: int | None, default_bytes: int) -> int:
+    if override is not None:
+        return max(0, int(override))
+    raw = os.environ.get("LENS_PACT_MAX_TRACE_FALLBACK_BYTES", "").strip()
+    if raw:
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            pass
+    return default_bytes
 
 _SHELL_TOOL_NAMES = frozenset(
     {
@@ -80,6 +99,11 @@ _MAX_MANIFEST_BYTES = 1024 * 1024
 _MAX_STDOUT_CHARS = 8192
 _MAX_CHUNKED_EVENT_BYTES = 16 * 1024 * 1024
 _MAX_PENDING_INPUTS = 32
+_EXT_FALLBACK_WARN_INTERVAL_S = 300.0
+_MAX_EXT_FALLBACK_WARN_ENTRIES = 512
+_ext_fallback_warn_lock = threading.Lock()
+# Maps (path_key, exc_type_name) -> (last_warn_monotonic, suppressed_count)
+_ext_fallback_warn_state: dict[tuple[str, str], tuple[float, int]] = {}
 
 
 def parse_since_to_ms(since: str | int | float | None, *, now_ms: int | None = None) -> int | None:
@@ -810,11 +834,59 @@ def extract_git_envelopes_from_tool_rows(
     return envelopes
 
 
+def _log_extensions_fallback_warning(
+    exc: Exception,
+    *,
+    pact_path: Path | str | None = None,
+    now_monotonic: float | None = None,
+) -> bool:
+    """Log ``handle.extensions()`` failure at WARNING with per-file rate limiting.
+
+    Returns ``True`` when a warning was emitted, ``False`` when rate-limited.
+    """
+    now = time.monotonic() if now_monotonic is None else float(now_monotonic)
+    path_label = str(pact_path) if pact_path is not None else "<unknown>"
+    key = (path_label, type(exc).__name__)
+    with _ext_fallback_warn_lock:
+        prev = _ext_fallback_warn_state.get(key)
+        if prev is not None and (now - prev[0]) < _EXT_FALLBACK_WARN_INTERVAL_S:
+            _ext_fallback_warn_state[key] = (prev[0], prev[1] + 1)
+            logger.debug(
+                "[pact-git-reader] handle.extensions unavailable/corrupt (rate-limited) path=%s: %s: %s",
+                path_label,
+                type(exc).__name__,
+                exc,
+            )
+            return False
+        suppressed = prev[1] if prev is not None else 0
+        if len(_ext_fallback_warn_state) >= _MAX_EXT_FALLBACK_WARN_ENTRIES and key not in _ext_fallback_warn_state:
+            oldest_key = min(_ext_fallback_warn_state, key=lambda k: _ext_fallback_warn_state[k][0])
+            _ext_fallback_warn_state.pop(oldest_key, None)
+        _ext_fallback_warn_state[key] = (now, 0)
+    if suppressed > 0:
+        logger.warning(
+            "[pact-git-reader] handle.extensions unavailable/corrupt, falling back to traces() path=%s (%d suppressed): %s: %s",
+            path_label,
+            suppressed,
+            type(exc).__name__,
+            exc,
+        )
+    else:
+        logger.warning(
+            "[pact-git-reader] handle.extensions unavailable/corrupt, falling back to traces() path=%s: %s: %s",
+            path_label,
+            type(exc).__name__,
+            exc,
+        )
+    return True
+
+
 def _try_read_hook_extensions_page(
     handle: Any,
     *,
     cursor: dict[str, Any] | None,
     limit: int,
+    pact_path: Path | str | None = None,
 ) -> tuple[bool, list[dict[str, Any]], bool, dict[str, Any] | None]:
     """Read one O(batch) page of ``nexus.recording.hook.v1`` extension rows.
 
@@ -833,7 +905,7 @@ def _try_read_hook_extensions_page(
     try:
         page = ext_fn(**kwargs)
     except Exception as exc:
-        logger.debug("[pact-git-reader] handle.extensions unavailable/corrupt, falling back: %s", exc)
+        _log_extensions_fallback_warning(exc, pact_path=pact_path)
         return False, [], False, None
     if not isinstance(page, dict):
         return False, [], False, None
@@ -928,13 +1000,15 @@ def scan_pact_git_incremental(
     max_files: int = DEFAULT_INCREMENTAL_MAX_FILES,
     max_traces_per_file: int = DEFAULT_INCREMENTAL_MAX_TRACES_PER_FILE,
     max_envelopes: int = DEFAULT_INCREMENTAL_MAX_ENVELOPES,
+    max_trace_fallback_bytes: int | None = None,
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Low-priority, strictly CPU-capped incremental PACT scan for live git attribution (D-87).
 
     Uses O(batch) ``handle.extensions(kind="nexus.recording.hook.v1", cursor=..., direction="after")``
-    paging as the primary path and falls back to ``handle.traces()`` only for legacy trace-embedded
-    hook recordings or standard ``session.pact`` node-event files.
+    paging as the primary path and falls back to ``handle.traces()`` only for small legacy
+    trace-embedded hook recordings or standard ``session.pact`` node-event files within
+    ``max_trace_fallback_bytes`` (T-662).
     """
     if os.environ.get("LENS_PACT_GIT_SCAN_DISABLED") == "1" and roots is None:
         return {
@@ -942,11 +1016,15 @@ def scan_pact_git_incremental(
             "filesOpened": 0,
             "envelopesIngested": 0,
             "attributed": 0,
+            "skippedOversizedTraceFallback": 0,
             "budgetExceeded": False,
         }
 
     ts_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
     deadline = time.monotonic() + (max(1, int(max_wall_ms)) / 1000.0)
+    trace_fallback_cap = _resolve_max_trace_fallback_bytes(
+        max_trace_fallback_bytes, DEFAULT_MAX_TRACE_FALLBACK_BYTES
+    )
     candidates = discover_pact_recordings(roots)
 
     conn = _connect_ui_cache_db()
@@ -964,6 +1042,7 @@ def scan_pact_git_incremental(
     files_opened = 0
     envelopes_ingested = 0
     attributed = 0
+    skipped_oversized_trace_fallback = 0
     budget_exceeded = False
 
     for cand in candidates:
@@ -1001,6 +1080,7 @@ def scan_pact_git_incremental(
                 handle,
                 cursor=ext_cursor,
                 limit=max_traces_per_file,
+                pact_path=cand["pactPath"],
             )
             use_ext_path = ext_ok and (bool(ext_rows) or ext_cursor is not None)
 
@@ -1036,8 +1116,20 @@ def scan_pact_git_incremental(
                     if isinstance(after_cursor.get("revision"), int):
                         saved_rev = max(saved_rev, int(after_cursor["revision"]))
                 reached_eof = (not hit_env_cap) and (not has_after)
+            elif cand["fileSize"] > trace_fallback_cap:
+                # T-662: Refuse unbounded handle.traces() on large files when paged
+                # handle.extensions() is unavailable/corrupt; record cursor size/mtime
+                # so the scheduler does not re-open the same unchanged file every tick.
+                skipped_oversized_trace_fallback += 1
+                logger.debug(
+                    "[pact-git-reader] skipping unbounded traces() fallback on %s (%d bytes > %d cap)",
+                    cand["pactPath"],
+                    cand["fileSize"],
+                    trace_fallback_cap,
+                )
+                reached_eof = True
             else:
-                # Fallback path for legacy trace-embedded hook files or standard session.pact node files
+                # Fallback path for small legacy trace-embedded hook files or standard session.pact node files
                 traces_fn = getattr(handle, "traces", None)
                 all_traces = traces_fn() if callable(traces_fn) else []
                 if not isinstance(all_traces, list):
@@ -1137,6 +1229,7 @@ def scan_pact_git_incremental(
         "filesOpened": files_opened,
         "envelopesIngested": envelopes_ingested,
         "attributed": attributed,
+        "skippedOversizedTraceFallback": skipped_oversized_trace_fallback,
         "budgetExceeded": budget_exceeded,
     }
 
@@ -1147,6 +1240,7 @@ def _collect_all_git_envelopes_for_backfill(
     runtime_prov: dict[str, dict[str, str]],
     since_ms: int | None,
     deadline: float,
+    max_trace_fallback_bytes: int | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Read all git envelopes from one ``.pact`` file for backfill using paged extensions first."""
     handle = pp._open_read_handle(cand["pactPath"])
@@ -1167,6 +1261,7 @@ def _collect_all_git_envelopes_for_backfill(
                 handle,
                 cursor=ext_cursor,
                 limit=500,
+                pact_path=cand["pactPath"],
             )
             if not ext_ok:
                 break
@@ -1191,39 +1286,50 @@ def _collect_all_git_envelopes_for_backfill(
                 break
             ext_cursor = after_cursor
 
+        trace_fallback_cap = _resolve_max_trace_fallback_bytes(
+            max_trace_fallback_bytes, DEFAULT_BACKFILL_MAX_TRACE_FALLBACK_BYTES
+        )
         if not used_ext and not budget_hit:
-            traces_fn = getattr(handle, "traces", None)
-            all_traces = traces_fn() if callable(traces_fn) else []
-            if isinstance(all_traces, list) and all_traces:
-                envelopes.extend(
-                    extract_git_envelopes_from_traces(
-                        [t for t in all_traces if isinstance(t, dict)],
-                        recording_id=cand["recordingId"],
-                        meta=cand["meta"],
-                        fallback_ts_ms=cand["mtimeMs"],
-                        runtime_provenance=runtime_prov,
-                        pending_inputs=pending,
-                        since_ms=since_ms,
-                        handle=handle,
-                    )
+            if cand["fileSize"] > trace_fallback_cap:
+                logger.debug(
+                    "[pact-git-reader] backfill skipping unbounded traces() fallback on %s (%d bytes > %d cap)",
+                    cand["pactPath"],
+                    cand["fileSize"],
+                    trace_fallback_cap,
                 )
-                has_node_events = any(
-                    isinstance(t, dict)
-                    and isinstance((t.get("aux") or {}).get("events"), list)
-                    and bool((t.get("aux") or {}).get("events"))
-                    for t in all_traces
-                )
-                if has_node_events:
-                    tool_rows = pp.trace_tool_rows_from_pact_file(cand["pactPath"], row_source="pact_git")
+            else:
+                traces_fn = getattr(handle, "traces", None)
+                all_traces = traces_fn() if callable(traces_fn) else []
+                if isinstance(all_traces, list) and all_traces:
                     envelopes.extend(
-                        extract_git_envelopes_from_tool_rows(
-                            tool_rows,
+                        extract_git_envelopes_from_traces(
+                            [t for t in all_traces if isinstance(t, dict)],
                             recording_id=cand["recordingId"],
                             meta=cand["meta"],
+                            fallback_ts_ms=cand["mtimeMs"],
                             runtime_provenance=runtime_prov,
+                            pending_inputs=pending,
                             since_ms=since_ms,
+                            handle=handle,
                         )
                     )
+                    has_node_events = any(
+                        isinstance(t, dict)
+                        and isinstance((t.get("aux") or {}).get("events"), list)
+                        and bool((t.get("aux") or {}).get("events"))
+                        for t in all_traces
+                    )
+                    if has_node_events:
+                        tool_rows = pp.trace_tool_rows_from_pact_file(cand["pactPath"], row_source="pact_git")
+                        envelopes.extend(
+                            extract_git_envelopes_from_tool_rows(
+                                tool_rows,
+                                recording_id=cand["recordingId"],
+                                meta=cand["meta"],
+                                runtime_provenance=runtime_prov,
+                                since_ms=since_ms,
+                            )
+                        )
     except Exception as exc:
         if pp.is_pact_integrity_error(exc):
             logger.debug("[pact-git-reader] skipping damaged pact file %s: %s", cand["pactPath"], exc)

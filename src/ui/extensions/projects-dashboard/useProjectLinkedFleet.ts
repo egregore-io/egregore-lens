@@ -8,6 +8,12 @@ import {
   subscribeRegisteredExtensions,
   useNavigation,
 } from "@/ui/extensions/host";
+import {
+  evictProjectDetailCacheSafe,
+  evictProjectManagerCacheSafe,
+  getCachedProjectDetailSafe,
+  readProjectDetailCachedSafe,
+} from "./projectReadCacheAccess";
 import type { ProjectFleetLinkMember } from "./projectFleet";
 import { useProjectFleetSeats } from "./projectFleetSeats";
 import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
@@ -47,6 +53,47 @@ export function useProjectRuntimeLinks(
   return useProjectRuntimeLinkState(projectId).links;
 }
 
+function sameProjectDetailSnapshot(a: ProjectDetail | undefined, b: ProjectDetail): boolean {
+  if (a === b) return true;
+  if (!a || a.project?.id !== b.project?.id) return false;
+  if (
+    a.project.updated_at !== b.project.updated_at ||
+    a.project.purpose !== b.project.purpose ||
+    a.project.name !== b.project.name ||
+    a.project.status !== b.project.status ||
+    a.project.metadata?.cover !== b.project.metadata?.cover
+  ) {
+    return false;
+  }
+  const aLinks = a.runtime_links ?? NO_LINKS;
+  const bLinks = b.runtime_links ?? NO_LINKS;
+  if (aLinks.length !== bLinks.length) return false;
+  for (let i = 0; i < aLinks.length; i += 1) {
+    const x = aLinks[i];
+    const y = bLinks[i];
+    if (
+      x.id !== y.id ||
+      x.updated_at !== y.updated_at ||
+      x.kind !== y.kind ||
+      x.source !== y.source ||
+      x.target_id !== y.target_id ||
+      x.role !== y.role ||
+      x.metadata?.label !== y.metadata?.label
+    ) {
+      return false;
+    }
+  }
+  const aRes = a.resources ?? [];
+  const bRes = b.resources ?? [];
+  if (aRes.length !== bRes.length) return false;
+  for (let i = 0; i < aRes.length; i += 1) {
+    if (aRes[i].id !== bRes[i].id || aRes[i].kind !== bRes[i].kind || aRes[i].label !== bRes[i].label || aRes[i].path !== bRes[i].path) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** The same links, with the re-read (for a writer that just changed them). */
 export function useProjectRuntimeLinkState(projectId: string | null): {
   detail?: ProjectDetail;
@@ -61,35 +108,87 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
     detail?: ProjectDetail;
     links: readonly ProjectRuntimeLink[];
     sequence: number;
-  }>({ projectId: null, links: NO_LINKS, sequence: 0 });
-  const request = useRef(0);
+  }>(() => {
+    const cached = projectId ? getCachedProjectDetailSafe(runtime.projects, projectId) : null;
+    if (cached && cached.project?.id === projectId) {
+      return { projectId, detail: cached, links: cached.runtime_links ?? NO_LINKS, sequence: 1 };
+    }
+    return { projectId: null, links: NO_LINKS, sequence: 0 };
+  });
+  const request = useRef(state.sequence);
+  const minAuthoritative = useRef(state.sequence);
 
-  const refresh = useCallback(() => {
+  const runRead = useCallback((options: { retire: boolean; evict: boolean; event?: Event | null }) => {
     if (!projectId) return;
+    if (options.evict) {
+      evictProjectDetailCacheSafe(runtime.projects, projectId, options.event);
+      evictProjectManagerCacheSafe(runtime.projects, projectId, options.event);
+    }
     const sequence = ++request.current;
-    // Retire callbacks immediately, including ones already published to another pane.
-    setState(previous => previous.sequence === 0 ? previous : { ...previous, sequence: 0 });
-    runtime.projects.get(projectId).then(
+    if (options.retire) {
+      minAuthoritative.current = sequence;
+      // Retire callbacks immediately, including ones already published to another pane.
+      setState(previous => previous.sequence === 0 ? previous : { ...previous, sequence: 0 });
+    }
+    readProjectDetailCachedSafe(runtime.projects, projectId).then(
       (detail) => {
         if (sequence !== request.current || detail?.project?.id !== projectId) return;
-        setState({ projectId, detail, links: detail.runtime_links ?? NO_LINKS, sequence });
+        setState((previous) => {
+          if (
+            previous.projectId === projectId &&
+            previous.sequence >= minAuthoritative.current &&
+            previous.sequence > 0 &&
+            sameProjectDetailSnapshot(previous.detail, detail)
+          ) {
+            return previous;
+          }
+          return { projectId, detail, links: detail.runtime_links ?? NO_LINKS, sequence };
+        });
       },
-      () => { /* A failed read leaves the capture retired. */ },
+      () => {
+        if (sequence !== request.current) return;
+        evictProjectDetailCacheSafe(runtime.projects, projectId);
+        minAuthoritative.current = request.current + 1;
+        setState(previous => previous.sequence === 0 ? previous : { ...previous, sequence: 0 });
+      },
     );
   }, [projectId, runtime]);
 
+  const refresh = useCallback((event?: Event) => {
+    runRead({ retire: true, evict: true, event });
+  }, [runRead]);
+
   useEffect(() => {
-    refresh();
+    if (!projectId) return undefined;
+    const cached = getCachedProjectDetailSafe(runtime.projects, projectId);
+    if (cached && cached.project?.id === projectId) {
+      const seedSeq = ++request.current;
+      minAuthoritative.current = seedSeq;
+      setState((previous) => {
+        if (
+          previous.projectId === projectId &&
+          previous.sequence > 0 &&
+          sameProjectDetailSnapshot(previous.detail, cached)
+        ) {
+          return previous.sequence >= minAuthoritative.current ? previous : { ...previous, sequence: seedSeq };
+        }
+        return { projectId, detail: cached, links: cached.runtime_links ?? NO_LINKS, sequence: seedSeq };
+      });
+      runRead({ retire: false, evict: false });
+    } else {
+      runRead({ retire: true, evict: false });
+    }
     return () => {
       // Retire every read started for this project (switch or unmount).
       request.current += 1;
+      minAuthoritative.current = request.current + 1;
     };
-  }, [refresh]);
+  }, [projectId, runRead, runtime]);
 
   useEffect(() => {
     if (!projectId) return;
     const onProjectsChanged = (event: Event) => {
-      if (projectRefreshConcerns(event, projectId)) refresh();
+      if (projectRefreshConcerns(event, projectId)) refresh(event);
     };
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onProjectsChanged);
     return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onProjectsChanged);
@@ -97,8 +196,11 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
 
   const matches = projectId !== null && state.projectId === projectId;
   const { sequence } = state;
-  const loaded = matches && sequence !== 0 && request.current === sequence;
-  const isCurrent = useCallback(() => loaded && request.current === sequence, [loaded, sequence]);
+  const loaded = matches && sequence > 0 && sequence >= minAuthoritative.current;
+  const isCurrent = useCallback(
+    () => loaded && sequence >= minAuthoritative.current,
+    [loaded, sequence],
+  );
   return { detail: loaded ? state.detail : undefined, links: matches ? state.links : NO_LINKS, refresh, loaded, isCurrent };
 }
 

@@ -17,7 +17,56 @@ import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { getAgentPeekDraft, setAgentPeekDraft, subscribeAgentPeekDraft } from "./agentPeekDrafts";
 import type { DiscussionReference } from "./discussionReference";
 import { PeekComposer, revealInPeek } from "./PeekShell";
+import { onReferenceDataResetForTests } from "./referenceData";
 import "./peekDiscussion.css";
+
+const DISCUSSION_COUNT_CACHE_MAX = 256;
+const DISCUSSION_COUNT_CACHE_TTL_MS = 60_000;
+let discussionCountCaches = new WeakMap<CommentsPort, Map<string, { count: number | null; at: number }>>();
+onReferenceDataResetForTests(() => {
+  discussionCountCaches = new WeakMap();
+});
+
+function readCachedDiscussionCount(
+  port: CommentsPort | null,
+  kind: "task" | "decision",
+  id: string,
+): { found: true; count: number | null } | { found: false } {
+  if (!port) return { found: false };
+  const bucket = discussionCountCaches.get(port);
+  if (!bucket) return { found: false };
+  const key = `${kind}:${id}`;
+  const hit = bucket.get(key);
+  if (!hit) return { found: false };
+  if (Date.now() - hit.at > DISCUSSION_COUNT_CACHE_TTL_MS) {
+    bucket.delete(key);
+    return { found: false };
+  }
+  bucket.delete(key);
+  bucket.set(key, hit);
+  return { found: true, count: hit.count };
+}
+
+function writeCachedDiscussionCount(
+  port: CommentsPort,
+  kind: "task" | "decision",
+  id: string,
+  count: number | null,
+): void {
+  let bucket = discussionCountCaches.get(port);
+  if (!bucket) {
+    bucket = new Map();
+    discussionCountCaches.set(port, bucket);
+  }
+  const key = `${kind}:${id}`;
+  bucket.delete(key);
+  bucket.set(key, { count, at: Date.now() });
+  while (bucket.size > DISCUSSION_COUNT_CACHE_MAX) {
+    const oldest = bucket.keys().next().value;
+    if (oldest === undefined) break;
+    bucket.delete(oldest);
+  }
+}
 
 type PeekSubject = Extract<CommentSubjectInput, { kind: "task" | "decision" }>;
 type Props = {
@@ -36,22 +85,29 @@ function useCount(port: CommentsPort | null, subject: PeekSubject) {
   const [version, setVersion] = useState(0);
   const refresh = useCallback(() => setVersion(v => v + 1), []);
   const owner = useMemo(() => ({ port, kind, id }), [port, kind, id]);
-  const [reading, setReading] = useState<{ owner: typeof owner; count: number | null }>();
+  const cached = readCachedDiscussionCount(port, kind, id);
+  const [reading, setReading] = useState<{ owner: typeof owner; count: number | null } | undefined>(
+    () => (cached.found ? { owner, count: cached.count } : undefined),
+  );
   useEffect(() => {
     if (!port) return;
     let live = true, generation = 0;
     async function read() {
       const run = ++generation;
       let count = null;
+      let ok = false;
       try {
         if (kind === "task" && port?.listTaskSummaries) {
           const rows = await port.listTaskSummaries([id]);
           count = rows.find(r => r.taskId === id)?.count ?? 0;
+          ok = true;
         } else if (kind === "decision" && port?.listDecisionSummaries) {
           const rows = await port.listDecisionSummaries([id]);
           count = rows.find(r => r.decisionId === id)?.count ?? 0;
+          ok = true;
         }
       } catch { /* A failed read has no count. */ }
+      if (ok && port) writeCachedDiscussionCount(port, kind, id, count);
       if (live && generation === run) setReading({ owner, count });
     }
     void read();
@@ -66,7 +122,8 @@ function useCount(port: CommentsPort | null, subject: PeekSubject) {
       try { unsubscribe?.(); } catch { /* A disconnected port may already be closed. */ }
     };
   }, [owner, port, kind, id, version]);
-  return { count: reading?.owner === owner ? reading.count : null, refresh };
+  const count = reading?.owner === owner ? reading.count : (cached.found ? cached.count : null);
+  return { count, refresh };
 }
 
 /** The name a peek shows for a comment's author (the same reading every peek row uses). */

@@ -894,3 +894,55 @@ def test_cli_parser_accepts_reattribute_and_backfill_git_work() -> None:
     assert a2.verb == "backfill-git-work"
     assert a2.since == "7d"
     assert a2.dry_run is True
+
+
+def test_extensions_fallback_logs_rate_limited_warning(caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+    from lens.domains.board import pact_git_reader as pgr
+
+    class _CorruptHandle:
+        def extensions(self, **_kwargs):
+            raise RuntimeError("invalid Pact extension index value: expected value at line 1 column 1")
+
+    with pgr._ext_fallback_warn_lock:
+        pgr._ext_fallback_warn_state.clear()
+
+    fake_clock = [1000.0]
+    orig_monotonic = pgr.time.monotonic
+    pgr.time.monotonic = lambda: fake_clock[0]
+    try:
+        with caplog.at_level(logging.WARNING, logger=pgr.logger.name):
+            # First failure on path A emits WARNING
+            ok, rows, has_after, after_cursor = pgr._try_read_hook_extensions_page(
+                _CorruptHandle(),
+                cursor=None,
+                limit=50,
+                pact_path="/tmp/a/agent.pact",
+            )
+            assert (ok, rows, has_after, after_cursor) == (False, [], False, None)
+            assert len(caplog.records) == 1
+            assert caplog.records[0].levelno == logging.WARNING
+            assert "/tmp/a/agent.pact" in caplog.records[0].getMessage()
+            assert "falling back to traces()" in caplog.records[0].getMessage()
+
+            # Repeated failures within interval on path A are suppressed at WARNING
+            fake_clock[0] += 10.0
+            pgr._try_read_hook_extensions_page(_CorruptHandle(), cursor=None, limit=50, pact_path="/tmp/a/agent.pact")
+            fake_clock[0] += 10.0
+            pgr._try_read_hook_extensions_page(_CorruptHandle(), cursor=None, limit=50, pact_path="/tmp/a/agent.pact")
+            assert len(caplog.records) == 1
+
+            # Distinct path B warns immediately without being suppressed by path A
+            pgr._try_read_hook_extensions_page(_CorruptHandle(), cursor=None, limit=50, pact_path="/tmp/b/agent.pact")
+            assert len(caplog.records) == 2
+            assert "/tmp/b/agent.pact" in caplog.records[1].getMessage()
+
+            # After the rate-limit interval elapses, path A warns again with suppressed count
+            fake_clock[0] += pgr._EXT_FALLBACK_WARN_INTERVAL_S
+            pgr._try_read_hook_extensions_page(_CorruptHandle(), cursor=None, limit=50, pact_path="/tmp/a/agent.pact")
+            assert len(caplog.records) == 3
+            assert "(2 suppressed)" in caplog.records[2].getMessage()
+    finally:
+        pgr.time.monotonic = orig_monotonic
+        with pgr._ext_fallback_warn_lock:
+            pgr._ext_fallback_warn_state.clear()

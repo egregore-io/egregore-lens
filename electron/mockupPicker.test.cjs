@@ -161,3 +161,33 @@ test("the guest is armed with the engine and the checked spec; inspect reports p
   guest.emit("console-message", { message: "lens-pick:n:" + JSON.stringify({ type: "inspect", info, failed: [] }) });
   assert.equal(reports.length, count);
 });
+
+test("sanitizePickerTheme validates colors and clamps scale, rejecting CSS injection", async () => {
+  const { sanitizePickerTheme } = require("./mockupPicker.cjs");
+  assert.deepEqual(sanitizePickerTheme(null), { accent: "#2563eb", onAccent: "#ffffff", scale: 1 });
+  assert.deepEqual(
+    sanitizePickerTheme({ accent: "#16a34a", onAccent: "#111111", scale: 24 / 17 }),
+    { accent: "#16a34a", onAccent: "#111111", scale: 1.412 },
+  );
+  assert.deepEqual(
+    sanitizePickerTheme({ accent: "rgb(217, 119, 6)", onAccent: "hsl(0 0% 100%)", scale: 0.2 }),
+    { accent: "rgb(217, 119, 6)", onAccent: "hsl(0 0% 100%)", scale: 0.75 },
+  );
+  assert.deepEqual(
+    sanitizePickerTheme({ accent: "#16a34a;background:url(evil)", onAccent: "expression(1)", scale: 9 }),
+    { accent: "#2563eb", onAccent: "#ffffff", scale: 1.6 },
+  );
+
+  const codes = [];
+  const guest = Object.assign(new EventEmitter(), {
+    id: 9, hostWebContents: { getZoomFactor: () => 1 },
+    executeJavaScriptInIsolatedWorld: async (_world, scripts) => { codes.push(scripts[0].code); return true; },
+  });
+  const picking = createMockupPicking({ randomNonce: () => "t" });
+  await picking.set(guest, true, () => {}, [], undefined, [], null, {
+    accent: "#d97706",
+    onAccent: "#111111",
+    scale: 1.412,
+  });
+  assert.match(codes[0], /"accent":"#d97706","onAccent":"#111111","scale":1\.412/);
+});

@@ -3,6 +3,7 @@ import { ArrowRight } from "lucide-react";
 import { ReferenceAnchor, referenceFor } from "@/ui/extensions/host";
 import type { PageComponentRenderProps } from "../pageComponents/registry";
 import type { PageComponentNode } from "../pageFormat/types";
+import "../components.css";
 
 export function TicketBlock({ node }: PageComponentRenderProps) {
   const ref = referenceFor(node.props.id?.trim() ?? "");

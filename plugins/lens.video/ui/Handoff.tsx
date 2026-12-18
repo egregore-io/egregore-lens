@@ -3,13 +3,20 @@ import { emptyEffects, type Effects } from "./effects";
 import { flushSync } from "react-dom";
 import {
   dispatchEditor,
-  listEditors,
+  EditorAccessDeniedError,
+  extractMentionedAgentName,
+  listEditorsWithStatus,
   openEditorChat,
   pollProposal,
   prepareEditor,
   type EditorAgent,
   type PreparedEditor,
 } from "./dispatch";
+import {
+  mentionedIn,
+  type CommentMentionControl,
+  type MentionCandidate,
+} from "@/ui/features/comments/CommentMentions";
 import { VIDEO_SKILLS, type VideoSkill } from "./skills";
 import { useEffect, useRef, useState } from "react";
 import type { PluginInteropAPI } from "@lens/plugin";
@@ -297,12 +304,83 @@ export function instruction(
   });
 }
 
+export function editorMentionCandidates(
+  editors: readonly EditorAgent[],
+  projectScope?: string,
+): MentionCandidate[] {
+  return editors.map((e) => ({
+    key: e.agentId,
+    label: e.name,
+    seed: e.agentId,
+    pm: false,
+    projectId: projectScope || null,
+    section: "nexus",
+    memberKind: "agent",
+    note: e.harness ?? null,
+  }));
+}
+
+export function buildEditorMentionControl(
+  editors: readonly EditorAgent[],
+  projectScope?: string,
+): CommentMentionControl | null {
+  const candidates = editorMentionCandidates(editors, projectScope);
+  if (!candidates.length) return null;
+  return {
+    candidates,
+    reachOf: () => ({ notified: true, reason: null }),
+  };
+}
+
+export function useEditors(
+  plugins: PluginInteropAPI | undefined,
+  selectedAgentId: string,
+  onAgent: (id: string, name: string) => void,
+) {
+  const [editors, setEditors] = useState<EditorAgent[]>([]);
+  const [accessDenied, setAccessDenied] = useState(false);
+  const selectedAgentIdRef = useRef(selectedAgentId);
+  const onAgentRef = useRef(onAgent);
+  selectedAgentIdRef.current = selectedAgentId;
+  onAgentRef.current = onAgent;
+
+  useEffect(() => {
+    if (!plugins) { setEditors([]); setAccessDenied(false); return; }
+    let ctl = new AbortController();
+    const refresh = () => {
+      ctl.abort();
+      ctl = new AbortController();
+      const active = ctl;
+      void listEditorsWithStatus(plugins, active.signal).then(({ editors: items, accessDenied: denied }) => {
+        if (active.signal.aborted) return;
+        setEditors(items);
+        setAccessDenied(denied);
+        if (items.length && !items.some((e) => e.agentId === selectedAgentIdRef.current)) {
+          onAgentRef.current(items[0].agentId, items[0].name);
+        }
+      });
+    };
+    refresh();
+    const onFocus = () => { refresh(); };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      ctl.abort();
+    };
+  }, [plugins]);
+
+  return { editors, accessDenied, setAccessDenied };
+}
+
 export function Send({
   memory,
   note,
   project,
   revision,
   plugins,
+  editors,
+  accessDenied,
+  onAccessDenied,
   skills = VIDEO_SKILLS.filter((s) => s.defaultCurated),
   selectedSkill,
   onSkill,
@@ -317,6 +395,9 @@ export function Send({
   project: string;
   revision: number;
   plugins?: PluginInteropAPI;
+  editors: readonly EditorAgent[];
+  accessDenied: boolean;
+  onAccessDenied: (denied: boolean) => void;
   skills?: VideoSkill[];
   selectedSkill: string;
   onSkill: (skillId: string) => void;
@@ -326,7 +407,6 @@ export function Send({
   settle: (id: number, delivery: NonNullable<Note["delivery"]>) => void;
   flush: () => Promise<void>;
 }) {
-  const [editors, setEditors] = useState<EditorAgent[]>([]);
   const [destination, setTarget] = useState<(PreparedEditor & { brief: string })>();
   const [status, setStatus] = useState("");
   const [pending, setPending] = useState(false);
@@ -334,24 +414,28 @@ export function Send({
   const brief = instruction(note, revision, project, memory, selectedSkill);
   const target = destination?.brief === brief ? destination : undefined;
 
-  useEffect(() => {
-    if (!plugins) { setEditors([]); return; }
-    const ctl = new AbortController();
-    void listEditors(plugins, ctl.signal).then((items) => {
-      if (ctl.signal.aborted) return;
-      setEditors(items);
-      if (items.length && !items.some((e) => e.agentId === selectedAgentId)) {
-        onAgent(items[0].agentId, items[0].name);
-      }
-    });
-    return () => ctl.abort();
-  }, [plugins]);
-
   useEffect(() => { setTarget(undefined); setStatus(""); }, [brief, selectedAgentId]);
   useEffect(() => () => busy.current?.abort(), []);
 
-  const chosen = editors.find((e) => e.agentId === selectedAgentId) ?? editors[0];
+  const mentionCandidates = editorMentionCandidates(editors);
+  const mentionedCandidate = mentionCandidates.length
+    ? mentionedIn(note.body, mentionCandidates)[0]
+    : undefined;
+  const mentionedEditor = mentionedCandidate
+    ? editors.find((e) => e.agentId === mentionedCandidate.key)
+    : undefined;
+  const mentionName = extractMentionedAgentName(note.body);
+  const chosen = mentionedEditor ?? editors.find((e) => e.agentId === selectedAgentId) ?? editors[0];
   const label = chosen ? `Send to ${chosen.name}` : "Send to agent";
+
+  async function openAccessReview() {
+    if (!plugins) return;
+    try {
+      await plugins.reviewAccess({ pluginId: "lens.nexus" });
+    } catch {
+      setStatus("Could not open Plugin access. Open Plugins › Access to allow Video to reach Nexus.");
+    }
+  }
 
   async function send() {
     if (!plugins || busy.current) return;
@@ -360,12 +444,14 @@ export function Send({
     try {
       if (!target) {
         setStatus("Checking agent session…");
-        const dest = await prepareEditor(
-          plugins,
-          chosen ? { agentId: chosen.agentId } : {},
-          ctl.signal,
-        );
+        const selector = chosen
+          ? { agentId: chosen.agentId }
+          : mentionName
+            ? { preferredName: mentionName }
+            : {};
+        const dest = await prepareEditor(plugins, selector, ctl.signal);
         if (!ctl.signal.aborted) {
+          onAccessDenied(false);
           setTarget({ ...dest, brief });
           onAgent(dest.agentId, dest.name);
         }
@@ -392,7 +478,10 @@ export function Send({
         settle(note.id, { ...delivery, state: "unknown" });
         throw err;
       }
-    } catch (e) { setStatus(e instanceof Error ? e.message : "Unable to send."); }
+    } catch (e) {
+      if (e instanceof EditorAccessDeniedError) onAccessDenied(true);
+      setStatus(e instanceof Error ? e.message : "Unable to send.");
+    }
     finally { busy.current = undefined; setPending(false); }
   }
 
@@ -422,6 +511,9 @@ export function Send({
     <button className="lv-primary" disabled={!plugins || !note.body || pending} onClick={() => void send()}>
       {target ? `Confirm send to ${target.name}` : label}
     </button>
+    {accessDenied && plugins && (
+      <button type="button" onClick={() => void openAccessReview()}>Review access</button>
+    )}
     {target && <div style={{ overflowWrap: "anywhere" }}>
       Text only · Skill: {selectedSkill} · {target.name} · {target.sessionId}
       <details><summary>Review brief and project context</summary>{brief}</details>

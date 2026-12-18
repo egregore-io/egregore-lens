@@ -5,6 +5,7 @@
     "nexus.models",
     "nexus.status",
     "nexus.rail_unread",
+    "nexus.dm_recency",
     "nexus.banner_silence_get",
     "nexus.voice_models",
     "nexus.channel_roster",
@@ -72,6 +73,7 @@
     "projects.project_roles_read",
     "projects.global_role_defaults_read",
     "projects.needs_you_list",
+    "projects.needs_you_push_vapid_key",
     "comments.decision_summaries",
     "comments.task_summaries",
     "comments.entries_list",
@@ -109,7 +111,15 @@
     "board.activity_list"
   ],
   "maxSends": 16,
-  "sendControls": ["writeImageAttachment", "writeFileAttachment", "sessions.stop_send"],
+  "sendControls": [
+    "writeImageAttachment",
+    "writeFileAttachment",
+    "uploadAttachmentStart",
+    "uploadAttachmentChunk",
+    "uploadAttachmentFinish",
+    "uploadAttachmentAbort",
+    "sessions.stop_send"
+  ],
   "sendCommands": [
     "sessions.send_message",
     "nexus.prompt", "nexus.dm", "nexus.dm_agent", "nexus.post", "nexus.steer", "nexus.send_now", "nexus.command"

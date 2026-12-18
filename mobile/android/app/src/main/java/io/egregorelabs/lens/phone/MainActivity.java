@@ -1,7 +1,7 @@
 package io.egregorelabs.lens.phone;
 
 import android.content.Intent;
-import android.graphics.Color;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -18,10 +18,12 @@ import android.webkit.CookieManager;
 import android.widget.FrameLayout;
 import androidx.activity.OnBackPressedCallback;
 import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -35,8 +37,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends BridgeActivity {
-    private static final int DARK = Color.rgb(16, 16, 20);
     private final ExecutorService network = Executors.newSingleThreadExecutor();
+    private FrameLayout content;
     private NodeEntry entry;
     private WebView view;
     private Relay node;
@@ -67,7 +69,6 @@ public final class MainActivity extends BridgeActivity {
         java.net.CookieHandler.setDefault(null);
         view.getSettings().setAllowFileAccess(false);
         view.getSettings().setJavaScriptCanOpenWindowsAutomatically(false);
-        view.setBackgroundColor(DARK);
         // Capacitor prompts Android for RECORD_AUDIO. Only forward a
         // microphone-only request from the selected node's Lens surface.
         view.setWebChromeClient(new BridgeWebChromeClient(bridge) {
@@ -83,8 +84,8 @@ public final class MainActivity extends BridgeActivity {
             }
         });
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
-        FrameLayout content = findViewById(android.R.id.content);
-        content.setBackgroundColor(DARK);
+        content = findViewById(android.R.id.content);
+        applySystemShellAppearance();
         ViewCompat.setOnApplyWindowInsetsListener(content, (root, insets) -> {
             Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars()
                 | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
@@ -129,6 +130,18 @@ public final class MainActivity extends BridgeActivity {
                     if (mainFrame && "hold".equals(message.getData())) {
                         sender.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                     }
+                });
+            WebViewCompat.addWebMessageListener(view, "lensAppearance", Collections.singleton(selected.origin),
+                (sender, message, origin, mainFrame, reply) -> {
+                    if (!mainFrame || sender != view || selected != node ||
+                        message.getType() != androidx.webkit.WebMessageCompat.TYPE_STRING) return;
+                    ShellAppearance next = ShellAppearance.parse(message.getData());
+                    if (next == null) return;
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed() && selected == node && (entry == null || !entry.visible())) {
+                            applyShellAppearance(next.light, next.backgroundColor);
+                        }
+                    });
                 });
         }
 
@@ -217,9 +230,30 @@ public final class MainActivity extends BridgeActivity {
         super.onActionModeFinished(mode);
     }
 
+    private void applySystemShellAppearance() {
+        boolean isNight = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+            == Configuration.UI_MODE_NIGHT_YES;
+        int surface = ContextCompat.getColor(this, R.color.lens_surface);
+        applyShellAppearance(!isNight, surface);
+    }
+
+    private void applyShellAppearance(boolean light, int backgroundColor) {
+        if (view != null) view.setBackgroundColor(backgroundColor);
+        if (content != null) content.setBackgroundColor(backgroundColor);
+        getWindow().setStatusBarColor(backgroundColor);
+        getWindow().setNavigationBarColor(backgroundColor);
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
+            getWindow(), getWindow().getDecorView());
+        if (controller != null) {
+            controller.setAppearanceLightStatusBars(light);
+            controller.setAppearanceLightNavigationBars(light);
+        }
+    }
+
     private void switchNode() {
         speech.abort();
         pending = null;
+        applySystemShellAppearance();
         // Never reuse the previous node's navigation history or listeners.
         view.stopLoading();
         recreate();
@@ -232,6 +266,7 @@ public final class MainActivity extends BridgeActivity {
 
     private void offline() {
         speech.abort();
+        applySystemShellAppearance();
         entry.show("Can’t open Lens", node.origin, "Try again", this::openNode, this::switchNode);
     }
 
@@ -244,6 +279,7 @@ public final class MainActivity extends BridgeActivity {
 
     private void login(String message) {
         speech.abort();
+        applySystemShellAppearance();
         entry.show("Sign in to Lens", (message == null ? "" : message + "\n") + node.origin,
             "Continue with passkey", this::beginPasskey, this::switchNode);
     }

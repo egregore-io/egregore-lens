@@ -1396,4 +1396,123 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
 
     ui.dispose();
   });
+
+  it("correlates manual compaction folding by exact clientMessageId witness when supplied and keeps both on mismatch", () => {
+    const ctx = makeFakeCtx();
+    const ui = new NexusUi(ctx);
+    const makeSavedDoc = (
+      id: string,
+      rev: number,
+      when: number,
+      kind: string,
+      data: Record<string, unknown>,
+    ): NexusStreamRow => ({
+      id,
+      occurrenceId: id,
+      role: "evidence",
+      when,
+      text: "",
+      evidence: {
+        binding: { agentId: "a_beacon", gateway: "http://127.0.0.1:4100", sessionId: "s_beacon" },
+        recordingId: "rec_w",
+        nativeVersion: { branchId: "main", fileIdentity: "file_w", revision: rev },
+        entry: {
+          branch_id: "main",
+          ordinal: 0,
+          revision: rev,
+          record: {
+            schema: "nexus.recording.hook.v1",
+            kind: "nexus.recording.hook.v1",
+            record_id: `rec_w_${rev}`,
+            payload: { event: { document: { kind, data } } },
+          },
+        },
+        kind,
+        label: "agent hook observation",
+      } as unknown as NexusStreamRow["evidence"],
+    });
+
+    const witnessLane = ui.sessionLaneKey("beacon");
+    const page = [
+      // 1. Exact witness match (started carries clientMessageId, ended omits it) -> folds cleanly.
+      makeSavedDoc("w-1", 1, 1_700_000_001_000, "user_input", {
+        text: "/compact",
+        clientMessageId: "req-match-1",
+      }),
+      makeSavedDoc("w-2", 2, 1_700_000_002_000, "compaction", {
+        operationId: "cmp-match-1",
+        source: "agy",
+        phase: "started",
+        trigger: "manual",
+        clientMessageId: "req-match-1",
+      }),
+      makeSavedDoc("w-3", 3, 1_700_000_003_000, "compaction", {
+        operationId: "cmp-match-1",
+        source: "agy",
+        phase: "ended",
+        trigger: "manual",
+      }),
+      // 2. Witness mismatch (manual compaction from another console) -> MUST keep BOTH visible.
+      makeSavedDoc("w-4", 4, 1_700_000_010_000, "user_input", {
+        text: "/compact",
+        clientMessageId: "req-lens-2",
+      }),
+      makeSavedDoc("w-5", 5, 1_700_000_011_000, "compaction", {
+        operationId: "cmp-other-console",
+        source: "agy",
+        phase: "started",
+        trigger: "manual",
+        clientMessageId: "req-other-console-99",
+      }),
+      makeSavedDoc("w-6", 6, 1_700_000_012_000, "compaction", {
+        operationId: "cmp-other-console",
+        source: "agy",
+        phase: "ended",
+        trigger: "manual",
+      }),
+      // 3. Unwitnessed bare /compact followed by a witnessed manual compaction -> MUST keep BOTH.
+      makeSavedDoc("w-7", 7, 1_700_000_020_000, "user_input", {
+        text: "/compact",
+      }),
+      makeSavedDoc("w-8", 8, 1_700_000_021_000, "compaction", {
+        operationId: "cmp-witnessed-only",
+        source: "agy",
+        phase: "started",
+        trigger: "manual",
+        client_message_id: "req-specific-77",
+      }),
+      makeSavedDoc("w-9", 9, 1_700_000_022_000, "compaction", {
+        operationId: "cmp-witnessed-only",
+        source: "agy",
+        phase: "ended",
+        trigger: "manual",
+      }),
+    ];
+    ui.sessionStream.seed(witnessLane, page, false, 0, {
+      hasBefore: false,
+      beforeCursor: null,
+      canonicalRowIds: page.map((r) => r.id!),
+      headRootId: "root-witness",
+      headRevision: 9,
+    });
+    ui.sessionStream.setFollowingHistory(witnessLane, true);
+
+    const rows = ui.sessionConversationRows("beacon", "Owner");
+    expect(
+      rows.map((r) => ({
+        body: r.body,
+        channel: r.channel ?? null,
+        opId: r.compaction?.operationId ?? null,
+        witness: r.compaction?.clientMessageId ?? r.clientMessageId ?? null,
+      })),
+    ).toEqual([
+      { body: "", channel: "compaction", opId: "cmp-match-1", witness: "req-match-1" },
+      { body: "/compact", channel: null, opId: null, witness: "req-lens-2" },
+      { body: "", channel: "compaction", opId: "cmp-other-console", witness: "req-other-console-99" },
+      { body: "/compact", channel: null, opId: null, witness: null },
+      { body: "", channel: "compaction", opId: "cmp-witnessed-only", witness: "req-specific-77" },
+    ]);
+
+    ui.dispose();
+  });
 });

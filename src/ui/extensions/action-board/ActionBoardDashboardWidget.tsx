@@ -25,6 +25,8 @@ import {
   useOpenExtensionSurface,
 } from "@/ui/extensions/host";
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
+import "./action-board.css";
+import "../projects-dashboard/projects-dashboard.css";
 import type {
   ExtensionHost,
   PersistedActionItem,
@@ -52,7 +54,7 @@ export function registerActionBoardDashboardWidget(host: ExtensionHost): void {
   });
 }
 
-function ActionsWidget({
+export function ActionsWidget({
   actions,
   onOpenProject,
   projects,
@@ -267,7 +269,7 @@ function actionAgent(item: PersistedActionItem): string | null {
   return null;
 }
 
-function ActionsWidgetDisabled() {
+export function ActionsWidgetDisabled() {
   return (
     <div className="lens-projects-empty">
       Enable the Action Board extension to show tickets in this dashboard.

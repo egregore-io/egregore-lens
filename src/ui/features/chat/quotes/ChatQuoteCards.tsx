@@ -3,24 +3,12 @@
 import { createContext, Fragment, useContext, type ReactNode } from "react";
 import { CornerUpLeft, X } from "lucide-react";
 import { toast } from "@/stores/toasts";
-import { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
-import {
-  parseProjectPageLink,
-  projectPageRefHref,
-} from "@/ui/features/projects/projectPageLink";
-import {
-  commitRefHref,
-  parseCommitLink,
-} from "@/ui/features/projects/commitUri";
-import {
-  parseSymbolLink,
-  symbolRefHref,
-} from "@/ui/features/projects/symbolUri";
-import { ReferenceText } from "@/ui/features/references/ReferenceLink";
+import { AuthoredMarkdown } from "@/ui/features/chat/rendering/AuthoredMarkdown";
 import {
   quoteExcerpt,
   quotePlaceLabel,
   type ChatItemReply,
+  type ChatMessageSegment,
   type ChatQuote,
   type ParsedChatQuote,
 } from "./chatQuotes";
@@ -242,102 +230,91 @@ export function ChatMessageReplyHeader({
   );
 }
 
-/** The quote cards a sent message opens with. */
-export function ChatMessageQuotes({ quotes }: { quotes: readonly ParsedChatQuote[] }) {
+/** One quote card: who said it, where and when, and the quoted words as Markdown. */
+function ChatQuoteCard({ quote }: { quote: ParsedChatQuote }) {
   const navigation = useContext(ChatQuoteNavigationContext);
+  const place = quotePlaceLabel(quote.where);
+  const time = shortTime(quote.timestamp);
+  const cite = (
+    <>
+      <QuoteAvatar name={quote.author} />
+      <span className="lens-chat-quote-author">{quote.author}</span>
+      {place ? <span className="lens-chat-quote-meta">{place}</span> : null}
+      {time ? <span className="lens-chat-quote-meta">{time}</span> : null}
+    </>
+  );
+  const messageId = quote.messageId;
+  return (
+    <figure className="lens-chat-quote">
+      <figcaption className="lens-chat-quote-cite">
+        {messageId && navigation.canReveal(messageId) ? (
+          <button
+            className="lens-chat-quote-cite-link"
+            onClick={() => navigation.reveal(messageId)}
+            title="Show original"
+            type="button"
+          >
+            {cite}
+          </button>
+        ) : (
+          <span className="lens-chat-quote-cite-static">{cite}</span>
+        )}
+      </figcaption>
+      {/* The quoted words go through the same safe Markdown renderer as
+          discussion text (raw HTML shown as text, images as their alt text,
+          authored line breaks kept),
+          so bold, lists, nested quotes, links and reference chips render as
+          they did in the original, on desktop and phone. */}
+      <blockquote className="lens-chat-quote-text">
+        <div className="markdown-body lens-chat-quote-markdown">
+          <AuthoredMarkdown allowBreakTags content={quote.text} />
+        </div>
+      </blockquote>
+    </figure>
+  );
+}
+
+/** A run of quote cards. */
+export function ChatMessageQuotes({ quotes }: { quotes: readonly ParsedChatQuote[] }) {
   if (quotes.length === 0) return null;
   return (
     <div className="lens-chat-quotes">
-      {quotes.map((quote, index) => {
-        const place = quotePlaceLabel(quote.where);
-        const time = shortTime(quote.timestamp);
-        const cite = (
-          <>
-            <QuoteAvatar name={quote.author} />
-            <span className="lens-chat-quote-author">{quote.author}</span>
-            {place ? <span className="lens-chat-quote-meta">{place}</span> : null}
-            {time ? <span className="lens-chat-quote-meta">{time}</span> : null}
-          </>
-        );
-        const messageId = quote.messageId;
-        return (
-          <figure className="lens-chat-quote" key={`${index}:${messageId ?? quote.author}`}>
-            <figcaption className="lens-chat-quote-cite">
-              {messageId && navigation.canReveal(messageId) ? (
-                <button
-                  className="lens-chat-quote-cite-link"
-                  onClick={() => navigation.reveal(messageId)}
-                  title="Show original"
-                  type="button"
-                >
-                  {cite}
-                </button>
-              ) : (
-                <span className="lens-chat-quote-cite-static">{cite}</span>
-              )}
-            </figcaption>
-            {/* Paragraph gaps fold to line breaks: a card shows the words, the
-                original (one click away) keeps the layout. Links and references
-                stay clickable inside the quote card on desktop and phone. */}
-            <blockquote className="lens-chat-quote-text">
-              <QuoteBody text={quote.text.replace(/\n\s*\n+/g, "\n")} />
-            </blockquote>
-          </figure>
-        );
-      })}
+      {quotes.map((quote, index) => (
+        <ChatQuoteCard key={`${index}:${quote.messageId ?? quote.author}`} quote={quote} />
+      ))}
     </div>
   );
 }
 
-const QUOTE_MARKDOWN_LINK_RE =
-  /\[((?:\\.|[^\]\n\\])+)\]\((<[^>\n]+>|(?:\\.|[^()\n\\]|\((?:\\.|[^()\n\\])*\))+)\)/g;
-
-function QuoteBody({ text }: { text: string }) {
-  if (!text) return null;
-  if (!text.includes("[") || !text.includes("](")) {
-    return <ReferenceText text={text} />;
-  }
+/**
+ * A sent message in the order it was written: each Lens quote as its own
+ * card, each stretch of the author's words between them drawn by the surface
+ * (`renderText`, given the text and its position among the text pieces).
+ */
+export function ChatMessageSegments({
+  segments,
+  renderText,
+}: {
+  segments: readonly ChatMessageSegment[];
+  renderText(text: string, textIndex: number): ReactNode;
+}) {
   const parts: ReactNode[] = [];
-  let at = 0;
-  QUOTE_MARKDOWN_LINK_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = QUOTE_MARKDOWN_LINK_RE.exec(text)) !== null) {
-    const start = match.index;
-    const rawLabel = match[1]!;
-    const rawDest = match[2]!;
-    const dest = rawDest.startsWith("<") && rawDest.endsWith(">") ? rawDest.slice(1, -1) : rawDest;
-    const projectPage = parseProjectPageLink(dest);
-    const commit = projectPage ? null : parseCommitLink(dest);
-    const symbol = projectPage || commit ? null : parseSymbolLink(dest);
-    const href = projectPage
-      ? projectPageRefHref(projectPage)
-      : commit
-        ? commitRefHref(commit)
-        : symbol
-          ? symbolRefHref(symbol)
-          : dest;
-    const isSupported =
-      Boolean(projectPage) ||
-      Boolean(commit) ||
-      Boolean(symbol) ||
-      /^https?:\/\//i.test(dest) ||
-      /^file:\/\//i.test(dest) ||
-      dest.startsWith("/");
-    if (!isSupported) continue;
-    if (start > at) {
-      parts.push(<ReferenceText key={`t:${at}`} text={text.slice(at, start)} />);
+  let run: ParsedChatQuote[] = [];
+  let textIndex = 0;
+  const flush = (at: number) => {
+    if (run.length === 0) return;
+    parts.push(<ChatMessageQuotes key={`q:${at}`} quotes={run} />);
+    run = [];
+  };
+  segments.forEach((segment, index) => {
+    if (segment.kind === "quote") {
+      run.push(segment.quote);
+      return;
     }
-    const label = rawLabel.replace(/\\([\\[\]()_*~])/g, "$1");
-    parts.push(
-      <Fragment key={`l:${start}`}>
-        <MarkdownPathLink href={href}>{label}</MarkdownPathLink>
-      </Fragment>,
-    );
-    at = start + match[0].length;
-  }
-  if (at === 0) return <ReferenceText text={text} />;
-  if (at < text.length) {
-    parts.push(<ReferenceText key={`t:${at}`} text={text.slice(at)} />);
-  }
+    flush(index);
+    parts.push(<Fragment key={`t:${index}`}>{renderText(segment.text, textIndex)}</Fragment>);
+    textIndex += 1;
+  });
+  flush(segments.length);
   return <>{parts}</>;
 }

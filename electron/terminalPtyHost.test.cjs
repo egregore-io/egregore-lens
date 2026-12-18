@@ -1799,3 +1799,93 @@ test("one pty per endpoint: replay then live fan-out, ring trimming, detach keep
   host.attach({ ownerId: 2, endpointId: "term-1", profile: "user-shell" });
   assert.equal(factory.spawns.length, 2);
 });
+
+// ---------------------------------------------------------------------------------------
+// T-910 story 4: a terminal tab moved to another OS window takes its PTY. Lens main hands
+// the endpoint from one Lens window to the other explicitly; the old window loses it, the
+// two never share it, and nobody but the owner can give it away (T-975 L1 kept).
+
+test("host: only the owner hands an endpoint over; the old owner's attachments end and it can no longer attach", () => {
+  const { host, factory } = hostWith();
+  const frames = [];
+  const old = host.attach({ ownerId: 1, endpointId: "local-shell", profile: "user-shell", onFrame: (f) => frames.push(["old", f]) });
+  factory.spawns[0].pty.emit("data", "before");
+  assert.throws(() => host.transferOwner({ endpointId: "local-shell", fromOwnerId: 3, toOwnerId: 2 }), /another window/);
+  assert.equal(host.transferOwner({ endpointId: "local-shell", fromOwnerId: 1, toOwnerId: 2 }), true);
+  // The old window's attachment is gone: it neither reads nor types.
+  old.write("rm -rf ~\r");
+  assert.deepEqual(factory.spawns[0].writes, []);
+  factory.spawns[0].pty.emit("data", "after");
+  assert.deepEqual(frames.map(([who, f]) => [who, f.data]), [["old", "before"]]);
+  assert.throws(
+    () => host.attach({ ownerId: 1, endpointId: "local-shell", profile: "user-shell" }),
+    /belongs to another window/,
+  );
+  // The new owner reattaches the same PTY, with its scrollback.
+  const replayed = [];
+  host.attach({ ownerId: 2, endpointId: "local-shell", profile: "user-shell", onFrame: (f) => replayed.push(f) });
+  assert.equal(factory.spawns.length, 1);
+  assert.deepEqual(replayed.map((f) => [f.data, f.replay]), [["before", true], ["after", true]]);
+  // Unknown endpoint: nothing to hand.
+  assert.equal(host.transferOwner({ endpointId: "nothing-here", fromOwnerId: 2, toOwnerId: 1 }), false);
+  // Closing the old window does not kill a PTY it no longer owns.
+  host.closeOwnedBy(1);
+  assert.equal(factory.spawns[0].killed, false);
+  host.closeOwnedBy(2);
+  assert.equal(factory.spawns[0].killed, true);
+});
+
+test("host: a session Shell still awaiting acceptance cannot move", () => {
+  const { host } = hostWith();
+  const endpointId = sessionShell("native", "s-timber");
+  const prepared = host.prepareSessionShell({ ownerId: 1, endpointId, cwd: path.join(home, "Projects", "acme") });
+  assert.equal(prepared.started, true);
+  assert.throws(() => host.transferOwner({ endpointId, fromOwnerId: 1, toOwnerId: 2 }), /not been accepted/);
+  host.finishSessionShell({ ownerId: 1, endpointId, preparationId: prepared.preparationId, accept: true });
+  assert.equal(host.transferOwner({ endpointId, fromOwnerId: 1, toOwnerId: 2 }), true);
+  // Its new owner's window closing ends it (and its drawer control).
+  host.closeOwnedBy(2);
+});
+
+test("ipc: a hand-off between two admitted Lens windows moves the PTY; frames then reach only the new window", () => {
+  const { call, ipc, open, windowEvent, factory } = ipcWith();
+  const a = open(fakeWebContents(1));
+  const b = open(fakeWebContents(2));
+  const { attachId } = call("lens:terminal-attach", windowEvent(a), { endpointId: "local-shell", profile: "user-shell" });
+  factory.spawns[0].pty.emit("data", "scrollback");
+  assert.deepEqual(ipc.handOff("local-shell", a, b), { handedOff: true });
+  assert.equal(ipc.attachCount(), 0, "the old window's attachment is retired");
+  // The old window's verbs no longer reach the PTY.
+  call("lens:terminal-input", windowEvent(a), attachId, "whoami\r");
+  assert.deepEqual(factory.spawns[0].writes, []);
+  assert.throws(
+    () => call("lens:terminal-attach", windowEvent(a), { endpointId: "local-shell", profile: "user-shell" }),
+    /belongs to another window/,
+  );
+  assert.throws(() => call("lens:terminal-close", windowEvent(a), "local-shell"), /belongs to another window/);
+  // The new window reattaches the same shell (no second spawn) with its scrollback.
+  const moved = call("lens:terminal-attach", windowEvent(b), { endpointId: "local-shell", profile: "user-shell" });
+  assert.equal(factory.spawns.length, 1);
+  assert.deepEqual(outputFrames(b).filter((f) => f.attachId === moved.attachId).map((f) => f.data), ["scrollback"]);
+  const before = outputFrames(a).length;
+  factory.spawns[0].pty.emit("data", "live");
+  assert.equal(outputFrames(a).length, before);
+  assert.deepEqual(outputFrames(b).at(-1).data, "live");
+  // Closing the old window leaves the moved shell running.
+  a.destroy();
+  assert.equal(factory.spawns[0].killed, false);
+});
+
+test("ipc: a hand-off needs two admitted Lens documents and the source's ownership", () => {
+  const { call, ipc, open, windowEvent } = ipcWith();
+  const a = open(fakeWebContents(1));
+  const b = open(fakeWebContents(2));
+  const stranger = fakeWebContents(3);
+  call("lens:terminal-attach", windowEvent(a), { endpointId: "local-shell", profile: "user-shell" });
+  assert.throws(() => ipc.handOff("local-shell", a, stranger), /limited to the Lens window/);
+  assert.throws(() => ipc.handOff("local-shell", b, a), /another window/);
+  b.navigate("https://evil.example/");
+  assert.throws(() => ipc.handOff("local-shell", a, b), /limited to the Lens window/);
+  // Nothing moved: the owner still has it.
+  call("lens:terminal-attach", windowEvent(a), { endpointId: "local-shell", profile: "user-shell" });
+});

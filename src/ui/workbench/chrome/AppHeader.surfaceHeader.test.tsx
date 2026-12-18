@@ -156,6 +156,7 @@ describe("C36 descriptor through AppHeader", () => {
     const tabs = [...view.container.querySelectorAll('.lens-header-side-tabs [role="tab"]')];
     const rightTab = tabs.find((tab) => tab.textContent?.includes("Stored right title"));
     expect(rightTab).toBeDefined();
+    expect(rightTab?.getAttribute("data-lens-size")).toBe("xs");
     expect(rightTab?.querySelector('[data-icon="ext-logo"]')).toBeNull();
     const rightAvatar = rightTab?.querySelector(".lens-pane-tab-avatar");
     expect(rightAvatar).toBeTruthy();

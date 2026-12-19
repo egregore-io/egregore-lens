@@ -197,7 +197,8 @@ export function recordChatOrderAuditEvent(record: ChatOrderAuditRecord): void {
     `${pactDisagreement ? ", pactDisagreement=true" : ""})`;
 
   try {
-    console.info("[lens:order]", JSON.stringify(payload));
+    // T-1890: keep full dev verbosity but route strictly through the structured Lens log bridge
+    // into unified logs.db instead of dumping unstructured JSON lines to journalctl stdout.
     pendingAuditLogs.push({
       event: "lens.delivery.order_audit",
       level: misplaced ? "warn" : "info",

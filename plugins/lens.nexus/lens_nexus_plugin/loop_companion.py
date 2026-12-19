@@ -76,9 +76,33 @@ def live_boot():
 
 
 def _worker_locked(state_dir):
-    uri = (state_dir / "worker.sqlite3").resolve().as_uri() + "?mode=rw"
+    worker_path = Path(state_dir) / "worker.sqlite3"
     try:
-        with closing(sqlite3.connect(uri, uri=True, timeout=0)) as conn:
+        from lens.plugin.data import open_relational_handle
+    except ImportError:
+        open_relational_handle = None
+    try:
+        if open_relational_handle is not None:
+            handle = open_relational_handle(
+                owner_plugin="lens.nexus",
+                slug="loops-worker",
+                tables=("lease",),
+                durability="rebuildable",
+                storage_class="transport",
+                retention="24h",
+                path_override=worker_path,
+            )
+            ctx = handle.connect(
+                mode="rw",
+                timeout=0.0,
+                isolation_level="",
+                journal_mode=None,
+                create=False,
+            )
+        else:
+            uri = worker_path.resolve().as_uri() + "?mode=rw"
+            ctx = closing(sqlite3.connect(uri, uri=True, timeout=0))  # standalone-companion-only
+        with ctx as conn:
             conn.execute("BEGIN IMMEDIATE")
     except sqlite3.OperationalError as err:
         return "locked" in str(err)
@@ -95,6 +119,11 @@ def companion_ready(state_dir):
             return False
         boot = json.loads(mark.read_text())["boot"]
         return bool(boot and _worker_locked(root) and boot == live_boot())
+    except FileNotFoundError:
+        # Normal state when the standalone companion is not installed/running
+        # (Lens uses the in-process fallback scheduler instead). Not an error.
+        logger.debug("[loops.companion.not_running] companion-ready.json absent in %s", root)
+        return False
     except (OSError, ValueError, KeyError, TypeError) as exc:
         err_kind = type(exc).__name__
         logger.warning("[loops.companion.probe_failed] companion_ready check failed (%s)", err_kind)
@@ -111,7 +140,29 @@ def supervise(state_dir, shutdown, *, probe=live_boot, worker_factory=FallbackLo
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     # One publisher per state directory, including while waiting for Nexus.
     # SQLite releases this lease on process death on all supported platforms.
-    with closing(sqlite3.connect(state_dir / "companion.sqlite3", timeout=0)) as lease:
+    try:
+        from lens.plugin.data import open_relational_handle
+    except ImportError:
+        open_relational_handle = None
+    if open_relational_handle is not None:
+        lease_handle = open_relational_handle(
+            owner_plugin="lens.nexus",
+            slug="loops-companion",
+            tables=("lease",),
+            durability="rebuildable",
+            storage_class="transport",
+            retention="24h",
+            path_override=state_dir / "companion.sqlite3",
+        )
+        lease_ctx = lease_handle.connect(
+            mode="rw",
+            timeout=0.0,
+            isolation_level="",
+            journal_mode=None,
+        )
+    else:
+        lease_ctx = closing(sqlite3.connect(state_dir / "companion.sqlite3", timeout=0))  # standalone-companion-only
+    with lease_ctx as lease:
         try:
             lease.execute("BEGIN IMMEDIATE")
         except sqlite3.OperationalError as error:

@@ -652,9 +652,11 @@ def table_shape(conn: Any, table: str) -> TableShape | None:
 
 @lru_cache(maxsize=None)
 def _reference(version: str) -> dict[str, TableShape]:
+    from lens.plugin.data import open_memory_sqlite
+
     objects = _LEGACY_OBJECTS if version == "v1" else CURRENT_OBJECTS
     tables = LEGACY_TABLES if version == "v1" else CURRENT_TABLES
-    mem = sqlite3.connect(":memory:")
+    mem = open_memory_sqlite(reason="comment_threads_v2_migration")
     try:
         for _kind, _name, sql in objects:
             mem.execute(sql)

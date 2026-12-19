@@ -558,9 +558,49 @@
       "violation": "invalid durability",
       "fix": "Set durability to \"product\" or \"rebuildable\""
     },
+    "dataStoreStorageClassInvalid": {
+      "violation": "invalid storageClass",
+      "fix": "Set storageClass to \"durable\", \"transport\", \"stream\", or \"cache\""
+    },
+    "dataStoreRetentionInvalid": {
+      "violation": "invalid retention",
+      "fix": "Set retention to \"keep\", \"14d\", \"24h\", or \"on_delivery\""
+    },
+    "dataStoreSchemaVersionInvalid": {
+      "violation": "invalid schemaVersion",
+      "fix": "Set schemaVersion to an integer >= 1"
+    },
+    "dataStoreSharedAccessInvalid": {
+      "violation": "invalid sharedAccess",
+      "fix": "Set sharedAccess to \"none\", \"read\", or \"read_write\""
+    },
+    "dataStoreTablesInvalid": {
+      "violation": "invalid tables declaration",
+      "fix": "Use an array of lowercase snake_case table names matching ^[a-z][a-z0-9_]{0,63}$"
+    },
     "dataStoreCollectionsInvalid": {
       "violation": "store must declare at least one collection",
       "fix": "Add one or more collection entries to data.stores[].collections"
+    },
+    "dataCollectionVectorDimInvalid": {
+      "violation": "invalid vectorDim",
+      "fix": "Set vectorDim to an integer between 1 and 4096"
+    },
+    "dataFilesArray": {
+      "violation": "data.files must be a JSON array",
+      "fix": "Provide an array of file declarations under data.files"
+    },
+    "dataFileObject": {
+      "violation": "file declaration must be an object",
+      "fix": "Use a JSON object for each entry in data.files"
+    },
+    "dataFileNameInvalid": {
+      "violation": "invalid storage file name",
+      "fix": "Use a lowercase file name matching ^[a-z][a-z0-9._-]{0,63}$"
+    },
+    "dataFileNameDuplicate": {
+      "violation": "duplicate storage file name",
+      "fix": "File names must be unique within data.files"
     },
     "dataCollectionObject": {
       "violation": "collection must be an object",

@@ -792,3 +792,27 @@ def test_nexus_plugin_registers_active_agent_inventory_seat(monkeypatch, tmp_pat
         assert any(plugin_id == "lens.nexus" for plugin_id, _ in agent_inventory.registered_providers())
     finally:
         agent_inventory.clear_providers()
+
+
+def test_nexus_loads_as_core_module_and_emits_structured_log(monkeypatch, tmp_path):
+    from lens import trace_context
+    from lens.plugin import loader as plugin_loader
+
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", "http://localhost:19999")
+    events = []
+    monkeypatch.setattr(
+        trace_context,
+        "emit_lens_nexus_event",
+        lambda event, **fields: events.append((event, fields)),
+    )
+    loaded = load_bundled_plugins(REPO_PLUGINS)
+    assert "lens.nexus" in plugin_loader.CORE_MODULE_PLUGIN_IDS
+    nexus_loaded = loaded.get("lens.nexus")
+    assert nexus_loaded is not None
+    assert nexus_loaded.is_core_module is True
+    assert any(
+        ev == "lens.core.module_loaded"
+        and (fields.get("data") or {}).get("moduleId") == "lens.nexus"
+        for ev, fields in events
+    )

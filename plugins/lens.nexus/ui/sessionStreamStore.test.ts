@@ -2986,8 +2986,9 @@ describe("NexusSessionStreamStore", () => {
     const beforeSettledSize = beforeBatched.settledRowRevisions.size;
     const beforeSeenSize = beforeBatched.seenSourceEvents.size;
 
+    const batchCount = Math.max(10, Math.min(400, SESSION_STREAM_ROW_LIMIT - 20));
     const mutations = [];
-    for (let i = 0; i < 400; i += 1) {
+    for (let i = 0; i < batchCount; i += 1) {
       const id = `batch-${i}`;
       mutations.push(
         {

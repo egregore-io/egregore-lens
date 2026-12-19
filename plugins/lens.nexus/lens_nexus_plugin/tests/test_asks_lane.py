@@ -241,3 +241,73 @@ def test_the_asks_store_is_bound_at_register_before_any_subscriber(bus, tmp_path
     _Watch(stream=None, emit=lambda e: None, binding=BINDING, asks=ledger).publish(
         {"kind": "frame", "frame": frame("acp.request", 1, **ITEM)})
     assert [r["state"] for r in ledger.list(0)["records"]] == ["open"]
+
+
+def test_subscriber_before_bind_upgrades_empty_default_store_and_still_refuses_explicit_rebind(bus, tmp_path):
+    """T-1876: Renderer subscribing to lens.nexus/asks before backend.register()
+    calls bind_store() must not leave the lane permanently stuck on the bus
+    default store (store_rebind). Explicit rebinds to a different file remain refused."""
+    from unittest.mock import patch
+    from lens.bus.registry import BusRefused
+
+    received = []
+    gaps = []
+    # Renderer subscribes FIRST (while lane is declared, before plugin bind_store runs).
+    bus.subscribe("lens.core", LANE_ASKS, received.append, on_gap=gaps.append)
+    assert bus.bound_store(LANE_ASKS) == bus.default_store_path("lens.nexus").resolve()
+
+    storage = tmp_path / "plugin-storage"
+    lanes = PluginLanes("lens.nexus", bus)
+    emitted = []
+    with patch("lens.trace_context.emit_lens_nexus_event", side_effect=lambda **kw: emitted.append(kw) or kw):
+        ledger = AsksLedger(storage / "asks.sqlite3", lanes)
+
+    assert bus.bound_store(LANE_ASKS) == (storage / "asks.sqlite3").resolve()
+    assert any(e["event"] == "lens.bus.store_bind_upgraded" and e["data"]["lane"] == LANE_ASKS for e in emitted)
+
+    # Publishing through the asks ledger commits to asks.sqlite3 and reaches the early subscriber.
+    _Watch(stream=None, emit=lambda e: None, binding=BINDING, asks=ledger).publish(
+        {"kind": "frame", "frame": frame("acp.request", 1, **ITEM)})
+    assert [r["state"] for r in ledger.list(0)["records"]] == ["open"]
+    assert len(received) == 1
+
+    # Rebinding an ALREADY explicitly bound store to a different file is still refused and logged.
+    emitted.clear()
+    with (
+        patch("lens.trace_context.emit_lens_nexus_event", side_effect=lambda **kw: emitted.append(kw) or kw),
+        pytest.raises(BusRefused) as err,
+    ):
+        lanes.bind_store(LANE_ASKS, tmp_path / "other.sqlite3")
+    assert err.value.reason == "store_rebind"
+    assert any(e["event"] == "lens.bus.store_rebind_refused" for e in emitted)
+
+
+def test_lanes_subscribe_waits_for_lazy_plugin_domain(monkeypatch):
+    """T-1876: LanesService.subscribe() ensures the lane's owning plugin domain
+    is loaded off the event loop before bus.subscribe() runs."""
+    import asyncio
+    from unittest.mock import MagicMock, patch
+    from lens.bus import commands as bus_commands
+
+    loaded_namespaces = []
+    fake_bus = MagicMock()
+    fake_bus.subscribe.return_value = (lambda: None, {"lane": LANE_ASKS, "headSeq": 0, "resync": False})
+
+    monkeypatch.setattr(bus_commands, "default_bus", lambda: fake_bus)
+    monkeypatch.setattr(
+        bus_commands,
+        "ensure_domain_loaded",
+        lambda ns: (loaded_namespaces.append(ns) or True),
+    )
+    svc = bus_commands.LanesService()
+    emitted = []
+    with patch("lens.trace_context.emit_lens_nexus_event", side_effect=lambda **kw: emitted.append(kw) or kw):
+        res = asyncio.run(
+            svc.subscribe(
+                bus_commands.SubscribeLaneArgs(channel_id="ch-1", lane=LANE_ASKS, plugin_id="lens.core"),
+                app_handle=MagicMock(),
+            )
+        )
+    assert res["ok"] is True
+    assert loaded_namespaces == ["nexus"]
+    assert any(e["event"] == "lens.bus.lane_subscribe_loaded_owner" for e in emitted)

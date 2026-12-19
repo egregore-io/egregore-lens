@@ -48,11 +48,13 @@ function host(production = false, showOpenDialog = async () => {
     }
     loadURL(url) {
       this.url = url;
+      this.loadCalls = (this.loadCalls || 0) + 1;
       return loading.then(() => this.commitDocument(url));
     }
     loadFile(file, options) {
       this.file = file;
       this.options = options;
+      this.loadCalls = (this.loadCalls || 0) + 1;
       return loading.then(() => this.commitDocument(pathToFileURL(file).href));
     }
     isDestroyed() {
@@ -109,6 +111,16 @@ function host(production = false, showOpenDialog = async () => {
       exportSlidesPdf() {
         throw new Error("must not export slides");
       },
+    },
+    "./nexusSupervisor.cjs": {
+      createNexusSupervisor: () => ({
+        start: async () => ({ state: "disabled", ownership: "none" }),
+        stop: async () => ({ forced: false, alreadyExited: true }),
+        restart: async () => ({ state: "disabled", ownership: "none" }),
+        checkHealth: async () => ({ state: "disabled", ownership: "none" }),
+        isRunning: () => false,
+        getStatus: () => ({ state: "disabled", ownership: "none" }),
+      }),
     },
     "node:child_process": {
       spawn() {
@@ -429,4 +441,36 @@ test("initial Electron window follows system light/dark fallback and syncs via l
     () => setAppearance({ sender: win.webContents, senderFrame: { url: "https://evil.example" } }, { theme: "light", backgroundColor: "#ffffff" }),
     /Only the Lens window can set window appearance/,
   );
+});
+
+test("render-process-gone auto-reloads crashed windows with crash-loop guard and ignores clean-exit", async () => {
+  const h = host(false);
+  h.triggerReady();
+  h.resolveLoad();
+  await Promise.resolve();
+  const win = h.windows[0];
+  assert.equal(win.loadCalls, 1);
+
+  // clean-exit must NOT trigger an auto-reload.
+  win.webContents.emit("render-process-gone", {}, { reason: "clean-exit", exitCode: 0 });
+  await Promise.resolve();
+  assert.equal(win.loadCalls, 1);
+
+  // Up to 3 crashes in the window trigger auto-reload of the pinned app entry.
+  win.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 134 });
+  await Promise.resolve();
+  assert.equal(win.loadCalls, 2);
+
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 11 });
+  await Promise.resolve();
+  assert.equal(win.loadCalls, 3);
+
+  win.webContents.emit("render-process-gone", {}, { reason: "killed", exitCode: 9 });
+  await Promise.resolve();
+  assert.equal(win.loadCalls, 4);
+
+  // 4th crash within 60s is suppressed to prevent an infinite reload loop.
+  win.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 134 });
+  await Promise.resolve();
+  assert.equal(win.loadCalls, 4);
 });

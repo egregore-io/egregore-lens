@@ -45,17 +45,25 @@ def _match_project_entry(projects: list[dict[str, Any]], hint: str) -> dict[str,
         if str(p.get("id") or "") == needle:
             return p
     folded = needle.casefold()
-    active_matches = [
+    all_matches = [
         p for p in projects
         if str(p.get("name") or "").strip().casefold() == folded
-        and str(p.get("status") or "active") == "active"
     ]
-    if active_matches:
+    if not all_matches:
+        return None
+    active_matches = [
+        p for p in all_matches
+        if str(p.get("status") or "active").strip().lower() == "active"
+    ]
+    if len(active_matches) == 1:
         return active_matches[0]
-    for p in projects:
-        if str(p.get("name") or "").strip().casefold() == folded:
-            return p
-    return None
+    if len(active_matches) > 1:
+        ids = ", ".join(str(p.get("id") or "") for p in active_matches)
+        raise CliError(f"ambiguous project name {needle!r}; specify one of these project IDs: {ids}")
+    if len(all_matches) == 1:
+        return all_matches[0]
+    ids = ", ".join(str(p.get("id") or "") for p in all_matches)
+    raise CliError(f"ambiguous project name {needle!r}; specify one of these project IDs: {ids}")
 
 
 async def _resolve_ticket_project(
@@ -63,10 +71,12 @@ async def _resolve_ticket_project(
     explicit_project: str,
     env: Mapping[str, str] | None = None,
 ) -> tuple[str, str]:
-    """Resolve (egregoreProjectId, project_display_name) for CLI ticket creation (T-1673).
+    """Resolve (egregoreProjectId, project_display_name) for CLI ticket creation (T-1673 / T-1879).
 
     Precedence:
-      1. Explicit `--project` (matched by id or name against `projects.list_projects`).
+      1. Explicit `--project` (matched by id or unambiguous name against `projects.list_projects`).
+         Ambiguous names, unknown values, or lookup failures raise :class:`CliError` so
+         display names never leak into persisted `project_id` fields.
       2. Caller's environment (`LENS_PROJECT_ID`, `LENS_PROJECT`, `NEXUS_PROJECT`).
       3. Empty `("", "")` when no project can be determined (caller notifies on stderr).
     """
@@ -83,16 +93,22 @@ async def _resolve_ticket_project(
     projects: list[dict[str, Any]] = []
     try:
         listed = await client.invoke("projects.list_projects", {})
-        if isinstance(listed, dict) and isinstance(listed.get("projects"), list):
-            projects = [p for p in listed["projects"] if isinstance(p, dict)]
-    except Exception:
-        projects = []
+        if not isinstance(listed, dict) or not isinstance(listed.get("projects"), list):
+            raise CliError("project list lookup returned an invalid response")
+        projects = [p for p in listed["projects"] if isinstance(p, dict)]
+    except CliError:
+        raise
+    except Exception as exc:
+        target = explicit_hint or env_hints[0]
+        raise CliError(
+            f"could not resolve project {target!r}: projects.list_projects failed ({type(exc).__name__}: {exc})"
+        ) from exc
 
     if explicit_hint:
         matched = _match_project_entry(projects, explicit_hint)
-        if matched is not None:
-            return str(matched.get("id") or ""), str(matched.get("name") or "")
-        return explicit_hint, explicit_hint
+        if matched is None:
+            raise CliError(f"no project with id or name {explicit_hint!r}")
+        return str(matched.get("id") or ""), str(matched.get("name") or "")
 
     for hint in env_hints:
         matched = _match_project_entry(projects, hint)

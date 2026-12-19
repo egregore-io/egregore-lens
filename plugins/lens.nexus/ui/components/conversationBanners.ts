@@ -60,7 +60,12 @@ export function formatLoadErrorBanner(
   message: string,
   detail: string | null | undefined,
 ): { message: string; detail: string | null } {
-  const trimmedDetail = detail?.trim() ?? "";
+  const rawDetail = detail?.trim() ?? "";
+  // Never surface raw GatewayError (HTTP 400: invalid_cursor) wire diagnostics
+  // directly to the user; logs carry the exact failure detail.
+  const trimmedDetail = /gatewayerror\s*\(\s*http\s+\d+/i.test(rawDetail)
+    ? "Saved history could not be loaded right now."
+    : rawDetail;
   if (
     !trimmedDetail ||
     normalizeBannerText(trimmedDetail) === normalizeBannerText(message)

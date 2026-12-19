@@ -5,6 +5,7 @@ import {
 } from "@/runtime/mobile";
 import "@/ui/design/foundations/tokens.css";
 import "./mobile.css";
+import { decodeBase64BytesOrThrow } from "@/lib/base64";
 import { installPhoneViewport } from "./phoneViewport";
 
 /** How long "Connected" stays up after the phone recovers on its own. */
@@ -28,11 +29,7 @@ export function connectionText(detail: MobileConnectionDetail, now = Date.now())
 }
 
 function b64urlToBytes(input: string): Uint8Array {
-  const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
-  const raw = atob(padded);
-  const out = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
-  return out;
+  return decodeBase64BytesOrThrow(input, "mobile.passkey_b64url", { urlSafe: true });
 }
 
 function bytesToB64url(buffer: ArrayBuffer): string {

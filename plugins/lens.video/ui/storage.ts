@@ -70,7 +70,20 @@ const CHUNK = 96 * 1024;
 const LIMIT = 128 * 1024 * 1024;
 
 function decode(data: string) {
-  const raw = atob(data);
+  const cleaned = data.replace(/\s+/g, "");
+  const rem = cleaned.length % 4;
+  if (rem === 1) {
+    throw new Error(`Invalid base64 video media chunk (len=${data.length})`);
+  }
+  const padded = rem === 0 ? cleaned : cleaned + "=".repeat(4 - rem);
+  let raw: string;
+  try {
+    raw = atob(padded);
+  } catch (error) {
+    throw new Error(
+      `Invalid base64 video media chunk (len=${data.length}): ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
   return bytes;

@@ -77,11 +77,46 @@ class FallbackLoopService:
         self.runner = runner
         self.clock = clock
         self.db = self.state_dir / "schedule.sqlite3"
+        self._schedule_handle = None
+        self._worker_handle = None
+        try:
+            from lens.plugin.data import open_relational_handle
+        except ImportError:
+            # Standalone systemd loops-companion runs under `python -I` outside Lens.
+            open_relational_handle = None
+        if open_relational_handle is not None:
+            self._schedule_handle = open_relational_handle(
+                owner_plugin="lens.nexus",
+                slug="loops-schedule",
+                tables=("jobs", "history"),
+                durability="product",
+                storage_class="durable",
+                retention="keep",
+                path_override=self.db,
+            )
+            self._worker_handle = open_relational_handle(
+                owner_plugin="lens.nexus",
+                slug="loops-worker",
+                tables=("lease",),
+                durability="rebuildable",
+                storage_class="transport",
+                retention="24h",
+                path_override=self.state_dir / "worker.sqlite3",
+            )
 
     @contextmanager
     def _transaction(self):
-        self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with closing(sqlite3.connect(self.db, timeout=20)) as db:
+        if self._schedule_handle is not None:
+            ctx = self._schedule_handle.connect(
+                mode="rw",
+                timeout=20.0,
+                isolation_level="",
+                journal_mode=None,
+            )
+        else:
+            self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            ctx = closing(sqlite3.connect(self.db, timeout=20))  # standalone-companion-only
+        with ctx as db:
             db.row_factory = sqlite3.Row
             db.executescript(_STATE)
             db.execute("BEGIN IMMEDIATE")
@@ -265,7 +300,16 @@ class FallbackLoopService:
         """Run only from the process whose lifetime is tied to the Nexus daemon."""
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         running = {}
-        with closing(sqlite3.connect(self.state_dir / "worker.sqlite3", timeout=0)) as owner:
+        if self._worker_handle is not None:
+            owner_ctx = self._worker_handle.connect(
+                mode="rw",
+                timeout=0.0,
+                isolation_level="",
+                journal_mode=None,
+            )
+        else:
+            owner_ctx = closing(sqlite3.connect(self.state_dir / "worker.sqlite3", timeout=0))  # standalone-companion-only
+        with owner_ctx as owner:
             while not stop_event.is_set():
                 try:
                     owner.execute("BEGIN IMMEDIATE")

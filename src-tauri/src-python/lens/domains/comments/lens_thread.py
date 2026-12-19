@@ -664,9 +664,27 @@ def main(argv: list[str] | None = None) -> int:
         home = (args.home or resolve_lens_data_home()).expanduser()
         if args.command == "reply":
             return _send_reply_via_lens(home, args)
+        from lens.plugin.data import open_relational_handle
+
         path = home / "cache" / "ui-cache.sqlite3"
-        uri = path.absolute().as_uri() + ("?mode=rw" if writes else "?mode=ro")
-        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn:
+        handle = open_relational_handle(
+            owner_plugin="core",
+            slug="ui-cache",
+            tables=("comment_threads", "comment_entries"),
+            durability="product",
+            storage_class="durable",
+            retention="keep",
+            path_override=path,
+        )
+        with closing(
+            handle.open(
+                mode="rw" if writes else "ro",
+                timeout=10.0,
+                isolation_level="",
+                journal_mode=None,
+                create=False,
+            )
+        ) as conn:
             if writes:
                 board_lane.ensure_out_of_process_schema(conn)
             with conn:

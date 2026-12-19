@@ -81,6 +81,7 @@ import {
   createNexusSessionModelProfile,
   type NexusConversationRow,
 } from "../chatContract";
+import { SESSION_STREAM_ROW_LIMIT } from "../sessionStreamStore";
 import {
   buildNexusSessionHistoryAddOn,
   resolveSessionHistoryCapabilities,
@@ -88,7 +89,7 @@ import {
 } from "../sessionHistory";
 import { EMPTY_SESSION_MODEL_SNAPSHOT, nativeSwitchSettled } from "../sessionModelState";
 import { AgentBrief } from "../agentBrief";
-import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
+import { runtimeFrameArrival, useRuntimeSnapshot } from "../useRuntimeSnapshot";
 import { createRuntimeReportState } from "../runtimeReportState";
 import { normalizeFleetModelReport } from "../runtimeTelemetry";
 import type { RuntimeSnapshotRow } from "../runtimeSnapshot";
@@ -1757,7 +1758,7 @@ function makeLiveConversation(ui: NexusUi) {
       ui.agentLifecycle?.reconcileCanonicalRuntimes(
         expectedRuntimeGateway,
         [runtimeSnapshot.runtime],
-        { source: "watch", watchWitnessId: lifecycleWatchWitnessId },
+        { source: "watch", watchWitnessId: lifecycleWatchWitnessId, observedAt: runtimeFrameArrival(runtimeSnapshot.runtime) },
       );
     }, [
       expectedRuntimeGateway,
@@ -3688,6 +3689,10 @@ function makeLiveConversation(ui: NexusUi) {
       mode === "session"
         ? (sessionAuthority?.sessionId ?? laneMember?.sessionId ?? target)
         : `${mode}:${target}`;
+    const auditFrameKey = useSurfaceFrameKey();
+    const auditViewerId =
+      auditFrameKey ??
+      `${frameUnderAppHeader === false ? "side" : "main"}:${conversationIdentity?.surfaceId ?? `${mode}:${target}`}`;
     const prevShowingCachedRef = useRef(showingCachedHistory);
     useEffect(() => {
       const wasCached = prevShowingCachedRef.current;
@@ -3696,12 +3701,14 @@ function makeLiveConversation(ui: NexusUi) {
       const isReload = wasCached && !showingCachedHistory;
       ui.orderAuditor.observe(transcriptRows, {
         session: auditSessionId,
+        viewerId: auditViewerId,
         harness: laneMember?.agent ?? null,
         deliveryEvents: streamSnapshot.deliveryEvents,
         isReload,
       });
     }, [
       auditSessionId,
+      auditViewerId,
       laneMember?.agent,
       showingCachedHistory,
       streamSnapshot.deliveryEvents,
@@ -4178,9 +4185,23 @@ function makeLiveConversation(ui: NexusUi) {
             ? {
                 pagination: {
                   hasBefore: streamSnapshot.hasBefore,
+                  hasAfter: streamSnapshot.hasAfter,
+                  // Never auto-fill while pinned once the store is already detached
+                  // from the tail (`hasAfter`) or one more 80-record page would
+                  // exceed SESSION_STREAM_ROW_LIMIT and evict visible bottom rows.
+                  canAutoFillBefore:
+                    !streamSnapshot.hasAfter &&
+                    streamSnapshot.rows.size + 80 <= SESSION_STREAM_ROW_LIMIT,
                   loadingBefore: streamSnapshot.loadingBefore,
                   loadBefore: () =>
-                    ui.loadEarlierSessionPage(target, sessionAuthority),
+                    ui
+                      .loadEarlierSessionPage(target, sessionAuthority)
+                      .catch(() => {
+                        // loadEarlierSessionPage already logs the failure and publishes
+                        // to subscribeSessionHistory (Conversation's single load-error
+                        // banner); swallow here so LensMessageView never stacks a second
+                        // duplicate inline banner on mobile.
+                      }),
                 },
               }
             : mode === "thread" && laneGateway && laneSnapshot && laneSnapshot.state !== "empty"

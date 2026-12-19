@@ -5061,7 +5061,15 @@ export interface RuntimeLogAppendRendererEventsResult {
   path: string;
 }
 
-export type RuntimePerfMarkKind = "cold_open" | "chat_switch" | "refresh";
+export type RuntimePerfMarkKind =
+  | "cold_open"
+  | "chat_switch"
+  | "refresh"
+  | "pane_first_paint"
+  | "interaction_paint"
+  | "history_load"
+  | "lifecycle_ready"
+  | "ui_stall";
 
 export interface RuntimeLogPerfMarkEntry {
   schemaVersion: 1;
@@ -5072,6 +5080,9 @@ export interface RuntimeLogPerfMarkEntry {
   within_target: boolean;
   source?: string;
   renderer?: string;
+  trace_id?: string;
+  agent?: string;
+  session_id?: string;
   details?: Record<string, unknown>;
 }
 

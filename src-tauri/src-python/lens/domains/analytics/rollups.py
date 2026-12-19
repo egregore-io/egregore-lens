@@ -211,16 +211,30 @@ def _unlink_corrupt_rollup(path: Path) -> None:
 
 
 def _open_rollup_rw(path: Path) -> sqlite3.Connection | None:
+    from lens.plugin.data import open_relational_handle
+
     if not _ensure_private_rollup_file(path):
         return None
+    handle = open_relational_handle(
+        owner_plugin="lens.analytics",
+        slug="rollups",
+        tables=("rollup_meta",),
+        durability="rebuildable",
+        storage_class="cache",
+        retention="14d",
+        path_override=Path(path),
+    )
     for attempt in range(2):
         conn: sqlite3.Connection | None = None
         try:
-            conn = sqlite3.connect(str(path), timeout=2.0)
+            conn = handle.open(
+                mode="rw",
+                timeout=2.0,
+                isolation_level="",
+                synchronous="NORMAL",
+                journal_mode="WAL",
+            )
             conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode = WAL")
-            conn.execute("PRAGMA synchronous = NORMAL")
-            conn.execute("PRAGMA busy_timeout = 2000")
             conn.executescript(_SCHEMA_SQL)
             return conn
         except sqlite3.DatabaseError:

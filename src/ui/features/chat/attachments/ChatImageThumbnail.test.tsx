@@ -57,4 +57,27 @@ describe("ChatImageThumbnail", () => {
       "data:image/png;base64,abc123",
     );
   });
+
+  it("shows 'Image no longer available' instead of an error when a pruned attachment is missing", async () => {
+    const readImageDataUrl = vi.fn().mockRejectedValue(new Error("ENOENT: no such file or directory"));
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: {
+        readImageDataUrl,
+      },
+    });
+
+    render(
+      <ChatImageThumbnail
+        image={{
+          label: "old-screenshot.png",
+          localPath: "/home/me/.local/state/lens/attachments/old-screenshot.png",
+          mimeType: "image/png",
+        }}
+      />,
+    );
+
+    expect(await screen.findByText("Image no longer available")).toBeTruthy();
+    expect(screen.queryByAltText("old-screenshot.png")).toBeNull();
+  });
 });

@@ -122,32 +122,42 @@ class ChannelHistoryStore:
         self,
         directory: Path,
         *,
+        host_data: Any = None,
         max_messages_per_channel: int = CHANNEL_HISTORY_LIMIT,
         max_channels_per_viewer: int = CHANNEL_CAPACITY,
         max_viewers: int = VIEWER_CAPACITY,
     ):
+        from lens.plugin.data import open_relational_handle
+
         self.path = directory / "channel-history.sqlite3"
         self.max_messages_per_channel = max(1, int(max_messages_per_channel))
         self.max_channels_per_viewer = max(1, int(max_channels_per_viewer))
         self.max_viewers = max(1, int(max_viewers))
+        self._handle = open_relational_handle(
+            owner_plugin="lens.nexus",
+            slug="channel-history",
+            tables=("channel_history_meta", "channel_history_messages"),
+            durability="rebuildable",
+            storage_class="cache",
+            retention="14d",
+            host_data=host_data,
+            path_override=self.path,
+        )
 
     @contextmanager
     def _db(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            os.close(descriptor)
-        st = os.stat(self.path)
-        db_key = (str(self.path), st.st_dev, st.st_ino)
-        connection = sqlite3.connect(self.path, timeout=2, isolation_level=None)
+        connection = self._handle.open(
+            mode="rw",
+            timeout=2.0,
+            isolation_level=None,
+            synchronous="NORMAL",
+            journal_mode=None,
+        )
+        db_key = self._handle.stat_key()
         try:
             # Rebuildable local display cache: NORMAL is WAL-safe and avoids a
             # full disk fsync on every channel sync.
-            connection.execute("PRAGMA synchronous=NORMAL")
-            if db_key not in _INITIALIZED_DBS:
+            if db_key is None or db_key not in _INITIALIZED_DBS:
                 connection.execute("PRAGMA journal_mode=WAL")
                 connection.execute(
                     """CREATE TABLE IF NOT EXISTS channel_history_meta (

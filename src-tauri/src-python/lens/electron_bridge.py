@@ -59,8 +59,9 @@ _STDOUT_LOCK = threading.Lock()
 # Trim after either one large response (>= 512 KiB) or cumulative medium
 # responses (>= 4 MiB), throttled to at most once every 30 seconds.
 _TRIM_RESPONSE_MIN_CHARS = 512 * 1024
-_TRIM_CUMULATIVE_MIN_CHARS = 4 * 1024 * 1024
+_TRIM_CUMULATIVE_MIN_CHARS = 2 * 1024 * 1024
 _ALLOCATOR_TRIM_INTERVAL_S = 30.0
+_PERIODIC_MEMORY_HYGIENE_INTERVAL_S = 60.0
 _TRIM_LOCK = threading.Lock()
 _TRIM_PENDING = False
 _CHARS_SINCE_TRIM = 0
@@ -189,22 +190,35 @@ async def _invoke_response(
     try:
         result = await dispatch(command, args, app_handle)
         elapsed_ms = int((time.monotonic() - started) * 1000)
-        if elapsed_ms >= SLOW_INVOKE_THRESHOLD_MS and not command.startswith("logs."):
-            logger.warning(
-                "Slow Electron bridge command: %s (%dms trace_id=%s)",
-                command,
-                elapsed_ms,
-                trace_id,
-            )
+        if not command.startswith("logs."):
+            is_slow = elapsed_ms >= SLOW_INVOKE_THRESHOLD_MS
             emit_lens_nexus_event(
-                event="lens.bridge.invoke_slow",
-                level="warn",
-                summary=f"{command} took {elapsed_ms}ms",
+                event="lens.bridge.invoke",
+                level="warn" if is_slow else "info",
+                component="lens.bridge",
+                summary=f"{command} ok ({elapsed_ms}ms)",
                 outcome="ok",
                 trace_id=trace_id,
                 duration_ms=elapsed_ms,
-                data={"command": command},
+                data={"command": command, "slow": is_slow},
             )
+            if is_slow:
+                logger.warning(
+                    "Slow Electron bridge command: %s (%dms trace_id=%s)",
+                    command,
+                    elapsed_ms,
+                    trace_id,
+                )
+                emit_lens_nexus_event(
+                    event="lens.bridge.invoke_slow",
+                    level="warn",
+                    component="lens.bridge",
+                    summary=f"{command} took {elapsed_ms}ms",
+                    outcome="ok",
+                    trace_id=trace_id,
+                    duration_ms=elapsed_ms,
+                    data={"command": command},
+                )
         response: dict[str, Any] = {
             "type": "response",
             "id": request_id,
@@ -222,6 +236,7 @@ async def _invoke_response(
             emit_lens_nexus_event(
                 event="lens.bridge.invoke_error",
                 level="error",
+                component="lens.bridge",
                 summary=f"{command} failed: {exc}",
                 outcome="fail",
                 trace_id=trace_id,
@@ -229,7 +244,7 @@ async def _invoke_response(
                 error={
                     "kind": type(exc).__name__,
                     "code": _error_code(exc),
-                    "message": str(exc),
+                    "message": str(exc) or type(exc).__name__,
                 },
                 data={"command": command},
             )
@@ -308,9 +323,15 @@ class InvokeScheduler:
             emit_lens_nexus_event(
                 event="lens.bridge.queue_full",
                 level="error",
+                component="lens.bridge",
                 summary=f"invoke queue full ({self._queue.qsize()}) rejecting {message.get('command')}",
                 outcome="fail",
                 trace_id=sanitize_trace_id(message.get("traceId") or message.get("trace_id")),
+                error={
+                    "kind": "QueueFull",
+                    "code": "BRIDGE_QUEUE_FULL",
+                    "message": f"invoke queue full ({self._queue.qsize()})",
+                },
                 data={
                     "command": str(message.get("command") or ""),
                     "active": self._max_concurrency,
@@ -447,10 +468,16 @@ class InvokeScheduler:
         emit_lens_nexus_event(
             event="lens.bridge.invoke_timeout",
             level="error",
+            component="lens.bridge",
             summary=f"{command} timed out after {self._timeout_seconds:g}s",
             outcome="timeout",
             trace_id=trace_id,
             duration_ms=int(self._timeout_seconds * 1000),
+            error={
+                "kind": "TimeoutError",
+                "code": "INVOKE_TIMEOUT",
+                "message": f"{command} timed out after {self._timeout_seconds:g}s",
+            },
             data={"command": command, "queued": self._queue.qsize()},
         )
         return _error_response(
@@ -534,6 +561,63 @@ async def read_stdin(app_handle: ElectronAppHandle) -> None:
         await scheduler.close()
 
 
+async def _run_memory_hygiene_tick() -> dict[str, Any]:
+    """Run one periodic memory hygiene pass and emit structured diagnostics (T-1874)."""
+    from lens.runtime.memory_trim import current_rss_bytes, maybe_trim_allocator_if_rss_high
+    from lens.trace_context import emit_lens_nexus_event
+
+    evicted = 0
+    trimmed = False
+    try:
+        tsi = sys.modules.get("lens.domains.projects.ticket_search_index")
+        if tsi is not None and hasattr(tsi, "evict_idle_ticket_search_caches"):
+            evicted = int(await asyncio.to_thread(tsi.evict_idle_ticket_search_caches) or 0)
+        trimmed = bool(await asyncio.to_thread(maybe_trim_allocator_if_rss_high))
+        rss_bytes = current_rss_bytes()
+        rss_mb = round(rss_bytes / (1024 * 1024), 1) if rss_bytes is not None else None
+        result = {
+            "evicted_ticket_search_caches": evicted,
+            "allocator_trimmed": trimmed,
+            "rss_mb": rss_mb,
+            "interval_s": _PERIODIC_MEMORY_HYGIENE_INTERVAL_S,
+        }
+        emit_lens_nexus_event(
+            event="lens.memory.hygiene_tick",
+            summary=(
+                f"Periodic memory hygiene tick: evicted={evicted}, "
+                f"trimmed={trimmed}, rss_mb={rss_mb}"
+            ),
+            level="info",
+            component="lens.memory",
+            outcome="ok",
+            data=result,
+        )
+        return result
+    except Exception as exc:  # noqa: BLE001 - log and survive periodic hygiene errors
+        logger.warning("[electron-bridge] periodic memory hygiene failed", exc_info=True)
+        try:
+            emit_lens_nexus_event(
+                event="lens.memory.hygiene_tick",
+                summary=f"Periodic memory hygiene failed: {type(exc).__name__}: {exc}",
+                level="warn",
+                component="lens.memory",
+                outcome="fail",
+                error=f"{type(exc).__name__}: {exc}",
+                data={
+                    "evicted_ticket_search_caches": evicted,
+                    "allocator_trimmed": trimmed,
+                    "interval_s": _PERIODIC_MEMORY_HYGIENE_INTERVAL_S,
+                },
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        return {
+            "evicted_ticket_search_caches": evicted,
+            "allocator_trimmed": trimmed,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+
 async def main() -> None:
     from lens.runtime.app import construct_services_fast
     from lens.runtime.command import _REGISTRY, ensure_domain_loaded
@@ -569,8 +653,14 @@ async def main() -> None:
     stdin_task = asyncio.create_task(read_stdin(app_handle), name="electron-bridge-stdin")
 
     async def _deferred_startup() -> None:
-        # Yield once so immediate first-paint RPCs get the event loop first.
-        await asyncio.sleep(0)
+        # T-1875: Give Chromium's renderer a brief quiet window to parse & paint first
+        # frame before background Python domain imports & BoardScheduler compete for CPU.
+        # Any RPC arriving earlier still loads its own domain on-demand immediately.
+        warmup_delay_s = _positive_float_env("LENS_BRIDGE_WARMUP_DELAY_S", 1.2)
+        if os.getenv("LENS_BRIDGE_WARMUP_DELAY_S", "").strip() == "0":
+            warmup_delay_s = 0.0
+        await asyncio.sleep(warmup_delay_s)
+        warmup_started = time.monotonic()
         failed_warmup: list[str] = []
         for domain in warmup_domains:
             try:
@@ -601,8 +691,39 @@ async def main() -> None:
             logger.warning("[electron-bridge] could not seed default team-rules.md", exc_info=True)
         await _start_comment_reply_door(app_handle)
         await _start_mcp_hub_providers(app_handle)
+        warmup_ms = round((time.monotonic() - warmup_started) * 1000.0, 1)
+        try:
+            from lens.trace_context import emit_lens_nexus_event
+
+            emit_lens_nexus_event(
+                event="lens.bridge.deferred_warmup",
+                summary=(
+                    f"Deferred bridge warmup complete in {warmup_ms:.0f}ms "
+                    f"(delay={warmup_delay_s:.1f}s, domains={len(warmup_domains)}, retries={len(failed_warmup)})"
+                ),
+                level="info",
+                component="lens.electron_bridge",
+                outcome="ok",
+                duration_ms=warmup_ms,
+                data={
+                    "delay_s": warmup_delay_s,
+                    "domain_count": len(warmup_domains),
+                    "retry_count": len(failed_warmup),
+                    "duration_ms": warmup_ms,
+                },
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     startup_task = asyncio.create_task(_deferred_startup(), name="electron-bridge-startup")
+
+    async def _periodic_memory_hygiene() -> None:
+        """Periodically evict idle backend caches and return freed glibc arenas to Linux (T-1874)."""
+        while True:
+            await asyncio.sleep(_PERIODIC_MEMORY_HYGIENE_INTERVAL_S)
+            await _run_memory_hygiene_tick()
+
+    hygiene_task = asyncio.create_task(_periodic_memory_hygiene(), name="electron-bridge-memory-hygiene")
     installed_signals: list[int] = []
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
@@ -615,12 +736,13 @@ async def main() -> None:
     except asyncio.CancelledError:
         logger.info("[electron-bridge] shutdown signal received; draining providers")
     finally:
-        if not startup_task.done():
-            startup_task.cancel()
-            try:
-                await startup_task
-            except (asyncio.CancelledError, Exception):
-                pass
+        for bg_task in (hygiene_task, startup_task):
+            if not bg_task.done():
+                bg_task.cancel()
+                try:
+                    await bg_task
+                except (asyncio.CancelledError, Exception):
+                    pass
         for sig in installed_signals:
             try:
                 loop.remove_signal_handler(sig)

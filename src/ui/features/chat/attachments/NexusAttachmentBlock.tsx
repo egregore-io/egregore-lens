@@ -117,9 +117,12 @@ function NexusAttachmentCard({
   const sourceAgent = useContext(ChatFileSourceAgentContext);
   const openGallery = useChatImageGalleryOpener();
   const [src, setSrc] = useState<string | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  const isImage = isGalleryAttachment(attachment);
   useEffect(() => {
     let cancelled = false;
     setSrc(null);
+    setUnavailable(false);
     if (!attachment.thumbPath) return;
     const bridge =
       typeof window !== "undefined" ? window.lensElectron : undefined;
@@ -127,13 +130,17 @@ function NexusAttachmentCard({
     bridge
       .readToolImageThumbnail(attachment.thumbPath)
       .then((dataUrl) => {
-        if (!cancelled && dataUrl.startsWith("data:image/")) setSrc(dataUrl);
+        if (cancelled) return;
+        if (dataUrl.startsWith("data:image/")) setSrc(dataUrl);
+        else if (isImage) setUnavailable(true);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled && isImage) setUnavailable(true);
+      });
     return () => {
       cancelled = true;
     };
-  }, [attachment.thumbPath]);
+  }, [attachment.thumbPath, isImage]);
 
   const chipLabel = formatAttachmentChip(attachment);
 
@@ -145,7 +152,7 @@ function NexusAttachmentCard({
       onClick={(event) => {
         event.preventDefault();
         // T-1619: an image opens the conversation's gallery; other files open in the editor.
-        if (!isGalleryAttachment(attachment)) {
+        if (!isImage) {
           openChatFileInRail(attachment.path, { sourceAgent });
           return;
         }
@@ -163,8 +170,16 @@ function NexusAttachmentCard({
           alt={attachment.label}
           className="lens-chat-user-media-thumb"
           loading="lazy"
+          onError={() => {
+            setSrc(null);
+            if (isImage) setUnavailable(true);
+          }}
           src={src}
         />
+      ) : unavailable ? (
+        <span className="lens-chat-user-media-placeholder lens-chat-user-media-unavailable" role="status">
+          Image no longer available
+        </span>
       ) : (
         <span className="lens-chat-attachment-file-chip">{chipLabel}</span>
       )}

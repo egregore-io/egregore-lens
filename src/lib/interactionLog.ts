@@ -156,13 +156,34 @@ function toPersistedEntry(entry: InteractionEntry): PersistedInteractionEntry {
   };
 }
 
-function sanitizeDetails(details: Record<string, unknown>): Record<string, unknown> | undefined {
+const REDACTED_INTERACTION_KEYS = new Set(["text", "title"]);
+
+function stripSensitiveInteractionFields(value: unknown, depth = 0): unknown {
+  if (depth > 6 || value === null || value === undefined || typeof value !== "object") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => stripSensitiveInteractionFields(item, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (REDACTED_INTERACTION_KEYS.has(k.toLowerCase())) continue;
+    out[k] = stripSensitiveInteractionFields(v, depth + 1);
+  }
+  return out;
+}
+
+export function sanitizeInteractionDetails(details: Record<string, unknown>): Record<string, unknown> | undefined {
   const json = safeJson(details);
   try {
-    return JSON.parse(json) as Record<string, unknown>;
+    return stripSensitiveInteractionFields(JSON.parse(json)) as Record<string, unknown>;
   } catch {
     return { value: String(details) };
   }
+}
+
+function sanitizeDetails(details: Record<string, unknown>): Record<string, unknown> | undefined {
+  return sanitizeInteractionDetails(details);
 }
 
 function stringDetail(details: Record<string, unknown>, key: string): string | undefined {
@@ -233,10 +254,8 @@ function describeElement(target: Element | null): Record<string, unknown> {
     .join(" ");
   return {
     tag: actionable.tagName.toLowerCase(),
-    text: (actionable.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60) || undefined,
     role: actionable.getAttribute("role") ?? undefined,
     label: actionable.getAttribute("aria-label") ?? undefined,
-    title: actionable.getAttribute("title") ?? undefined,
     testid: actionable.getAttribute("data-testid") ?? undefined,
     paneId: actionable.getAttribute("data-pane-id") ?? undefined,
     surfaceId: actionable.getAttribute("data-surface-id") ?? undefined,

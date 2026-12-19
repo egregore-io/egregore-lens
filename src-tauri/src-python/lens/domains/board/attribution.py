@@ -1061,10 +1061,32 @@ def legacy_oacpbp(
         f"Naming tip: branch '{branch}' does not match <type>/t<id>-<slug>-<agent> "
         f"(suggested: {suggested}) so Action Board auto-links your worktree, branch, and commits."
     )
-    # Record a non-blocking inbox notice for the agent when agent_id is present (never blocks).
+    # Route branch_naming telemetry as a structured, correlated Lens log bridge event into logs.db (T-1890).
     clean_recipient = (agent_id or agent_name or "").strip()
+    try:
+        from lens.trace_context import emit_lens_nexus_event
+
+        emit_lens_nexus_event(
+            event="lens.board.branch_naming",
+            summary=text,
+            level="info",
+            component="lens.board",
+            outcome="ok",
+            agent=clean_recipient or None,
+            session_id=session_id or None,
+            data={
+                "trigger": "R1",
+                "branch": branch,
+                "suggested": suggested,
+                "ticket_id": None if ticket_id in ("", "_") else ticket_id,
+                "ticket_ref": ticket_ref or None,
+            },
+        )
+    except Exception:
+        pass
+    # Record at most one non-blocking inbox notice per (recipient, branch) so identical DMs do not repeat hourly.
     if clean_recipient:
-        delivery_key = f"r1:{session_id or '_'}:{ticket_id or '_'}:{branch}:{ts_ms // REMINDER_RATE_LIMIT_MS}"
+        delivery_key = f"r1:{clean_recipient}:{branch}"
         conn.execute(
             """
             INSERT OR IGNORE INTO board_inbox_messages

@@ -47,6 +47,8 @@ from lens.domains.projects.action_items import (
     _snapshot,
     _write_transaction,
 )
+from lens.domains.projects.project_scope import resolve_project_scope_in_conn
+from lens.trace_context import emit_lens_nexus_event
 from lens.schemas import (
     ActionColumn,
     ActionColumnCreateArgs,
@@ -83,10 +85,34 @@ def _result(scope: ScopeColumns) -> ActionColumnsResult:
 
 
 def _scope_arg(conn: Any, value: Any) -> str:
-    scope = value if isinstance(value, str) else ""
-    if scope and conn.execute("SELECT 1 FROM projects WHERE id = ?", (scope,)).fetchone() is None:
+    scope = value.strip() if isinstance(value, str) else ""
+    if not scope:
+        return ""
+    canonical_id, project_name, resolved_by_name = resolve_project_scope_in_conn(conn, scope)
+    if canonical_id is None:
+        emit_lens_nexus_event(
+            component="lens.projects.action_columns",
+            event="action_columns.scope_not_found",
+            level="warn",
+            outcome="refused",
+            summary=f"action_columns scope not found: {scope}",
+            data={"requested_scope": scope},
+        )
         raise RuntimeError(f"project not found: {scope}")
-    return scope
+    if resolved_by_name:
+        emit_lens_nexus_event(
+            component="lens.projects.action_columns",
+            event="action_columns.scope_resolved_by_name",
+            level="warn",
+            outcome="resolved",
+            summary=f"Resolved action_columns project_scope name {scope!r} to project id {canonical_id}",
+            data={
+                "requested_scope": scope,
+                "resolved_project_id": canonical_id,
+                "project_name": project_name or "",
+            },
+        )
+    return canonical_id
 
 
 def _name(value: Any) -> str:

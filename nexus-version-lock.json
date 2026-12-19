@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "lensVersion": "0.1.11",
+  "nexusVersion": "0.2.5",
+  "minNexusVersion": "0.2.5",
+  "maxNexusVersion": "0.2.x",
+  "requiredBinaries": ["bin/nexus"],
+  "optionalComponents": ["bin/nexus-identities", "gateway", "nexus-proxy", "acp"],
+  "healthPath": "/api/v1/health"
+}

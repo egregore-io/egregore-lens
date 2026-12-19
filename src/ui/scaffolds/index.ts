@@ -22,71 +22,92 @@ import { registerPaneContribution, type PaneContributionRenderProps } from "@/ui
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { WorkspaceLanding } from "@/ui/workbench/surfaces/WorkspaceLanding";
 import { WORKSPACE_TITLE } from "@/ui/workbench/surfaces/surfaceForDisplay";
-import { NewPanePicker } from "@/ui/workbench/surfaces/NewPanePicker";
 import { registerNativePanePickerContributions } from "@/ui/workbench/surfaces/nativePanePickerContributions";
-import { ProjectsRail } from "@/ui/features/projects";
 import { createElement, lazy, Suspense, type ComponentType } from "react";
 import { FILES_SURFACE_ID, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 import { registerNativeSettingsContributions } from "@/ui/features/app-pages/settings/nativeSettingsContributions";
 import { Info } from "lucide-react";
+import { ProjectsRail } from "@/ui/features/projects";
 import { registerTerminalPane } from "@/ui/terminal/register";
 import { registerBrowserPane } from "@/ui/features/browser/register";
 import { registerMockupsPane } from "@/ui/features/mockups/register";
 
 function lazyPane(
   loader: () => Promise<{ default: ComponentType<PaneContributionRenderProps> }>,
+  loadingLabel?: string,
 ): ComponentType<PaneContributionRenderProps> {
   const LazyComponent = lazy(loader);
   return function LazyPaneSurface(props: PaneContributionRenderProps) {
-    return createElement(Suspense, { fallback: null }, createElement(LazyComponent, props));
+    const fallback = loadingLabel
+      ? createElement("div", { role: "status", "aria-busy": "true" }, loadingLabel)
+      : null;
+    return createElement(Suspense, { fallback }, createElement(LazyComponent, props));
   };
 }
 
-const ChatSurface = lazyPane(() =>
-  import("@/ui/features/chat/ChatSurface").then((m) => ({ default: m.ChatSurface })),
+const NewPanePicker = lazyPane(
+  () => import("@/ui/workbench/surfaces/NewPanePicker").then((m) => ({ default: m.NewPanePicker })),
+  "Opening pane picker…",
 );
-const AgentChatSurface = lazyPane(() =>
-  import("@/ui/features/chat/AgentChatSurface").then((m) => ({ default: m.AgentChatSurface })),
+const ChatSurface = lazyPane(
+  () => import("@/ui/features/chat/ChatSurface").then((m) => ({ default: m.ChatSurface })),
+  "Opening chat…",
+);
+const AgentChatSurface = lazyPane(
+  () => import("@/ui/features/chat/AgentChatSurface").then((m) => ({ default: m.AgentChatSurface })),
+  "Opening agent chat…",
 );
 const ChatHeaderRightControls = lazyPane(() =>
   import("@/ui/workbench/chrome/header/HeaderModelControls").then((m) => ({ default: m.ChatHeaderRightControls })),
 );
-const EgregoreBriefSurface = lazyPane(() =>
-  import("@/ui/features/sessionBrief").then((m) => ({ default: m.EgregoreBriefSurface })),
+const EgregoreBriefSurface = lazyPane(
+  () => import("@/ui/features/sessionBrief").then((m) => ({ default: m.EgregoreBriefSurface })),
+  "Opening brief…",
 );
-const ContextExplorerSurface = lazyPane(() =>
-  import("@/ui/features/context-explorer").then((m) => ({ default: m.ContextExplorerSurface })),
+const ContextExplorerSurface = lazyPane(
+  () => import("@/ui/features/context-explorer").then((m) => ({ default: m.ContextExplorerSurface })),
+  "Opening Context…",
 );
-const LogsDockSurface = lazyPane(() =>
-  import("@/ui/features/logs/LogsDockSurface").then((m) => ({ default: m.LogsDockSurface })),
+const LogsDockSurface = lazyPane(
+  () => import("@/ui/features/logs/LogsDockSurface").then((m) => ({ default: m.LogsDockSurface })),
+  "Opening Logs…",
 );
-const AgentsPane = lazyPane(() =>
-  import("@/ui/features/app-pages").then((m) => ({ default: m.AgentsPane })),
+const AgentsPane = lazyPane(
+  () => import("@/ui/features/app-pages").then((m) => ({ default: m.AgentsPane })),
+  "Opening Agents…",
 );
-const ExtensionsPane = lazyPane(() =>
-  import("@/ui/features/app-pages").then((m) => ({ default: m.ExtensionsPane })),
+const ExtensionsPane = lazyPane(
+  () => import("@/ui/features/app-pages").then((m) => ({ default: m.ExtensionsPane })),
+  "Opening Extensions…",
 );
-const ProfilesPane = lazyPane(() =>
-  import("@/ui/features/app-pages").then((m) => ({ default: m.ProfilesPane })),
+const ProfilesPane = lazyPane(
+  () => import("@/ui/features/app-pages").then((m) => ({ default: m.ProfilesPane })),
+  "Opening Profiles…",
 );
-const ScaffoldsPane = lazyPane(() =>
-  import("@/ui/features/app-pages").then((m) => ({ default: m.ScaffoldsPane })),
+const ScaffoldsPane = lazyPane(
+  () => import("@/ui/features/app-pages").then((m) => ({ default: m.ScaffoldsPane })),
+  "Opening Scaffolds…",
 );
-const SettingsNavPane = lazyPane(() =>
-  import("@/ui/features/app-pages").then((m) => ({ default: m.SettingsNavPane })),
+const SettingsNavPane = lazyPane(
+  () => import("@/ui/features/app-pages").then((m) => ({ default: m.SettingsNavPane })),
+  "Opening Settings…",
 );
-const SettingsPane = lazyPane(() =>
-  import("@/ui/features/app-pages").then((m) => ({ default: m.SettingsPane })),
+const SettingsPane = lazyPane(
+  () => import("@/ui/features/app-pages").then((m) => ({ default: m.SettingsPane })),
+  "Opening Settings…",
 );
-const InternalNotesSurface = lazyPane(() =>
-  import("./internal_notes/InternalNotesSurface").then((m) => ({ default: m.InternalNotesSurface })),
+const InternalNotesSurface = lazyPane(
+  () => import("./internal_notes/InternalNotesSurface").then((m) => ({ default: m.InternalNotesSurface })),
+  "Opening Notes…",
 );
-const ShellSurface = lazyPane(() =>
-  import("./shell/ShellSurface").then((m) => ({ default: m.ShellSurface })),
+const ShellSurface = lazyPane(
+  () => import("./shell/ShellSurface").then((m) => ({ default: m.ShellSurface })),
+  "Opening Shell…",
 );
-const TaskListSurface = lazyPane(() =>
-  import("./task_list/TaskListSurface").then((m) => ({ default: m.TaskListSurface })),
+const TaskListSurface = lazyPane(
+  () => import("./task_list/TaskListSurface").then((m) => ({ default: m.TaskListSurface })),
+  "Opening Tasks…",
 );
 
 registerNativePanePickerContributions();

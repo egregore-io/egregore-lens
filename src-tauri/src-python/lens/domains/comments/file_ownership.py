@@ -481,13 +481,23 @@ def _last_file_writers(conn: Any, targets: set[str]) -> dict[str, dict[str, str 
             matches = _find_matching_writer_events(conn, targets)
 
         if len(matches) < len(targets):
+            from lens.plugin.data import DataLayerError, open_relational_handle
+
             events_db = appspace.CACHE_ROOT / "session-events.sqlite3"
             try:
                 if events_db.is_file():
-                    uri = events_db.absolute().as_uri() + "?mode=ro"
-                    separate_events_conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+                    events_handle = open_relational_handle(
+                        owner_plugin="core",
+                        slug="session-event-store",
+                        tables=("session_events",),
+                        durability="product",
+                        storage_class="durable",
+                        retention="keep",
+                        path_override=events_db,
+                    )
+                    separate_events_conn = events_handle.open(mode="ro", timeout=1.0, isolation_level="")
                     matches.update(_find_matching_writer_events(separate_events_conn, targets - matches.keys()))
-            except (sqlite3.Error, OSError):
+            except (sqlite3.Error, DataLayerError, OSError):
                 pass
 
         result: dict[str, dict[str, str | None]] = {}

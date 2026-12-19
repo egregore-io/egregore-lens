@@ -489,8 +489,23 @@ def _repair_agent_assignee_types(conn: sqlite3.Connection) -> int:
 
 
 def _connect_ui_cache_db() -> sqlite3.Connection:
-    UI_CACHE_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(UI_CACHE_DB_PATH, timeout=10)
+    from lens.plugin.data import open_relational_handle
+
+    handle = open_relational_handle(
+        owner_plugin="core",
+        slug="ui-cache",
+        tables=("board_meta",),
+        durability="product",
+        storage_class="durable",
+        retention="keep",
+        path_override=Path(UI_CACHE_DB_PATH),
+    )
+    conn = handle.open(
+        mode="rw",
+        timeout=10.0,
+        isolation_level="",
+        journal_mode=None,
+    )
     fingerprint = _ui_cache_schema_fingerprint()
     file_key = _ui_cache_file_key(UI_CACHE_DB_PATH)
     if file_key is not None:

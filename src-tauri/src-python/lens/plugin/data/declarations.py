@@ -19,9 +19,68 @@ PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$")
 
 VALID_BASE_TYPES = frozenset({"LensRecord", "LensLink", "LensEvent", "LensKV"})
 VALID_DURABILITIES = frozenset({"product", "rebuildable"})
+VALID_STORAGE_CLASSES = frozenset({"durable", "transport", "stream", "cache"})
+VALID_RETENTION_CLASSES = frozenset({"keep", "14d", "24h", "on_delivery"})
+VALID_SHARED_ACCESS = frozenset({"none", "read", "read_write"})
+FILE_NAME_RE = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
 DATA_CAPABILITY = "storage:data"
 
+LENS_KERNEL_VERSION = "1.0.0"
+
 Durability = Literal["product", "rebuildable"]
+StorageClass = Literal["durable", "transport", "stream", "cache"]
+RetentionClass = Literal["keep", "14d", "24h", "on_delivery"]
+SharedAccess = Literal["none", "read", "read_write"]
+
+
+def _parse_semver(raw: str) -> tuple[int, int, int]:
+    parts = [p.strip() for p in raw.strip().split(".")]
+    if not parts or len(parts) > 3 or not all(p.isdigit() for p in parts):
+        raise ValueError(f"invalid version {raw!r}")
+    nums = [int(p) for p in parts]
+    while len(nums) < 3:
+        nums.append(0)
+    return (nums[0], nums[1], nums[2])
+
+
+_RANGE_TOKEN_RE = re.compile(r"^(>=|<=|>|<|==|=)?\s*(\d+(?:\.\d+){0,2})$")
+
+
+def parse_kernel_range(range_spec: str) -> tuple[tuple[str, tuple[int, int, int]], ...]:
+    """Parse a Lens manifest kernel version range such as ``'>=1 <2'``."""
+    cleaned = (range_spec or "").strip()
+    if not cleaned:
+        return ()
+    clauses: list[tuple[str, tuple[int, int, int]]] = []
+    for token in cleaned.split():
+        match = _RANGE_TOKEN_RE.fullmatch(token)
+        if not match:
+            raise ValueError(f"invalid kernel range token {token!r} in {range_spec!r}")
+        op = match.group(1) or "=="
+        if op == "=":
+            op = "=="
+        clauses.append((op, _parse_semver(match.group(2))))
+    return tuple(clauses)
+
+
+def is_kernel_compatible(range_spec: str, kernel_version: str = LENS_KERNEL_VERSION) -> bool:
+    """Return True when ``kernel_version`` satisfies all clauses in ``range_spec``."""
+    clauses = parse_kernel_range(range_spec)
+    if not clauses:
+        return True
+    current = _parse_semver(kernel_version)
+    for op, target in clauses:
+        if op == ">=" and not (current >= target):
+            return False
+        if op == "<=" and not (current <= target):
+            return False
+        if op == ">" and not (current > target):
+            return False
+        if op == "<" and not (current < target):
+            return False
+        if op == "==" and not (current == target):
+            return False
+    return True
 
 
 def plugin_store_id(plugin_id: str, slug: str) -> str:
@@ -62,6 +121,8 @@ class CollectionDecl:
     indexes: tuple[tuple[str, ...], ...] = ()
     writable_by: tuple[str, ...] | None = None
     immutable_delete_kinds: tuple[str, ...] = ()
+    retention: RetentionClass | None = None
+    vector_dim: int | None = None
 
 
 @dataclass(frozen=True)
@@ -73,12 +134,25 @@ class ExportDecl:
 
 
 @dataclass(frozen=True)
+class FileDecl:
+    name: str
+    storage_class: StorageClass
+    retention: RetentionClass = "keep"
+    description: str = ""
+
+
+@dataclass(frozen=True)
 class StoreDecl:
     slug: str
     store_id: str
     durability: Durability
-    collections: tuple[CollectionDecl, ...]
+    collections: tuple[CollectionDecl, ...] = ()
     exports: tuple[ExportDecl, ...] = ()
+    storage_class: StorageClass = "durable"
+    retention: RetentionClass = "keep"
+    schema_version: int = 1
+    shared_access: SharedAccess = "none"
+    tables: tuple[str, ...] = ()
 
     def collection_map(self) -> dict[str, CollectionDecl]:
         return {c.name: c for c in self.collections}
@@ -100,8 +174,10 @@ class PluginDataDeclaration:
     plugin_id: str
     stores: tuple[StoreDecl, ...] = ()
     extensions: tuple[ExtensionDecl, ...] = ()
+    files: tuple[FileDecl, ...] = ()
     manifest_hash: str = ""
     requires: tuple[str, ...] = field(default_factory=tuple)
+    kernel_range: str = ""
 
     def store_by_slug(self, slug: str) -> StoreDecl | None:
         for store in self.stores:
@@ -120,8 +196,11 @@ def parse_manifest_data(
     raw_data: Any,
     capabilities: list[str] | tuple[str, ...] | set[str] | frozenset[str],
     requires: list[str] | tuple[str, ...] = (),
+    *,
+    kernel_range: str | None = "",
 ) -> PluginDataDeclaration | None:
     """Validate a manifest's ``data`` block with the plugin-gate error contract."""
+    clean_kernel_range = (kernel_range or "").strip()
     if raw_data is None:
         return None
     if not isinstance(raw_data, dict):
@@ -140,14 +219,14 @@ def parse_manifest_data(
             f'Add "{DATA_CAPABILITY}" to capabilities in lens-plugin.json',
         )
 
-    allowed_data_keys = {"stores", "extensions"}
+    allowed_data_keys = {"stores", "extensions", "files"}
     for key in raw_data:
         if key not in allowed_data_keys:
             raise PluginGateError(
                 plugin_id,
                 f"lens-plugin.json#data.{key}",
                 "extra fields are not allowed",
-                'Only "stores" and "extensions" are valid under data',
+                'Only "stores", "extensions", and "files" are valid under data',
             )
 
     req_tuple = tuple(str(r) for r in requires)
@@ -171,11 +250,23 @@ def parse_manifest_data(
 
     parsed_stores: list[StoreDecl] = []
     seen_slugs: set[str] = set()
-    allowed_store_keys = {"slug", "durability", "collections", "exports"}
+    allowed_store_keys = {
+        "slug",
+        "durability",
+        "storageClass",
+        "retention",
+        "schemaVersion",
+        "sharedAccess",
+        "collections",
+        "tables",
+        "exports",
+    }
     allowed_col_keys = {
         "name",
         "base",
         "extensible",
+        "retention",
+        "vectorDim",
         "indexes",
         "writableBy",
         "immutableDeleteKinds",
@@ -216,8 +307,55 @@ def parse_manifest_data(
                 'Set durability to "product" or "rebuildable"',
             )
 
-        raw_cols = raw_store.get("collections")
-        if not isinstance(raw_cols, list) or not raw_cols:
+        storage_class = raw_store.get("storageClass", "durable")
+        if not isinstance(storage_class, str) or storage_class not in VALID_STORAGE_CLASSES:
+            raise PluginGateError(
+                plugin_id,
+                f"{locus}.storageClass",
+                f'invalid storageClass "{storage_class}"',
+                'Set storageClass to "durable", "transport", "stream", or "cache"',
+            )
+
+        store_retention = raw_store.get("retention", "keep")
+        if not isinstance(store_retention, str) or store_retention not in VALID_RETENTION_CLASSES:
+            raise PluginGateError(
+                plugin_id,
+                f"{locus}.retention",
+                f'invalid retention "{store_retention}"',
+                'Set retention to "keep", "14d", "24h", or "on_delivery"',
+            )
+
+        schema_version = raw_store.get("schemaVersion", 1)
+        if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version < 1:
+            raise PluginGateError(
+                plugin_id,
+                f"{locus}.schemaVersion",
+                f'invalid schemaVersion "{schema_version}"',
+                "Set schemaVersion to an integer >= 1",
+            )
+
+        shared_access = raw_store.get("sharedAccess", "none")
+        if not isinstance(shared_access, str) or shared_access not in VALID_SHARED_ACCESS:
+            raise PluginGateError(
+                plugin_id,
+                f"{locus}.sharedAccess",
+                f'invalid sharedAccess "{shared_access}"',
+                'Set sharedAccess to "none", "read", or "read_write"',
+            )
+
+        raw_tables = raw_store.get("tables", [])
+        if not isinstance(raw_tables, list) or not all(
+            isinstance(t, str) and COLLECTION_NAME_RE.fullmatch(t) for t in raw_tables
+        ):
+            raise PluginGateError(
+                plugin_id,
+                f"{locus}.tables",
+                "invalid tables declaration",
+                "Use an array of lowercase snake_case table names matching ^[a-z][a-z0-9_]{0,63}$",
+            )
+
+        raw_cols = raw_store.get("collections", [])
+        if not isinstance(raw_cols, list) or (not raw_cols and not raw_tables):
             raise PluginGateError(
                 plugin_id,
                 f"{locus}.collections",
@@ -318,6 +456,28 @@ def parse_manifest_data(
                     )
                 imm_kinds = tuple(raw_ik)
 
+            col_retention = raw_col.get("retention")
+            if col_retention is not None and (
+                not isinstance(col_retention, str) or col_retention not in VALID_RETENTION_CLASSES
+            ):
+                raise PluginGateError(
+                    plugin_id,
+                    f"{c_locus}.retention",
+                    f'invalid retention "{col_retention}"',
+                    'Set retention to "keep", "14d", "24h", or "on_delivery"',
+                )
+
+            vector_dim = raw_col.get("vectorDim")
+            if vector_dim is not None and (
+                isinstance(vector_dim, bool) or not isinstance(vector_dim, int) or not (1 <= vector_dim <= 4096)
+            ):
+                raise PluginGateError(
+                    plugin_id,
+                    f"{c_locus}.vectorDim",
+                    f'invalid vectorDim "{vector_dim}"',
+                    "Set vectorDim to an integer between 1 and 4096",
+                )
+
             parsed_cols.append(
                 CollectionDecl(
                     name=col_name,
@@ -326,6 +486,8 @@ def parse_manifest_data(
                     indexes=tuple(parsed_indexes),
                     writable_by=writable_by,
                     immutable_delete_kinds=imm_kinds,
+                    retention=col_retention,  # type: ignore[arg-type]
+                    vector_dim=vector_dim,
                 )
             )
 
@@ -370,6 +532,51 @@ def parse_manifest_data(
                 durability=durability,  # type: ignore[arg-type]
                 collections=tuple(parsed_cols),
                 exports=tuple(parsed_exports),
+                storage_class=storage_class,  # type: ignore[arg-type]
+                retention=store_retention,  # type: ignore[arg-type]
+                schema_version=schema_version,
+                shared_access=shared_access,  # type: ignore[arg-type]
+                tables=tuple(raw_tables),
+            )
+        )
+
+    raw_files = raw_data.get("files", [])
+    if not isinstance(raw_files, list):
+        raise PluginGateError(
+            plugin_id,
+            "lens-plugin.json#data.files",
+            "data.files must be a JSON array",
+            "Provide an array of file declarations under data.files",
+        )
+    parsed_files: list[FileDecl] = []
+    seen_files: set[str] = set()
+    allowed_file_keys = {"name", "storageClass", "retention", "description"}
+    for f_idx, raw_file in enumerate(raw_files):
+        f_locus = f"lens-plugin.json#data.files[{f_idx}]"
+        if not isinstance(raw_file, dict):
+            raise PluginGateError(plugin_id, f_locus, "file declaration must be an object", "Use a JSON object for each entry in data.files")
+        for key in raw_file:
+            if key not in allowed_file_keys:
+                raise PluginGateError(plugin_id, f"{f_locus}.{key}", "extra fields are not allowed", "Remove the unsupported file field")
+        fname = raw_file.get("name")
+        if not isinstance(fname, str) or not FILE_NAME_RE.fullmatch(fname):
+            raise PluginGateError(plugin_id, f"{f_locus}.name", f'invalid storage file name "{fname}"', "Use a lowercase file name matching ^[a-z][a-z0-9._-]{0,63}$")
+        if fname in seen_files:
+            raise PluginGateError(plugin_id, f"{f_locus}.name", f'duplicate storage file "{fname}"', "File names must be unique within data.files")
+        seen_files.add(fname)
+        fclass = raw_file.get("storageClass")
+        if not isinstance(fclass, str) or fclass not in VALID_STORAGE_CLASSES:
+            raise PluginGateError(plugin_id, f"{f_locus}.storageClass", f'invalid storageClass "{fclass}"', 'Set storageClass to "durable", "transport", "stream", or "cache"')
+        fret = raw_file.get("retention", "keep")
+        if not isinstance(fret, str) or fret not in VALID_RETENTION_CLASSES:
+            raise PluginGateError(plugin_id, f"{f_locus}.retention", f'invalid retention "{fret}"', 'Set retention to "keep", "14d", "24h", or "on_delivery"')
+        fdesc = str(raw_file.get("description") or "")[:240]
+        parsed_files.append(
+            FileDecl(
+                name=fname,
+                storage_class=fclass,  # type: ignore[arg-type]
+                retention=fret,  # type: ignore[arg-type]
+                description=fdesc,
             )
         )
 
@@ -433,6 +640,8 @@ def parse_manifest_data(
         plugin_id=plugin_id,
         stores=tuple(parsed_stores),
         extensions=tuple(parsed_extensions),
+        files=tuple(parsed_files),
         manifest_hash=compute_manifest_data_hash(raw_data),
         requires=req_tuple,
+        kernel_range=clean_kernel_range,
     )

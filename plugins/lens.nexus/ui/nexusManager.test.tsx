@@ -504,4 +504,49 @@ describe("Nexus Manager (provider-agnostic Lens UI inside lens.nexus)", () => {
       { title: "Nexus Manager" },
     );
   });
+
+  it("constrains the Attach an account dialog, footer button, and long error text inside its pane", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const kitCss = fs.readFileSync(
+      path.resolve(__dirname, "components/kit/nexusKit.css"),
+      "utf8",
+    );
+    const mgrCss = fs.readFileSync(
+      path.resolve(__dirname, "components/nexusManager.css"),
+      "utf8",
+    );
+    expect(kitCss).toMatch(/\.nx-page\s+\.nx-focus\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s);
+    expect(kitCss).toMatch(/\.nx-page\s+\.nx-focus\s*\{[^}]*max-width:\s*100%/s);
+    expect(kitCss).toMatch(/\.nx-focus-foot\s+\.lens-button\s*\{[^}]*max-width:\s*100%/s);
+    expect(mgrCss).toMatch(/\.nx-mgr-error\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+
+    const accounts = makeMockAccounts();
+    const { backend } = makeStubBackend({ providerAvailable: true, accounts });
+    const invoke = backend.invoke as ReturnType<typeof vi.fn>;
+    const base = invoke.getMockImplementation() as (cmd: string, payload?: unknown) => Promise<unknown>;
+    invoke.mockImplementation(async (cmd: string, payload?: unknown) => {
+      if (cmd === "identity_attach_account") {
+        throw new Error(
+          "nexus gateway 503: Official 'identities' plugin is not installed or enabled — run 'nexus plugins add <identities-pkg>'",
+        );
+      }
+      return base(cmd, payload);
+    });
+
+    render(
+      <NexusManagerView
+        backend={backend}
+        availableIdentities={[{ agentId: "agt_01TRIAGE", name: "triage", harness: "antigravity" }]}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Personal Agy · Antigravity" }));
+    fireEvent.click(screen.getByRole("button", { name: "Attach" }));
+    const card = await screen.findByTestId("nexus-manager-attach");
+    expect(card.className).toContain("nx-focus");
+    fireEvent.click(within(card).getByRole("button", { name: "Attach Personal Agy" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.className).toContain("nx-mgr-error");
+    expect(alert.textContent).toContain("nexus gateway 503");
+  });
 });

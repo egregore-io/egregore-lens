@@ -106,11 +106,16 @@ const context = {
   dataCollectionFields: fieldNames(defs.pluginDataCollection),
   dataExportFields: fieldNames(defs.pluginDataExport),
   dataExtensionFields: fieldNames(defs.pluginDataExtension),
+  dataFileFields: fieldNames(defs.pluginDataFile),
   dataStoreSlugPattern: defs.pluginDataStoreSlug.pattern,
   dataCollectionNamePattern: defs.pluginDataCollectionName.pattern,
   dataFieldNamePattern: defs.pluginDataFieldName.pattern,
   dataExportNamePattern: defs.pluginDataExportName.pattern,
+  dataFileNamePattern: defs.pluginDataFile.properties.name.pattern,
   dataDurabilities: enumValues("pluginDataDurability"),
+  dataStorageClasses: enumValues("pluginDataStorageClass"),
+  dataRetentions: enumValues("pluginDataRetention"),
+  dataSharedAccesses: enumValues("pluginDataSharedAccess"),
   dataBases: enumValues("pluginDataBase"),
   fixes: gate.fixes,
 };
@@ -202,11 +207,16 @@ const DATA_STORE_FIELDS = ${json(c.dataStoreFields)} as const;
 const DATA_COLLECTION_FIELDS = ${json(c.dataCollectionFields)} as const;
 const DATA_EXPORT_FIELDS = ${json(c.dataExportFields)} as const;
 const DATA_EXTENSION_FIELDS = ${json(c.dataExtensionFields)} as const;
+const DATA_FILE_FIELDS = ${json(c.dataFileFields)} as const;
 const DATA_STORE_SLUG_PATTERN = new RegExp(${q(c.dataStoreSlugPattern)});
 const DATA_COLLECTION_NAME_PATTERN = new RegExp(${q(c.dataCollectionNamePattern)});
 const DATA_FIELD_NAME_PATTERN = new RegExp(${q(c.dataFieldNamePattern)});
 const DATA_EXPORT_NAME_PATTERN = new RegExp(${q(c.dataExportNamePattern)});
+const DATA_FILE_NAME_PATTERN = new RegExp(${q(c.dataFileNamePattern)});
 export const PLUGIN_DATA_DURABILITIES = ${json(c.dataDurabilities)} as const;
+export const PLUGIN_DATA_STORAGE_CLASSES = ${json(c.dataStorageClasses)} as const;
+export const PLUGIN_DATA_RETENTIONS = ${json(c.dataRetentions)} as const;
+export const PLUGIN_DATA_SHARED_ACCESSES = ${json(c.dataSharedAccesses)} as const;
 export const PLUGIN_DATA_BASES = ${json(c.dataBases)} as const;
 
 const GATE_FIXES = ${json(c.fixes)} as const;
@@ -1550,11 +1560,50 @@ export function validateRawPluginManifest(
       ) {
         return fail(folder, \`\${sLocus}.durability\`, "dataStoreDurabilityInvalid");
       }
-      if (!Array.isArray(store.collections) || store.collections.length === 0) {
+      if (
+        store.storageClass !== undefined &&
+        (typeof store.storageClass !== "string" ||
+          !(PLUGIN_DATA_STORAGE_CLASSES as readonly string[]).includes(store.storageClass))
+      ) {
+        return fail(folder, \`\${sLocus}.storageClass\`, "dataStoreStorageClassInvalid");
+      }
+      if (
+        store.retention !== undefined &&
+        (typeof store.retention !== "string" ||
+          !(PLUGIN_DATA_RETENTIONS as readonly string[]).includes(store.retention))
+      ) {
+        return fail(folder, \`\${sLocus}.retention\`, "dataStoreRetentionInvalid");
+      }
+      if (
+        store.schemaVersion !== undefined &&
+        (typeof store.schemaVersion !== "number" ||
+          !Number.isInteger(store.schemaVersion) ||
+          store.schemaVersion < 1)
+      ) {
+        return fail(folder, \`\${sLocus}.schemaVersion\`, "dataStoreSchemaVersionInvalid");
+      }
+      if (
+        store.sharedAccess !== undefined &&
+        (typeof store.sharedAccess !== "string" ||
+          !(PLUGIN_DATA_SHARED_ACCESSES as readonly string[]).includes(store.sharedAccess))
+      ) {
+        return fail(folder, \`\${sLocus}.sharedAccess\`, "dataStoreSharedAccessInvalid");
+      }
+      const tables = store.tables ?? [];
+      if (
+        !Array.isArray(tables) ||
+        !(tables as unknown[]).every(
+          (t) => typeof t === "string" && DATA_COLLECTION_NAME_PATTERN.test(t),
+        )
+      ) {
+        return fail(folder, \`\${sLocus}.tables\`, "dataStoreTablesInvalid");
+      }
+      const storeCollections = store.collections ?? [];
+      if (!Array.isArray(storeCollections) || (storeCollections.length === 0 && tables.length === 0)) {
         return fail(folder, \`\${sLocus}.collections\`, "dataStoreCollectionsInvalid");
       }
       const seenCols = new Set<string>();
-      for (const [cIdx, col] of (store.collections as unknown[]).entries()) {
+      for (const [cIdx, col] of (storeCollections as unknown[]).entries()) {
         const cLocus = \`\${sLocus}.collections[\${cIdx}]\`;
         if (!isRecord(col)) return fail(folder, cLocus, "dataCollectionObject");
         const extraCol = firstExtraKey(col, DATA_COLLECTION_FIELDS);
@@ -1577,6 +1626,22 @@ export function validateRawPluginManifest(
         }
         if (col.extensible === true && col.base === "LensKV") {
           return fail(folder, \`\${cLocus}.extensible\`, "dataCollectionKvExtensible");
+        }
+        if (
+          col.retention !== undefined &&
+          (typeof col.retention !== "string" ||
+            !(PLUGIN_DATA_RETENTIONS as readonly string[]).includes(col.retention))
+        ) {
+          return fail(folder, \`\${cLocus}.retention\`, "dataStoreRetentionInvalid");
+        }
+        if (
+          col.vectorDim !== undefined &&
+          (typeof col.vectorDim !== "number" ||
+            !Number.isInteger(col.vectorDim) ||
+            col.vectorDim < 1 ||
+            col.vectorDim > 4096)
+        ) {
+          return fail(folder, \`\${cLocus}.vectorDim\`, "dataCollectionVectorDimInvalid");
         }
         if (col.indexes !== undefined) {
           if (!Array.isArray(col.indexes)) {
@@ -1651,6 +1716,38 @@ export function validateRawPluginManifest(
             return fail(folder, \`\${eLocus}.allow\`, "dataExportAllowInvalid");
           }
         }
+      }
+    }
+
+    const files = raw.data.files ?? [];
+    if (!Array.isArray(files)) {
+      return fail(folder, "lens-plugin.json#data.files", "dataFilesArray");
+    }
+    const seenFiles = new Set<string>();
+    for (const [fIdx, fileDecl] of (files as unknown[]).entries()) {
+      const fLocus = \`lens-plugin.json#data.files[\${fIdx}]\`;
+      if (!isRecord(fileDecl)) return fail(folder, fLocus, "dataFileObject");
+      const extraFile = firstExtraKey(fileDecl, DATA_FILE_FIELDS);
+      if (extraFile) return fail(folder, \`\${fLocus}.\${extraFile}\`, "extraField");
+      if (typeof fileDecl.name !== "string" || !DATA_FILE_NAME_PATTERN.test(fileDecl.name)) {
+        return fail(folder, \`\${fLocus}.name\`, "dataFileNameInvalid");
+      }
+      if (seenFiles.has(fileDecl.name)) {
+        return fail(folder, \`\${fLocus}.name\`, "dataFileNameDuplicate");
+      }
+      seenFiles.add(fileDecl.name);
+      if (
+        typeof fileDecl.storageClass !== "string" ||
+        !(PLUGIN_DATA_STORAGE_CLASSES as readonly string[]).includes(fileDecl.storageClass)
+      ) {
+        return fail(folder, \`\${fLocus}.storageClass\`, "dataStoreStorageClassInvalid");
+      }
+      if (
+        fileDecl.retention !== undefined &&
+        (typeof fileDecl.retention !== "string" ||
+          !(PLUGIN_DATA_RETENTIONS as readonly string[]).includes(fileDecl.retention))
+      ) {
+        return fail(folder, \`\${fLocus}.retention\`, "dataStoreRetentionInvalid");
       }
     }
 
@@ -1801,11 +1898,16 @@ DATA_STORE_FIELDS = frozenset(${pyTuple(c.dataStoreFields)})
 DATA_COLLECTION_FIELDS = frozenset(${pyTuple(c.dataCollectionFields)})
 DATA_EXPORT_FIELDS = frozenset(${pyTuple(c.dataExportFields)})
 DATA_EXTENSION_FIELDS = frozenset(${pyTuple(c.dataExtensionFields)})
+DATA_FILE_FIELDS = frozenset(${pyTuple(c.dataFileFields)})
 DATA_STORE_SLUG_PATTERN = re.compile(${q(c.dataStoreSlugPattern)})
 DATA_COLLECTION_NAME_PATTERN = re.compile(${q(c.dataCollectionNamePattern)})
 DATA_FIELD_NAME_PATTERN = re.compile(${q(c.dataFieldNamePattern)})
 DATA_EXPORT_NAME_PATTERN = re.compile(${q(c.dataExportNamePattern)})
+DATA_FILE_NAME_PATTERN = re.compile(${q(c.dataFileNamePattern)})
 DATA_DURABILITIES = frozenset(${pyTuple(c.dataDurabilities)})
+DATA_STORAGE_CLASSES = frozenset(${pyTuple(c.dataStorageClasses)})
+DATA_RETENTIONS = frozenset(${pyTuple(c.dataRetentions)})
+DATA_SHARED_ACCESSES = frozenset(${pyTuple(c.dataSharedAccesses)})
 DATA_BASES = frozenset(${pyTuple(c.dataBases)})
 
 GATE_FIXES = ${json(c.fixes)}
@@ -2934,8 +3036,23 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             seen_slugs.add(slug)
             if store_rec.get("durability") not in DATA_DURABILITIES:
                 return _gate(folder, f"{s_locus}.durability", "dataStoreDurabilityInvalid")
-            cols = store_rec.get("collections")
-            if not isinstance(cols, list) or len(cols) == 0:
+            if "storageClass" in store_rec and store_rec.get("storageClass") not in DATA_STORAGE_CLASSES:
+                return _gate(folder, f"{s_locus}.storageClass", "dataStoreStorageClassInvalid")
+            if "retention" in store_rec and store_rec.get("retention") not in DATA_RETENTIONS:
+                return _gate(folder, f"{s_locus}.retention", "dataStoreRetentionInvalid")
+            if "schemaVersion" in store_rec:
+                sv = store_rec.get("schemaVersion")
+                if isinstance(sv, bool) or not isinstance(sv, int) or sv < 1:
+                    return _gate(folder, f"{s_locus}.schemaVersion", "dataStoreSchemaVersionInvalid")
+            if "sharedAccess" in store_rec and store_rec.get("sharedAccess") not in DATA_SHARED_ACCESSES:
+                return _gate(folder, f"{s_locus}.sharedAccess", "dataStoreSharedAccessInvalid")
+            tables = store_rec.get("tables", [])
+            if not isinstance(tables, list) or not all(
+                isinstance(t, str) and DATA_COLLECTION_NAME_PATTERN.match(t) for t in tables
+            ):
+                return _gate(folder, f"{s_locus}.tables", "dataStoreTablesInvalid")
+            cols = store_rec.get("collections", [])
+            if not isinstance(cols, list) or (len(cols) == 0 and len(tables) == 0):
                 return _gate(folder, f"{s_locus}.collections", "dataStoreCollectionsInvalid")
             seen_cols: set[str] = set()
             for c_idx, col in enumerate(cols):
@@ -2959,6 +3076,12 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     return _gate(folder, f"{c_locus}.extensible", "dataCollectionExtensibleInvalid")
                 if col_rec.get("extensible") is True and col_base == "LensKV":
                     return _gate(folder, f"{c_locus}.extensible", "dataCollectionKvExtensible")
+                if "retention" in col_rec and col_rec.get("retention") not in DATA_RETENTIONS:
+                    return _gate(folder, f"{c_locus}.retention", "dataStoreRetentionInvalid")
+                if "vectorDim" in col_rec:
+                    vd = col_rec.get("vectorDim")
+                    if isinstance(vd, bool) or not isinstance(vd, int) or vd < 1 or vd > 4096:
+                        return _gate(folder, f"{c_locus}.vectorDim", "dataCollectionVectorDimInvalid")
                 if "indexes" in col_rec:
                     idxs = col_rec["indexes"]
                     if not isinstance(idxs, list):
@@ -3015,6 +3138,29 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                         or not all(isinstance(v, str) and (v == "*" or PLUGIN_ID_PATTERN.match(v)) for v in allow)
                     ):
                         return _gate(folder, f"{e_locus}.allow", "dataExportAllowInvalid")
+
+        files = data_record.get("files", [])
+        if not isinstance(files, list):
+            return _gate(folder, "lens-plugin.json#data.files", "dataFilesArray")
+        seen_files: set[str] = set()
+        for f_idx, file_item in enumerate(files):
+            f_locus = f"lens-plugin.json#data.files[{f_idx}]"
+            file_rec = _record(file_item)
+            if file_rec is None:
+                return _gate(folder, f_locus, "dataFileObject")
+            extra_file = _extra_key(file_rec, DATA_FILE_FIELDS)
+            if extra_file:
+                return _gate(folder, f"{f_locus}.{extra_file}", "extraField")
+            file_name = file_rec.get("name")
+            if not isinstance(file_name, str) or not DATA_FILE_NAME_PATTERN.match(file_name):
+                return _gate(folder, f"{f_locus}.name", "dataFileNameInvalid")
+            if file_name in seen_files:
+                return _gate(folder, f"{f_locus}.name", "dataFileNameDuplicate")
+            seen_files.add(file_name)
+            if file_rec.get("storageClass") not in DATA_STORAGE_CLASSES:
+                return _gate(folder, f"{f_locus}.storageClass", "dataStoreStorageClassInvalid")
+            if "retention" in file_rec and file_rec.get("retention") not in DATA_RETENTIONS:
+                return _gate(folder, f"{f_locus}.retention", "dataStoreRetentionInvalid")
 
         extensions = data_record.get("extensions", [])
         if not isinstance(extensions, list):

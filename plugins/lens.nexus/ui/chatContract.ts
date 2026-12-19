@@ -654,6 +654,8 @@ export function buildNexusChatContract(options: {
   controlRequests?: ChatControlRequestsAddOnCapability;
   pagination?: {
     hasBefore: boolean;
+    hasAfter?: boolean;
+    canAutoFillBefore?: boolean;
     loadingBefore: boolean;
     loadBefore(): Promise<void> | void;
   };

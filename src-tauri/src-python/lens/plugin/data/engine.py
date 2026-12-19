@@ -11,11 +11,15 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
+import re
 import sqlite3
+import struct
 import threading
 import time
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -24,12 +28,15 @@ from lens.plugin.data.declarations import (
     FIELD_NAME_RE,
     CollectionDecl,
     ExportDecl,
+    FileDecl,
     StoreDecl,
+    is_kernel_compatible,
     registry_db_path,
     store_db_path,
 )
 from lens.plugin.data.errors import (
     CollectionNotFoundError,
+    DataAccessDeniedError,
     DataLayerError,
     ImmutableEventError,
     InvalidFilterError,
@@ -38,12 +45,34 @@ from lens.plugin.data.errors import (
 )
 from lens.plugin.data.models import (
     AuditEvent,
+    RegisteredCollectionInfo,
+    RegisteredFileInfo,
     RegisteredStoreInfo,
+    RetentionPruneReport,
     SearchHit,
     StoreCheckReport,
+    VectorHit,
     generate_record_id,
 )
 from lens.plugin.data.query import ExtFilter, Filter, OrderBy, validate_field_path
+# Lazy structured-event emitter so importing lens.plugin.data from audit-hooked
+# standalone CLIs (e.g. lens_thread) never triggers socket.gethostname() at import time.
+emit_lens_nexus_event: Any = None
+
+
+def _emit_data_event(**kwargs: Any) -> None:
+    fn = emit_lens_nexus_event
+    if fn is None:
+        try:
+            from lens.trace_context import emit_lens_nexus_event as _real
+
+            fn = _real
+        except Exception:
+            return
+    try:
+        fn(**kwargs)
+    except Exception:
+        pass
 
 _RECORD_SYSTEM_COLS = {
     "id": "id",
@@ -275,6 +304,45 @@ class _StoreRuntimeMeta:
     manifest_hash: str
     schema_version: int
     state: str
+    storage_class: str = "durable"
+    retention: str = "keep"
+    shared_access: str = "none"
+    kernel_range: str = ""
+    tables: tuple[str, ...] = ()
+
+
+_RETENTION_SECONDS: dict[str, float] = {
+    "24h": 24.0 * 3600.0,
+    "14d": 14.0 * 24.0 * 3600.0,
+}
+
+_LEGACY_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def _pack_vector(values: list[float] | tuple[float, ...]) -> tuple[bytes, float]:
+    if not values:
+        raise DataLayerError("vector cannot be empty")
+    floats = [float(v) for v in values]
+    norm = math.sqrt(sum(v * v for v in floats))
+    packed = struct.pack(f"<{len(floats)}f", *floats)
+    return packed, norm
+
+
+def _unpack_vector(blob: bytes) -> tuple[float, ...]:
+    count = len(blob) // 4
+    return struct.unpack(f"<{count}f", blob)
+
+
+def _cosine_similarity(
+    a: list[float] | tuple[float, ...],
+    norm_a: float,
+    b: tuple[float, ...],
+    norm_b: float,
+) -> float:
+    if len(a) != len(b) or norm_a <= 0.0 or norm_b <= 0.0:
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    return dot / (norm_a * norm_b)
 
 
 class _ProcessFileLock:
@@ -315,8 +383,46 @@ class _ProcessFileLock:
                         os.close(fd)
 
 
+class _LegacyLockedConnection(sqlite3.Connection):
+    """``sqlite3.Connection`` subclass that holds a shared POSIX ``flock`` on the
+    legacy store's open-lock file until ``close()`` so startup adoption refuses
+    while any handle to the legacy DB is still open (T-1896 r3)."""
+
+    _legacy_lock_fd: int | None = None
+
+    def attach_legacy_lock_fd(self, fd: int) -> None:
+        self._legacy_lock_fd = fd
+
+    def _release_legacy_lock(self) -> None:
+        fd = self._legacy_lock_fd
+        if fd is not None:
+            self._legacy_lock_fd = None
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+    def close(self) -> None:
+        try:
+            super().close()
+        finally:
+            self._release_legacy_lock()
+
+    def __del__(self) -> None:
+        self._release_legacy_lock()
+
+
+def _legacy_open_lock_path(candidate: Path) -> Path:
+    return candidate.parent / f".{candidate.name}.open.lock"
+
+
 class SQLiteDataEngine:
-    """Internal host SQLite manager behind ``DataLayer``."""
+    """Internal host SQLite manager behind ``DataLayer`` (default local-first ``StorageBackend``)."""
+
+    backend_kind: str = "sqlite"
+    implemented: bool = True
+    fts_strategy: str = "sqlite_like_json"
+    vector_strategy: str = "sqlite_cosine"
 
     def __init__(self, data_root: Path) -> None:
         self._data_root = data_root.expanduser()
@@ -326,6 +432,8 @@ class SQLiteDataEngine:
         self._stores_guard = threading.RLock()
         self._stores: dict[str, _StoreRuntimeMeta] = {}
         self._ext_index_paths: dict[tuple[str, str, str], set[str]] = {}
+        self._startup_adoption_lock = threading.Lock()
+        self._startup_adoption_done = False
         self._init_registry()
         self._load_registry_cache()
 
@@ -429,6 +537,49 @@ class SQLiteDataEngine:
                     )
                     """
                 )
+                # T-1896: additive unified storage registry columns + catalog tables.
+                store_cols = {r[1] for r in conn.execute("PRAGMA table_info(stores)").fetchall()}
+                for col_name, col_ddl in (
+                    ("storage_class", "TEXT NOT NULL DEFAULT 'durable'"),
+                    ("retention", "TEXT NOT NULL DEFAULT 'keep'"),
+                    ("shared_access", "TEXT NOT NULL DEFAULT 'none'"),
+                    ("backend_kind", "TEXT NOT NULL DEFAULT 'sqlite'"),
+                    ("kernel_range", "TEXT NOT NULL DEFAULT ''"),
+                    ("tables_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ):
+                    if col_name not in store_cols:
+                        conn.execute(f"ALTER TABLE stores ADD COLUMN {col_name} {col_ddl}")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS storage_collections (
+                        store_id TEXT NOT NULL,
+                        owner_plugin TEXT NOT NULL,
+                        collection TEXT NOT NULL,
+                        base TEXT NOT NULL,
+                        retention TEXT NOT NULL DEFAULT 'keep',
+                        shared_access TEXT NOT NULL DEFAULT 'none',
+                        vector_dim INTEGER,
+                        schema_version INTEGER NOT NULL DEFAULT 1,
+                        updated_at REAL NOT NULL,
+                        PRIMARY KEY (store_id, collection)
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS storage_files (
+                        owner_plugin TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        storage_class TEXT NOT NULL,
+                        retention TEXT NOT NULL DEFAULT 'keep',
+                        description TEXT NOT NULL DEFAULT '',
+                        state TEXT NOT NULL DEFAULT 'active',
+                        registered_at REAL NOT NULL,
+                        updated_at REAL NOT NULL,
+                        PRIMARY KEY (owner_plugin, name)
+                    )
+                    """
+                )
                 conn.execute("COMMIT")
             except BaseException:
                 conn.execute("ROLLBACK")
@@ -446,17 +597,31 @@ class SQLiteDataEngine:
             for row in rows:
                 cols = _deserialize_collections(row["collections_meta_json"], row["datatypes_json"], row["indexes_json"])
                 exps = _deserialize_exports(row["exports_json"])
+                keys = set(row.keys())
+                raw_tables = json.loads(row["tables_json"]) if "tables_json" in keys and row["tables_json"] else []
+                owner_plugin = row["owner_plugin"]
+                slug = row["slug"]
+                resolved_path = Path(row["path"])
+                if owner_plugin != "core" and resolved_path in self._legacy_candidate_paths(owner_plugin, slug):
+                    canonical = store_db_path(self._data_root, owner_plugin, slug)
+                    if canonical.exists():
+                        resolved_path = canonical
                 self._stores[row["store_id"]] = _StoreRuntimeMeta(
                     store_id=row["store_id"],
-                    owner_plugin=row["owner_plugin"],
-                    slug=row["slug"],
-                    db_path=Path(row["path"]),
+                    owner_plugin=owner_plugin,
+                    slug=slug,
+                    db_path=resolved_path,
                     durability=row["durability"],
                     collections={c.name: c for c in cols},
                     exports={e.name: e for e in exps},
                     manifest_hash=row["manifest_hash"],
                     schema_version=int(row["schema_version"]),
                     state=row["state"],
+                    storage_class=str(row["storage_class"]) if "storage_class" in keys and row["storage_class"] else "durable",
+                    retention=str(row["retention"]) if "retention" in keys and row["retention"] else "keep",
+                    shared_access=str(row["shared_access"]) if "shared_access" in keys and row["shared_access"] else "none",
+                    kernel_range=str(row["kernel_range"]) if "kernel_range" in keys and row["kernel_range"] else "",
+                    tables=tuple(str(t) for t in raw_tables),
                 )
 
     # -- registration & migrations -----------------------------------------
@@ -467,29 +632,48 @@ class SQLiteDataEngine:
         store: StoreDecl,
         manifest_hash: str,
         *,
+        kernel_range: str | None = "",
+        path_override: Path | None = None,
         extra_indexes: dict[str, list[tuple[tuple[str, ...], bool]]] | None = None,
     ) -> RegisteredStoreInfo:
-        db_path = store_db_path(self._data_root, owner_plugin, store.slug)
+        kernel_range = (kernel_range or "").strip()
+        db_path = (
+            path_override.expanduser()
+            if path_override is not None
+            else store_db_path(self._data_root, owner_plugin, store.slug)
+        )
+        if path_override is None and owner_plugin != "core" and not db_path.exists():
+            db_path = self._adopt_legacy_plugin_sqlite(owner_plugin, store.slug, db_path)
         now = time.time()
-        with self._lock_for(db_path).acquire():
-            conn = self._open_conn(db_path)
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                schema_version = self._apply_store_migrations(
-                    conn,
-                    store_id=store.store_id,
-                    owner_plugin=owner_plugin,
-                    store=store,
-                    manifest_hash=manifest_hash,
-                    now=now,
-                    extra_indexes=extra_indexes or {},
-                )
-                conn.execute("COMMIT")
-            except BaseException:
-                conn.execute("ROLLBACK")
-                raise
-            finally:
-                conn.close()
+        schema_version = max(1, int(store.schema_version))
+        if store.collections:
+            with self._lock_for(db_path).acquire():
+                conn = self._open_conn(db_path)
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    schema_version = max(
+                        schema_version,
+                        self._apply_store_migrations(
+                            conn,
+                            store_id=store.store_id,
+                            owner_plugin=owner_plugin,
+                            store=store,
+                            manifest_hash=manifest_hash,
+                            now=now,
+                            extra_indexes=extra_indexes or {},
+                        ),
+                    )
+                    conn.execute("COMMIT")
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+                finally:
+                    conn.close()
+        else:
+            with self._stores_guard:
+                prev_meta = self._stores.get(store.store_id)
+                if prev_meta is not None:
+                    schema_version = max(schema_version, prev_meta.schema_version)
 
         datatypes = {c.name: c.base for c in store.collections}
         indexes_map = {c.name: [list(idx) for idx in c.indexes] for c in store.collections}
@@ -501,6 +685,8 @@ class SQLiteDataEngine:
                 "indexes": [list(idx) for idx in c.indexes],
                 "writable_by": list(c.writable_by) if c.writable_by is not None else None,
                 "immutable_delete_kinds": list(c.immutable_delete_kinds),
+                "retention": c.retention,
+                "vector_dim": c.vector_dim,
             }
             for c in store.collections
         ]
@@ -515,21 +701,29 @@ class SQLiteDataEngine:
         ]
 
         with self._lock_for(self._registry_path).acquire():
+            if path_override is None and owner_plugin != "core":
+                canonical_target = store_db_path(self._data_root, owner_plugin, store.slug)
+                if db_path != canonical_target and canonical_target.exists():
+                    db_path = canonical_target
             reg = self._open_conn(self._registry_path)
             try:
                 reg.execute("BEGIN IMMEDIATE")
                 existing = reg.execute(
-                    "SELECT registered_at FROM stores WHERE store_id = ?",
+                    "SELECT registered_at, manifest_hash, schema_version FROM stores WHERE store_id = ?",
                     (store.store_id,),
                 ).fetchone()
                 reg_at = float(existing["registered_at"]) if existing else now
+                is_new_or_changed = existing is None or str(existing["manifest_hash"]) != manifest_hash
+                if existing is not None and not store.collections:
+                    schema_version = max(schema_version, int(existing["schema_version"]))
                 reg.execute(
                     """
                     INSERT INTO stores (
                         store_id, owner_plugin, slug, path, schema_version, durability,
                         datatypes_json, indexes_json, exports_json, collections_meta_json,
-                        state, registered_at, updated_at, manifest_hash
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)
+                        state, registered_at, updated_at, manifest_hash,
+                        storage_class, retention, shared_access, backend_kind, kernel_range, tables_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(store_id) DO UPDATE SET
                         owner_plugin = excluded.owner_plugin,
                         slug = excluded.slug,
@@ -542,7 +736,13 @@ class SQLiteDataEngine:
                         collections_meta_json = excluded.collections_meta_json,
                         state = 'active',
                         updated_at = excluded.updated_at,
-                        manifest_hash = excluded.manifest_hash
+                        manifest_hash = excluded.manifest_hash,
+                        storage_class = excluded.storage_class,
+                        retention = excluded.retention,
+                        shared_access = excluded.shared_access,
+                        backend_kind = excluded.backend_kind,
+                        kernel_range = excluded.kernel_range,
+                        tables_json = excluded.tables_json
                     """,
                     (
                         store.store_id,
@@ -558,8 +758,56 @@ class SQLiteDataEngine:
                         reg_at,
                         now,
                         manifest_hash,
+                        store.storage_class,
+                        store.retention,
+                        store.shared_access,
+                        self.backend_kind,
+                        kernel_range,
+                        json.dumps(list(store.tables)),
                     ),
                 )
+                reg.execute("DELETE FROM storage_collections WHERE store_id = ?", (store.store_id,))
+                for c in store.collections:
+                    eff_ret = c.retention or store.retention or "keep"
+                    reg.execute(
+                        """
+                        INSERT INTO storage_collections (
+                            store_id, owner_plugin, collection, base, retention,
+                            shared_access, vector_dim, schema_version, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            store.store_id,
+                            owner_plugin,
+                            c.name,
+                            c.base,
+                            eff_ret,
+                            store.shared_access,
+                            c.vector_dim,
+                            schema_version,
+                            now,
+                        ),
+                    )
+                for tbl in store.tables:
+                    if tbl in datatypes:
+                        continue
+                    reg.execute(
+                        """
+                        INSERT INTO storage_collections (
+                            store_id, owner_plugin, collection, base, retention,
+                            shared_access, vector_dim, schema_version, updated_at
+                        ) VALUES (?, ?, ?, 'relational', ?, ?, NULL, ?, ?)
+                        """,
+                        (
+                            store.store_id,
+                            owner_plugin,
+                            tbl,
+                            store.retention or "keep",
+                            store.shared_access,
+                            schema_version,
+                            now,
+                        ),
+                    )
                 reg.execute("COMMIT")
             except BaseException:
                 reg.execute("ROLLBACK")
@@ -578,9 +826,34 @@ class SQLiteDataEngine:
             manifest_hash=manifest_hash,
             schema_version=schema_version,
             state="active",
+            storage_class=store.storage_class,
+            retention=store.retention,
+            shared_access=store.shared_access,
+            kernel_range=kernel_range,
+            tables=store.tables,
         )
         with self._stores_guard:
             self._stores[store.store_id] = meta
+
+        if is_new_or_changed:
+            _emit_data_event(
+                component="lens.plugin.data",
+                event="data.store.registered",
+                level="info",
+                outcome="ok",
+                summary=f"Registered storage {store.store_id} (owner={owner_plugin}, class={store.storage_class}, retention={store.retention})",
+                data={
+                    "store_id": store.store_id,
+                    "owner_plugin": owner_plugin,
+                    "storage_class": store.storage_class,
+                    "retention": store.retention,
+                    "shared_access": store.shared_access,
+                    "backend_kind": self.backend_kind,
+                    "schema_version": schema_version,
+                    "collections": sorted(datatypes.keys()),
+                    "tables": list(store.tables),
+                },
+            )
 
         return RegisteredStoreInfo(
             store_id=store.store_id,
@@ -594,6 +867,67 @@ class SQLiteDataEngine:
             registered_at=reg_at,
             updated_at=now,
             manifest_hash=manifest_hash,
+            storage_class=store.storage_class,
+            retention=store.retention,
+            shared_access=store.shared_access,
+            backend_kind=self.backend_kind,
+            kernel_range=kernel_range,
+            tables=list(store.tables),
+        )
+
+    def register_file(
+        self,
+        owner_plugin: str,
+        file_decl: FileDecl,
+    ) -> RegisteredFileInfo:
+        now = time.time()
+        with self._lock_for(self._registry_path).acquire():
+            reg = self._open_conn(self._registry_path)
+            try:
+                reg.execute("BEGIN IMMEDIATE")
+                existing = reg.execute(
+                    "SELECT registered_at FROM storage_files WHERE owner_plugin = ? AND name = ?",
+                    (owner_plugin, file_decl.name),
+                ).fetchone()
+                reg_at = float(existing["registered_at"]) if existing else now
+                reg.execute(
+                    """
+                    INSERT INTO storage_files (
+                        owner_plugin, name, storage_class, retention, description,
+                        state, registered_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)
+                    ON CONFLICT(owner_plugin, name) DO UPDATE SET
+                        storage_class = excluded.storage_class,
+                        retention = excluded.retention,
+                        description = excluded.description,
+                        state = 'active',
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        owner_plugin,
+                        file_decl.name,
+                        file_decl.storage_class,
+                        file_decl.retention,
+                        file_decl.description,
+                        reg_at,
+                        now,
+                    ),
+                )
+                reg.execute("COMMIT")
+            except BaseException:
+                reg.execute("ROLLBACK")
+                raise
+            finally:
+                reg.close()
+        return RegisteredFileInfo(
+            owner_plugin=owner_plugin,
+            name=file_decl.name,
+            storage_class=file_decl.storage_class,
+            retention=file_decl.retention,
+            description=file_decl.description,
+            state="active",
+            registered_at=reg_at,
+            updated_at=now,
         )
 
     def _apply_store_migrations(
@@ -866,7 +1200,178 @@ class SQLiteDataEngine:
                 if meta.owner_plugin == plugin_id:
                     meta.state = state
 
+    def reconcile_kernel_version(self, kernel_version: str) -> list[str]:
+        """Re-check every registered plugin against ``kernel_version``; mark any
+        out-of-range plugins ``disabled`` while keeping all their data intact (T-1896)."""
+        disabled_plugins: list[str] = []
+        stores = self.list_stores()
+        checked: set[str] = set()
+        for info in stores:
+            owner = info.owner_plugin
+            if owner == "core" or owner in checked or info.state != "active":
+                continue
+            checked.add(owner)
+            if info.kernel_range and not is_kernel_compatible(info.kernel_range, kernel_version):
+                self.set_plugin_state(owner, "disabled")
+                disabled_plugins.append(owner)
+                _emit_data_event(
+                    component="lens.plugin.data",
+                    event="data.plugin.version_mismatch",
+                    level="warn",
+                    outcome="disabled",
+                    summary=f"Disabled plugin {owner} storage after kernel upgrade to {kernel_version} (declared {info.kernel_range!r}); data preserved",
+                    data={
+                        "plugin_id": owner,
+                        "kernel_version": kernel_version,
+                        "kernel_range": info.kernel_range,
+                    },
+                )
+        return disabled_plugins
+
     # -- registry queries --------------------------------------------------
+
+    def _legacy_candidate_paths(self, owner_plugin: str, slug: str) -> tuple[Path, ...]:
+        if owner_plugin == "core":
+            return ()
+        legacy_dir = self._data_root / "plugins" / owner_plugin
+        candidates = [legacy_dir / f"{slug}.sqlite3"]
+        if slug == "read-marks":
+            candidates.insert(0, legacy_dir / "rail-read-marks.sqlite3")
+        return tuple(candidates)
+
+    def _is_legacy_fallback_meta(self, meta: _StoreRuntimeMeta) -> bool:
+        if meta.owner_plugin == "core":
+            return False
+        canonical = store_db_path(self._data_root, meta.owner_plugin, meta.slug)
+        if meta.db_path == canonical:
+            return False
+        return meta.db_path in self._legacy_candidate_paths(meta.owner_plugin, meta.slug)
+
+    def _resolve_live_meta(self, meta: _StoreRuntimeMeta) -> _StoreRuntimeMeta:
+        """Re-resolve stale cached legacy-fallback store paths once canonical exists (T-1896 r2)."""
+        if not self._is_legacy_fallback_meta(meta):
+            return meta
+        canonical = store_db_path(self._data_root, meta.owner_plugin, meta.slug)
+        if not canonical.exists():
+            return meta
+        updated = replace(meta, db_path=canonical)
+        with self._stores_guard:
+            current = self._stores.get(meta.store_id)
+            if current is None or current.db_path != canonical:
+                self._stores[meta.store_id] = updated
+        _emit_data_event(
+            component="lens.plugin.data",
+            event="data.store.path_refreshed",
+            level="info",
+            outcome="ok",
+            summary=f"Refreshed stale legacy path for {meta.store_id} to promoted canonical store",
+            data={
+                "store_id": meta.store_id,
+                "owner_plugin": meta.owner_plugin,
+                "slug": meta.slug,
+                "from_legacy": meta.db_path.name,
+            },
+        )
+        return updated
+
+    def adopt_legacy_stores_at_startup(self) -> dict[str, str]:
+        """Adopt pre-T-1896 plugin ``*.sqlite3`` files ONCE at Lens backend startup,
+        before any plugin store is registered or opened (T-1896 r3).
+
+        Returns a mapping ``{"<plugin>/<slug>": "adopted" | "already_canonical" | "deferred"}``.
+        """
+        with self._startup_adoption_lock:
+            if self._startup_adoption_done:
+                return {}
+            self._startup_adoption_done = True
+
+        outcomes: dict[str, str] = {}
+        plugins_root = self._data_root / "plugins"
+        if not plugins_root.is_dir() or plugins_root.is_symlink():
+            return outcomes
+
+        for plugin_dir in sorted(plugins_root.iterdir()):
+            if not plugin_dir.is_dir() or plugin_dir.is_symlink():
+                continue
+            owner_plugin = plugin_dir.name
+            for entry in sorted(plugin_dir.iterdir()):
+                if entry.is_symlink() or not entry.is_file():
+                    continue
+                if not entry.name.endswith(".sqlite3"):
+                    continue
+                slug = "read-marks" if entry.name == "rail-read-marks.sqlite3" else entry.stem
+                if not _LEGACY_SLUG_RE.fullmatch(slug):
+                    continue
+                canonical = store_db_path(self._data_root, owner_plugin, slug)
+                existed_before = canonical.exists()
+                result_path = self._adopt_legacy_plugin_sqlite(owner_plugin, slug, canonical)
+                key = f"{owner_plugin}/{slug}"
+                if result_path == canonical:
+                    outcomes[key] = "already_canonical" if existed_before else "adopted"
+                else:
+                    outcomes[key] = "deferred"
+
+        if outcomes:
+            adopted_n = sum(1 for v in outcomes.values() if v == "adopted")
+            deferred_n = sum(1 for v in outcomes.values() if v == "deferred")
+            _emit_data_event(
+                component="lens.plugin.data",
+                event="data.store.startup_adoption",
+                level="info" if deferred_n == 0 else "warn",
+                outcome="ok" if deferred_n == 0 else "partial",
+                summary=f"Startup legacy adoption complete: adopted={adopted_n} deferred={deferred_n}",
+                data={"adopted": adopted_n, "deferred": deferred_n, "stores": outcomes},
+            )
+        return outcomes
+
+    def _rename_legacy_to_migrated(
+        self,
+        candidate: Path,
+        *,
+        owner_plugin: str,
+        slug: str,
+    ) -> Path | None:
+        """Rename an adopted legacy SQLite file to ``<name>.migrated`` as a rollback
+        copy without changing its permissions (T-1896 r3). Never reverts publication."""
+        if not candidate.exists() or candidate.is_symlink():
+            return None
+        migrated = candidate.with_name(f"{candidate.name}.migrated")
+        if migrated.exists():
+            migrated = candidate.with_name(
+                f"{candidate.name}.migrated.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+            )
+        try:
+            os.rename(candidate, migrated)
+        except OSError as exc:
+            _emit_data_event(
+                component="lens.plugin.data",
+                event="data.store.adopt_rename_failed",
+                level="warn",
+                outcome="warn",
+                summary=f"Failed renaming adopted legacy store {owner_plugin}/{slug} to {migrated.name}: {type(exc).__name__}",
+                data={
+                    "owner_plugin": owner_plugin,
+                    "slug": slug,
+                    "legacy_name": candidate.name,
+                    "target_name": migrated.name,
+                    "error_type": type(exc).__name__,
+                },
+            )
+            return None
+        _emit_data_event(
+            component="lens.plugin.data",
+            event="data.store.legacy_renamed",
+            level="info",
+            outcome="ok",
+            summary=f"Renamed adopted legacy store {owner_plugin}/{slug} to {migrated.name} (rollback copy preserved)",
+            data={
+                "owner_plugin": owner_plugin,
+                "slug": slug,
+                "legacy_name": candidate.name,
+                "migrated_name": migrated.name,
+            },
+        )
+        return migrated
 
     def get_store_meta(self, store_id: str) -> _StoreRuntimeMeta:
         with self._stores_guard:
@@ -877,7 +1382,7 @@ class SQLiteDataEngine:
                 meta = self._stores.get(store_id)
         if meta is None:
             raise StoreNotFoundError(f'store "{store_id}" is not registered')
-        return meta
+        return self._resolve_live_meta(meta)
 
     def list_stores(self, *, owner_plugin: str | None = None) -> list[RegisteredStoreInfo]:
         conn = self._open_conn(self._registry_path)
@@ -892,6 +1397,563 @@ class SQLiteDataEngine:
         finally:
             conn.close()
         return [_row_to_store_info(r) for r in rows]
+
+    def list_collections(
+        self,
+        *,
+        store_id: str | None = None,
+        owner_plugin: str | None = None,
+    ) -> list[RegisteredCollectionInfo]:
+        conn = self._open_conn(self._registry_path)
+        try:
+            clauses: list[str] = []
+            params: list[Any] = []
+            if store_id is not None:
+                clauses.append("store_id = ?")
+                params.append(store_id)
+            if owner_plugin is not None:
+                clauses.append("owner_plugin = ?")
+                params.append(owner_plugin)
+            where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            rows = conn.execute(
+                f"SELECT * FROM storage_collections {where} ORDER BY store_id, collection",
+                params,
+            ).fetchall()
+        finally:
+            conn.close()
+        return [
+            RegisteredCollectionInfo(
+                store_id=r["store_id"],
+                owner_plugin=r["owner_plugin"],
+                collection=r["collection"],
+                base=r["base"],
+                retention=r["retention"],
+                shared_access=r["shared_access"],
+                vector_dim=int(r["vector_dim"]) if r["vector_dim"] is not None else None,
+                schema_version=int(r["schema_version"]),
+            )
+            for r in rows
+        ]
+
+    def list_files(self, *, owner_plugin: str | None = None) -> list[RegisteredFileInfo]:
+        conn = self._open_conn(self._registry_path)
+        try:
+            if owner_plugin is not None:
+                rows = conn.execute(
+                    "SELECT * FROM storage_files WHERE owner_plugin = ? ORDER BY owner_plugin, name",
+                    (owner_plugin,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM storage_files ORDER BY owner_plugin, name"
+                ).fetchall()
+        finally:
+            conn.close()
+        return [
+            RegisteredFileInfo(
+                owner_plugin=r["owner_plugin"],
+                name=r["name"],
+                storage_class=r["storage_class"],
+                retention=r["retention"],
+                description=r["description"],
+                state=r["state"],
+                registered_at=float(r["registered_at"]),
+                updated_at=float(r["updated_at"]),
+            )
+            for r in rows
+        ]
+
+    # -- managed relational connections & external read-only ---------------
+
+    def _adopt_legacy_plugin_sqlite(
+        self,
+        owner_plugin: str,
+        slug: str,
+        canonical_path: Path,
+    ) -> Path:
+        """Fail-closed, serialized one-time adoption of a pre-T-1896 plugin SQLite
+        file into its canonical C24 path (T-1896 r3).
+
+        Properties:
+        - Serialized per target path under ``_lock_for(canonical_path)`` (thread + flock).
+        - Acquires SQLite ``PRAGMA locking_mode=EXCLUSIVE`` + ``BEGIN EXCLUSIVE``
+          (``busy_timeout=0``) on the legacy DB and REFUSES adoption immediately if
+          another connection/process holds the legacy DB open.
+        - Stages an online backup into a unique ``.adopt.<pid>.<uuid>.tmp`` file,
+          verifies ``PRAGMA integrity_check == 'ok'`` and non-empty size, and publishes
+          atomically via non-clobbering ``os.link``.
+        - Publication is final: once ``canonical_path`` is published on disk, renames
+          the legacy file to ``<name>.migrated`` (keeping its original permissions as
+          a rollback copy; no chmod) and NEVER reverts to the legacy path on cleanup
+          or rename errors.
+        - Fails closed before publish: on any pre-publish failure (including legacy DB
+          held open), cleans up staging, NEVER creates an empty canonical DB, leaves
+          the legacy file intact and authoritative, logs ``data.store.adopt_failed``,
+          and returns the legacy candidate path so the next startup retries cleanly.
+        """
+        candidates = self._legacy_candidate_paths(owner_plugin, slug)
+        candidate: Path | None = None
+        for cand in candidates:
+            if cand.exists() and not cand.is_symlink() and cand.is_file():
+                candidate = cand
+                break
+        if candidate is None:
+            return canonical_path
+
+        _ensure_private_dir(canonical_path.parent)
+        with self._lock_for(canonical_path).acquire():
+            # Re-check inside lock: a concurrent adopter may have already promoted canonical_path.
+            if canonical_path.exists():
+                self._rename_legacy_to_migrated(candidate, owner_plugin=owner_plugin, slug=slug)
+                return canonical_path
+
+            tmp_dest = (
+                canonical_path.parent
+                / f".{canonical_path.name}.adopt.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+            )
+            published = False
+            already_existed = False
+            src: sqlite3.Connection | None = None
+            writable_src = False
+            open_lock_path = _legacy_open_lock_path(candidate)
+            open_lock_fd: int | None = None
+            try:
+                _refuse_symlink_file(candidate)
+                _refuse_symlink_file(canonical_path)
+                # Require non-blocking exclusive flock on the legacy open-lock file so
+                # adoption refuses immediately if any Lens connection holds candidate open
+                # (even idle before its first query, same-process or cross-process).
+                if os.name == "posix":
+                    open_lock_fd = os.open(open_lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                    try:
+                        fcntl.flock(open_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError as lock_exc:
+                        raise sqlite3.OperationalError("database is locked (legacy handle open)") from lock_exc
+                # Also require exclusive SQLite access to candidate so adoption refuses
+                # immediately if an external process holds the legacy DB open.
+                if os.access(candidate, os.W_OK):
+                    writable_src = True
+                    src = sqlite3.connect(str(candidate), timeout=0.0, isolation_level=None)
+                    src.execute("PRAGMA busy_timeout = 0")
+                    src.execute("PRAGMA locking_mode = EXCLUSIVE")
+                    src.execute("BEGIN EXCLUSIVE")
+                    src.execute("COMMIT")
+                else:
+                    src = sqlite3.connect(f"file:{candidate}?mode=ro", uri=True, timeout=0.0)
+                dst = sqlite3.connect(str(tmp_dest), timeout=5.0)
+                try:
+                    src.backup(dst)
+                    check_row = dst.execute("PRAGMA integrity_check").fetchone()
+                    if check_row is None or str(check_row[0]).lower() != "ok":
+                        raise DataLayerError(
+                            f"integrity_check failed during legacy adoption: {check_row!r}"
+                        )
+                finally:
+                    dst.close()
+                if not tmp_dest.is_file() or tmp_dest.stat().st_size == 0:
+                    raise DataLayerError("staged legacy adoption file is empty")
+                _chmod_private_file(tmp_dest)
+                # Publish atomically without clobbering an existing canonical file.
+                try:
+                    os.link(tmp_dest, canonical_path)
+                    published = True
+                except FileExistsError:
+                    published = True
+                    already_existed = True
+                except OSError:
+                    # Filesystems without hardlink support: still protected by flock above.
+                    if canonical_path.exists():
+                        published = True
+                        already_existed = True
+                    else:
+                        os.replace(tmp_dest, canonical_path)
+                        published = True
+            except Exception as exc:
+                if src is not None:
+                    with contextlib.suppress(sqlite3.Error):
+                        src.execute("ROLLBACK")
+                    with contextlib.suppress(sqlite3.Error):
+                        src.close()
+                    src = None
+                if open_lock_fd is not None:
+                    with contextlib.suppress(OSError):
+                        fcntl.flock(open_lock_fd, fcntl.LOCK_UN)
+                    with contextlib.suppress(OSError):
+                        os.close(open_lock_fd)
+                    open_lock_fd = None
+                if not published:
+                    with contextlib.suppress(OSError):
+                        tmp_dest.unlink(missing_ok=True)
+                    reason = (
+                        "legacy_in_use"
+                        if isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc).lower()
+                        else type(exc).__name__
+                    )
+                    _emit_data_event(
+                        component="lens.plugin.data",
+                        event="data.store.adopt_failed",
+                        level="warn",
+                        outcome="fail",
+                        summary=f"Failed adopting legacy plugin store {owner_plugin}/{slug}: {reason}",
+                        data={
+                            "owner_plugin": owner_plugin,
+                            "slug": slug,
+                            "reason": reason,
+                            "error_type": type(exc).__name__,
+                        },
+                    )
+                    # Fail closed: keep the legacy file authoritative so no data is lost
+                    # and the next startup retries adoption cleanly.
+                    return candidate
+
+            # Publication is FINAL from here onward: checkpoint WAL so the rollback
+            # copy is self-contained, rename legacy -> <name>.migrated (no chmod),
+            # release exclusive lock, and run best-effort staging cleanup + logging.
+            try:
+                if src is not None and writable_src:
+                    with contextlib.suppress(sqlite3.Error):
+                        src.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                self._rename_legacy_to_migrated(candidate, owner_plugin=owner_plugin, slug=slug)
+            finally:
+                if src is not None:
+                    with contextlib.suppress(sqlite3.Error):
+                        src.close()
+                if open_lock_fd is not None:
+                    with contextlib.suppress(OSError):
+                        fcntl.flock(open_lock_fd, fcntl.LOCK_UN)
+                    with contextlib.suppress(OSError):
+                        os.close(open_lock_fd)
+            for sidecar_suffix in ("-wal", "-shm"):
+                with contextlib.suppress(OSError):
+                    Path(f"{candidate}{sidecar_suffix}").unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                open_lock_path.unlink(missing_ok=True)
+
+            try:
+                tmp_dest.unlink(missing_ok=True)
+            except OSError as exc:
+                _emit_data_event(
+                    component="lens.plugin.data",
+                    event="data.store.adopt_cleanup_failed",
+                    level="warn",
+                    outcome="warn",
+                    summary=f"Staging cleanup failed after promoting {owner_plugin}/{slug}: {type(exc).__name__}",
+                    data={
+                        "owner_plugin": owner_plugin,
+                        "slug": slug,
+                        "staging_name": tmp_dest.name,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+
+            try:
+                _chmod_private_file(canonical_path)
+            except OSError as exc:
+                _emit_data_event(
+                    component="lens.plugin.data",
+                    event="data.store.adopt_cleanup_failed",
+                    level="warn",
+                    outcome="warn",
+                    summary=f"Canonical chmod failed after promoting {owner_plugin}/{slug}: {type(exc).__name__}",
+                    data={
+                        "owner_plugin": owner_plugin,
+                        "slug": slug,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+
+            if not already_existed:
+                _emit_data_event(
+                    component="lens.plugin.data",
+                    event="data.store.adopted",
+                    level="info",
+                    outcome="ok",
+                    summary=f"Adopted legacy plugin store {owner_plugin}/{slug} into C24 storage",
+                    data={"owner_plugin": owner_plugin, "slug": slug, "legacy_name": candidate.name},
+                )
+            return canonical_path
+
+    def open_relational_connection(
+        self,
+        store_id: str,
+        *,
+        caller_plugin: str,
+        actor: str,
+        mode: str = "rw",
+        timeout: float = 10.0,
+        isolation_level: str | None = None,
+        check_same_thread: bool = False,
+        synchronous: str | None = None,
+        journal_mode: str | None = "WAL",
+        create: bool = True,
+    ) -> sqlite3.Connection:
+        meta = self.get_store_meta(store_id)
+        if mode not in ("rw", "ro"):
+            raise DataLayerError(f'invalid relational open mode "{mode}"')
+        is_owner = caller_plugin == meta.owner_plugin or (
+            caller_plugin == "lens.core" and meta.owner_plugin == "core"
+        )
+        if not is_owner:
+            required_grant = "write" if mode == "rw" else "read"
+            if self.is_grant_denied(caller_plugin, store_id, required_grant):
+                _emit_data_event(
+                    component="lens.plugin.data",
+                    event="data.access_denied",
+                    level="warn",
+                    outcome="refused",
+                    summary=f"Denied {mode} access on {store_id} for {caller_plugin} (grant denied)",
+                    data={"store_id": store_id, "caller_plugin": caller_plugin, "mode": mode, "reason": "grant_denied"},
+                )
+                raise DataAccessDeniedError(
+                    f'plugin "{caller_plugin}" is denied {required_grant} access to "{store_id}"'
+                )
+            if mode == "rw":
+                if meta.shared_access != "read_write":
+                    _emit_data_event(
+                        component="lens.plugin.data",
+                        event="data.access_denied",
+                        level="warn",
+                        outcome="refused",
+                        summary=f"Denied write access on {store_id} for non-owner {caller_plugin}",
+                        data={"store_id": store_id, "caller_plugin": caller_plugin, "owner_plugin": meta.owner_plugin, "reason": "not_shared_rw"},
+                    )
+                    raise DataAccessDeniedError(
+                        f'plugin "{caller_plugin}" cannot write store "{store_id}" owned by "{meta.owner_plugin}"'
+                    )
+                if not self.has_grant(caller_plugin, store_id, "write"):
+                    _emit_data_event(
+                        component="lens.plugin.data",
+                        event="data.access_denied",
+                        level="warn",
+                        outcome="refused",
+                        summary=f"Denied shared write access on {store_id} for {caller_plugin} (missing explicit grant)",
+                        data={"store_id": store_id, "caller_plugin": caller_plugin, "owner_plugin": meta.owner_plugin, "reason": "missing_grant"},
+                    )
+                    raise DataAccessDeniedError(
+                        f'plugin "{caller_plugin}" requires an explicit write grant for shared store "{store_id}"'
+                    )
+            if mode == "ro" and meta.shared_access == "none" and caller_plugin != "lens.core":
+                _emit_data_event(
+                    component="lens.plugin.data",
+                    event="data.access_denied",
+                    level="warn",
+                    outcome="refused",
+                    summary=f"Denied read access on private store {store_id} for {caller_plugin}",
+                    data={"store_id": store_id, "caller_plugin": caller_plugin, "owner_plugin": meta.owner_plugin, "reason": "private_store"},
+                )
+                raise DataAccessDeniedError(
+                    f'store "{store_id}" does not declare shared read access for "{caller_plugin}"'
+                )
+
+        db_path = meta.db_path
+        is_legacy_fallback = self._is_legacy_fallback_meta(meta)
+        legacy_lock_fd: int | None = None
+        if is_legacy_fallback and os.name == "posix":
+            _ensure_private_dir(db_path.parent)
+            lock_path = _legacy_open_lock_path(db_path)
+            legacy_lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            fcntl.flock(legacy_lock_fd, fcntl.LOCK_SH)
+            # Re-check after acquiring shared open lock in case adoption just promoted canonical.
+            meta = self._resolve_live_meta(meta)
+            if meta.db_path != db_path:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(legacy_lock_fd, fcntl.LOCK_UN)
+                with contextlib.suppress(OSError):
+                    os.close(legacy_lock_fd)
+                legacy_lock_fd = None
+                db_path = meta.db_path
+                is_legacy_fallback = False
+
+        connect_factory = _LegacyLockedConnection if legacy_lock_fd is not None else sqlite3.Connection
+        busy_ms = max(0, int(timeout * 1000))
+        try:
+            if mode == "ro":
+                if not db_path.exists():
+                    raise StoreNotFoundError(f'store "{store_id}" backing file does not exist yet')
+                _refuse_symlink_file(db_path)
+                conn = sqlite3.connect(
+                    f"file:{db_path}?mode=ro",
+                    uri=True,
+                    timeout=timeout,
+                    isolation_level=isolation_level,
+                    check_same_thread=check_same_thread,
+                    factory=connect_factory,
+                )
+                conn.execute("PRAGMA query_only=ON")
+                conn.execute(f"PRAGMA busy_timeout={busy_ms}")
+            else:
+                if create:
+                    _ensure_private_dir(db_path.parent)
+                    _refuse_symlink_file(db_path)
+                    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                    if hasattr(os, "O_NOFOLLOW"):
+                        flags |= os.O_NOFOLLOW
+                    try:
+                        fd = os.open(db_path, flags, 0o600)
+                    except FileExistsError:
+                        _refuse_symlink_file(db_path)
+                    else:
+                        os.close(fd)
+                    conn = sqlite3.connect(
+                        str(db_path),
+                        timeout=timeout,
+                        isolation_level=isolation_level,
+                        check_same_thread=check_same_thread,
+                        factory=connect_factory,
+                    )
+                else:
+                    _refuse_symlink_file(db_path)
+                    conn = sqlite3.connect(
+                        f"{db_path.resolve().as_uri()}?mode=rw",
+                        uri=True,
+                        timeout=timeout,
+                        isolation_level=isolation_level,
+                        check_same_thread=check_same_thread,
+                        factory=connect_factory,
+                    )
+                conn.execute(f"PRAGMA busy_timeout={busy_ms}")
+                if journal_mode:
+                    conn.execute(f"PRAGMA journal_mode={journal_mode}")
+                if synchronous:
+                    conn.execute(f"PRAGMA synchronous={synchronous}")
+                if create:
+                    _chmod_private_file(db_path)
+                    _chmod_private_file(Path(f"{db_path}-wal"))
+                    _chmod_private_file(Path(f"{db_path}-shm"))
+            if isinstance(conn, _LegacyLockedConnection) and legacy_lock_fd is not None:
+                conn.attach_legacy_lock_fd(legacy_lock_fd)
+                legacy_lock_fd = None
+        except BaseException:
+            if legacy_lock_fd is not None:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(legacy_lock_fd, fcntl.LOCK_UN)
+                with contextlib.suppress(OSError):
+                    os.close(legacy_lock_fd)
+            raise
+
+        if not is_owner:
+            self.record_audit(
+                caller_plugin=caller_plugin,
+                actor=actor,
+                store_id=store_id,
+                collection="*",
+                op=f"relational.open:{mode}",
+            )
+        return conn
+
+    def open_external_readonly(
+        self,
+        db_path: Path,
+        *,
+        caller_plugin: str,
+        actor: str,
+        reason: str,
+        timeout: float = 2.0,
+    ) -> sqlite3.Connection:
+        """Audited read-only opener for external SQLite files outside Lens's managed stores
+        (for example Nexus's ``logs.db`` or read-only inspection targets)."""
+        return self.open_external_connection(
+            db_path,
+            caller_plugin=caller_plugin,
+            actor=actor,
+            reason=reason,
+            mode="ro",
+            timeout=timeout,
+        )
+
+    def open_external_connection(
+        self,
+        db_path: Path | str,
+        *,
+        caller_plugin: str,
+        actor: str,
+        reason: str,
+        mode: str = "ro",
+        timeout: float = 2.0,
+        isolation_level: str | None = "",
+        check_same_thread: bool = False,
+    ) -> sqlite3.Connection:
+        """Audited opener for external SQLite files (e.g. Nexus ``logs.db``,
+        external analytics sources, legacy Nexus ``db_url``, or ``:memory:``)."""
+        raw = str(db_path)
+        if raw == ":memory:":
+            return sqlite3.connect(
+                ":memory:",
+                timeout=timeout,
+                isolation_level=isolation_level,
+                check_same_thread=check_same_thread,
+            )
+        resolved = Path(raw).expanduser()
+        busy_ms = max(0, int(timeout * 1000))
+        if mode == "ro":
+            uri = f"file:{resolved}?mode=ro"
+            conn = sqlite3.connect(
+                uri,
+                uri=True,
+                timeout=timeout,
+                isolation_level=isolation_level,
+                check_same_thread=check_same_thread,
+            )
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute(f"PRAGMA busy_timeout={busy_ms}")
+            return conn
+        if mode == "rw":
+            _refuse_symlink_file(resolved)
+            conn = sqlite3.connect(
+                str(resolved),
+                timeout=timeout,
+                isolation_level=isolation_level,
+                check_same_thread=check_same_thread,
+            )
+            conn.execute(f"PRAGMA busy_timeout={busy_ms}")
+            return conn
+        raise DataLayerError(f'invalid external open mode "{mode}"')
+
+    def record_relational_migration(
+        self,
+        store_id: str,
+        *,
+        schema_version: int,
+        owner_plugin: str,
+    ) -> None:
+        meta = self.get_store_meta(store_id)
+        if owner_plugin != meta.owner_plugin and not (owner_plugin == "lens.core" and meta.owner_plugin == "core"):
+            raise DataAccessDeniedError(
+                f'only owner "{meta.owner_plugin}" may migrate store "{store_id}"'
+            )
+        now = time.time()
+        with self._lock_for(self._registry_path).acquire():
+            reg = self._open_conn(self._registry_path)
+            try:
+                reg.execute("BEGIN IMMEDIATE")
+                reg.execute(
+                    "UPDATE stores SET schema_version = ?, updated_at = ? WHERE store_id = ?",
+                    (int(schema_version), now, store_id),
+                )
+                reg.execute(
+                    "UPDATE storage_collections SET schema_version = ?, updated_at = ? WHERE store_id = ?",
+                    (int(schema_version), now, store_id),
+                )
+                reg.execute("COMMIT")
+            except BaseException:
+                reg.execute("ROLLBACK")
+                raise
+            finally:
+                reg.close()
+        with self._stores_guard:
+            meta.schema_version = int(schema_version)
+        _emit_data_event(
+            component="lens.plugin.data",
+            event="data.store.migrated",
+            level="info",
+            outcome="ok",
+            summary=f"Migrated {store_id} to schema_version={schema_version}",
+            data={
+                "store_id": store_id,
+                "owner_plugin": owner_plugin,
+                "schema_version": int(schema_version),
+            },
+        )
 
     def find_stores_for_plugin(self, plugin_id: str) -> list[_StoreRuntimeMeta]:
         with self._stores_guard:
@@ -924,6 +1986,18 @@ class SQLiteDataEngine:
                 raise
             finally:
                 reg.close()
+
+    def has_grant(self, caller_plugin: str, store_id: str, mode: str) -> bool:
+        """Return True ONLY when an explicit ``allowed = 1`` grant row exists."""
+        conn = self._open_conn(self._registry_path)
+        try:
+            row = conn.execute(
+                "SELECT allowed FROM grants WHERE caller_plugin = ? AND store_id = ? AND mode = ?",
+                (caller_plugin, store_id, mode),
+            ).fetchone()
+        finally:
+            conn.close()
+        return row is not None and int(row["allowed"]) == 1
 
     def is_grant_denied(self, caller_plugin: str, store_id: str, mode: str) -> bool:
         conn = self._open_conn(self._registry_path)
@@ -1795,6 +2869,237 @@ class SQLiteDataEngine:
         _chmod_private_file(dest_path)
         return filename
 
+    # -- vector search (backend-mapped: SQLite local cosine / Postgres pgvector) --
+
+    def _ensure_vectors_table(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS _vectors (
+                collection TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                dim INTEGER NOT NULL,
+                norm REAL NOT NULL,
+                vector_blob BLOB NOT NULL,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (collection, entity_id)
+            )
+            """
+        )
+
+    def upsert_vector(
+        self,
+        store_id: str,
+        collection: str,
+        entity_id: str,
+        vector: list[float] | tuple[float, ...],
+        *,
+        metadata: dict[str, Any] | None = None,
+        conn: sqlite3.Connection | None = None,
+    ) -> None:
+        meta, col = self._get_collection(store_id, collection)
+        if col.vector_dim is not None and len(vector) != col.vector_dim:
+            raise DataLayerError(
+                f'vector dimension {len(vector)} does not match declared vectorDim {col.vector_dim} on "{store_id}.{collection}"'
+            )
+        blob, norm = _pack_vector(vector)
+        now = time.time()
+        meta_json = json.dumps(metadata or {}, sort_keys=True, separators=(",", ":"))
+        if conn is not None:
+            self._ensure_vectors_table(conn)
+            conn.execute(
+                """
+                INSERT INTO _vectors(collection, entity_id, dim, norm, vector_blob, metadata_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(collection, entity_id) DO UPDATE SET
+                    dim = excluded.dim,
+                    norm = excluded.norm,
+                    vector_blob = excluded.vector_blob,
+                    metadata_json = excluded.metadata_json,
+                    updated_at = excluded.updated_at
+                """,
+                (collection, entity_id, len(vector), norm, blob, meta_json, now),
+            )
+            return
+        with self.write_session(store_id) as wconn:
+            self.upsert_vector(store_id, collection, entity_id, vector, metadata=metadata, conn=wconn)
+
+    def delete_vector(
+        self,
+        store_id: str,
+        collection: str,
+        entity_id: str,
+        *,
+        conn: sqlite3.Connection | None = None,
+    ) -> bool:
+        self._get_collection(store_id, collection)
+        if conn is not None:
+            self._ensure_vectors_table(conn)
+            cur = conn.execute(
+                "DELETE FROM _vectors WHERE collection = ? AND entity_id = ?",
+                (collection, entity_id),
+            )
+            return cur.rowcount > 0
+        with self.write_session(store_id) as wconn:
+            return self.delete_vector(store_id, collection, entity_id, conn=wconn)
+
+    def query_vectors(
+        self,
+        store_id: str,
+        collection: str,
+        query_vector: list[float] | tuple[float, ...],
+        *,
+        limit: int = 10,
+        min_score: float = -1.0,
+        conn: sqlite3.Connection | None = None,
+    ) -> list[VectorHit]:
+        self._get_collection(store_id, collection)
+        _, query_norm = _pack_vector(query_vector)
+        query_floats = [float(v) for v in query_vector]
+        dim = len(query_floats)
+
+        def _run(rconn: sqlite3.Connection) -> list[VectorHit]:
+            exists = rconn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_vectors'"
+            ).fetchone()
+            if exists is None:
+                return []
+            rows = rconn.execute(
+                "SELECT entity_id, norm, vector_blob, metadata_json FROM _vectors WHERE collection = ? AND dim = ?",
+                (collection, dim),
+            ).fetchall()
+            scored: list[VectorHit] = []
+            for r in rows:
+                vec = _unpack_vector(bytes(r["vector_blob"]))
+                score = _cosine_similarity(query_floats, query_norm, vec, float(r["norm"]))
+                if score >= min_score:
+                    scored.append(
+                        VectorHit(
+                            store_id=store_id,
+                            collection=collection,
+                            id=str(r["entity_id"]),
+                            score=score,
+                            metadata=json.loads(r["metadata_json"] or "{}"),
+                        )
+                    )
+            scored.sort(key=lambda h: (-h.score, h.id))
+            return scored[: max(1, int(limit))]
+
+        if conn is not None:
+            return _run(conn)
+        with self.read_session(store_id) as rconn:
+            return _run(rconn)
+
+    # -- registry-driven batched retention pruner (T-1896) -----------------
+
+    def prune_retention(
+        self,
+        *,
+        now_s: float | None = None,
+        batch_size: int = 250,
+    ) -> RetentionPruneReport:
+        """Prune expired rows from registry-declared ``14d`` / ``24h`` collections in
+        bounded batches. Never scans folders; never prunes ``keep`` collections."""
+        now = float(now_s) if now_s is not None else time.time()
+        cap = max(1, int(batch_size))
+        stores = self.list_stores()
+        collections = self.list_collections()
+        cols_by_store: dict[str, list[RegisteredCollectionInfo]] = {}
+        for col in collections:
+            cols_by_store.setdefault(col.store_id, []).append(col)
+
+        stores_checked = 0
+        collections_pruned = 0
+        total_deleted = 0
+        by_store: dict[str, int] = {}
+
+        for sinfo in stores:
+            if sinfo.state != "active":
+                continue
+            stores_checked += 1
+            store_cols = cols_by_store.get(sinfo.store_id, [])
+            prunable = [
+                c for c in store_cols
+                if c.retention in _RETENTION_SECONDS and c.base in ("LensRecord", "LensLink", "LensKV")
+            ]
+            if not prunable:
+                continue
+            meta = self.get_store_meta(sinfo.store_id)
+            if not meta.db_path.exists():
+                continue
+            store_deleted = 0
+            for cinfo in prunable:
+                ttl = _RETENTION_SECONDS[cinfo.retention]
+                cutoff = now - ttl
+                table = _table_name(cinfo.base, cinfo.collection)
+                with self.write_session(sinfo.store_id) as conn:
+                    exists = conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                        (table,),
+                    ).fetchone()
+                    if exists is None:
+                        continue
+                    if cinfo.base == "LensKV":
+                        ids = [
+                            r[0]
+                            for r in conn.execute(
+                                f"SELECT k FROM {table} WHERE updated_at < ? ORDER BY updated_at ASC LIMIT ?",
+                                (cutoff, cap),
+                            ).fetchall()
+                        ]
+                        if ids:
+                            placeholders = ",".join("?" for _ in ids)
+                            cur = conn.execute(f"DELETE FROM {table} WHERE k IN ({placeholders})", ids)
+                            deleted = max(0, cur.rowcount)
+                        else:
+                            deleted = 0
+                    else:
+                        ids = [
+                            r[0]
+                            for r in conn.execute(
+                                f"SELECT id FROM {table} WHERE updated_at < ? ORDER BY updated_at ASC LIMIT ?",
+                                (cutoff, cap),
+                            ).fetchall()
+                        ]
+                        if ids:
+                            placeholders = ",".join("?" for _ in ids)
+                            cur = conn.execute(f"DELETE FROM {table} WHERE id IN ({placeholders})", ids)
+                            deleted = max(0, cur.rowcount)
+                            if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_vectors'").fetchone():
+                                conn.execute(
+                                    f"DELETE FROM _vectors WHERE collection = ? AND entity_id IN ({placeholders})",
+                                    [cinfo.collection, *ids],
+                                )
+                        else:
+                            deleted = 0
+                if deleted > 0:
+                    collections_pruned += 1
+                    store_deleted += deleted
+                    total_deleted += deleted
+                    _emit_data_event(
+                        component="lens.plugin.data",
+                        event="data.retention.pruned",
+                        level="info",
+                        outcome="ok",
+                        summary=f"Pruned {deleted} expired row(s) from {sinfo.store_id}.{cinfo.collection} (retention={cinfo.retention})",
+                        data={
+                            "store_id": sinfo.store_id,
+                            "collection": cinfo.collection,
+                            "retention": cinfo.retention,
+                            "rows_deleted": deleted,
+                            "batch_size": cap,
+                        },
+                    )
+            if store_deleted > 0:
+                by_store[sinfo.store_id] = store_deleted
+
+        return RetentionPruneReport(
+            stores_checked=stores_checked,
+            collections_pruned=collections_pruned,
+            rows_deleted=total_deleted,
+            by_store=by_store,
+        )
+
 
 def _make_snippet(text: str, needle_lower: str, radius: int = 80) -> str:
     idx = text.lower().find(needle_lower)
@@ -1826,6 +3131,8 @@ def _deserialize_collections(
                         indexes=tuple(tuple(idx) for idx in item.get("indexes", [])),
                         writable_by=tuple(wb) if wb is not None else None,
                         immutable_delete_kinds=tuple(item.get("immutable_delete_kinds", ())),
+                        retention=item.get("retention"),
+                        vector_dim=item.get("vector_dim"),
                     )
                 )
             return out
@@ -1857,6 +3164,7 @@ def _deserialize_exports(exports_json: str) -> list[ExportDecl]:
 
 
 def _row_to_store_info(row: sqlite3.Row) -> RegisteredStoreInfo:
+    keys = set(row.keys())
     return RegisteredStoreInfo(
         store_id=row["store_id"],
         owner_plugin=row["owner_plugin"],
@@ -1869,4 +3177,10 @@ def _row_to_store_info(row: sqlite3.Row) -> RegisteredStoreInfo:
         registered_at=float(row["registered_at"]),
         updated_at=float(row["updated_at"]),
         manifest_hash=row["manifest_hash"],
+        storage_class=row["storage_class"] if "storage_class" in keys and row["storage_class"] else "durable",
+        retention=row["retention"] if "retention" in keys and row["retention"] else "keep",
+        shared_access=row["shared_access"] if "shared_access" in keys and row["shared_access"] else "none",
+        backend_kind=row["backend_kind"] if "backend_kind" in keys and row["backend_kind"] else "sqlite",
+        kernel_range=row["kernel_range"] if "kernel_range" in keys and row["kernel_range"] else "",
+        tables=json.loads(row["tables_json"]) if "tables_json" in keys and row["tables_json"] else [],
     )

@@ -29,7 +29,7 @@ export const SECTION_DEFAULTS: ReadonlyArray<readonly [string, string, string]> 
   ["plans", "plan", "compass"],
   ["specs", "design", "layers"],
   ["briefs", "brief", "bookOpen"],
-  ["reports", "report-24h", "activity"],
+  ["reports", "report", "activity"],
   ["documents", "note", "bookOpen"],
   ["decisions", "decision", "check"],
   ["rcas", "rca", "activity"],

@@ -143,9 +143,19 @@ def replay_requests(project_id: str, bindings: list[dict], *, event=None) -> lis
     project_id = _validate_project_id(project_id)
     if len(bindings) > 32:
         raise ValueError("Reconcile up to 32 guide bindings at a time.")
-    uri = scaffold_cache.UI_CACHE_DB_PATH.absolute().as_uri() + "?mode=ro"
+    from lens.plugin.data import open_relational_handle
+
+    handle = open_relational_handle(
+        owner_plugin="core",
+        slug="ui-cache",
+        tables=("board_meta",),
+        durability="product",
+        storage_class="durable",
+        retention="keep",
+        path_override=scaffold_cache.UI_CACHE_DB_PATH,
+    )
     results = []
-    with closing(sqlite3.connect(uri, uri=True)) as conn:
+    with closing(handle.open(mode="ro", isolation_level="")) as conn:
         conn.execute("BEGIN")
         wake = _wake(conn, project_id, event) if event is not None else None
         if event is not None and not wake:

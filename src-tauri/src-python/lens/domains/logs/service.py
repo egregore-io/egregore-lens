@@ -71,6 +71,22 @@ logger = logging.getLogger(__name__)
 from lens.trace_context import LENS_NEXUS_LOG_FILE, emit_lens_nexus_event
 
 PERF_MARKS_LOG_FILE = "perf-marks.jsonl"
+_INTERACTION_STRIP_KEYS = frozenset({"text", "title"})
+
+
+def _strip_interaction_text_fields(value: object, depth: int = 0) -> object:
+    """Drop clicked element text and titles before forwarding interaction entries to Nexus logs."""
+    if depth > 6 or value is None:
+        return value
+    if isinstance(value, list):
+        return [_strip_interaction_text_fields(item, depth + 1) for item in value[:64]]
+    if isinstance(value, dict):
+        return {
+            k: _strip_interaction_text_fields(v, depth + 1)
+            for k, v in value.items()
+            if str(k).lower() not in _INTERACTION_STRIP_KEYS
+        }
+    return value
 
 if TYPE_CHECKING:
     from pytauri import AppHandle
@@ -358,6 +374,24 @@ class LogsService(CommandService):
     ) -> LogAppendInteractionsResult:
         path = self.logs_root / INTERACTION_LOG_FILE
         appended = _append_ndjson(path, body.entries, "INTERACTION")
+        if appended > 0:
+            for entry in body.entries[:200]:
+                safe_details = _strip_interaction_text_fields(entry.details) if entry.details else None
+                emit_lens_nexus_event(
+                    event="lens.ui.interaction",
+                    summary=f"{entry.category}: {entry.message}"[:240],
+                    level="info",
+                    component="lens.ui",
+                    outcome="ok",
+                    agent=entry.agent_id,
+                    session_id=entry.session_id,
+                    data={
+                        "category": entry.category,
+                        "message": entry.message,
+                        **({"details": safe_details} if safe_details else {}),
+                    },
+                    logs_root=self.logs_root,
+                )
         return LogAppendInteractionsResult(appended=appended, path=str(path))
 
     @register_command
@@ -378,6 +412,17 @@ class LogsService(CommandService):
     ) -> LogAppendRendererEventsResult:
         path = self.logs_root / RENDERER_LOG_FILE
         appended = _append_ndjson(path, body.entries, "RENDERER")
+        for entry in body.entries[:200]:
+            emit_lens_nexus_event(
+                event="lens.ui.renderer",
+                summary=str(entry.message)[:300],
+                level=str(entry.level or "info").lower(),
+                component=f"lens.ui.{entry.component}" if entry.component else "lens.ui",
+                agent=entry.agent_id,
+                session_id=entry.session_id,
+                data=entry.details,
+                logs_root=self.logs_root,
+            )
         return LogAppendRendererEventsResult(appended=appended, path=str(path))
 
     @register_command
@@ -413,9 +458,31 @@ class LogsService(CommandService):
         body: LogAppendPerfMarksArgs,
         app_handle: "AppHandle",
     ) -> LogAppendPerfMarksResult:
-        """Persist T-1692 / T-586 client perf marks (cold_open, chat_switch, refresh) to 0600 JSONL."""
+        """Persist T-1692 / T-586 / T-1888 client perf marks to 0600 JSONL and unified logs.db."""
         path = self.logs_root / PERF_MARKS_LOG_FILE
         appended = _append_perf_marks_jsonl(path, body.entries)
+        for entry in body.entries[:200]:
+            emit_lens_nexus_event(
+                event=f"lens.perf.{entry.kind}",
+                summary=f"{entry.kind} {entry.duration_ms:.1f}ms (target {entry.target_ms:.0f}ms, source={entry.source})",
+                level="warn" if not entry.within_target else "info",
+                component="lens.ui",
+                outcome="ok" if entry.within_target else "retry",
+                trace_id=entry.trace_id,
+                agent=entry.agent,
+                session_id=entry.session_id,
+                duration_ms=int(round(entry.duration_ms)),
+                data={
+                    "kind": entry.kind,
+                    "duration_ms": entry.duration_ms,
+                    "target_ms": entry.target_ms,
+                    "within_target": entry.within_target,
+                    "source": entry.source,
+                    "renderer": entry.renderer,
+                    **(entry.details or {}),
+                },
+                logs_root=self.logs_root,
+            )
         return LogAppendPerfMarksResult(appended=appended, path=str(path))
 
     @register_command

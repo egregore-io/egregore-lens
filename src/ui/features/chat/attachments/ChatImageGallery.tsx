@@ -37,7 +37,7 @@ export function ChatImageGallery({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
   const image = images[index] ?? images[0];
-  const src = useGalleryImageSource(image);
+  const { src, unavailable, markUnavailable } = useGalleryImageSource(image);
   const many = images.length > 1;
 
   useEffect(() => setIndex(overlayRef.index), [overlayRef]);
@@ -224,16 +224,19 @@ export function ChatImageGallery({
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
       >
-        {src ? (
+        {src && !unavailable ? (
           <img
             ref={imageRef}
             key={image.key}
             alt={image.label}
             className="lens-chat-gallery-image"
             draggable={false}
+            onError={markUnavailable}
             src={src}
             style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
           />
+        ) : unavailable ? (
+          <span className="lens-chat-gallery-loading" role="status">Image no longer available</span>
         ) : (
           <span className="lens-chat-gallery-loading" role="status">Loading image…</span>
         )}
@@ -272,21 +275,33 @@ function pinchDistance(points: Map<number, { x: number; y: number }>): number {
   return Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
 }
 
-/** Full-size source: a ready URL, else the image bridges, else the thumbnail. */
-function useGalleryImageSource(image: ChatGalleryImage | undefined): string | null {
+/** Full-size source: a ready URL, else the image bridges, else unavailable. */
+function useGalleryImageSource(image: ChatGalleryImage | undefined): {
+  src: string | null;
+  unavailable: boolean;
+  markUnavailable: () => void;
+} {
   const [src, setSrc] = useState<string | null>(image?.src ?? null);
+  const [unavailable, setUnavailable] = useState(false);
   useEffect(() => {
     setSrc(image?.src ?? null);
+    setUnavailable(false);
     if (!image || image.src) return;
     let cancelled = false;
     void loadGalleryImage(image).then((value) => {
-      if (!cancelled) setSrc(value);
+      if (cancelled) return;
+      if (value) setSrc(value);
+      else setUnavailable(true);
     });
     return () => {
       cancelled = true;
     };
   }, [image]);
-  return src;
+  const markUnavailable = useCallback(() => {
+    setSrc(null);
+    setUnavailable(true);
+  }, []);
+  return { src, unavailable, markUnavailable };
 }
 
 async function loadGalleryImage(image: ChatGalleryImage): Promise<string | null> {
@@ -311,6 +326,7 @@ async function loadGalleryImage(image: ChatGalleryImage): Promise<string | null>
       // Try the next reader.
     }
   }
+  if (attempts.length > 0) return null;
   if (!path) return null;
   const converted = bridge?.convertFileSrc?.(path);
   if (converted) return converted;

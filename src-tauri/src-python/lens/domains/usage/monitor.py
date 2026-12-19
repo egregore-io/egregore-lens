@@ -39,7 +39,24 @@ def _gate_root():
 @contextmanager
 def _provider_lock(provider, *, root=None):
     """A process-owned lock; reset spending keeps the machine-wide default."""
-    db = sqlite3.connect((root if root is not None else _gate_root()) / f"{provider}.lock.sqlite3", timeout=0)
+    from lens.plugin.data import open_relational_handle
+
+    lock_path = (root if root is not None else _gate_root()) / f"{provider}.lock.sqlite3"
+    handle = open_relational_handle(
+        owner_plugin="lens.usage",
+        slug=f"provider-lock-{provider[:14].lower()}",
+        tables=("lock",),
+        durability="rebuildable",
+        storage_class="transport",
+        retention="24h",
+        path_override=lock_path,
+    )
+    db = handle.open(
+        mode="rw",
+        timeout=0.0,
+        isolation_level="",
+        journal_mode=None,
+    )
     try:
         try:
             db.execute("BEGIN IMMEDIATE")
@@ -229,7 +246,23 @@ class UsageMonitor:
 
     @contextmanager
     def transaction(self, *, outbound=False, removing=False):
-        db = sqlite3.connect(self.path, timeout=10)
+        from lens.plugin.data import open_relational_handle
+
+        handle = open_relational_handle(
+            owner_plugin="lens.usage",
+            slug="monitor",
+            tables=("profiles", "snapshots"),
+            durability="product",
+            storage_class="durable",
+            retention="keep",
+            path_override=Path(self.path),
+        )
+        db = handle.open(
+            mode="rw",
+            timeout=10.0,
+            isolation_level="",
+            journal_mode=None,
+        )
         db.row_factory = sqlite3.Row
         try:
             if removing:

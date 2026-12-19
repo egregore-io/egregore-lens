@@ -610,6 +610,13 @@ def _action_items_list_sync(*, include_archived: bool = False) -> ActionItemsLis
         summaries = batch_update_summaries(conn)
         assigned_map = batch_latest_assigned_at(conn)
         active_reviews = batch_project_active_reviews_conn(conn)
+        from lens.domains.projects.project_scope import (
+            load_project_scope_maps,
+            repair_named_project_ids_in_conn,
+        )
+
+        valid_project_ids, project_name_map = load_project_scope_maps(conn)
+        needs_project_id_repair = False
 
         items = []
         for row in rows:
@@ -624,6 +631,13 @@ def _action_items_list_sync(*, include_archived: bool = False) -> ActionItemsLis
                 "activeReview": active_review,
                 "assignedAt": resolve_assigned_at(served, assigned_map.get(served.id)),
             }
+            raw_pid = str(served.egregoreProjectId or "").strip()
+            if raw_pid and raw_pid not in valid_project_ids:
+                matched_proj = project_name_map.get(raw_pid.lower())
+                if matched_proj is not None:
+                    updates["egregoreProjectId"] = matched_proj[0]
+                    updates["project"] = matched_proj[1]
+                    needs_project_id_repair = True
             if include_archived and served.canonicalItemId:
                 updates["canonicalItemRef"] = ref_by_id.get(served.canonicalItemId)
             items.append(served.model_copy(update=updates))
@@ -639,6 +653,16 @@ def _action_items_list_sync(*, include_archived: bool = False) -> ActionItemsLis
             head_seq = int(head_row[0]) if head_row else 0
         except Exception:
             head_seq = 0
+    if needs_project_id_repair:
+        try:
+            # T-1879 r3: run repair OUTSIDE BEGIN IMMEDIATE (bounded candidate scans
+            # outside lock, short revalidated write batches + board_lane events), while
+            # keeping the original snapshot head_seq watermark so concurrent inserts
+            # between the snapshot read and repair are never skipped by subscribers.
+            with _read_connection() as repair_conn:
+                repair_named_project_ids_in_conn(repair_conn)
+        except Exception as exc:
+            logger.warning("Failed to repair legacy named project_id rows: %s", exc)
     return ActionItemsListResult(items=items, headSeq=head_seq)
 
 
@@ -725,6 +749,35 @@ async def action_item_create_impl(
                 raise ActionItemDuplicateBlockedError(dup_check)
 
     with _write_transaction() as conn:
+        if item["egregoreProjectId"]:
+            from lens.domains.projects.project_scope import resolve_project_scope_detailed
+            from lens.trace_context import emit_lens_nexus_event
+
+            raw_pid = item["egregoreProjectId"]
+            scope_res = resolve_project_scope_detailed(conn, raw_pid)
+            if scope_res.status == "ambiguous":
+                raise RuntimeError(
+                    f"ambiguous project name {raw_pid!r}; specify canonical project id ({', '.join(scope_res.candidate_ids)})"
+                )
+            if scope_res.status == "not_found":
+                raise RuntimeError(f"project not found: {raw_pid}")
+            if scope_res.status == "name" and scope_res.canonical_id:
+                item["egregoreProjectId"] = scope_res.canonical_id
+                if scope_res.canonical_name:
+                    item["project"] = scope_res.canonical_name
+                emit_lens_nexus_event(
+                    component="lens.projects.action_items",
+                    event="action_items.project_id_resolved_from_name",
+                    level="warn",
+                    outcome="resolved",
+                    summary=f"Normalized create egregoreProjectId {raw_pid!r} to {scope_res.canonical_id}",
+                    data={
+                        "item_id": item["id"],
+                        "requested_project_id": raw_pid,
+                        "resolved_project_id": scope_res.canonical_id,
+                        "project_name": scope_res.canonical_name or "",
+                    },
+                )
         if raw_assignee_id:
             resolved_id = resolve_stored_agent_id(
                 conn,
@@ -999,8 +1052,13 @@ async def action_item_update_impl(
         # in this transaction: a ticket moved since the caller read it gets no
         # write meant for its old project.
         expected = body.expected_project_id
-        if expected is not None and str(previous.get("egregoreProjectId") or "") != expected:
-            raise ActionItemProjectMismatchError(action_id)
+        prev_project_id = str(previous.get("egregoreProjectId") or "")
+        if expected is not None and prev_project_id != expected:
+            from lens.domains.projects.project_scope import resolve_project_scope_in_conn
+
+            canon_prev, _, prev_by_name = resolve_project_scope_in_conn(conn, prev_project_id)
+            if not (prev_by_name and canon_prev == expected):
+                raise ActionItemProjectMismatchError(action_id)
         if body.expected_updated_at is not None and previous["updatedAt"] != body.expected_updated_at:
             raise RuntimeError("This ticket changed. Review its latest version and try again.")
         patch = dict(body.patch or {})
@@ -1037,6 +1095,35 @@ async def action_item_update_impl(
         prev_updated_ms = prev_updated if isinstance(prev_updated, int) and not isinstance(prev_updated, bool) else 0
         patch["updatedAt"] = max(int(time.time() * 1000), prev_updated_ms + 1)
         item = _normalize_action_item_dict({**previous, **patch})
+        if item["egregoreProjectId"]:
+            from lens.domains.projects.project_scope import resolve_project_scope_detailed
+            from lens.trace_context import emit_lens_nexus_event
+
+            raw_pid = item["egregoreProjectId"]
+            scope_res = resolve_project_scope_detailed(conn, raw_pid)
+            if scope_res.status == "ambiguous":
+                raise RuntimeError(
+                    f"ambiguous project name {raw_pid!r}; specify canonical project id ({', '.join(scope_res.candidate_ids)})"
+                )
+            if scope_res.status == "not_found" and "egregoreProjectId" in patch:
+                raise RuntimeError(f"project not found: {raw_pid}")
+            if scope_res.status == "name" and scope_res.canonical_id:
+                item["egregoreProjectId"] = scope_res.canonical_id
+                if scope_res.canonical_name:
+                    item["project"] = scope_res.canonical_name
+                emit_lens_nexus_event(
+                    component="lens.projects.action_items",
+                    event="action_items.project_id_resolved_from_name",
+                    level="warn",
+                    outcome="resolved",
+                    summary=f"Normalized update egregoreProjectId {raw_pid!r} to {scope_res.canonical_id}",
+                    data={
+                        "item_id": action_id,
+                        "requested_project_id": raw_pid,
+                        "resolved_project_id": scope_res.canonical_id,
+                        "project_name": scope_res.canonical_name or "",
+                    },
+                )
         if "assignee" in patch and item["assignee"]["id"]:
             resolved_id = resolve_stored_agent_id(
                 conn,

@@ -156,6 +156,42 @@ class RegisteredStoreInfo(BaseModel):
     registered_at: float
     updated_at: float
     manifest_hash: str
+    storage_class: Literal["durable", "transport", "stream", "cache"] = "durable"
+    retention: Literal["keep", "14d", "24h", "on_delivery"] = "keep"
+    shared_access: Literal["none", "read", "read_write"] = "none"
+    backend_kind: str = "sqlite"
+    kernel_range: str = ""
+    tables: list[str] = Field(default_factory=list)
+
+
+class RegisteredCollectionInfo(BaseModel):
+    """One row from the unified storage registry's collection/table catalog."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    store_id: str
+    owner_plugin: str
+    collection: str
+    base: str
+    retention: Literal["keep", "14d", "24h", "on_delivery"] = "keep"
+    shared_access: Literal["none", "read", "read_write"] = "none"
+    vector_dim: int | None = None
+    schema_version: int = 1
+
+
+class RegisteredFileInfo(BaseModel):
+    """Declared plugin storage file (e.g. ``lens-transport.db``) in the unified registry."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    owner_plugin: str
+    name: str
+    storage_class: Literal["durable", "transport", "stream", "cache"]
+    retention: Literal["keep", "14d", "24h", "on_delivery"] = "keep"
+    description: str = ""
+    state: Literal["active", "disabled", "archived"] = "active"
+    registered_at: float
+    updated_at: float
 
 
 class SearchHit(BaseModel):
@@ -167,6 +203,29 @@ class SearchHit(BaseModel):
     collection: str
     id: str
     snippet: str
+
+
+class VectorHit(BaseModel):
+    """Typed vector similarity result mapped per storage backend (SQLite cosine / Postgres pgvector)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    store_id: str
+    collection: str
+    id: str
+    score: float
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class RetentionPruneReport(BaseModel):
+    """Summary of one registry-driven batched retention prune pass."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    stores_checked: int = 0
+    collections_pruned: int = 0
+    rows_deleted: int = 0
+    by_store: dict[str, int] = Field(default_factory=dict)
 
 
 class AuditEvent(BaseModel):

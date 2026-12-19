@@ -171,15 +171,31 @@ class LocalChatCacheStore:
         max_viewers: int = MAX_VIEWERS,
         max_conversation_bytes: int = MAX_CONVERSATION_BYTES,
         max_total_bytes: int = MAX_TOTAL_BYTES,
+        host_data: Any = None,
     ):
+        from lens.plugin.data import open_relational_handle
+
         self.path = directory / "chat-cache.sqlite3"
+        self._host_data = host_data
         self.max_messages = max(1, min(int(max_messages), MAX_CHAT_CACHE_LIMIT))
         self.max_conversations_per_viewer = max(1, int(max_conversations_per_viewer))
         self.max_viewers = max(1, int(max_viewers))
         self.max_conversation_bytes = max(1024, int(max_conversation_bytes))
         self.max_total_bytes = max(self.max_conversation_bytes, int(max_total_bytes))
+        self._handle = open_relational_handle(
+            owner_plugin="lens.nexus",
+            slug="chat-cache",
+            tables=("local_chat_cache",),
+            durability="rebuildable",
+            storage_class="cache",
+            retention="14d",
+            host_data=host_data,
+            path_override=self.path,
+        )
 
     def _refuse_symlink(self) -> None:
+        if self._host_data is not None:
+            return
         try:
             st = os.lstat(self.path)
         except FileNotFoundError:
@@ -187,27 +203,18 @@ class LocalChatCacheStore:
         if stat.S_ISLNK(st.st_mode):
             raise OSError(f"refusing symlinked chat cache path: {self.path}")
 
-    def _ensure_file(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._refuse_symlink()
-        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-        if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
-        try:
-            fd = os.open(self.path, flags, 0o600)
-        except FileExistsError:
-            self._refuse_symlink()
-        else:
-            os.close(fd)
-
     def _open_connection(self) -> sqlite3.Connection:
-        self._ensure_file()
-        st = os.lstat(self.path)
-        db_key = (str(self.path), st.st_dev, st.st_ino)
-        conn = sqlite3.connect(self.path, timeout=2, isolation_level=None)
+        self._refuse_symlink()
+        conn = self._handle.open(
+            mode="rw",
+            timeout=2.0,
+            isolation_level=None,
+            synchronous="NORMAL",
+            journal_mode=None,
+        )
+        db_key = self._handle.stat_key()
         try:
-            conn.execute("PRAGMA synchronous=NORMAL")
-            if db_key not in _INITIALIZED_DBS:
+            if db_key is None or db_key not in _INITIALIZED_DBS:
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute(
                     """CREATE TABLE IF NOT EXISTS local_chat_cache (

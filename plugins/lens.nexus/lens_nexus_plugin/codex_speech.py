@@ -11,6 +11,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import signal
 import shutil
 import subprocess
@@ -67,6 +68,88 @@ def _chrome():
 def _env():
     names = ("HOME", "PATH", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "CODEX_HOME")
     return {key: os.environ[key] for key in names if key in os.environ}
+
+
+_MCP_SECTION_RE = re.compile(
+    r'^\s*\[\s*mcp_servers\s*\.\s*(?:"((?:[^"\\]|\\.)+)"|\'([^\']+)\'|([A-Za-z0-9_-]+))(?:\s*\.|\s*\])',
+    re.MULTILINE,
+)
+
+
+def _configured_mcp_server_names(codex_home: Path | None = None) -> list[str]:
+    """Return configured [mcp_servers.<name>] keys from Codex config.toml.
+
+    Reads only config.toml server names (never auth.json) so Read Aloud can
+    disable every user MCP server via `-c mcp_servers={...}` while leaving
+    CODEX_HOME and Codex's own auth.json refresh untouched (T-1874).
+    """
+    home = codex_home or Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+    config_path = home / "config.toml"
+    try:
+        raw = config_path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    try:
+        import tomllib
+
+        parsed = tomllib.loads(raw)
+        servers = parsed.get("mcp_servers")
+        if isinstance(servers, dict):
+            return sorted(str(name) for name in servers.keys() if str(name))
+        return []
+    except Exception:
+        # Fallback for Python < 3.11 or partial TOML: extract table headers only.
+        seen: list[str] = []
+        for match in _MCP_SECTION_RE.finditer(raw):
+            name = match.group(1) or match.group(2) or match.group(3)
+            if name:
+                if match.group(1):
+                    try:
+                        name = json.loads(f'"{name}"')
+                    except ValueError:
+                        pass
+                if name not in seen:
+                    seen.append(name)
+        return sorted(seen)
+
+
+def _disable_mcp_servers_override(codex_home: Path | None = None) -> tuple[str, list[str]]:
+    """Build a Codex `-c` inline-TOML override that disables all user MCP servers.
+
+    Passing `-c mcp_servers={}` deep-merges an empty table and leaves user
+    servers enabled; setting `<name>.enabled=false` for each configured server
+    stops codex app-server from spawning MCP sidecars (lens-mcp + graphify =
+    ~275 MB PSS spike, T-1874) without replacing CODEX_HOME.
+    """
+    names = _configured_mcp_server_names(codex_home)
+    if not names:
+        return "mcp_servers={}", []
+    entries = ",".join(f"{json.dumps(name)}={{enabled=false}}" for name in names)
+    return f"mcp_servers={{{entries}}}", names
+
+
+def _emit_mcp_override_log(disabled_servers: list[str]) -> None:
+    """Emit structured log for the Read Aloud Codex MCP disable override (T-1874)."""
+    summary = f"Read Aloud Codex launching with {len(disabled_servers)} MCP server(s) disabled"
+    logging.getLogger(__name__).info(
+        "%s: %s", summary, ",".join(disabled_servers) if disabled_servers else "none"
+    )
+    try:
+        from lens.trace_context import emit_lens_nexus_event
+
+        emit_lens_nexus_event(
+            event="lens.speech.codex_mcp_override",
+            summary=summary,
+            level="info",
+            component="lens.nexus.speech",
+            outcome="ok",
+            data={
+                "disabled_mcp_server_count": len(disabled_servers),
+                "disabled_mcp_servers": disabled_servers,
+            },
+        )
+    except Exception:
+        pass
 
 
 def _methods(path):
@@ -164,11 +247,13 @@ class Peer:
         options = dict(cwd=cwd, start_new_session=True, limit=512 * 1024,
                        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                        stderr=asyncio.subprocess.DEVNULL)
+        mcp_override, disabled_servers = _disable_mcp_servers_override()
+        _emit_mcp_override_log(disabled_servers)
         self.browser = await _spawn(
             "node", str(_PEER), _chrome(), env={"HOME": cwd, "PATH": os.environ["PATH"]}, **options)
         self.proc = await _spawn(
             "codex", "app-server", "--stdio", "-c", 'web_search="disabled"',
-            "-c", "mcp_servers={}", "-c", 'model_provider="openai"',
+            "-c", mcp_override, "-c", 'model_provider="openai"',
             "--disable", "hooks", "--disable", "shell_tool", "--disable", "unified_exec",
             "--disable", "apps", "--disable", "plugins", env=_env(), **options)
         await self.call("initialize", {

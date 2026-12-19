@@ -550,4 +550,45 @@ describe("push-driven lifecycle, transcript, and model updates (zero fallback ti
     await foreign.ui.store.refresh();
     expect(foreign.ui.store.getSnapshot().gatewayPushUnsupported).toBeFalsy();
   });
+
+  it("coalesces sustained streaming transcript_updated bursts while keeping gap recovery immediate", async () => {
+    vi.useFakeTimers();
+    const { ui, invoke, emit } = createRuntimeHarness();
+    await ui.store.refresh();
+    const release = ui.retainSessionObserver("harbor", LANE.sessionId, LANE);
+    const historyReads = () => invoke.mock.calls.filter(([verb]) => verb === "session_transcript");
+
+    // 10 rapid streaming pushes (100ms apart = 10/s): first 2 run immediately,
+    // remaining 8 coalesce into a single trailing hydrate at 1,000ms.
+    for (let seq = 1; seq <= 10; seq += 1) {
+      emit("session-stream", {
+        session: "harbor",
+        gateway: GATEWAY,
+        agentId: LANE.agentId,
+        runtimeSessionId: LANE.sessionId,
+        op: "transcript_updated",
+        latestSeq: seq,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    // Before the 1,000ms coalescing window elapses: only the 2 initial pushes ran!
+    expect(historyReads()).toHaveLength(2);
+
+    // Once the trailing window fires, all coalesced pushes drain in 1 hydrate.
+    await vi.advanceTimersByTimeAsync(200);
+    expect(historyReads()).toHaveLength(3);
+
+    // Immediate gap recovery (cursor_reset -> latestSeq === 0) bypasses coalescing even inside the window!
+    emit("session-stream", {
+      session: "harbor",
+      gateway: GATEWAY,
+      agentId: LANE.agentId,
+      runtimeSessionId: LANE.sessionId,
+      op: "cursor_reset",
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(historyReads()).toHaveLength(4);
+
+    release();
+  });
 });

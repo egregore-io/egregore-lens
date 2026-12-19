@@ -78,25 +78,39 @@ def dismissal_viewer(gateway: str, principal: list[str]) -> str:
 
 
 class SubmissionJournal:
-    def __init__(self, directory: Path, *, capacity: int = 128):
+    def __init__(self, directory: Path, *, host_data: Any = None, capacity: int = 128):
+        from lens.plugin.data import open_relational_handle
+
         self.path = directory / "submission-inspection.sqlite3"
         self.capacity = capacity
+        self._handle = open_relational_handle(
+            owner_plugin="lens.nexus",
+            slug="submission-inspection",
+            tables=(
+                "inspections",
+                "inspection_cursors",
+                "queue_dismissals",
+                "queue_dismissal_acks",
+                "native_delivery_proofs",
+            ),
+            durability="product",
+            storage_class="durable",
+            retention="14d",
+            host_data=host_data,
+            path_override=self.path,
+        )
 
     @contextmanager
     def _db(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        # Exclusive creation restricts the file before SQLite opens it. This
-        # database contains user text, never credentials or executable jobs.
-        try:
-            descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            os.close(descriptor)
-        connection = sqlite3.connect(self.path, timeout=2)
+        connection = self._handle.open(
+            mode="rw",
+            timeout=2.0,
+            isolation_level="",
+            synchronous="FULL",
+            journal_mode=None,
+        )
         try:
             connection.row_factory = sqlite3.Row
-            connection.execute("PRAGMA synchronous=FULL")
             connection.execute("""CREATE TABLE IF NOT EXISTS inspections (
                 scope TEXT NOT NULL, client TEXT NOT NULL, gateway TEXT NOT NULL,
                 agent TEXT NOT NULL, session TEXT NOT NULL, name TEXT,

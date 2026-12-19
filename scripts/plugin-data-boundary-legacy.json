@@ -39,6 +39,11 @@
       "store": "Transient atomic event-bus queue tables in owning store / <data>/bus/stores/<plugin>.sqlite3"
     },
     {
+      "file": "src-tauri/src-python/lens/bus/nexus_transport.py",
+      "contract": "C48 / T-1895 (docs/nexus-storage-layout, Plugin transport files)",
+      "store": "<data>/bus/lens-transport.db (embedded Nexus consumer_bus stream transport for isolated tests and offline mode)"
+    },
+    {
       "file": "src-tauri/src-python/lens/domains/analytics/cache.py",
       "contract": "Core analytics domain derived cache (non-plugin)",
       "store": "<data>/analytics-cache.sqlite3 (rebuildable body-free derived source cache)"

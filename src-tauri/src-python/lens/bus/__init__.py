@@ -22,12 +22,34 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "Envelope": ("lens.bus.envelope", "Envelope"),
     "LaneBus": ("lens.bus.bus", "LaneBus"),
     "LaneRegistry": ("lens.bus.registry", "LaneRegistry"),
+    "NexusBusTransport": ("lens.bus.nexus_transport", "NexusBusTransport"),
+    "NexusDaemonIpcTransport": ("lens.bus.nexus_transport", "NexusDaemonIpcTransport"),
+    "NexusGatewayHttpTransport": ("lens.bus.nexus_transport", "NexusGatewayHttpTransport"),
+    "NexusTransportNotFound": ("lens.bus.nexus_transport", "NexusTransportNotFound"),
+    "SqliteConsumerBusTransport": ("lens.bus.nexus_transport", "SqliteConsumerBusTransport"),
+    "resolve_nexus_bus_transport": ("lens.bus.nexus_transport", "resolve_nexus_bus_transport"),
     "actor": ("lens.bus.envelope", "actor"),
     "new_corr_id": ("lens.bus.envelope", "new_corr_id"),
     "nudge": ("lens.bus.nudge", "nudge"),
 }
 
-__all__ = ["BusRefused", "Envelope", "LaneBus", "LaneRegistry", "actor", "default_bus", "new_corr_id", "nudge", "reset_default_bus"]
+__all__ = [
+    "BusRefused",
+    "Envelope",
+    "LaneBus",
+    "LaneRegistry",
+    "NexusBusTransport",
+    "NexusDaemonIpcTransport",
+    "NexusGatewayHttpTransport",
+    "NexusTransportNotFound",
+    "SqliteConsumerBusTransport",
+    "actor",
+    "default_bus",
+    "new_corr_id",
+    "nudge",
+    "reset_default_bus",
+    "resolve_nexus_bus_transport",
+]
 
 _DEFAULT: LaneBus | None = None
 _DEFAULT_LOCK = threading.Lock()

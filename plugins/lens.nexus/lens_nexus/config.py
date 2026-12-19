@@ -14,7 +14,7 @@ from .errors import NexusConfigError
 
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
-HEALTH_PATH = "/api/v1/capabilities"
+HEALTH_PATH = "/api/v1/health"
 HEALTH_TIMEOUT_SECONDS = 10.0
 
 
@@ -87,7 +87,7 @@ async def probe_gateway(url: str) -> bool:
     try:
         async with httpx.AsyncClient(timeout=HEALTH_TIMEOUT_SECONDS) as client:
             response = await client.get(normalize_gateway_url(url) + HEALTH_PATH)
-        return response.status_code < 500
+        return 200 <= response.status_code < 300
     except (httpx.HTTPError, NexusConfigError):
         return False
 

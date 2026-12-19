@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 
@@ -54,7 +55,7 @@ def test_renderer_subscribe_is_always_live_and_never_replaces_the_backend_requir
     backend_seen = []
     bus.subscribe("lens.notify", "lens.board/items", lambda e: (_ for _ in ()).throw(RuntimeError("busy")))
     handle = FakeAppHandle()
-    ack = LanesService().subscribe(SubscribeLaneArgs(channel_id="w1", lane="lens.board/items", plugin_id="lens.notify"), handle)
+    ack = asyncio.run(LanesService().subscribe(SubscribeLaneArgs(channel_id="w1", lane="lens.board/items", plugin_id="lens.notify"), handle))
     assert ack["ok"] and ack["delivery"] == "live"
     bus.publish("lens.board", "lens.board/items", "item.changed", {"itemId": "a"})
     assert len(handle.frames) == 1          # the window saw it

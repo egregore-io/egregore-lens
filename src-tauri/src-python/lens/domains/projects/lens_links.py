@@ -359,10 +359,28 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
     handler, writes = _HANDLERS[args.command]
     try:
+        from lens.plugin.data import open_relational_handle
+
         home = (args.home or resolve_lens_data_home()).expanduser()
         path = home / "cache" / "ui-cache.sqlite3"
-        uri = path.absolute().as_uri() + ("?mode=rw" if writes else "?mode=ro")
-        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn:
+        handle = open_relational_handle(
+            owner_plugin="core",
+            slug="ui-cache",
+            tables=("board_meta",),
+            durability="product",
+            storage_class="durable",
+            retention="keep",
+            path_override=path,
+        )
+        with closing(
+            handle.open(
+                mode="rw" if writes else "ro",
+                timeout=10.0,
+                isolation_level="",
+                journal_mode=None,
+                create=False,
+            )
+        ) as conn:
             if writes:
                 ensure_action_board_schema(conn)
                 board_lane.ensure_out_of_process_schema(conn)

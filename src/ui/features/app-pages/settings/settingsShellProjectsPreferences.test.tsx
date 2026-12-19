@@ -113,7 +113,9 @@ describe("Projects preferences in the shell", () => {
     // Host tabs replace the page's own fallback section nav.
     expect(screen.queryByRole("navigation", { name: "Projects preferences" })).toBeNull();
     fireEvent.click(screen.getByTestId("settings-section-appearance"));
-    expect(document.querySelector('[data-settings-row="overview-width"]')).toBeTruthy();
+    await waitFor(() => {
+      expect(document.querySelector('[data-settings-row="overview-width"]')).toBeTruthy();
+    });
     fireEvent.click(screen.getByTestId("settings-section-sync"));
     await screen.findByText("Never synced");
     expect(document.querySelector('[data-settings-row="projects-sync"]')).toBeTruthy();

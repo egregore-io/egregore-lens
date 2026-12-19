@@ -8,9 +8,11 @@ import App from "./App";
 import "./styles.css";
 import { installInteractionLogging } from "@/lib/interactionLog";
 import { installRendererLogging } from "@/lib/rendererLog";
+import { installResponsivenessObserver } from "@/lib/responsivenessObserver";
 
 installRendererLogging();
 installInteractionLogging();
+installResponsivenessObserver();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

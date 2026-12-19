@@ -34,15 +34,15 @@ function hostSection(patch: Partial<HostProjectSection> & { id: string }): HostP
 const sectionsResult = (sections: HostProjectSection[]): HostProjectSectionsResult => ({ project_id: "p1", path: "/home/p1/sections.json", sections });
 
 describe("Nerve Center home API (C-038 to C-040)", () => {
-  it("falls back to A2's seven seeded sections and eleven built-in templates, with create and New section off", async () => {
+  it("falls back to A2's seven seeded sections and twelve built-in templates, with create and New section off", async () => {
     const api = createNerveHomeApi();
     const sections = await api.listSections("p1");
     expect(sections.map((section) => `${section.label}:${section.template}`)).toEqual([
-      "Plans:plan", "Specs:design", "Briefs:brief", "Reports:report-24h", "Documents:note", "Decisions:decision", "RCAs:rca",
+      "Plans:plan", "Specs:design", "Briefs:brief", "Reports:report", "Documents:note", "Decisions:decision", "RCAs:rca",
     ]);
     expect(sections.every((section) => section.madeBy === null && section.storage.kind === "nerve-center")).toBe(true);
     const templates = await api.listTemplates("p1");
-    expect(templates.map((template) => template.label)).toEqual(["Document", "Decision", "Root cause analysis", "Design review", "Install steps", "Brief", "Report", "Plan", "Design", "Runbook", "Contract"]);
+    expect(templates.map((template) => template.label)).toEqual(["Document", "Decision", "Root cause analysis", "Design review", "Install steps", "Brief", "Report", "24-hour report", "Plan", "Design", "Runbook", "Contract"]);
     expect(api.createUnavailableReason).toBe(CREATE_UNAVAILABLE_REASON);
     await expect(api.createPage({ projectId: "p1", section: "briefs", template: "brief", title: "x" })).rejects.toThrow(CREATE_UNAVAILABLE_REASON);
     expect(api.addSectionUnavailableReason).toBe(ADD_SECTION_UNAVAILABLE_REASON);
@@ -135,7 +135,7 @@ describe("Nerve Center home API (C-038 to C-040)", () => {
 
   it("starts a section's New on its own template", () => {
     expect(defaultTemplateFor("specs", SEEDED_SECTIONS, BUILT_IN_TEMPLATES)).toBe("design");
-    expect(defaultTemplateFor("reports", SEEDED_SECTIONS, BUILT_IN_TEMPLATES)).toBe("report-24h");
+    expect(defaultTemplateFor("reports", SEEDED_SECTIONS, BUILT_IN_TEMPLATES)).toBe("report");
     expect(defaultTemplateFor("unknown", SEEDED_SECTIONS, BUILT_IN_TEMPLATES)).toBe("note");
     expect(defaultTemplateFor(null, SEEDED_SECTIONS, BUILT_IN_TEMPLATES)).toBe("note");
   });
@@ -146,7 +146,8 @@ describe("Nerve Center home API (C-038 to C-040)", () => {
     expect(templateOriginLabel("project")).toBe("made for this project");
     expect(nerveStorageLabel({ kind: "nerve-center" })).toBe("kept in the Nerve Center");
     expect(nerveStorageLabel({ kind: "repo", repo: "egregore-lens" })).toBe("kept in egregore-lens");
-    expect(nerveTemplateLabel(BUILT_IN_TEMPLATES, "report-24h")).toBe("Report");
+    expect(nerveTemplateLabel(BUILT_IN_TEMPLATES, "report")).toBe("Report");
+    expect(nerveTemplateLabel(BUILT_IN_TEMPLATES, "report-24h")).toBe("24-hour report");
     expect(nerveTemplateLabel(BUILT_IN_TEMPLATES, "weekly_review")).toBe("Weekly review");
     expect(nerveTemplateLabel(BUILT_IN_TEMPLATES, null)).toBe("Blank page");
   });

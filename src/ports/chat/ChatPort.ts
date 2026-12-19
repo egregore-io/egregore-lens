@@ -210,6 +210,8 @@ export type ChatPort = {
   readonly chatViewport: Record<string, unknown> | null;
   readonly pagination: {
     hasBefore: boolean;
+    hasAfter?: boolean;
+    canAutoFillBefore?: boolean;
     loadingBefore: boolean;
     loadBefore(): Promise<void> | void;
   } | null;

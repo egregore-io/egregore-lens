@@ -43,6 +43,8 @@ export type ChatPlaneBuildConversationInput = {
     rows: ChatPlaneStreamRow[];
     pagination?: {
       hasBefore: boolean;
+      hasAfter?: boolean;
+      canAutoFillBefore?: boolean;
       loadingBefore: boolean;
       loadBefore(): Promise<void> | void;
     };

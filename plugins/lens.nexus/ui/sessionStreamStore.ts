@@ -6,6 +6,8 @@ import type { NexusSlashCommandPayload } from "./components/SlashCommandMarker";
 import type { RecordingEvidence } from "./recordingEvidence";
 import {
   extractNormalizedOrderKey,
+  isNexusDeliveryConfirmed,
+  nexusConfirmationTier,
   orderEvidenceRowIds,
   orderStreamRowsMap,
 } from "./deliveryOrder";
@@ -276,6 +278,15 @@ export type NexusTranscriptPageMeta = {
     beforeCursor: NexusStreamCursor | null;
     hasBefore: boolean;
   } | null;
+  /** Additional persisted authentic Gateway segment cuts (e.g. phone cache restore, T-1894). */
+  pageCuts?: ReadonlyArray<{
+    firstRowId: string;
+    beforeCursor: NexusStreamCursor;
+    hasBefore: boolean;
+  }>;
+  /** True when beforeCursor was moved to the oldest kept row after front-trimming
+   * Gateway evidence without an intermediate page cut; triggers rebase on Load Earlier. */
+  beforeCursorSynthetic?: boolean;
   hasBefore: boolean;
   hasAfter?: boolean;
   beforeCursor: NexusStreamCursor | null;
@@ -669,6 +680,7 @@ function acceptNativeQueueUpdate(
 }
 
 export type NexusDeliveryStatusEvent = {
+  traceId?: string;
   kind: "input_seen" | "transcript_seen" | "proxy_error" | "hook_seen" | "turn_error" | "pact_recorded";
   tier: "proxy" | "transcript" | "hook" | "pact" | "acp";
   state: "sent" | "in_context" | "failed";
@@ -845,6 +857,9 @@ export type NexusSessionStreamState = {
   hasAfter: boolean;
   loadingBefore: boolean;
   beforeCursor: NexusStreamCursor | null;
+  /** True when beforeCursor was advanced to the oldest kept row after front-trimming
+   * Gateway evidence without an intermediate authentic page cut (T-1894 / T-1874). */
+  beforeCursorSynthetic?: boolean;
   afterCursor: NexusStreamCursor | null;
   pactRootId: string | null;
   pactRevision: number | null;
@@ -1421,6 +1436,7 @@ export class NexusSessionStreamStore {
       hasAfter: false,
       loadingBefore: false,
       beforeCursor: null,
+      beforeCursorSynthetic: false,
       afterCursor: null,
       pactRootId: null,
       pactRevision: null,
@@ -1435,6 +1451,26 @@ export class NexusSessionStreamStore {
     const compactionChanged = this.syncLaneCompactionSummary(session, nextState);
     this.notify(session, compactionChanged);
     return true;
+  }
+
+  /** Return authentic Gateway page boundaries still present in the lane's kept rows (T-1894). */
+  getPageBoundaries(
+    session: string,
+  ): Array<{ firstRowId: string; beforeCursor: NexusStreamCursor; hasBefore: boolean }> {
+    const current = this.sessions.get(session);
+    const boundaries = this.pageBoundaries.get(session);
+    if (!current || !boundaries || boundaries.size === 0) return [];
+    const cuts: Array<{ firstRowId: string; beforeCursor: NexusStreamCursor; hasBefore: boolean }> = [];
+    for (const [firstRowId, boundary] of boundaries) {
+      if (current.rows.has(firstRowId) && boundary.hasBefore && boundary.beforeCursor?.rowId) {
+        cuts.push({
+          firstRowId,
+          beforeCursor: boundary.beforeCursor,
+          hasBefore: true,
+        });
+      }
+    }
+    return cuts;
   }
 
   /** Trim a closed warm lane down to its newest page window (~100 rows) while
@@ -1519,6 +1555,7 @@ export class NexusSessionStreamStore {
       openRowIds: keptOpenRowIds,
       hasBefore: nextHasBefore,
       beforeCursor: nextBeforeCursor,
+      beforeCursorSynthetic: false,
     });
     return "trimmed";
   }
@@ -1542,6 +1579,7 @@ export class NexusSessionStreamStore {
       hasAfter: false,
       loadingBefore: false,
       beforeCursor: null,
+      beforeCursorSynthetic: false,
       afterCursor: null,
       turnActive: false,
       turnEndRevision: 0,
@@ -2077,6 +2115,19 @@ export class NexusSessionStreamStore {
           false,
         );
       }
+      if (page.pageCuts && page.pageCuts.length > 0) {
+        for (const extraCut of page.pageCuts) {
+          if (extraCut.hasBefore && extraCut.beforeCursor?.rowId && nextRows.has(extraCut.firstRowId)) {
+            this.rememberPageBoundary(
+              session,
+              extraCut.firstRowId,
+              extraCut.beforeCursor,
+              true,
+              false,
+            );
+          }
+        }
+      }
     }
     const retainedIds = [...current.rows.keys()].filter(id => nextRows.has(id));
     const fallbackLiveIds = (page?.liveRowIds ?? rows.map(rowIdentity)).filter(
@@ -2143,11 +2194,50 @@ export class NexusSessionStreamStore {
         liveSavedCeilings.delete(id);
       }
     }
-    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) => {
+    const seedEvictedRows: Array<[string, NexusStreamRow]> = [];
+    const seedCanonical = this.canonicalRows.get(session);
+    let seedEvictedSaved = false;
+    let seedEvictedEvidence = false;
+    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted, row) => {
+      seedEvictedRows.push([evicted, row]);
+      if (row.evidence) seedEvictedEvidence = true;
+      if (row.evidence || seedCanonical?.has(evicted)) seedEvictedSaved = true;
       settledRowRevisions.delete(evicted);
       liveSavedCeilings.delete(evicted);
       parked?.delete(evicted);
     });
+    const seedBeforeBase = page ? page.beforeCursor : current.beforeCursor;
+    const seedHasBeforeBase = page ? page.hasBefore : current.hasBefore;
+    const seedSyntheticBase = page
+      ? Boolean(page.beforeCursorSynthetic)
+      : Boolean(current.beforeCursorSynthetic);
+    const seedHasFreshPageCursor = Boolean(
+      page &&
+        page.hasBefore &&
+        page.beforeCursor?.rowId &&
+        page.beforeCursor !== current.beforeCursor &&
+        !page.beforeCursorSynthetic,
+    );
+    const seedTrimmedCursor = this.reconcileBeforeCursorAfterFrontTrim(
+      session,
+      orderedRows,
+      rowRevisions,
+      openRowIds,
+      seedEvictedRows,
+      seedEvictedSaved,
+      seedEvictedEvidence,
+      seedBeforeBase,
+      seedHasBeforeBase,
+      seedSyntheticBase,
+      liveSavedCeilings,
+      (extraEvicted) => {
+        settledRowRevisions.delete(extraEvicted);
+        liveSavedCeilings.delete(extraEvicted);
+        parked?.delete(extraEvicted);
+      },
+      seedHasFreshPageCursor,
+      Boolean(page && rows.some((row) => Boolean(row.evidence)) && seedHasBeforeBase),
+    );
     for (const id of [...liveSavedCeilings.keys()]) {
       if (!orderedRows.has(id) || orderedRows.get(id)?.evidence) {
         liveSavedCeilings.delete(id);
@@ -2170,10 +2260,11 @@ export class NexusSessionStreamStore {
       settledRowRevisions,
       liveSavedCeilings,
       openRowIds,
-      hasBefore: page ? page.hasBefore : current.hasBefore,
+      hasBefore: seedTrimmedCursor.hasBefore,
       hasAfter: page ? Boolean(page.hasAfter) : current.hasAfter,
       loadingBefore: false,
-      beforeCursor: page ? page.beforeCursor : current.beforeCursor,
+      beforeCursor: seedTrimmedCursor.beforeCursor,
+      beforeCursorSynthetic: seedTrimmedCursor.beforeCursorSynthetic,
       afterCursor: page ? (page.afterCursor ?? null) : current.afterCursor,
       pactRootId: page ? (page.headRootId ?? null) : current.pactRootId,
       pactRevision: page ? (page.headRevision ?? null) : current.pactRevision,
@@ -2204,6 +2295,7 @@ export class NexusSessionStreamStore {
       hasAfter: false,
       loadingBefore: false,
       beforeCursor: null,
+      beforeCursorSynthetic: false,
       afterCursor: null,
     });
   }
@@ -2327,6 +2419,7 @@ export class NexusSessionStreamStore {
       hasBefore: page.hasBefore,
       loadingBefore: false,
       beforeCursor: page.beforeCursor,
+      beforeCursorSynthetic: false,
       ...(evictedEvidence ? { hasAfter: true, afterCursor: page.afterCursor ?? null } : {}),
       pactRootId: page.headRootId ?? current.pactRootId,
       pactRevision: rows.some(row => row.evidence) && page.headRevision != null && current.pactRevision != null
@@ -2410,7 +2503,13 @@ export class NexusSessionStreamStore {
     this.recordHistoryPage(session, orderedRows, () => true, rows.map(rowIdentity), false);
     const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
     let liveSavedCeilings = current.liveSavedCeilings;
-    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) => {
+    const appendEvictedRows: Array<[string, NexusStreamRow]> = [];
+    let appendEvictedSaved = false;
+    let appendEvictedEvidence = false;
+    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted, row) => {
+      appendEvictedRows.push([evicted, row]);
+      if (row.evidence) appendEvictedEvidence = true;
+      if (row.evidence || canonicalIds.has(evicted)) appendEvictedSaved = true;
       settledRowRevisions.delete(evicted);
       this.parkedLiveHeads.get(session)?.delete(evicted);
       if (liveSavedCeilings.has(evicted)) {
@@ -2419,6 +2518,28 @@ export class NexusSessionStreamStore {
         liveSavedCeilings = next;
       }
     });
+    const appendTrimmedCursor = this.reconcileBeforeCursorAfterFrontTrim(
+      session,
+      orderedRows,
+      rowRevisions,
+      openRowIds,
+      appendEvictedRows,
+      appendEvictedSaved,
+      appendEvictedEvidence,
+      current.beforeCursor,
+      current.hasBefore,
+      Boolean(current.beforeCursorSynthetic),
+      liveSavedCeilings,
+      (extraEvicted) => {
+        settledRowRevisions.delete(extraEvicted);
+        this.parkedLiveHeads.get(session)?.delete(extraEvicted);
+        if (liveSavedCeilings.has(extraEvicted)) {
+          const next = new Map(liveSavedCeilings);
+          next.delete(extraEvicted);
+          liveSavedCeilings = next;
+        }
+      },
+    );
     if (artifactsChanged) this.bumpArtifactRevision(session);
     this.commit(session, {
       ...current,
@@ -2428,6 +2549,9 @@ export class NexusSessionStreamStore {
       settledRowRevisions,
       liveSavedCeilings,
       openRowIds,
+      hasBefore: appendTrimmedCursor.hasBefore,
+      beforeCursor: appendTrimmedCursor.beforeCursor,
+      beforeCursorSynthetic: appendTrimmedCursor.beforeCursorSynthetic,
       hasAfter: Boolean(page.hasAfter),
       afterCursor: page.afterCursor ?? current.afterCursor,
       pactRootId: page.headRootId ?? current.pactRootId,
@@ -2831,6 +2955,22 @@ export class NexusSessionStreamStore {
       const key = typeof delivery.clientMessageId === "string" && delivery.clientMessageId.trim()
         ? delivery.clientMessageId.trim()
         : "__turn_latest__";
+      const sid = current.runtimeSessionId ?? mutation.runtimeSessionId;
+      const wrongLane = (delivery.sessionId && sid && delivery.sessionId !== sid) ||
+        (delivery.agentId && mutation.agentId && delivery.agentId !== mutation.agentId);
+      // Only Nexus can prove FIFO and compare the actual provider payload. A
+      // session-level success alone must never consume a later operator input.
+      const unbound = key === "__turn_latest__" && delivery.state !== "failed";
+      if (wrongLane || unbound) {
+        emitChatStreamLog({
+          event: "chat.delivery.unmatched", outcome: "skip",
+          summary: wrongLane ? "Delivery belongs to another lane" : "Awaiting delivery identity",
+          sessionId: sid ?? delivery.sessionId,
+          data: { kind: delivery.kind, tier: delivery.tier, clientMessageId: delivery.clientMessageId,
+            traceId: delivery.traceId ?? mutation.sourceEventId ?? null },
+        });
+        return;
+      }
       const nextDelivery = new Map(current.deliveryEvents);
       // T-1456: PACT `in_context` is final authority and cannot be overwritten by
       // a late proxy/hook error for the same clientMessageId.
@@ -2838,6 +2978,9 @@ export class NexusSessionStreamStore {
       if (key !== "__turn_latest__" && existing?.state === "in_context" && delivery.state !== "in_context") {
         return;
       }
+      // Keep the authoritative proxy position when a lower-tier echo arrives later.
+      if (existing?.state === "sent" && nexusConfirmationTier(existing) === "proxy" &&
+          delivery.state === "sent" && nexusConfirmationTier(delivery) !== "proxy") return;
       nextDelivery.set(key, {
         ...delivery,
         ts: typeof delivery.ts === "number" ? delivery.ts : Date.now(),
@@ -2846,34 +2989,13 @@ export class NexusSessionStreamStore {
         const oldestKey = nextDelivery.keys().next().value;
         if (oldestKey !== undefined) nextDelivery.delete(oldestKey);
       }
-      // T-1629 / T-1786: once Nexus confirms delivery (`confirmed: true`, `proxy` `input_seen`,
-      // or `transcript_seen`) or PACT records it (`in_context` / `pact_recorded`), retire
-      // stale queued/saving/nativeQueued entries for the same clientMessageId so direct
-      // no-proxy sessions (e.g. legacy Codex) never stay stuck Queued.
-      let nextQueueCommands = current.queueCommands;
-      const isConfirmedDelivery =
-        delivery.state !== "failed" &&
-        (delivery.confirmed === true ||
-          delivery.confirmedBy === "proxy" ||
-          delivery.confirmedBy === "transcript" ||
-          delivery.kind === "input_seen" ||
-          delivery.kind === "transcript_seen" ||
-          delivery.kind === "pact_recorded" ||
-          delivery.state === "in_context");
-      if (key !== "__turn_latest__" && isConfirmedDelivery) {
-        for (const [id, cmd] of current.queueCommands) {
-          if (
-            cmd.clientMessageId === key &&
-            (cmd.state === "queued" ||
-              cmd.state === "saving" ||
-              (cmd.state === "completed" && cmd.nativeQueued === true))
-          ) {
-            if (nextQueueCommands === current.queueCommands) {
-              nextQueueCommands = new Map(current.queueCommands);
-            }
-            (nextQueueCommands as Map<string, NexusQueueCommand>).delete(id);
-          }
-        }
+      if (isNexusDeliveryConfirmed(delivery) && (!isNexusDeliveryConfirmed(existing) || existing?.kind !== delivery.kind)) {
+        emitChatStreamLog({
+          event: "chat.delivery.confirmation", outcome: "ok",
+          summary: "Received exact delivery evidence", sessionId: sid ?? delivery.sessionId,
+          data: { kind: delivery.kind, tier: delivery.tier, clientMessageId: key,
+            traceId: delivery.traceId ?? mutation.sourceEventId ?? null },
+        });
       }
       const nextRows = extractNormalizedOrderKey(delivery)
         ? orderStreamRowsMap(current.rows, nextDelivery)
@@ -2882,7 +3004,7 @@ export class NexusSessionStreamStore {
         ...current,
         rows: nextRows,
         deliveryEvents: nextDelivery,
-        ...(nextQueueCommands !== current.queueCommands ? { queueCommands: nextQueueCommands } : {}),
+        seenSourceEvents: commitSeen(),
       });
       return;
     }
@@ -4309,11 +4431,36 @@ export class NexusSessionStreamStore {
         artifactsChanged = true;
       }
     }
-    trimRows(rows, rowRevisions, openRowIds, false, (evicted) => {
+    const applyEvictedRows: Array<[string, NexusStreamRow]> = [];
+    const applyCanonical = this.canonicalRows.get(mutation.session);
+    let applyEvictedSaved = false;
+    let applyEvictedEvidence = false;
+    trimRows(rows, rowRevisions, openRowIds, false, (evicted, row) => {
+      applyEvictedRows.push([evicted, row]);
+      if (row.evidence) applyEvictedEvidence = true;
+      if (row.evidence || applyCanonical?.has(evicted)) applyEvictedSaved = true;
       clearSettled(evicted);
       clearLiveCeiling(evicted);
       this.retireCanonicalRow(mutation.session, evicted);
     });
+    const applyTrimmedCursor = this.reconcileBeforeCursorAfterFrontTrim(
+      mutation.session,
+      rows,
+      rowRevisions,
+      openRowIds,
+      applyEvictedRows,
+      applyEvictedSaved,
+      applyEvictedEvidence,
+      current.beforeCursor,
+      current.hasBefore,
+      Boolean(current.beforeCursorSynthetic),
+      liveSavedCeilings,
+      (extraEvicted) => {
+        clearSettled(extraEvicted);
+        clearLiveCeiling(extraEvicted);
+        this.retireCanonicalRow(mutation.session, extraEvicted);
+      },
+    );
     const orderedRows = orderStreamRowsMap(rows, current.deliveryEvents);
     if (artifactsChanged) this.bumpArtifactRevision(mutation.session);
     this.commit(mutation.session, {
@@ -4325,7 +4472,253 @@ export class NexusSessionStreamStore {
       settledRowRevisions,
       liveSavedCeilings,
       openRowIds,
+      hasBefore: applyTrimmedCursor.hasBefore,
+      beforeCursor: applyTrimmedCursor.beforeCursor,
+      beforeCursorSynthetic: applyTrimmedCursor.beforeCursorSynthetic,
     });
+  }
+
+  /**
+   * T-1894 / T-1874: Keep `beforeCursor` and `hasBefore` consistent whenever front
+   * trimming evicts saved/canonical rows off the top of `rows`, and retire matching
+   * settled live rows so detached live copies never jump to index 0 after their
+   * saved PACT anchor is evicted.
+   */
+  private reconcileBeforeCursorAfterFrontTrim(
+    session: string,
+    rows: Map<string, NexusStreamRow>,
+    rowRevisions: Map<string, number>,
+    openRowIds: Set<string>,
+    evictedRows: ReadonlyArray<readonly [string, NexusStreamRow]>,
+    evictedSaved: boolean,
+    evictedEvidence: boolean,
+    currentBeforeCursor: NexusStreamCursor | null,
+    currentHasBefore: boolean,
+    currentBeforeCursorSynthetic: boolean,
+    liveSavedCeilings: ReadonlyMap<string, NexusLiveSavedCeiling>,
+    onExtraEvict?: (rowId: string) => void,
+    keepFreshPageCursor = false,
+    pruneStaleLiveFloor = false,
+  ): {
+    beforeCursor: NexusStreamCursor | null;
+    hasBefore: boolean;
+    beforeCursorSynthetic: boolean;
+  } {
+    // 1. Retire settled live rows whose matching saved PACT evidence was evicted
+    //    (covering tool_call, user_input clientMessageId/messageId/bus:m_*,
+    //    text/thinking itemId, and nexus-occurrence:v1:*), OR whose ceiling /
+    //    real-epoch timestamp sits strictly older than the oldest kept PACT row.
+    if (evictedEvidence || pruneStaleLiveFloor) {
+      const evictedAnchors = new Set<string>();
+      for (const [, row] of evictedRows) {
+        for (const anchor of savedEvidenceAnchors(row)) {
+          evictedAnchors.add(anchor);
+        }
+      }
+      const keptSavedAnchors = new Set<string>();
+      const minKeptRevByRoot = new Map<string, number>();
+      let minKeptSavedWhen: number | null = null;
+      for (const row of rows.values()) {
+        if (!row.evidence) continue;
+        for (const anchor of savedEvidenceAnchors(row)) {
+          keptSavedAnchors.add(anchor);
+        }
+        const rootId = row.evidence.nativeVersion?.fileIdentity ?? null;
+        const rev = row.evidence.entry?.revision;
+        if (rootId && typeof rev === "number") {
+          const prev = minKeptRevByRoot.get(rootId);
+          if (prev === undefined || rev < prev) {
+            minKeptRevByRoot.set(rootId, rev);
+          }
+        }
+        if (
+          typeof row.when === "number" &&
+          Number.isFinite(row.when) &&
+          row.when >= REAL_EPOCH_MS_FLOOR &&
+          (minKeptSavedWhen === null || row.when < minKeptSavedWhen)
+        ) {
+          minKeptSavedWhen = row.when;
+        }
+      }
+      const retiredLiveIds: string[] = [];
+      for (const [id, row] of [...rows.entries()]) {
+        if (row.evidence || openRowIds.has(id) || row.settled === false) continue;
+        const anchors = liveRowAnchors(row);
+        const matchedEvictedAnchor =
+          evictedAnchors.size > 0 &&
+          anchors.some((anchor) => evictedAnchors.has(anchor) && !keptSavedAnchors.has(anchor));
+        const ceiling = liveSavedCeilings.get(id);
+        const ceilingOlderThanFloor = Boolean(
+          ceiling &&
+            ceiling.rootId &&
+            typeof ceiling.revision === "number" &&
+            minKeptRevByRoot.has(ceiling.rootId) &&
+            ceiling.revision < minKeptRevByRoot.get(ceiling.rootId)!,
+        );
+        const timestampOlderThanFloor = Boolean(
+          evictedEvidence &&
+            minKeptSavedWhen !== null &&
+            typeof row.when === "number" &&
+            Number.isFinite(row.when) &&
+            row.when >= REAL_EPOCH_MS_FLOOR &&
+            row.when + STALE_LIVE_FLOOR_SLACK_MS < minKeptSavedWhen &&
+            !anchors.some((anchor) => keptSavedAnchors.has(anchor)),
+        );
+        if (matchedEvictedAnchor || ceilingOlderThanFloor || timestampOlderThanFloor) {
+          rows.delete(id);
+          rowRevisions.delete(id);
+          retiredLiveIds.push(id);
+          onExtraEvict?.(id);
+        }
+      }
+      if (retiredLiveIds.length > 0) {
+        emitChatStreamLog({
+          event: "chat.stream.detached_live_retired",
+          level: "info",
+          outcome: "ok",
+          sessionId: session,
+          summary: `retired ${retiredLiveIds.length} detached live row(s) after PACT front-eviction`,
+          data: {
+            retiredCount: retiredLiveIds.length,
+            evictedCount: evictedRows.length,
+            remainingRows: rows.size,
+          },
+        });
+      }
+    }
+
+    if (evictedRows.length === 0) {
+      return {
+        beforeCursor: currentBeforeCursor,
+        hasBefore: currentHasBefore,
+        beforeCursorSynthetic: currentBeforeCursorSynthetic,
+      };
+    }
+
+    const evictedIdSet = new Set(evictedRows.map(([id]) => id));
+    const cursorRowEvicted = Boolean(
+      currentBeforeCursor?.rowId && evictedIdSet.has(currentBeforeCursor.rowId),
+    );
+    if (
+      (keepFreshPageCursor && !cursorRowEvicted) ||
+      (!evictedSaved && !evictedEvidence && !cursorRowEvicted)
+    ) {
+      return {
+        beforeCursor: currentBeforeCursor,
+        hasBefore: currentHasBefore,
+        beforeCursorSynthetic: currentBeforeCursorSynthetic,
+      };
+    }
+
+    // 2. Prefer the oldest authentic Gateway page boundary still present in `rows`
+    //    so Load Earlier starts at a real opaque Gateway cursor with zero scroll-back hole.
+    const boundaries = this.pageBoundaries.get(session);
+    if (boundaries && boundaries.size > 0) {
+      for (const id of rows.keys()) {
+        const boundary = boundaries.get(id);
+        if (boundary && boundary.hasBefore && boundary.beforeCursor?.rowId) {
+          if (
+            currentBeforeCursor?.rowId !== boundary.beforeCursor.rowId ||
+            !currentHasBefore ||
+            currentBeforeCursorSynthetic
+          ) {
+            emitChatStreamLog({
+              event: "chat.cursor.front_trim_advanced",
+              level: "info",
+              outcome: "ok",
+              sessionId: session,
+              summary: "advanced beforeCursor to authentic page boundary after front-trim",
+              data: {
+                synthetic: false,
+                evictedCount: evictedRows.length,
+                cursorRowId: boundary.beforeCursor.rowId,
+                cursorSeq: boundary.beforeCursor.seq ?? null,
+                previousCursorRowId: currentBeforeCursor?.rowId ?? null,
+                remainingRows: rows.size,
+              },
+            });
+          }
+          return {
+            beforeCursor: boundary.beforeCursor,
+            hasBefore: true,
+            beforeCursorSynthetic: false,
+          };
+        }
+      }
+    }
+
+    // 3. No intermediate authentic page cut exists (e.g. a single saved page pushed
+    //    past the row limit by live turns): move `beforeCursor` to the oldest kept
+    //    saved/canonical row (or oldest kept row) and set `hasBefore = true`.
+    const canonical = this.canonicalRows.get(session);
+    let oldestKeptSavedId: string | null = null;
+    for (const [id, row] of rows) {
+      if (row.evidence || canonical?.has(id)) {
+        oldestKeptSavedId = id;
+        break;
+      }
+    }
+    const oldestKeptId = oldestKeptSavedId ?? rows.keys().next().value ?? null;
+    if (typeof oldestKeptId !== "string") {
+      if (evictedEvidence) {
+        emitChatStreamLog({
+          event: "chat.cursor.synthetic_minted",
+          level: "warn",
+          outcome: "held",
+          sessionId: session,
+          summary: "front-trim evicted all saved rows; marked cursor synthetic for clean reanchor",
+          data: {
+            synthetic: true,
+            evictedCount: evictedRows.length,
+            cursorRowId: null,
+            previousCursorRowId: currentBeforeCursor?.rowId ?? null,
+            remainingRows: rows.size,
+          },
+        });
+      }
+      return {
+        beforeCursor: null,
+        hasBefore: currentHasBefore || evictedSaved || evictedEvidence,
+        beforeCursorSynthetic: evictedEvidence,
+      };
+    }
+    const oldestRow = rows.get(oldestKeptId);
+    const isGatewayEvidence = Boolean(oldestRow?.evidence);
+    const synthetic =
+      isGatewayEvidence && (currentBeforeCursorSynthetic || !cursorRowEvicted);
+    const nextCursor = {
+      rowId: oldestKeptId,
+      seq: oldestRow?.evidence?.entry?.revision ?? currentBeforeCursor?.seq ?? null,
+    };
+    const syntheticJustMinted = synthetic && !currentBeforeCursorSynthetic;
+    if (
+      syntheticJustMinted ||
+      currentBeforeCursor?.rowId !== nextCursor.rowId ||
+      !currentHasBefore
+    ) {
+      emitChatStreamLog({
+        event: synthetic ? "chat.cursor.synthetic_minted" : "chat.cursor.front_trim_advanced",
+        level: synthetic ? "warn" : "info",
+        outcome: synthetic ? "held" : "ok",
+        sessionId: session,
+        summary: synthetic
+          ? "minted synthetic beforeCursor after front-trimming saved rows without intermediate page cut"
+          : "advanced beforeCursor to oldest kept row after front-trim",
+        data: {
+          synthetic,
+          evictedCount: evictedRows.length,
+          cursorRowId: nextCursor.rowId,
+          cursorSeq: nextCursor.seq,
+          previousCursorRowId: currentBeforeCursor?.rowId ?? null,
+          remainingRows: rows.size,
+        },
+      });
+    }
+    return {
+      beforeCursor: nextCursor,
+      hasBefore: true,
+      beforeCursorSynthetic: synthetic,
+    };
   }
 
   private queueOrder(session: string): QueueOrdering {
@@ -4524,8 +4917,56 @@ export class NexusSessionStreamStore {
     });
   }
 
+  private retireConfirmedInputs(session: string, state: NexusSessionStreamState): NexusSessionStreamState {
+    const confirmed = (id?: string | null, sid?: string | null) => {
+      const event = id && state.deliveryEvents.get(id);
+      return Boolean(event && (!event.sessionId || !sid || event.sessionId === sid) &&
+        isNexusDeliveryConfirmed(event));
+    };
+    let remaining: Map<string, NexusQueueCommand> | undefined;
+    for (const [id, command] of state.queueCommands) {
+      if (command.correlationOwned === false || command.state === "failed" || command.state === "cancelled" ||
+          (command.state === "completed" && !command.nativeQueued) ||
+          !confirmed(command.clientMessageId, command.sessionId)) continue;
+      remaining ??= new Map(state.queueCommands);
+      remaining.delete(id);
+    }
+    const native = state.nativeQueue;
+    let nativeQueue = native;
+    if (native) {
+      const correlated = (clientId: string | undefined, commandId?: string) => {
+        if (clientId) return confirmed(clientId, native.sessionId);
+        if (!commandId) return false;
+        const command = state.queueCommands.get(commandId) ??
+          this.queueOrdering.get(session)?.commands.get(commandId);
+        return command?.correlationOwned === true && confirmed(command.clientMessageId, native.sessionId);
+      };
+      const tray = native.tray.filter(item => item.origin !== "operator" ||
+        !correlated(item.clientMessageId, item.commandId));
+      const overflow = native.overflow.filter(item => item.origin !== "operator" ||
+        !correlated(item.clientMessageId, item.id));
+      if (tray.length !== native.tray.length || overflow.length !== native.overflow.length) {
+        nativeQueue = {
+          ...native, tray, overflow, trayCount: tray.length, overflowCount: overflow.length,
+          trayMessageCount: tray.reduce((count, item) => count + item.messageCount, 0),
+          sending: native.sending && tray.length > 0,
+          sendNowAvailable: native.sendNowAvailable && tray.length > 0,
+        };
+      }
+    }
+    return remaining || nativeQueue !== native
+      ? { ...state, queueCommands: remaining ?? state.queueCommands, nativeQueue }
+      : state;
+  }
+
   private commit(session: string, state: NexusSessionStreamState): void {
     const current = this.currentState(session);
+    // A queue snapshot, native tray, or HTTP acknowledgement may race the
+    // confirmation in either direction. Reconcile both at the publication edge.
+    if (state.deliveryEvents.size && (state.deliveryEvents !== current.deliveryEvents ||
+        state.queueCommands !== current.queueCommands || state.nativeQueue !== current.nativeQueue)) {
+      state = this.retireConfirmedInputs(session, state);
+    }
     if (state.queueCommands !== current.queueCommands) {
       const retained = new Map(state.nativeSubmissions);
       for (const [clientId, observed] of retained) {
@@ -4778,10 +5219,10 @@ export class NexusSessionStreamStore {
   }
 }
 
-// T-662: Bound per-open-chat in-memory transcript rows (~30+ screens of instant
-// scrollback) so 10 concurrent open chats stay well within the ~750 MB total
+// T-662 / T-1874: Bound per-open-chat in-memory transcript rows (~15-20 screens of
+// instant scrollback) so 10 concurrent open chats stay well within the ~750 MB total
 // Lens memory budget; older turns page cleanly from PACT / lane-history on scroll.
-export const SESSION_STREAM_ROW_LIMIT = 600;
+export const SESSION_STREAM_ROW_LIMIT = 300;
 export const SESSION_QUEUE_COMMAND_LIMIT = 128;
 export const SESSION_INTERRUPTED_PROMPT_LIMIT = 256;
 
@@ -5632,12 +6073,97 @@ function trimQueueCommands(
   }
 }
 
+const REAL_EPOCH_MS_FLOOR = 1_000_000_000_000;
+const STALE_LIVE_FLOOR_SLACK_MS = 60_000;
+
+function nonHookOccurrenceAnchor(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.startsWith("nexus-hook:")) return null;
+  return trimmed;
+}
+
+function savedEvidenceAnchors(row: NexusStreamRow): string[] {
+  if (!row.evidence) return [];
+  const doc = savedHookDocument(row);
+  if (!doc) return [];
+  const anchors: string[] = [];
+  if (doc.kind === "tool_call" && typeof doc.data.id === "string" && doc.data.id.trim()) {
+    anchors.push(`tool_call:${doc.data.id.trim()}`);
+  }
+  if (doc.kind === "user_input") {
+    const cid =
+      (typeof doc.data.clientMessageId === "string" && doc.data.clientMessageId.trim()) ||
+      (typeof doc.data.client_message_id === "string" && doc.data.client_message_id.trim()) ||
+      "";
+    if (cid) anchors.push(`user_input:${cid}`);
+    const mid =
+      (typeof doc.data.messageId === "string" && doc.data.messageId.trim()) ||
+      (typeof doc.data.message_id === "string" && doc.data.message_id.trim()) ||
+      "";
+    if (mid && mid !== cid) anchors.push(`user_input:${mid}`);
+  }
+  if (doc.kind === "text" || doc.kind === "thinking") {
+    const itemId =
+      (typeof doc.data.itemId === "string" && doc.data.itemId.trim()) ||
+      (typeof doc.data.item_id === "string" && doc.data.item_id.trim()) ||
+      "";
+    if (itemId) anchors.push(`${doc.kind}:${itemId}`);
+  }
+  if (
+    doc.kind === "tool_call" ||
+    doc.kind === "user_input" ||
+    doc.kind === "text" ||
+    doc.kind === "thinking"
+  ) {
+    const occ =
+      nonHookOccurrenceAnchor(doc.data.occurrenceId) ??
+      nonHookOccurrenceAnchor(doc.data.occurrence_id) ??
+      nonHookOccurrenceAnchor(row.occurrenceId);
+    if (occ) anchors.push(`occ:${doc.kind}:${occ}`);
+  }
+  return anchors;
+}
+
+function liveRowAnchors(row: NexusStreamRow): string[] {
+  if (row.evidence) return [];
+  const anchors: string[] = [];
+  let kind: "tool_call" | "user_input" | "thinking" | "text" | null = null;
+  if (row.tool?.id && row.tool.id.trim()) {
+    kind = "tool_call";
+    anchors.push(`tool_call:${row.tool.id.trim()}`);
+  } else if (row.role === "operator") {
+    kind = "user_input";
+  } else if (row.channel === "reasoning") {
+    kind = "thinking";
+  } else if (!row.channel) {
+    kind = "text";
+  }
+  const mid = typeof row.messageId === "string" ? row.messageId.trim() : "";
+  if (
+    (kind === "user_input" || kind === "text" || kind === "thinking") &&
+    mid &&
+    !mid.startsWith("nexus-occurrence:v1:") &&
+    !mid.startsWith("legacy:") &&
+    !mid.startsWith("legacy-block:")
+  ) {
+    anchors.push(`${kind}:${mid}`);
+  }
+  if (kind) {
+    const occ =
+      nonHookOccurrenceAnchor(row.occurrenceId) ??
+      (mid.startsWith("nexus-occurrence:v1:") ? mid : null);
+    if (occ) anchors.push(`occ:${kind}:${occ}`);
+  }
+  return anchors;
+}
+
 function trimRows(
   rows: Map<string, NexusStreamRow>,
   rowRevisions: Map<string, number>,
   openRowIds: Set<string>,
   newestEvidenceFirst = false,
-  onEvict?: (rowId: string) => void,
+  onEvict?: (rowId: string, row: NexusStreamRow) => void,
 ): boolean {
   let evidenceEvicted = false;
   while (rows.size > SESSION_STREAM_ROW_LIMIT) {
@@ -5647,11 +6173,12 @@ function trimRows(
     const settled = [...rows.keys()].find((id) => !openRowIds.has(id));
     const evicted = newestEvidence ?? settled ?? rows.keys().next().value;
     if (typeof evicted !== "string") break;
-    evidenceEvicted ||= Boolean(rows.get(evicted)?.evidence);
+    const evictedRow = rows.get(evicted);
+    evidenceEvicted ||= Boolean(evictedRow?.evidence);
     rows.delete(evicted);
     rowRevisions.delete(evicted);
     openRowIds.delete(evicted);
-    onEvict?.(evicted);
+    if (evictedRow) onEvict?.(evicted, evictedRow);
   }
   return evidenceEvicted;
 }

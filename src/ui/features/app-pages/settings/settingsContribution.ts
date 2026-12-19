@@ -140,21 +140,26 @@ export function listSettingsContributions(): readonly SettingsContribution[] {
   return snapshot;
 }
 
+import { isCoreModuleSettingsId } from "@/stores/extensions/coreModules";
+
 export type SettingsRailGroup = Readonly<{
   id: "lens" | "plugins";
   label: string;
   items: readonly SettingsContribution[];
 }>;
 
-/** v9 rail: Lens pages (by rail order) above a divider, plugin pages
- * (sorted by display name) below it. An empty plugin group is omitted. */
+/** v9 rail: Lens pages (and core modules such as Nexus) above a divider,
+ * optional plugin pages (sorted by display name) below it. An empty plugin
+ * group is omitted. */
 export function groupSettingsContributions(
   list: readonly SettingsContribution[],
 ): readonly SettingsRailGroup[] {
   const listed = list.filter((item) => !item.rail.hidden);
-  const lens = listed.filter((item) => item.owner === "core");
+  const lens = listed.filter(
+    (item) => item.owner === "core" || isCoreModuleSettingsId(item.id),
+  );
   const plugins = listed
-    .filter((item) => item.owner !== "core")
+    .filter((item) => item.owner !== "core" && !isCoreModuleSettingsId(item.id))
     .sort((left, right) =>
       left.rail.label.localeCompare(right.rail.label, undefined, {
         sensitivity: "base",

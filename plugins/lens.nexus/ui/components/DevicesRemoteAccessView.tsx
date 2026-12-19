@@ -161,9 +161,19 @@ function bufferSourceOf(bytes: Uint8Array): ArrayBuffer {
 }
 
 function base64UrlToUint8Array(value: string): Uint8Array {
-  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
-  const binary = atob(padded);
+  const cleaned = value.trim().replace(/\s+/g, "");
+  const normalized = cleaned.replace(/-/g, "+").replace(/_/g, "/");
+  const rem = normalized.length % 4;
+  if (rem === 1) {
+    throw new Error("Invalid base64url credential payload.");
+  }
+  const padded = rem === 0 ? normalized : normalized + "=".repeat(4 - rem);
+  let binary: string;
+  try {
+    binary = atob(padded);
+  } catch {
+    throw new Error("Invalid base64url credential payload.");
+  }
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);

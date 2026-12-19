@@ -156,9 +156,21 @@ _INITIALIZED_DBS: set[tuple[str, int, int]] = set()
 
 
 class ReadMarks:
-    def __init__(self, directory: Path, *, capacity: int = READ_MARK_CAPACITY):
+    def __init__(self, directory: Path, *, host_data: Any = None, capacity: int = READ_MARK_CAPACITY):
+        from lens.plugin.data import open_relational_handle
+
         self.path = directory / "rail-read-marks.sqlite3"
         self.capacity = capacity
+        self._handle = open_relational_handle(
+            owner_plugin="lens.nexus",
+            slug="read-marks",
+            tables=("read_marks", "read_viewers", "inbox_views", "inbox_times", "inbox_items", "rail_unread_cache"),
+            durability="product",
+            storage_class="durable",
+            retention="keep",
+            host_data=host_data,
+            path_override=self.path,
+        )
 
     def _ensure_schema(self, connection: sqlite3.Connection, db_key: tuple[str, int, int]) -> None:
         if db_key in _INITIALIZED_DBS:
@@ -203,19 +215,19 @@ class ReadMarks:
 
     @contextmanager
     def _db(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = self._handle.open(
+            mode="rw",
+            timeout=2.0,
+            isolation_level=None,
+            synchronous="FULL",
+            journal_mode=None,
+        )
+        db_key = self._handle.stat_key()
         try:
-            descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            os.close(descriptor)
-        st = os.stat(self.path)
-        db_key = (str(self.path), st.st_dev, st.st_ino)
-        connection = sqlite3.connect(self.path, timeout=2, isolation_level=None)
-        try:
-            connection.execute("PRAGMA synchronous=FULL")
-            self._ensure_schema(connection, db_key)
+            if db_key is not None:
+                self._ensure_schema(connection, db_key)
+            else:
+                self._ensure_schema(connection, ("", 0, 0))
             connection.execute("BEGIN IMMEDIATE")
             yield connection
             connection.execute("COMMIT")
@@ -228,15 +240,19 @@ class ReadMarks:
 
     @contextmanager
     def _read_db(self):
-        if not self.path.exists():
+        if not self._handle.exists():
             yield None
             return
-        st = os.stat(self.path)
-        db_key = (str(self.path), st.st_dev, st.st_ino)
-        connection = sqlite3.connect(self.path, timeout=2, isolation_level=None)
+        connection = self._handle.open(
+            mode="rw",
+            timeout=2.0,
+            isolation_level=None,
+            journal_mode=None,
+        )
+        db_key = self._handle.stat_key()
         try:
-            if db_key not in _INITIALIZED_DBS:
-                self._ensure_schema(connection, db_key)
+            if db_key is None or db_key not in _INITIALIZED_DBS:
+                self._ensure_schema(connection, db_key or ("", 0, 0))
             yield connection
         finally:
             connection.close()

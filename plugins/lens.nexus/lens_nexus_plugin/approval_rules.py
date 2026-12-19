@@ -81,44 +81,52 @@ def _rule(row: sqlite3.Row) -> dict:
 
 
 class ApprovalRuleStore:
-    def __init__(self, directory: Path, *, receipt_capacity: int = 2048):
+    def __init__(self, directory: Path, *, host_data: Any = None, receipt_capacity: int = 2048):
+        from lens.plugin.data import open_relational_handle
+
         self.path = Path(directory) / "approval-rules.sqlite3"
         if type(receipt_capacity) is not int or receipt_capacity <= 0:
             raise ValueError("Expected a positive receipt capacity")
         self.receipt_capacity = receipt_capacity
+        self._handle = open_relational_handle(
+            owner_plugin="lens.nexus",
+            slug="approval-rules",
+            tables=("rules", "uses", "receipt_pruning"),
+            durability="product",
+            storage_class="durable",
+            retention="keep",
+            host_data=host_data,
+            path_override=self.path,
+        )
 
     @contextmanager
     def _db(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            os.close(fd)
-        db = sqlite3.connect(self.path, isolation_level=None, timeout=2)
-        try:
-            db.row_factory = sqlite3.Row
-            db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
-            db.execute(f"""CREATE TABLE IF NOT EXISTS rules (
-                id TEXT PRIMARY KEY, viewer TEXT NOT NULL, agent_id TEXT NOT NULL, harness TEXT NOT NULL,
-                project_id TEXT NOT NULL, tool_id TEXT NOT NULL, action_digest TEXT NOT NULL,
-                enabled INTEGER NOT NULL, created INTEGER NOT NULL, label TEXT, creation_use TEXT NOT NULL,
-                UNIQUE({_COLUMNS}))""")
-            db.execute("""CREATE TABLE IF NOT EXISTS uses (
-                id TEXT PRIMARY KEY, viewer TEXT NOT NULL, request_key TEXT NOT NULL,
-                rule_id TEXT NOT NULL, result TEXT NOT NULL, at INTEGER NOT NULL, deadline INTEGER NOT NULL,
-                UNIQUE(viewer, request_key))""")
-            db.execute("""CREATE TABLE IF NOT EXISTS receipt_pruning (
-                singleton INTEGER PRIMARY KEY CHECK(singleton=1), deadline INTEGER NOT NULL)""")
-            yield db
-            db.commit()
-        except BaseException:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+        with self._handle.connect(
+            mode="rw",
+            timeout=2.0,
+            isolation_level=None,
+            synchronous="FULL",
+            journal_mode=None,
+        ) as db:
+            try:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN IMMEDIATE")
+                db.execute(f"""CREATE TABLE IF NOT EXISTS rules (
+                    id TEXT PRIMARY KEY, viewer TEXT NOT NULL, agent_id TEXT NOT NULL, harness TEXT NOT NULL,
+                    project_id TEXT NOT NULL, tool_id TEXT NOT NULL, action_digest TEXT NOT NULL,
+                    enabled INTEGER NOT NULL, created INTEGER NOT NULL, label TEXT, creation_use TEXT NOT NULL,
+                    UNIQUE({_COLUMNS}))""")
+                db.execute("""CREATE TABLE IF NOT EXISTS uses (
+                    id TEXT PRIMARY KEY, viewer TEXT NOT NULL, request_key TEXT NOT NULL,
+                    rule_id TEXT NOT NULL, result TEXT NOT NULL, at INTEGER NOT NULL, deadline INTEGER NOT NULL,
+                    UNIQUE(viewer, request_key))""")
+                db.execute("""CREATE TABLE IF NOT EXISTS receipt_pruning (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), deadline INTEGER NOT NULL)""")
+                yield db
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
 
     def create_confirmed(self, viewer: str, selector: RuleSelector, use: RuleUse, selected_option_id: str,
                          receipt: dict, *, first_winner: bool, label: str | None = None) -> dict | None:

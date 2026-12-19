@@ -135,3 +135,75 @@ async def test_nexus_status_does_not_hide_transport_programming_errors() -> None
 
     with pytest.raises(ValueError, match="adapter bug"):
         await nexus.status()
+
+
+@pytest.mark.asyncio
+async def test_health_probe_uses_public_health_and_rejects_401(monkeypatch) -> None:
+    from lens_nexus import config as nexus_config
+    from lens_nexus_plugin import backend as backend_module
+
+    seen_paths: list[str] = []
+
+    def handler_401(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        return httpx.Response(401, json={"error": "unauthorized"}, request=request)
+
+    def handler_200(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        return httpx.Response(200, json={"ok": True}, request=request)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        nexus_config.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler_401), **kw),
+    )
+    monkeypatch.setattr(
+        backend_module.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler_401), **kw),
+    )
+    backend_module._health_cache.clear()
+    assert await nexus_config.probe_gateway("http://127.0.0.1:4551") is False
+    assert await backend_module._run_gateway_health_probe("http://127.0.0.1:4551") is False
+    assert seen_paths == ["/api/v1/health", "/api/v1/health"]
+
+    seen_paths.clear()
+    monkeypatch.setattr(
+        nexus_config.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler_200), **kw),
+    )
+    monkeypatch.setattr(
+        backend_module.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler_200), **kw),
+    )
+    backend_module._health_cache.clear()
+    assert await nexus_config.probe_gateway("http://127.0.0.1:4551") is True
+    assert await backend_module._run_gateway_health_probe("http://127.0.0.1:4551") is True
+    assert seen_paths == ["/api/v1/health", "/api/v1/health"]
+
+
+@pytest.mark.asyncio
+async def test_read_message_returns_none_on_404(monkeypatch) -> None:
+    from lens_nexus.errors import NexusUpstreamError
+    from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.bridge_models import NexusReadMessageArgs
+
+    class _MissingMessages:
+        async def read(self, _message_id: str):
+            raise NexusUpstreamError("not found", status_code=404)
+
+    class _FakeClient:
+        messages = _MissingMessages()
+
+    backend = NexusBackend.__new__(NexusBackend)
+    backend._session_source_generation = None
+
+    async def _fake_nexus():
+        return _FakeClient()
+
+    monkeypatch.setattr(backend, "_nexus", _fake_nexus)
+    result = await backend.read_message(NexusReadMessageArgs(id="m_missing_404"), None)
+    assert result is None

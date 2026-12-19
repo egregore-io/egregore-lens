@@ -8,7 +8,8 @@
   max-width: 54rem;
 }
 .nx-page[data-width="solo"] {
-  max-width: 34rem;
+  max-width: min(34rem, 100%);
+  box-sizing: border-box;
   padding-top: clamp(var(--lens-space-6), 6vh, 4rem);
 }
 
@@ -520,8 +521,10 @@ button.nx-list-row:disabled {
 /* Form field and toggle row */
 .nx-field {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--lens-space-2);
   min-width: 0;
+  max-width: 100%;
   font-size: 0.8125rem;
   font-weight: 500;
   color: var(--lens-text-primary);
@@ -533,6 +536,9 @@ button.nx-list-row:disabled {
 .nx-page .nx-field .lens-input,
 .nx-page .nx-field .lens-select {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   min-height: 2.625rem;
   border-color: var(--lens-border-strong);
   border-radius: var(--lens-radius-lg);
@@ -565,8 +571,17 @@ button.nx-list-row:disabled {
 /* Focus card (one-task dialog page) */
 .nx-page .nx-focus {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   gap: var(--lens-space-4);
-  padding: clamp(1rem, 3vw, 2rem);
+  padding: clamp(1rem, 4cqi, 2rem);
+}
+.nx-focus > * {
+  min-width: 0;
+  max-width: 100%;
 }
 .nx-focus-icon {
   display: grid;
@@ -579,24 +594,42 @@ button.nx-list-row:disabled {
 }
 .nx-focus h1 {
   margin: 0 0 calc(var(--lens-space-3) * -1);
+  min-width: 0;
   font-size: var(--lens-text-xl);
   font-weight: 550;
   letter-spacing: -0.03em;
   color: var(--lens-text-primary);
+  overflow-wrap: anywhere;
 }
 .nx-focus > .nx-panel-note {
   margin: 0;
+  min-width: 0;
   font-size: var(--lens-text-xs);
+  overflow-wrap: anywhere;
 }
 .nx-focus-foot {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--lens-space-2);
+  min-width: 0;
+  max-width: 100%;
   padding-top: 1.125rem;
   border-top: 1px solid var(--lens-border-subtle);
 }
+.nx-focus-foot .lens-button {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
 
+@container nx-dash (max-width: 30rem) {
+  .nx-focus-foot {
+    justify-content: space-between;
+  }
+}
 @media (max-width: 41rem) {
   .nx-focus-foot {
     justify-content: space-between;

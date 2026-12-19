@@ -433,6 +433,7 @@
   "capabilities": [
     "plugin:lens.action-board:open",
     "storage",
+    "storage:data",
     "network:localhost",
     "sidecar",
     "kernel:chat-plane",
@@ -443,6 +444,108 @@
     "events:hook-requests",
     "events:runtime-snapshot"
   ],
+  "data": {
+    "stores": [
+      {
+        "slug": "asks",
+        "durability": "product",
+        "storageClass": "durable",
+        "retention": "keep",
+        "schemaVersion": 1,
+        "sharedAccess": "none",
+        "tables": ["asks"]
+      },
+      {
+        "slug": "approval-rules",
+        "durability": "product",
+        "storageClass": "durable",
+        "retention": "keep",
+        "schemaVersion": 1,
+        "sharedAccess": "none",
+        "tables": ["rules", "uses", "receipt_pruning"]
+      },
+      {
+        "slug": "read-marks",
+        "durability": "product",
+        "storageClass": "durable",
+        "retention": "keep",
+        "schemaVersion": 1,
+        "sharedAccess": "none",
+        "tables": ["read_marks", "read_viewers", "inbox_views", "inbox_times", "inbox_items", "rail_unread_cache"]
+      },
+      {
+        "slug": "submission-inspection",
+        "durability": "product",
+        "storageClass": "durable",
+        "retention": "14d",
+        "schemaVersion": 1,
+        "sharedAccess": "none",
+        "tables": ["inspections", "inspection_cursors", "queue_dismissals", "queue_dismissal_acks", "native_delivery_proofs"]
+      },
+      {
+        "slug": "chat-cache",
+        "durability": "rebuildable",
+        "storageClass": "cache",
+        "retention": "14d",
+        "schemaVersion": 1,
+        "sharedAccess": "none",
+        "tables": ["local_chat_cache"]
+      },
+      {
+        "slug": "channel-history",
+        "durability": "rebuildable",
+        "storageClass": "cache",
+        "retention": "14d",
+        "schemaVersion": 1,
+        "sharedAccess": "none",
+        "tables": ["channel_history_meta", "channel_history_messages"]
+      },
+      {
+        "slug": "lane-history",
+        "durability": "rebuildable",
+        "storageClass": "cache",
+        "retention": "14d",
+        "schemaVersion": 1,
+        "sharedAccess": "none",
+        "tables": ["lane_copy"]
+      },
+      {
+        "slug": "loops-schedule",
+        "durability": "product",
+        "storageClass": "durable",
+        "retention": "keep",
+        "schemaVersion": 1,
+        "sharedAccess": "none",
+        "tables": ["jobs", "history"]
+      },
+      {
+        "slug": "loops-worker",
+        "durability": "rebuildable",
+        "storageClass": "transport",
+        "retention": "24h",
+        "schemaVersion": 1,
+        "sharedAccess": "none",
+        "tables": ["lease"]
+      },
+      {
+        "slug": "loops-companion",
+        "durability": "rebuildable",
+        "storageClass": "transport",
+        "retention": "24h",
+        "schemaVersion": 1,
+        "sharedAccess": "none",
+        "tables": ["lease"]
+      }
+    ],
+    "files": [
+      {
+        "name": "lens-transport.db",
+        "storageClass": "transport",
+        "retention": "24h",
+        "description": "Lens event lane transport over Nexus (no long-term Nexus storage)"
+      }
+    ]
+  },
   "backend": {
     "kind": "python",
     "module": "lens_nexus_plugin.backend"
@@ -456,7 +559,7 @@
       ],
       "health": {
         "kind": "http",
-        "url": "/api/v1/capabilities"
+        "url": "/api/v1/health"
       },
       "restart": "backoff"
     }

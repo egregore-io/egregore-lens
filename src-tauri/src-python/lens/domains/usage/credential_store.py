@@ -77,7 +77,23 @@ def transaction():
             os.fchmod(fd, 0o600)
     finally:
         os.close(fd)
-    db = sqlite3.connect(path, timeout=20)
+    from lens.plugin.data import open_relational_handle
+
+    handle = open_relational_handle(
+        owner_plugin="lens.usage",
+        slug="credentials",
+        tables=("credentials",),
+        durability="product",
+        storage_class="durable",
+        retention="keep",
+        path_override=path,
+    )
+    db = handle.open(
+        mode="rw",
+        timeout=20.0,
+        isolation_level="",
+        journal_mode=None,
+    )
     db.row_factory = sqlite3.Row
     try:
         with db:

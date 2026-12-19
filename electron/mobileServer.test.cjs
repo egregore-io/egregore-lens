@@ -376,6 +376,69 @@ test("uploads stay in private Lens temporary storage; images reuse Lens image ch
   assert.equal(read.value, "data:image/png;base64,YWJj");
 });
 
+test("mobile attachments persist in durable dataHome while keeping legacy tempRoot readable", async t => {
+  const dataHome = fs.mkdtempSync(path.join(os.tmpdir(), "lens-durable-data-"));
+  t.after(() => fs.rmSync(dataHome, { recursive: true, force: true }));
+  const { options, connect } = await launch(t, { dataHome });
+  const ws = await connect();
+  const upload = { name: "photo.png", mimeType: "image/png", base64: "YWJj" };
+  const image = await request(ws, "writeImageAttachment", upload, "desktop");
+  assert.ok(image.value.startsWith(path.join(dataHome, "attachments", "mobile") + path.sep));
+  const readDurable = await request(ws, "readImageDataUrl", { filePath: image.value }, "desktop");
+  assert.equal(readDurable.value, "data:image/png;base64,YWJj");
+
+  // Pre-T-1893 attachments still present in tempRoot remain readable during transition.
+  const legacyDir = path.join(options.tempRoot, "attachments");
+  fs.mkdirSync(legacyDir, { recursive: true });
+  const legacyFile = path.join(legacyDir, "legacy.png");
+  fs.writeFileSync(legacyFile, "xyz");
+  const readLegacy = await request(ws, "readImageDataUrl", { filePath: legacyFile }, "desktop");
+  assert.equal(readLegacy.value, "data:image/png;base64,eHl6");
+});
+
+test("mobile uploads handle symlinked dataHome and emit lens.attachments.written logs", async t => {
+  const outer = fs.mkdtempSync(path.join(os.tmpdir(), "lens-symlink-data-"));
+  const realDataHome = path.join(outer, "real-home");
+  const linkDataHome = path.join(outer, "link-home");
+  fs.mkdirSync(realDataHome, { recursive: true, mode: 0o700 });
+  fs.symlinkSync(realDataHome, linkDataHome);
+  t.after(() => fs.rmSync(outer, { recursive: true, force: true }));
+
+  const loggedEvents = [];
+  const { connect } = await launch(t, {
+    dataHome: linkDataHome,
+    invoke: async (command, args) => {
+      if (command === "logs.append_nexus_events") {
+        for (const entry of args?.entries || []) loggedEvents.push(entry);
+        return { ok: true };
+      }
+      return { ok: true };
+    },
+  });
+  const ws = await connect();
+
+  // Single-frame image upload through symlinked dataHome.
+  const img = await request(ws, "writeImageAttachment", { name: "cam.png", mimeType: "image/png", base64: "YWJj" }, "desktop");
+  assert.equal(img.__lensInvokeResult, true);
+  assert.ok(img.value.startsWith(path.join(fs.realpathSync(realDataHome), "attachments", "mobile") + path.sep));
+  const readBack = await request(ws, "readImageDataUrl", { filePath: img.value }, "desktop");
+  assert.equal(readBack.value, "data:image/png;base64,YWJj");
+
+  // Chunked file upload through symlinked dataHome.
+  const started = await request(ws, "uploadAttachmentStart", { name: "notes.txt", mimeType: "text/plain", size: 3, image: false }, "desktop");
+  await request(ws, "uploadAttachmentChunk", { uploadId: started.value.uploadId, offset: 0, base64: "eHl6" }, "desktop");
+  const finished = await request(ws, "uploadAttachmentFinish", { uploadId: started.value.uploadId }, "desktop");
+  assert.equal(finished.__lensInvokeResult, true);
+
+  await new Promise(resolve => setImmediate(resolve));
+  const writtenLogs = loggedEvents.filter(e => e.event === "lens.attachments.written");
+  assert.equal(writtenLogs.length, 2);
+  assert.equal(writtenLogs[0].data.kind, "image");
+  assert.equal(writtenLogs[0].data.chunked, false);
+  assert.equal(writtenLogs[1].data.kind, "file");
+  assert.equal(writtenLogs[1].data.chunked, true);
+});
+
 test("local terminal output, input and lifetime belong to one connection", async t => {
   let attachment;
   const writes = [];
@@ -656,6 +719,16 @@ test("clears a dead-PID recovery lockfile, rejects a symlinked lockfile, and cle
     "./exportSlidesPdf.cjs": { exportSlidesPdf: () => ({}) },
     "./mockupHost.cjs": { installMockupHost: () => ({}) },
     "./mockupPicker.cjs": { createMockupPicking: () => ({}) },
+    "./nexusSupervisor.cjs": {
+      createNexusSupervisor: () => ({
+        start: async () => ({ state: "disabled", ownership: "none" }),
+        stop: async () => ({ forced: false, alreadyExited: true }),
+        restart: async () => ({ state: "disabled", ownership: "none" }),
+        checkHealth: async () => ({ state: "disabled", ownership: "none" }),
+        isRunning: () => false,
+        getStatus: () => ({ state: "disabled", ownership: "none" }),
+      }),
+    },
     "node:child_process": {
       spawn: () => Object.assign(new EventEmitter(), {
         stdout: new EventEmitter(),

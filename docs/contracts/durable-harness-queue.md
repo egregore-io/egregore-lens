@@ -231,7 +231,12 @@ fact keyed by stable identity.
   `started` is **Dispatching**, not native acceptance. Only `completed` may be
   presented as **Sent** in the queue affordance, with the adapter's documented
   completion/acceptance boundary rather than an inference-complete promise.
-  An owned `completed` command with `nativeQueued: true` stays **Queued** until
+  T-1897: an exact Nexus delivery confirmation on the owning lane supersedes
+  stale saving, queued, claimed, started and native-queued projections, including
+  replayed operator tray and overflow mirrors. Only Nexus may recover a missing
+  ID from verified FIFO and request evidence. Lens never promotes an input on
+  session-wide success alone. PACT recording remains final.
+  Without that confirmation an owned `completed` command with `nativeQueued: true` stays **Queued** until
   its lane observes a native `user_input` with the exact client message ID and
   text. Lens retains that observation while the command remains in the bounded
   queue projection, including across transcript removal, eviction and reconnect.

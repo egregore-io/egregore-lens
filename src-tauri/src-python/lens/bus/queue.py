@@ -56,6 +56,10 @@ CREATE TABLE IF NOT EXISTS lens_bus_sub_acks (
     expired_at_ms INTEGER,
     PRIMARY KEY (lane, subscriber)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS lens_bus_outbox_cursor (
+    lane TEXT PRIMARY KEY,
+    forwarded_seq INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
 """
 
 
@@ -168,6 +172,9 @@ class Store:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Strict leaf lock serializing direct sqlite3 operations on self._conn;
+        # NEVER held across subscriber/hook callbacks or Nexus transport I/O.
+        self._conn_lock = threading.RLock()
         self._conn = self._open_conn()
         ensure_schema(self._conn)
         # Separate connection for maintenance/queue pruning so batched deletes
@@ -176,16 +183,25 @@ class Store:
         self._maint_lock = threading.Lock()
 
     def _open_conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(
-            str(self.path),
+        from lens.plugin.data import open_relational_handle
+
+        handle = open_relational_handle(
+            owner_plugin="core",
+            slug="bus-queue",
+            tables=("lens_bus_queue", "lens_bus_lane_heads", "lens_bus_tombstones"),
+            durability="rebuildable",
+            storage_class="transport",
+            retention="24h",
+            path_override=self.path,
+        )
+        return handle.open(
+            mode="rw",
             timeout=BUSY_TIMEOUT_MS / 1000.0,
             isolation_level=None,
             check_same_thread=False,
+            synchronous="NORMAL",
+            journal_mode="WAL",
         )
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
-        return conn
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -197,49 +213,106 @@ class Store:
 
     @contextmanager
     def write(self) -> Iterator[sqlite3.Connection]:
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
-            yield self._conn
-        except BaseException:
-            self._conn.execute("ROLLBACK")
-            raise
-        else:
-            self._conn.execute("COMMIT")
+        with self._conn_lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
 
     def data_version(self) -> int:
-        return int(self._conn.execute("PRAGMA data_version").fetchone()[0])
+        with self._conn_lock:
+            return int(self._conn.execute("PRAGMA data_version").fetchone()[0])
 
     def queued_lanes(self) -> list[str]:
-        return [str(r[0]) for r in self._conn.execute("SELECT DISTINCT lane FROM lens_bus_queue")]
+        with self._conn_lock:
+            return [str(r[0]) for r in self._conn.execute("SELECT DISTINCT lane FROM lens_bus_queue")]
 
     def rows_after(self, lane: str, after_seq: int, limit: int = 500) -> list[tuple[int, str, int, int]]:
-        return [
-            (int(r[0]), str(r[1]), int(r[2]), int(r[3]))
-            for r in self._conn.execute(
-                "SELECT seq, envelope_json, bytes, created_ms FROM lens_bus_queue WHERE lane = ? AND seq > ? ORDER BY seq LIMIT ?",
-                (lane, after_seq, limit),
-            )
-        ]
+        with self._conn_lock:
+            return [
+                (int(r[0]), str(r[1]), int(r[2]), int(r[3]))
+                for r in self._conn.execute(
+                    "SELECT seq, envelope_json, bytes, created_ms FROM lens_bus_queue WHERE lane = ? AND seq > ? ORDER BY seq LIMIT ?",
+                    (lane, after_seq, limit),
+                )
+            ]
 
     def min_seq(self, lane: str) -> int | None:
-        row = self._conn.execute("SELECT MIN(seq) FROM lens_bus_queue WHERE lane = ?", (lane,)).fetchone()
-        return None if row is None or row[0] is None else int(row[0])
+        with self._conn_lock:
+            row = self._conn.execute("SELECT MIN(seq) FROM lens_bus_queue WHERE lane = ?", (lane,)).fetchone()
+            return None if row is None or row[0] is None else int(row[0])
 
     def head(self, lane: str) -> tuple[str | None, int]:
-        return head(self._conn, lane)
+        with self._conn_lock:
+            return head(self._conn, lane)
 
     def total_bytes(self) -> int:
-        row = self._conn.execute("SELECT COALESCE(SUM(bytes), 0) FROM lens_bus_queue").fetchone()
-        return int(row[0])
+        with self._conn_lock:
+            row = self._conn.execute("SELECT COALESCE(SUM(bytes), 0) FROM lens_bus_queue").fetchone()
+            return int(row[0])
+
+    def bytes_after(self, lane: str, after_seq: int) -> int:
+        with self._conn_lock:
+            row = self._conn.execute(
+                "SELECT COALESCE(SUM(bytes), 0) FROM lens_bus_queue WHERE lane = ? AND seq > ?",
+                (lane, after_seq),
+            ).fetchone()
+            return int(row[0])
+
+    def tombstones_since(self, lane: str, after_seq: int) -> tuple[int, list[tuple[str, int, int]]]:
+        with self._conn_lock:
+            return tombstone_floor(self._conn, lane), tombstones_after(self._conn, lane, after_seq)
+
+    def forwarded_seq(self, lane: str) -> int:
+        with self._conn_lock:
+            row = self._conn.execute(
+                "SELECT forwarded_seq FROM lens_bus_outbox_cursor WHERE lane = ?",
+                (lane,),
+            ).fetchone()
+            return 0 if row is None else int(row[0])
+
+    def advance_forwarded_seq(self, lane: str, seq: int) -> None:
+        with self._conn_lock:
+            self._conn.execute(
+                "INSERT INTO lens_bus_outbox_cursor (lane, forwarded_seq) VALUES (?, ?) "
+                "ON CONFLICT(lane) DO UPDATE SET forwarded_seq = MAX(forwarded_seq, excluded.forwarded_seq)",
+                (lane, int(seq)),
+            )
+
+    def unforwarded_rows(self, lane: str, limit: int = 256) -> list[tuple[int, str, int, int]]:
+        with self._conn_lock:
+            cursor = self.forwarded_seq(lane)
+            return self.rows_after(lane, cursor, limit=limit)
+
+    def outbox_pending_count(self, lane: str | None = None) -> int:
+        with self._conn_lock:
+            if lane is not None:
+                cursor = self.forwarded_seq(lane)
+                row = self._conn.execute(
+                    "SELECT COUNT(*) FROM lens_bus_queue WHERE lane = ? AND seq > ?",
+                    (lane, cursor),
+                ).fetchone()
+                return int(row[0]) if row else 0
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM lens_bus_queue q "
+                "LEFT JOIN lens_bus_outbox_cursor c ON c.lane = q.lane "
+                "WHERE q.seq > COALESCE(c.forwarded_seq, 0)"
+            ).fetchone()
+            return int(row[0]) if row else 0
 
     def lane_stats(self) -> list[tuple[str, int, int, int | None]]:
         """``(lane, depth, bytes, oldest_created_ms)`` per lane with queued rows."""
-        return [
-            (str(r[0]), int(r[1]), int(r[2]), None if r[3] is None else int(r[3]))
-            for r in self._conn.execute(
-                "SELECT lane, COUNT(*), SUM(bytes), MIN(created_ms) FROM lens_bus_queue GROUP BY lane"
-            )
-        ]
+        with self._conn_lock:
+            return [
+                (str(r[0]), int(r[1]), int(r[2]), None if r[3] is None else int(r[3]))
+                for r in self._conn.execute(
+                    "SELECT lane, COUNT(*), SUM(bytes), MIN(created_ms) FROM lens_bus_queue GROUP BY lane"
+                )
+            ]
 
     def delete_through(
         self,
@@ -269,13 +342,14 @@ class Store:
                 time.sleep(0.001)
             return total
         while True:
-            cur = self._conn.execute(
-                "DELETE FROM lens_bus_queue WHERE lane = ? AND seq IN ("
-                "SELECT seq FROM lens_bus_queue WHERE lane = ? AND seq <= ? ORDER BY seq ASC LIMIT ?"
-                ")",
-                (lane, lane, seq, limit),
-            )
-            deleted = int(cur.rowcount or 0)
+            with self._conn_lock:
+                cur = self._conn.execute(
+                    "DELETE FROM lens_bus_queue WHERE lane = ? AND seq IN ("
+                    "SELECT seq FROM lens_bus_queue WHERE lane = ? AND seq <= ? ORDER BY seq ASC LIMIT ?"
+                    ")",
+                    (lane, lane, seq, limit),
+                )
+                deleted = int(cur.rowcount or 0)
             total += deleted
             if deleted < limit:
                 break
@@ -292,28 +366,65 @@ class Store:
             return prune_tombstones(self._maint_conn, older_than_ms, batch_size=batch_size)
 
     # -- required subscribers' acks ------------------------------------------
+    def list_acks(self, lane: str) -> list[tuple[str, str]]:
+        with self._conn_lock:
+            return [
+                (str(r[0]), str(r[1]))
+                for r in self._conn.execute(
+                    "SELECT subscriber, state FROM lens_bus_sub_acks WHERE lane = ?", (lane,)
+                ).fetchall()
+            ]
+
     def ack_row(self, lane: str, subscriber: str) -> tuple[int, str] | None:
-        row = self._conn.execute(
-            "SELECT acked_seq, state FROM lens_bus_sub_acks WHERE lane = ? AND subscriber = ?", (lane, subscriber)
-        ).fetchone()
-        return None if row is None else (int(row[0]), str(row[1]))
+        with self._conn_lock:
+            row = self._conn.execute(
+                "SELECT acked_seq, state FROM lens_bus_sub_acks WHERE lane = ? AND subscriber = ?", (lane, subscriber)
+            ).fetchone()
+            return None if row is None else (int(row[0]), str(row[1]))
+
+    def init_ack_if_missing(self, lane: str, subscriber: str, seq: int) -> None:
+        """Insert an initial active ack row if absent; never overwrites an existing row."""
+        with self._conn_lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO lens_bus_sub_acks (lane, subscriber, acked_seq, state, expired_at_ms) "
+                "VALUES (?, ?, ?, 'active', NULL)",
+                (lane, subscriber, seq),
+            )
+
+    def advance_active_ack(self, lane: str, subscriber: str, seq: int) -> bool:
+        """Advance an active subscriber's ack monotonically without resurrecting
+        an expired subscriber or rolling back a resynced ack."""
+        with self._conn_lock:
+            cur = self._conn.execute(
+                "UPDATE lens_bus_sub_acks SET acked_seq = ? "
+                "WHERE lane = ? AND subscriber = ? AND state = 'active' AND acked_seq < ?",
+                (seq, lane, subscriber, seq),
+            )
+            return int(cur.rowcount or 0) > 0
 
     def set_ack(self, lane: str, subscriber: str, seq: int, state: str = "active", expired_at_ms: int | None = None) -> None:
-        self._conn.execute(
-            "INSERT INTO lens_bus_sub_acks (lane, subscriber, acked_seq, state, expired_at_ms) VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(lane, subscriber) DO UPDATE SET acked_seq = excluded.acked_seq, state = excluded.state, "
-            "expired_at_ms = excluded.expired_at_ms",
-            (lane, subscriber, seq, state, expired_at_ms),
-        )
+        with self._conn_lock:
+            self._conn.execute(
+                "INSERT INTO lens_bus_sub_acks (lane, subscriber, acked_seq, state, expired_at_ms) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(lane, subscriber) DO UPDATE SET acked_seq = excluded.acked_seq, state = excluded.state, "
+                "expired_at_ms = excluded.expired_at_ms",
+                (lane, subscriber, seq, state, expired_at_ms),
+            )
 
     def drop_ack(self, lane: str, subscriber: str) -> None:
-        self._conn.execute("DELETE FROM lens_bus_sub_acks WHERE lane = ? AND subscriber = ?", (lane, subscriber))
+        with self._conn_lock:
+            self._conn.execute("DELETE FROM lens_bus_sub_acks WHERE lane = ? AND subscriber = ?", (lane, subscriber))
 
     def close(self) -> None:
-        for conn in (getattr(self, "_maint_conn", None), self._conn):
-            if conn is None:
-                continue
-            try:
-                conn.close()
-            except sqlite3.Error:
-                pass
+        with self._maint_lock:
+            if getattr(self, "_maint_conn", None) is not None:
+                try:
+                    self._maint_conn.close()
+                except sqlite3.Error:
+                    pass
+        with self._conn_lock:
+            if getattr(self, "_conn", None) is not None:
+                try:
+                    self._conn.close()
+                except sqlite3.Error:
+                    pass

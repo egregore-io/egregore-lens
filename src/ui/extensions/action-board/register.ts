@@ -1,44 +1,93 @@
 import { createElement, Fragment, lazy, Suspense, type ComponentProps, type ComponentType, type FC } from "react";
 import { ClipboardList, ListTodo } from "lucide-react";
 import type { ExtensionHost, ExtensionMeta, ProjectIntegrationContribution } from "@/ports";
-import {
-  registerSettingsContribution,
-  registerWorkspaceTicketsView,
-} from "@/ui/extensions/host";
-import { registerTicketPopupOverlay } from "./ActionBoardTicketPopup";
-import { ActionBoardRail } from "./ActionBoardRail";
-import {
-  gestureVisit,
-  readActionBoardItemReadWitness,
-  readActionBoardItems,
-  readActionBoardReadStatus,
-  readDashboardDecisions,
-  refreshActionBoardItems,
-  refreshDashboardDecisions,
-  subscribeActionBoardItemReadWitness,
-  subscribeActionBoardItems,
-  subscribeDashboardDecisions,
-  updateActionBoardItem,
-  useActionBoardTracks,
-} from "./actionBoardStore";
+import { getOverlay, registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
 import {
   ACTION_BOARD_SETTINGS_PAGE, BOARD_ROWS, BOARD_SECTIONS, JIRA_ROUTING_PAGE, ROUTING_ROWS, ROUTING_SECTION,
-} from "./settings/actionBoardSettingsIds";
+} from "./settings/actionBoardSettingsConstants";
+// T-1824 / T-1875: Keep visible rail/list CSS eager at boot so the Action Board
+// rail never flashes unstyled while its JS chunk finishes loading.
+import "./action-board-rail.css";
+import "./action-board-list.css";
+
+type ActionBoardStoreModule = typeof import("./actionBoardStore");
+const EMPTY_ACTION_ITEMS: readonly never[] = [];
+let loadedActionBoardStore: ActionBoardStoreModule | null = null;
+let actionBoardStorePromise: Promise<ActionBoardStoreModule> | null = null;
+
+function loadActionBoardStore(): Promise<ActionBoardStoreModule> {
+  if (loadedActionBoardStore) return Promise.resolve(loadedActionBoardStore);
+  if (!actionBoardStorePromise) {
+    actionBoardStorePromise = import("./actionBoardStore").then((mod) => {
+      loadedActionBoardStore = mod;
+      return mod;
+    });
+  }
+  return actionBoardStorePromise;
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function lazyComponent<C extends ComponentType<any>>(
   loader: () => Promise<{ default: C }>,
+  fallback?: () => ReturnType<typeof createElement>,
 ): FC<ComponentProps<C>> {
   const Lazy = lazy(loader);
   return function LazyRegisteredComponent(props: ComponentProps<C>) {
     return createElement(
       Suspense,
-      { fallback: null },
+      { fallback: fallback ? fallback() : null },
       createElement(Lazy as ComponentType<ComponentProps<C>>, props),
     );
   };
 }
 
+function ActionBoardRailSkeleton() {
+  return createElement(
+    "div",
+    { className: "lens-board-rail-wrap lens-board-rail-loading", role: "status", "aria-busy": "true" },
+    createElement("div", { className: "lens-board-rail-heading" }, "Action Board"),
+    createElement(
+      "div",
+      { className: "lens-board-rail-skeleton-list", "aria-hidden": "true" },
+      createElement("div", { className: "lens-board-rail-skeleton-row" }),
+      createElement("div", { className: "lens-board-rail-skeleton-row" }),
+      createElement("div", { className: "lens-board-rail-skeleton-row" }),
+    ),
+  );
+}
+
+const ActionBoardRail = lazyComponent(
+  () => import("./ActionBoardRail").then((m) => ({ default: m.ActionBoardRail })),
+  ActionBoardRailSkeleton,
+);
+const ActionBoardTicketModal = lazyComponent(() =>
+  import("./ActionBoardTicketPopup").then((m) => ({ default: m.ActionBoardTicketModal })),
+);
+type ProjectTrackDataProps = ComponentProps<
+  NonNullable<ProjectIntegrationContribution["TrackData"]>
+>;
+const LazyActionBoardTrackData = lazy(() =>
+  loadActionBoardStore().then((m) => ({
+    default: function ActionBoardTrackDataInner({ children }: ProjectTrackDataProps) {
+      const { tracks, status } = m.useActionBoardTracks();
+      return createElement(Fragment, null, children({ tracks, status }));
+    },
+  })),
+);
+const UNAVAILABLE_TRACK_STATUS = { state: "unavailable" } as const;
+function ActionBoardTrackData({ children }: ProjectTrackDataProps) {
+  return createElement(
+    Suspense,
+    {
+      fallback: createElement(
+        Fragment,
+        null,
+        children({ tracks: EMPTY_ACTION_ITEMS, status: UNAVAILABLE_TRACK_STATUS }),
+      ),
+    },
+    createElement(LazyActionBoardTrackData, { children }),
+  );
+}
 const ActionBoardSurface = lazyComponent(() =>
   import("./ActionBoardSurface").then((m) => ({ default: m.ActionBoardSurface })),
 );
@@ -95,28 +144,84 @@ function createLazyActionBoardProjectIntegration(): ProjectIntegrationContributi
     goToShortLabel: "Open board",
     taskDiscussionSurfaceId: "action-board-task",
     TrackData: function ProjectTrackData({ children }) {
-      const { tracks, status } = useActionBoardTracks();
-      return createElement(Fragment, null, children({ tracks, status }));
+      return createElement(ActionBoardTrackData, { children });
     },
     actionItems: {
-      getSnapshot: readActionBoardItems,
-      subscribe: subscribeActionBoardItems,
-      refresh: refreshActionBoardItems,
-      readStatus: readActionBoardReadStatus,
+      getSnapshot: () =>
+        loadedActionBoardStore ? loadedActionBoardStore.readActionBoardItems() : EMPTY_ACTION_ITEMS,
+      subscribe: (listener) => {
+        if (loadedActionBoardStore) {
+          return loadedActionBoardStore.subscribeActionBoardItems(listener);
+        }
+        let active = true;
+        let innerUnsub: (() => void) | null = null;
+        void loadActionBoardStore().then((mod) => {
+          if (!active) return;
+          innerUnsub = mod.subscribeActionBoardItems(listener);
+          listener();
+        });
+        return () => {
+          active = false;
+          innerUnsub?.();
+        };
+      },
+      refresh: () => loadActionBoardStore().then((mod) => mod.refreshActionBoardItems()),
+      readStatus: () =>
+        loadedActionBoardStore ? loadedActionBoardStore.readActionBoardReadStatus() : undefined,
     },
     ticketReview: {
       Description: TaskDescription,
       authoritativeItems: {
-        getSnapshot: readActionBoardItemReadWitness,
-        subscribe: subscribeActionBoardItemReadWitness,
+        getSnapshot: () =>
+          loadedActionBoardStore ? loadedActionBoardStore.readActionBoardItemReadWitness() : null,
+        subscribe: (listener) => {
+          if (loadedActionBoardStore) {
+            return loadedActionBoardStore.subscribeActionBoardItemReadWitness(listener);
+          }
+          let active = true;
+          let innerUnsub: (() => void) | null = null;
+          void loadActionBoardStore().then((mod) => {
+            if (!active) return;
+            innerUnsub = mod.subscribeActionBoardItemReadWitness(listener);
+            listener();
+          });
+          return () => {
+            active = false;
+            innerUnsub?.();
+          };
+        },
       },
       save: (id, patch, options, visit) =>
-        updateActionBoardItem(id, patch, gestureVisit({ visit }), options),
+        loadActionBoardStore().then((mod) =>
+          mod.updateActionBoardItem(id, patch, mod.gestureVisit({ visit }), options),
+        ),
     },
     decisions: {
-      subscribe: subscribeDashboardDecisions,
-      getSnapshot: readDashboardDecisions,
-      refresh: refreshDashboardDecisions,
+      subscribe: (owner, listener) => {
+        if (loadedActionBoardStore) {
+          return loadedActionBoardStore.subscribeDashboardDecisions(owner, listener);
+        }
+        let active = true;
+        let innerUnsub: (() => void) | null = null;
+        void loadActionBoardStore().then((mod) => {
+          if (!active) return;
+          innerUnsub = mod.subscribeDashboardDecisions(owner, listener);
+          listener();
+        });
+        return () => {
+          active = false;
+          innerUnsub?.();
+        };
+      },
+      getSnapshot: (owner) =>
+        loadedActionBoardStore ? loadedActionBoardStore.readDashboardDecisions(owner) : null,
+      refresh: (owner) => {
+        if (loadedActionBoardStore) {
+          loadedActionBoardStore.refreshDashboardDecisions(owner);
+          return;
+        }
+        void loadActionBoardStore().then((mod) => mod.refreshDashboardDecisions(owner));
+      },
     },
     ProjectView: ActionBoardProjectView,
     HeaderControls: ActionBoardPanelHeaderControls,
@@ -146,8 +251,15 @@ export const ACTION_BOARD_EXTENSION_META: ExtensionMeta = {
 };
 
 export function registerActionBoardExtension(host: ExtensionHost): void {
-  registerTicketPopupOverlay();
-  registerWorkspaceTicketsView(WorkspaceTickets);
+  if (getOverlay("ticket-popup") === null) {
+    registerOverlay(
+      "ticket-popup",
+      ActionBoardTicketModal,
+      { escape: true, backdrop: true },
+      { bandClassName: "lens-ticket-popup-layer" },
+    );
+  }
+  host.registerWorkspaceTicketsView?.(WorkspaceTickets);
   host.dashboardWidgets.register({
     id: "actions",
     title: "Actions",
@@ -256,7 +368,7 @@ function registerActionBoardSettings(host: ExtensionHost): void {
     headerInset: "offset",
     Render: JiraRoutingSurface,
   });
-  registerSettingsContribution({
+  host.registerSettings({
     id: ACTION_BOARD_SETTINGS_PAGE,
     owner: "plugin:lens.action-board",
     title: "Action Board",
@@ -283,7 +395,7 @@ function registerActionBoardSettings(host: ExtensionHost): void {
       { id: BOARD_ROWS.boardSync, section: BOARD_SECTIONS.sync, label: "Board sync", keywords: ["Sync", "Replica"] },
     ],
   });
-  registerSettingsContribution({
+  host.registerSettings({
     id: JIRA_ROUTING_PAGE,
     owner: "plugin:lens.action-board",
     title: "Jira routing",

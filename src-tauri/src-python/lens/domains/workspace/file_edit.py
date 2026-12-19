@@ -288,6 +288,7 @@ def workspace_folder_links(project_id: str | None = None) -> list[tuple[str, str
     """
     from lens.domains.projects.folders import _is_workspace_row
     from lens.domains.workspace.project_documents import PolicyUnavailable
+    from lens.plugin.data import DataLayerError, open_relational_handle
     from lens.stores import scaffold_cache
 
     try:
@@ -297,10 +298,18 @@ def workspace_folder_links(project_id: str | None = None) -> list[tuple[str, str
                 rows = conn.execute(query).fetchall()
         else:
             # Hover only reads existing C44 state. It must not initialise or migrate the store.
-            uri = scaffold_cache.UI_CACHE_DB_PATH.absolute().as_uri() + "?mode=ro"
-            with closing(sqlite3.connect(uri, uri=True)) as conn:
+            handle = open_relational_handle(
+                owner_plugin="core",
+                slug="ui-cache",
+                tables=("project_resources",),
+                durability="product",
+                storage_class="durable",
+                retention="keep",
+                path_override=Path(scaffold_cache.UI_CACHE_DB_PATH),
+            )
+            with closing(handle.open(mode="ro", isolation_level="")) as conn:
                 rows = conn.execute(query + " AND project_id = ?", (project_id,)).fetchall()
-    except sqlite3.Error as error:
+    except (sqlite3.Error, DataLayerError) as error:
         raise PolicyUnavailable(str(error)) from error
     return [
         (str(path), str(trust or "ask"))

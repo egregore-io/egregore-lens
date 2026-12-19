@@ -206,17 +206,30 @@ def _valid_stream_id(value) -> str | None:
 
 
 class LaneHistoryStore:
-    def __init__(self, directory: Path, gateway: str | None = None):
+    def __init__(self, directory: Path, gateway: str | None = None, *, host_data: Any = None):
+        from lens.plugin.data import open_relational_handle
+
         self.gateway = gateway
         self.path = directory / "lane-history.sqlite3"
+        self._handle = open_relational_handle(
+            owner_plugin="lens.nexus",
+            slug="lane-history",
+            tables=("lane_copy",),
+            durability="rebuildable",
+            storage_class="cache",
+            retention="14d",
+            host_data=host_data,
+            path_override=self.path,
+        )
 
     def _open(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600)
-        os.close(fd)
-        db = sqlite3.connect(self.path, timeout=2)
-        db.execute("PRAGMA journal_mode=WAL")
-        db.execute("PRAGMA synchronous=NORMAL")
+        db = self._handle.open(
+            mode="rw",
+            timeout=2.0,
+            isolation_level="",
+            synchronous="NORMAL",
+            journal_mode="WAL",
+        )
         db.execute("""CREATE TABLE IF NOT EXISTS lane_copy (
             viewer TEXT NOT NULL, agent TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL,
             stamp INTEGER NOT NULL, header BLOB NOT NULL, value BLOB NOT NULL,
@@ -224,7 +237,7 @@ class LaneHistoryStore:
         return db
 
     def read(self, lane, kind, *, header=False):
-        if not self.path.exists():
+        if not self._handle.exists():
             return None
         with closing(self._open()) as db:
             column = "header" if header else "value"

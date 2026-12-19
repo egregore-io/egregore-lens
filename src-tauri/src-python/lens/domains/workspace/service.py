@@ -118,10 +118,33 @@ class WorkspaceService(CommandService):
         self, body: WorkspaceImageThumbnailArgs, app_handle: "AppHandle",
     ) -> WorkspaceImageThumbnailResult:
         """Return bounded display pixels. wire: workspace.read_image_thumbnail"""
-        data = await asyncio.to_thread(
-            workspace_image_thumbnail, body.path, expected_path=body.expected_path, max_bytes=body.max_bytes,
-            preview_project_id=body.preview_project_id,
-        )
+        try:
+            data = await asyncio.to_thread(
+                workspace_image_thumbnail, body.path, expected_path=body.expected_path, max_bytes=body.max_bytes,
+                preview_project_id=body.preview_project_id,
+            )
+        except FileNotFoundError:
+            try:
+                from lens.trace_context import emit_lens_nexus_event
+
+                is_ephemeral_tmp = "/tmp/" in body.path or "\\tmp\\" in body.path
+                emit_lens_nexus_event(
+                    event="lens.workspace.image_thumbnail_missing",
+                    summary=(
+                        "Chat/workspace image thumbnail missing "
+                        f"({'ephemeral_tmp' if is_ephemeral_tmp else 'missing_file'})"
+                    ),
+                    level="warn",
+                    component="lens.workspace",
+                    outcome="fail",
+                    data={
+                        "path_kind": "ephemeral_tmp" if is_ephemeral_tmp else "missing_file",
+                        "suffix": Path(body.path).suffix.lower(),
+                    },
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            raise
         return WorkspaceImageThumbnailResult(data_url=data)
 
     @register_command

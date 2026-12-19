@@ -50,6 +50,7 @@ import { HookRequestStore } from "./hookRequests";
 import { AsksLedger } from "./asksLane";
 import {
   AgentLifecycleTracker,
+  formatAgentLifecycleStatus,
   canUseAgentLifecycleControls,
   resolveAgentLifecycleTarget,
   type AgentLifecycleOperation,
@@ -417,6 +418,11 @@ type NexusTranscriptPageWire = {
   total?: number;
   has_before?: boolean;
   has_after?: boolean;
+  before_synthetic?: boolean;
+  page_cuts?: Array<{
+    first_row_id: string;
+    before: { row_id: string; seq?: number | null };
+  }>;
   cursors?: {
     before?: { row_id?: string; seq?: number | null } | null;
     after?: { row_id?: string; seq?: number | null } | null;
@@ -820,6 +826,17 @@ export class NexusUi {
   private offlineRetryDelay = 2_000;
   private mountedGatewayRehydrateTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingTranscriptPushSeq = new Map<string, number>();
+  private static readonly TRANSCRIPT_PUSH_COALESCE_MS = 1_000;
+  private static readonly TRANSCRIPT_PUSH_BURST_IMMEDIATE = 2;
+  private transcriptPushCoalesce = new Map<
+    string,
+    {
+      timer: ReturnType<typeof setTimeout> | null;
+      coalescedCount: number;
+      lastHydrateAt: number;
+      burstUsed: number;
+    }
+  >();
   private pendingChatSwitchMarks = new Map<
     string,
     { mark: PendingPerfMark; timer: ReturnType<typeof setTimeout> | null }
@@ -891,7 +908,10 @@ export class NexusUi {
   private static readonly WARM_CLOSED_ROW_LIMIT = 100;
   private static readonly INITIAL_SESSION_HEAD_LIMIT = 40;
   private static readonly SESSION_CATCHUP_LIMIT = 80;
-  private static readonly WARM_MODEL_CATALOG_TTL_MS = 15_000;
+  // T-1902: model catalogs are push-invalidated via Gateway `session.model` and
+  // `modelReportRevision` bumps (and refreshed on picker open); keep a slow
+  // 5-minute fallback TTL instead of re-fetching every 15s during idle churn.
+  private static readonly WARM_MODEL_CATALOG_TTL_MS = 300_000;
   /** Insertion-ordered LRU of closed exact lanes retaining a trimmed warm page. */
   private warmTranscriptLanes = new Map<
     string,
@@ -1333,9 +1353,23 @@ export class NexusUi {
           this.ctx.backend.invoke("agent_lifecycle_status", args),
       },
       {
-        onTerminal: () => {
-          if (!this.disposed) {
-            void this.store.refresh();
+        onTerminal: (op) => {
+          if (this.disposed) return;
+          void this.store.refresh();
+          // A successful status read can carry a failed command. Only report
+          // settled receipts here; submission errors have their own UI.
+          if (op.commandId && op.phase === "failed") {
+            const member = this.store.getSnapshot().members.find(
+              (row) => row.agentId === op.agentId && row.sessionId === op.sessionId
+                && (remoteNodeOf(row) ?? "") === (op.node ?? ""),
+            );
+            const action = { restart: "Restart", stop: "Stop", resume: "Resume" }[op.action];
+            const reason = op.reason === "busy"
+              ? "An active turn or prompt is blocking input. Check the agent terminal before retrying."
+              : op.reason
+                ? formatAgentLifecycleStatus(op)?.detailLabel
+                : "Check the agent terminal for details.";
+            this.ctx.fail(`${action} ${member?.name ?? "agent"}`, new Error(reason));
           }
         },
       },
@@ -1444,6 +1478,7 @@ export class NexusUi {
           {
             source: "fleet",
             authoritativeFleet: snapshot.runtimesAuthoritative === true,
+            observedAt: snapshot.runtimesReadStartedAt,
           },
         );
       }
@@ -1638,6 +1673,29 @@ export class NexusUi {
         if (!sameProvenViewer) {
           this.scheduleMountedGatewayRehydrate();
         }
+      } else if (
+        status?.connected === true &&
+        !gatewayOffline &&
+        !snapshot.hydratedFromCache &&
+        !this.sessionLoginPending &&
+        this.sessionSourceGeneration === null &&
+        nextSourceGeneration !== "" &&
+        !this.fencedGenerations.has(nextSourceGeneration)
+      ) {
+        // T-1894: Admit the initial live connected status sourceGeneration immediately
+        // so transcript_updated, cursor_reset, and queue_* pushes arriving before the
+        // first readSessionSource() completes are not dropped with no_active_generation.
+        this.sessionSourceGeneration = nextSourceGeneration;
+        emitChatStreamLog({
+          event: "chat.source_generation.admitted",
+          level: "info",
+          outcome: "ok",
+          summary: `admitted initial live sourceGeneration (${nextSourceGeneration})`,
+          data: {
+            sourceGeneration: nextSourceGeneration,
+            reason: "initial_connected_status",
+          },
+        });
       }
       previousViewer = viewer ?? null;
       if (status?.connected === true) previousSourceGeneration = nextSourceGeneration;
@@ -1713,7 +1771,7 @@ export class NexusUi {
       }
       if (routeRosterChanged(payload, {
         refreshPermissions: () => void this.hookRequests.refreshPermissions(),
-        refreshFleet: () => void this.store.refresh(),
+        refreshFleet: (details) => this.store.refreshFromRosterEvent(details),
         peerLinksChanged: notifyPeerLinksChanged,
       })) {
         return;
@@ -1848,6 +1906,7 @@ export class NexusUi {
       this.mountedGatewayRehydrateTimer = null;
     }
     this.pendingTranscriptPushSeq.clear();
+    this.clearTranscriptPushCoalesce();
     this.clearChatSwitchMarks();
     this.staleSourceRetriedLanes.clear();
     this.submissionRecovery.dispose();
@@ -2021,6 +2080,20 @@ export class NexusUi {
       }
       if (mutation.op === "session_model") {
         this.handleSessionModelPush(mutation);
+      }
+      if (mutation.op === "delivery_status" && mutation.delivery?.state === "in_context" &&
+          mutation.gateway && mutation.agentId && mutation.runtimeSessionId) {
+        const ev = mutation.delivery;
+        const id = ev.clientMessageId?.trim();
+        const op = this.agentLifecycle.getOperation(
+          mutation.gateway, mutation.agentId, mutation.runtimeSessionId, mutation.node,
+        );
+        if (op?.phase !== "failed" || !id) continue;
+        const stored = this.sessionStream.getSnapshot(laneKey).deliveryEvents.get(id);
+        if (ev.ts > op.updatedAt && stored?.state === "in_context" && stored.ts === ev.ts &&
+            (!ev.agentId || ev.agentId === op.agentId) && (!ev.sessionId || ev.sessionId === op.sessionId)) {
+          this.agentLifecycle.clearFailure(op, "in_context");
+        }
       }
       if (mutation.op === "agent_lifecycle" && activeGateway) {
         this.agentLifecycle.applyPushedLifecycleEvent(activeGateway, mutation.frame);
@@ -2801,8 +2874,32 @@ export class NexusUi {
     return false;
   }
 
-  /** Push-driven Gateway transcript catch-up (T-1159 / T-1161; zero polling timer). */
-  private handleTranscriptUpdatedPush(laneKey: string, latestSeq: number): void {
+  private clearTranscriptPushCoalesce(canonicalKey?: string): void {
+    if (canonicalKey !== undefined) {
+      const state = this.transcriptPushCoalesce.get(canonicalKey);
+      if (state?.timer !== null && state?.timer !== undefined) {
+        globalThis.clearTimeout(state.timer);
+      }
+      this.transcriptPushCoalesce.delete(canonicalKey);
+      return;
+    }
+    for (const state of this.transcriptPushCoalesce.values()) {
+      if (state.timer !== null) {
+        globalThis.clearTimeout(state.timer);
+      }
+    }
+    this.transcriptPushCoalesce.clear();
+  }
+
+  /** Push-driven Gateway transcript catch-up (T-1159 / T-1161; zero polling timer).
+   * T-1902: coalesces sustained streaming bursts (>2 pushes within 1s) into a
+   * single trailing history hydrate while keeping idle/first pushes and gap
+   * recovery (latestSeq === 0) immediate. */
+  private handleTranscriptUpdatedPush(
+    laneKey: string,
+    latestSeq: number,
+    options?: { fromCoalesceTimer?: boolean },
+  ): void {
     if (
       this.disposed ||
       this.store.getSnapshot().gatewayOffline ||
@@ -2822,7 +2919,8 @@ export class NexusUi {
       return;
     }
     const canonicalKey = this.sessionLaneKey(entry.target, entry.authority);
-    const shownSeq = this.sessionStream.getSnapshot(canonicalKey).pactRevision;
+    const streamSnap = this.sessionStream.getSnapshot(canonicalKey);
+    const shownSeq = streamSnap.pactRevision;
     const behindServer = latestSeq > 0 && (shownSeq === null || latestSeq > shownSeq);
     if (
       this.sessionBootstraps.has(canonicalKey) ||
@@ -2832,6 +2930,32 @@ export class NexusUi {
         canonicalKey,
         Math.max(this.pendingTranscriptPushSeq.get(canonicalKey) ?? 0, latestSeq),
       );
+      return;
+    }
+    // Never tailReset / wipe visible older rows when the lane is viewing an
+    // earlier window (`hasAfter === true`) on a background transcript_updated push.
+    // Queue the latest seq so catchup runs once the user returns to the tail.
+    if (streamSnap.hasAfter) {
+      const prevQueued = this.pendingTranscriptPushSeq.get(canonicalKey) ?? 0;
+      const nextQueued = Math.max(prevQueued, latestSeq);
+      this.pendingTranscriptPushSeq.set(canonicalKey, nextQueued);
+      if (behindServer && prevQueued === 0) {
+        emitChatStreamLog({
+          event: "chat.history.push_deferred_detached",
+          level: "info",
+          outcome: "held",
+          agent: entry.target,
+          sessionId: entry.authority?.sessionId ?? entry.sessionId ?? undefined,
+          summary: `deferred background transcript_updated while viewing earlier history for ${entry.target}`,
+          data: {
+            laneKey,
+            shownSeq,
+            serverSeq: latestSeq,
+            heldRows: streamSnap.rows.size,
+            hasAfter: true,
+          },
+        });
+      }
       return;
     }
     if (entry.historyFailureCurrent?.()) {
@@ -2875,6 +2999,77 @@ export class NexusUi {
     if (entry.transientHistoryRetryTimer !== undefined) {
       clearTimeout(entry.transientHistoryRetryTimer);
       delete entry.transientHistoryRetryTimer;
+    }
+    const now = Date.now();
+    const coalesceState = this.transcriptPushCoalesce.get(canonicalKey);
+    if (
+      latestSeq > 0 &&
+      !options?.fromCoalesceTimer &&
+      coalesceState &&
+      coalesceState.burstUsed >= NexusUi.TRANSCRIPT_PUSH_BURST_IMMEDIATE &&
+      now - coalesceState.lastHydrateAt < NexusUi.TRANSCRIPT_PUSH_COALESCE_MS
+    ) {
+      this.pendingTranscriptPushSeq.set(
+        canonicalKey,
+        Math.max(this.pendingTranscriptPushSeq.get(canonicalKey) ?? 0, latestSeq),
+      );
+      coalesceState.coalescedCount += 1;
+      if (coalesceState.timer === null) {
+        const delayMs = Math.max(
+          16,
+          NexusUi.TRANSCRIPT_PUSH_COALESCE_MS - (now - coalesceState.lastHydrateAt),
+        );
+        coalesceState.timer = globalThis.setTimeout(() => {
+          const currentState = this.transcriptPushCoalesce.get(canonicalKey);
+          if (!currentState) return;
+          currentState.timer = null;
+          const count = currentState.coalescedCount;
+          currentState.coalescedCount = 0;
+          const queuedSeq = this.pendingTranscriptPushSeq.get(canonicalKey) ?? latestSeq;
+          emitChatStreamLog({
+            event: "chat.transcript_push.coalesced",
+            level: "info",
+            outcome: "ok",
+            agent: entry.target,
+            sessionId: entry.authority?.sessionId ?? entry.sessionId ?? undefined,
+            summary: `coalesced ${count} transcript_updated pushes for ${entry.target} over ${delayMs}ms`,
+            data: { laneKey, coalescedCount: count, latestSeq: queuedSeq, delayMs },
+          });
+          this.handleTranscriptUpdatedPush(laneKey, queuedSeq, {
+            fromCoalesceTimer: true,
+          });
+        }, delayMs);
+      }
+      return;
+    }
+    if (coalesceState?.timer !== null && coalesceState?.timer !== undefined) {
+      globalThis.clearTimeout(coalesceState.timer);
+      coalesceState.timer = null;
+      coalesceState.coalescedCount = 0;
+    }
+    if (options?.fromCoalesceTimer) {
+      this.transcriptPushCoalesce.set(canonicalKey, {
+        timer: null,
+        coalescedCount: 0,
+        lastHydrateAt: now,
+        burstUsed: NexusUi.TRANSCRIPT_PUSH_BURST_IMMEDIATE,
+      });
+    } else if (
+      !coalesceState ||
+      now - coalesceState.lastHydrateAt >= NexusUi.TRANSCRIPT_PUSH_COALESCE_MS
+    ) {
+      this.transcriptPushCoalesce.set(canonicalKey, {
+        timer: null,
+        coalescedCount: 0,
+        lastHydrateAt: now,
+        burstUsed: 1,
+      });
+    } else {
+      coalesceState.lastHydrateAt = now;
+      coalesceState.burstUsed = Math.min(
+        NexusUi.TRANSCRIPT_PUSH_BURST_IMMEDIATE,
+        coalesceState.burstUsed + 1,
+      );
     }
     this.pendingTranscriptPushSeq.delete(canonicalKey);
     const historyReadCurrent = this.captureHistoryRead(entry.target, entry.authority);
@@ -3171,6 +3366,7 @@ export class NexusUi {
   private flushPendingTranscriptPush(canonicalKey: string): void {
     const queuedSeq = this.pendingTranscriptPushSeq.get(canonicalKey);
     if (queuedSeq === undefined) return;
+    if (this.sessionStream.getSnapshot(canonicalKey).hasAfter) return;
     this.pendingTranscriptPushSeq.delete(canonicalKey);
     const matchingEntry = this.sessionObserverRefs.get(canonicalKey)
       ? canonicalKey
@@ -3572,6 +3768,7 @@ export class NexusUi {
         }
         this.sessionObserverRefs.delete(key);
         this.pendingTranscriptPushSeq.delete(releasedLaneKey);
+        this.clearTranscriptPushCoalesce(releasedLaneKey);
         if (!this.isSessionLaneObserved(releasedLaneKey)) {
           this.observedBaselineActivityRevisions.delete(releasedLaneKey);
         }
@@ -3599,6 +3796,7 @@ export class NexusUi {
           pending.authority,
         );
         this.pendingTranscriptPushSeq.delete(microtaskLaneKey);
+        this.clearTranscriptPushCoalesce(microtaskLaneKey);
         if (!this.isSessionLaneObserved(microtaskLaneKey)) {
           this.observedBaselineActivityRevisions.delete(microtaskLaneKey);
         }
@@ -5050,12 +5248,28 @@ export class NexusUi {
       (this.sessionStream.isCanonicalRow(key, id) ? events : liveEvents).push(row);
     }
     const cursor = (c: NexusStreamCursor | null) => c && { row_id: c.rowId, seq: c.seq };
+    const pageCuts = this.sessionStream.getPageBoundaries(key).map((cut) => ({
+      first_row_id: cut.firstRowId,
+      before: { row_id: cut.beforeCursor.rowId, seq: cut.beforeCursor.seq ?? null },
+    }));
+    const beforeSynthetic = Boolean(state.beforeCursorSynthetic);
     // Persist only the display projection. Never queue commands, approvals,
     // activity or connection status; live observation refreshes independently.
     const page: NexusTranscriptPageWire = {
-      viewer, events, liveEvents, has_before: state.hasBefore,
+      viewer,
+      events,
+      liveEvents,
+      has_before: state.hasBefore,
+      ...(beforeSynthetic ? { before_synthetic: true } : {}),
+      // Always persist page_cuts (even when empty) so restoreKeptSession can
+      // distinguish current-format phone caches from pre-T-1894 legacy caches
+      // that lack page_cuts and need a one-time clean PACT reanchor.
+      page_cuts: pageCuts,
       head: { root_id: state.pactRootId, revision: state.pactRevision },
-      cursors: { before: cursor(state.beforeCursor), after: cursor(state.afterCursor) },
+      cursors: {
+        before: beforeSynthetic ? null : cursor(state.beforeCursor),
+        after: cursor(state.afterCursor),
+      },
     };
     void phoneWrite(scope.key, page);
   }
@@ -5085,6 +5299,7 @@ export class NexusUi {
     const start = this.sessionStream.getSnapshot(key).revision;
     const fromHost = () => this.ctx.backend.invoke<NexusTranscriptPageWire | null>("session_transcript_cached", args, { read: true });
     const scope = this.phoneSessionScope(args);
+    let fromPhoneCache = false;
     const cached = scope ? phoneRead<NexusTranscriptPageWire>(scope.key).then(page => {
       if (scope.epoch !== this.historySourceEpoch || this.disposed ||
           scope.key !== this.phoneSessionScope(this.sessionHistoryArgs(target, authority))?.key) return null;
@@ -5092,6 +5307,7 @@ export class NexusUi {
           page.viewer?.gatewayUrl !== scope.viewer.gatewayUrl ||
           page.viewer.localOperatorName !== scope.viewer.localOperatorName ||
           page.viewer.localOperatorProject !== scope.viewer.localOperatorProject) return fromHost();
+      fromPhoneCache = true;
       return page;
     }) : fromHost();
     const pending: Promise<void> = cached
@@ -5142,8 +5358,33 @@ export class NexusUi {
         const snapshot = this.sessionStream.getSnapshot(key);
         if (this.pactAuthoritativeLanes.has(key) || snapshot.pactRootId || (!page.events.length && !page.liveEvents?.length)) return;
         const live = page.liveEvents ?? [];
+        const restoredMeta = transcriptPageMeta(page);
+        // T-1894: Phone caches persisted before page_cuts/before_synthetic existed
+        // may hold a stale beforeCursor from an earlier front-trim. Mark them once
+        // for a clean direction="before" PACT reanchor; the subsequent savePhoneSession
+        // writes page_cuts (even []) so future opens stay warm-incremental.
+        const legacyPhoneCache =
+          fromPhoneCache &&
+          !Array.isArray(page.page_cuts) &&
+          page.events.length > 0;
+        if (legacyPhoneCache) {
+          restoredMeta.beforeCursorSynthetic = true;
+          emitChatStreamLog({
+            event: "chat.phone_cache.legacy_reanchor_marked",
+            level: "info",
+            outcome: "held",
+            agent: target,
+            sessionId,
+            summary: "marked legacy phone cache without page_cuts for one-time clean PACT reanchor",
+            data: {
+              events: page.events.length,
+              liveEvents: live.length,
+              hasBefore: Boolean(page.has_before),
+            },
+          });
+        }
         this.sessionStream.seed(key, reconcilePactAndLiveRows(page.events, live), snapshot.turnActive, start,
-          { ...transcriptPageMeta(page), liveRowIds: live.map(rowIdentity), markLiveRowsParked: true });
+          { ...restoredMeta, liveRowIds: live.map(rowIdentity), markLiveRowsParked: true });
         this.cachedOnlyLanes.add(key);
         if (page.tailRevision) this.observedTailRevisions.set(key, page.tailRevision);
         if (
@@ -5161,7 +5402,9 @@ export class NexusUi {
   private hydrateLatestSessionPage(
     target: string,
     authority?: NexusSessionLaneAuthority,
+    options?: { rebase?: boolean },
   ): Promise<void> {
+    const isRebase = Boolean(options?.rebase);
     if (this.isSessionUnretained(target, authority)) return Promise.resolve();
     const key = this.sessionLaneKey(target, authority);
     const capturedMountEpoch = this.currentObserverMountEpoch(key);
@@ -5227,14 +5470,57 @@ export class NexusUi {
           new Error("Live session read requires the exact selected agent and runtime session"),
         );
     let anchor: NexusStreamCursor | null = null;
+    let wasCachedOnlyLane = false;
     let wasCachedOnlyDesktop = false;
+    let needsCleanPactReanchor = false;
     const sync = async () => {
       if (!historyReadCurrent()) throw new Error("Session history source changed");
       const held = this.sessionStream.getSnapshot(key);
       // T-1605: desktop never trusts a non-authoritative SQLite fallback's
       // afterCursor; always perform a direct PACT replace so PACT wins.
-      wasCachedOnlyDesktop = !phoneCacheActive() && this.cachedOnlyLanes.has(key);
-      anchor = wasCachedOnlyDesktop || held.hasAfter ? null : held.afterCursor;
+      // T-1894: on phone, if the cached/held window lost an authentic beforeCursor
+      // (front-trimmed without an intermediate page cut, or restored from a legacy
+      // phone cache lacking page_cuts), force a clean PACT replace instead of
+      // incrementally appending on top of a broken scroll-back edge.
+      wasCachedOnlyLane = this.cachedOnlyLanes.has(key);
+      wasCachedOnlyDesktop = !phoneCacheActive() && wasCachedOnlyLane;
+      // Only force a clean direction="before" reanchor on a cached-only lane
+      // (cold reopen from a legacy/synthetic cache) or when the lane has no
+      // valid tail afterCursor/pactRevision. On an active live lane with a
+      // valid afterCursor, keep warm incremental direction="after" catchup so
+      // front-trimmed 300-row chats never loop clean_reanchor_forced or wipe
+      // visible rows; scrolling up to loadEarlierSessionPage rebases once if needed.
+      const hasValidTailCursor = Boolean(held.afterCursor && held.pactRevision !== null);
+      needsCleanPactReanchor = Boolean(
+        (wasCachedOnlyLane || !hasValidTailCursor) &&
+          (held.beforeCursorSynthetic || (held.hasBefore && !held.beforeCursor)),
+      );
+      if (needsCleanPactReanchor) {
+        const reanchorReason = held.beforeCursorSynthetic
+          ? "synthetic_or_legacy_cursor"
+          : "missing_before_cursor";
+        emitChatStreamLog({
+          event: "chat.history.clean_reanchor_forced",
+          level: "info",
+          outcome: "retry",
+          agent: target,
+          sessionId: authority?.sessionId,
+          summary: `forced clean direction="before" PACT reanchor (${reanchorReason})`,
+          data: {
+            reason: reanchorReason,
+            beforeCursorSynthetic: Boolean(held.beforeCursorSynthetic),
+            hasBefore: held.hasBefore,
+            hadBeforeCursor: Boolean(held.beforeCursor),
+            heldRows: held.rows.size,
+            cachedOnly: wasCachedOnlyLane,
+            phoneCache: phoneCacheActive(),
+          },
+        });
+      }
+      anchor =
+        isRebase || wasCachedOnlyDesktop || held.hasAfter || needsCleanPactReanchor
+          ? null
+          : held.afterCursor;
       const isWarmIncremental = Boolean(anchor && held.pactRevision !== null);
       return this.readSessionHistory(target, authority, {
         syncLatest: true,
@@ -5315,21 +5601,20 @@ export class NexusUi {
       historyReadCurrent() &&
       (this.sessionPactGenerations.get(key) ?? 0) === generation &&
       this.sessionLaneKey(target, authority) === key;
-    // Progressive paint: render whichever tail source arrives first (live observe
-    // or newest durable page) so cold/warm opens land on the latest message
-    // immediately rather than blocking on the slower of the two reads.
+    // Progressive paint: on a cold empty lane, render whichever tail source
+    // arrives first so cold opens land immediately. When rows are already visible,
+    // wait for Promise.allSettled([pact, observe]) so live + saved rows settle
+    // in one atomic bottom-up commit without partial-frame flashes or wipes.
     void observe.then((tail) => {
       if (bothSettled || !isCurrentHydration()) return;
       const observeActivityLive = tail.activityLive === true;
       const held = this.sessionStream.getSnapshot(key).rows;
-      // At the row cap a cursorless live paint would evict saved rows while
-      // the lane still claimed their before cursor; leave that window to the
-      // settled reconciliation below, which moves the cursor with the trim.
-      // The tail revision is recorded only with the rows it names: a deferred
-      // tail must not be acknowledged, or the next read would omit its rows.
+      // Only early-paint live rows on an empty lane; warm panes merge live + saved
+      // atomically once both reads settle (still apply live turnActive immediately).
       const deferTail =
-        tail.events.length > 0 &&
-        new Set([...held.keys(), ...tail.events.map(rowIdentity)]).size > SESSION_STREAM_ROW_LIMIT;
+        held.size > 0 ||
+        (tail.events.length > 0 &&
+          new Set([...held.keys(), ...tail.events.map(rowIdentity)]).size > SESSION_STREAM_ROW_LIMIT);
       if (tail.tailRevision && !deferTail) this.observedTailRevisions.set(key, tail.tailRevision);
       if (tail.events.length > 0 && !deferTail) {
         this.sessionStream.seed(
@@ -5374,6 +5659,9 @@ export class NexusUi {
       }
       if (!page.events.length) return;
       const cur = this.sessionStream.getSnapshot(key);
+      // Never run a partial PACT-only early-paint (or tailReset) over already-visible
+      // rows; let the settled Promise.allSettled reconcile PACT + observe in one frame.
+      if (cur.rows.size > 0) return;
       const pageMeta = transcriptPageMeta(page);
       const isAppend = page.mode === "append";
       if (
@@ -5384,33 +5672,6 @@ export class NexusUi {
       ) {
         return;
       }
-      const replaceCachedWithPact =
-        wasCachedOnlyDesktop &&
-        !skipRemoteHistory &&
-        !remoteRecordingDegraded &&
-        page.events.length > 0;
-      const overlaps =
-        !replaceCachedWithPact &&
-        cur.pactRootId === pageMeta.headRootId &&
-        (isAppend || page.events.some((row) => cur.rows.has(rowIdentity(row))));
-      const tailReset =
-        replaceCachedWithPact ||
-        isDisjointSavedTail(
-          cur,
-          pageMeta,
-          page.events,
-          isAppend,
-          page.mode,
-        );
-      if (
-        gatewayHistory &&
-        overlaps &&
-        new Set([...cur.rows.keys(), ...page.events.map(rowIdentity)]).size <=
-          SESSION_STREAM_ROW_LIMIT
-      ) {
-        pageMeta.beforeCursor = cur.beforeCursor;
-        pageMeta.hasBefore = cur.hasBefore;
-      }
       if (isAppend && !pageMeta.afterCursor) pageMeta.afterCursor = anchor;
       this.sessionStream.seed(
         key,
@@ -5420,7 +5681,6 @@ export class NexusUi {
         {
           ...pageMeta,
           joinsPrevious: isAppend,
-          ...(tailReset ? { tailReset: true } : {}),
         },
         !gatewayHistory,
       );
@@ -5485,7 +5745,7 @@ export class NexusUi {
             : "Gateway history delta does not continue the selected lane");
         }
         const replaceCachedWithPact =
-          wasCachedOnlyDesktop &&
+          (wasCachedOnlyDesktop || (needsCleanPactReanchor && wasCachedOnlyLane)) &&
           !skipRemoteHistory &&
           !remoteRecordingDegraded &&
           pactResult.status === "fulfilled" &&
@@ -5505,10 +5765,30 @@ export class NexusUi {
               append,
               pactResult.value.mode,
             ));
-        if (gatewayHistory && meta && overlapsCurrent &&
-            new Set([...current.rows.keys(), ...rows.map(rowIdentity)]).size <= SESSION_STREAM_ROW_LIMIT) {
+        // Preserve the existing before-edge on incremental append or overlapping
+        // non-rebase reads. On a warm incremental append where the lane had a
+        // synthetic front-trimmed beforeCursor, keep `current.beforeCursor` /
+        // `beforeCursorSynthetic: true` intact instead of replacing it with an
+        // append page's missing beforeCursor.
+        const canPreserveBeforeEdge =
+          !isRebase &&
+          !needsCleanPactReanchor &&
+          (append ||
+            (!current.beforeCursorSynthetic &&
+              !(current.hasBefore && !current.beforeCursor))) &&
+          (Boolean(current.beforeCursor) || Boolean(current.afterCursor));
+        if (
+          gatewayHistory &&
+          meta &&
+          overlapsCurrent &&
+          canPreserveBeforeEdge &&
+          (append ||
+            new Set([...current.rows.keys(), ...rows.map(rowIdentity)]).size <=
+              SESSION_STREAM_ROW_LIMIT)
+        ) {
           meta.beforeCursor = current.beforeCursor;
           meta.hasBefore = current.hasBefore;
+          meta.beforeCursorSynthetic = Boolean(current.beforeCursorSynthetic);
         }
         if (append && meta && !meta.afterCursor) meta.afterCursor = anchor;
         const observedOrder = observeResult.status === "fulfilled" ? observeResult.value.tailOrder : undefined;
@@ -5872,6 +6152,7 @@ export class NexusUi {
   loadEarlierSessionPage(
     target: string,
     authority?: NexusSessionLaneAuthority,
+    options?: { retriedAfterRebase?: boolean },
   ): Promise<void> {
     if (normalizeSessionLaneAuthority(authority)?.node) {
       return Promise.resolve();
@@ -5882,14 +6163,55 @@ export class NexusUi {
     const latestRead = this.sessionBootstraps.get(key);
     if (this.store.getSnapshot().status?.recordingMode === "gateway" && latestRead) {
       this.callerOwnedHistoryFailures.add(latestRead.promise);
-      return latestRead.promise.then(() => historyReadCurrent() ? this.loadEarlierSessionPage(target, authority) : undefined);
+      return latestRead.promise.then(() =>
+        historyReadCurrent()
+          ? this.loadEarlierSessionPage(target, authority, options)
+          : undefined,
+      );
     }
     const state = this.sessionStream.getSnapshot(key);
+    const generation = this.sessionPactGenerations.get(key) ?? 0;
+    const isGatewayRecording =
+      this.store.getSnapshot().status?.recordingMode === "gateway";
+    const syntheticCursorDetected = Boolean(
+      state.beforeCursor && isSyntheticGatewayCursor(state.beforeCursor),
+    );
+    if (
+      state.hasBefore &&
+      (state.beforeCursorSynthetic === true ||
+        !state.beforeCursor ||
+        syntheticCursorDetected) &&
+      isGatewayRecording
+    ) {
+      if (syntheticCursorDetected) {
+        emitChatStreamLog({
+          event: "chat.cursor.invalid_rejected",
+          level: "warn",
+          outcome: "retry",
+          agent: target,
+          sessionId: authority?.sessionId,
+          summary: `prevented sending synthetic beforeCursor (${state.beforeCursor!.rowId}) to Gateway; rebasing`,
+          data: {
+            cursorRowId: state.beforeCursor!.rowId,
+            cursorSeq: state.beforeCursor!.seq ?? null,
+            wasSynthetic: Boolean(state.beforeCursorSynthetic),
+            generation,
+          },
+        });
+      }
+      return this.rebaseSessionPactCursors(
+        target,
+        generation,
+        authority,
+        state.beforeCursorSynthetic || syntheticCursorDetected
+          ? "synthetic_before_cursor"
+          : "missing_before_cursor",
+      );
+    }
     const cursor = state.beforeCursor;
     if (!state.hasBefore || !cursor) {
       return Promise.resolve();
     }
-    const generation = this.sessionPactGenerations.get(key) ?? 0;
     const cursorKey = sessionCursorKey(cursor);
     if (this.blockedSessionBeforeCursors.get(key)?.has(cursorKey)) {
       return Promise.resolve();
@@ -5936,7 +6258,7 @@ export class NexusUi {
           meta,
         );
         if (!applied) {
-          await this.rebaseSessionPactCursors(target, generation, authority);
+          await this.rebaseSessionPactCursors(target, generation, authority, "prepend_root_mismatch");
           return;
         }
         this.acceptSessionRecordingWarning(key, page, recordingRequest);
@@ -5948,14 +6270,84 @@ export class NexusUi {
           (this.sessionPactGenerations.get(key) ?? 0) === generation &&
           isMessageStreamAnchorInvalidation(error)
         ) {
+          const blocked =
+            this.blockedSessionBeforeCursors.get(key) ?? new Set();
+          blocked.add(cursorKey);
+          this.blockedSessionBeforeCursors.set(key, blocked);
           this.sessionStream.setHistoryLoading(key, false);
-          await this.rebaseSessionPactCursors(target, generation, authority);
-          return;
+          if (!options?.retriedAfterRebase) {
+            emitChatStreamLog({
+              event: "chat.cursor.invalid_rejected",
+              level: "warn",
+              outcome: "retry",
+              agent: target,
+              sessionId: authority?.sessionId,
+              summary: `Gateway rejected beforeCursor (${cursor.rowId}); rebasing and retrying once with fresh cursor`,
+              data: {
+                cursorRowId: cursor.rowId,
+                cursorSeq: cursor.seq ?? null,
+                wasSynthetic: Boolean(state.beforeCursorSynthetic),
+                generation,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            });
+            await this.rebaseSessionPactCursors(
+              target,
+              generation,
+              authority,
+              "invalid_cursor",
+            );
+            if (!historyReadCurrent()) return;
+            const rebased = this.sessionStream.getSnapshot(key);
+            const nextCursor = rebased.beforeCursor;
+            const nextCursorKey = nextCursor ? sessionCursorKey(nextCursor) : null;
+            if (
+              rebased.hasBefore &&
+              nextCursor &&
+              !rebased.beforeCursorSynthetic &&
+              !isSyntheticGatewayCursor(nextCursor) &&
+              nextCursorKey !== cursorKey &&
+              !this.blockedSessionBeforeCursors.get(key)?.has(nextCursorKey!)
+            ) {
+              await this.loadEarlierSessionPage(target, authority, {
+                retriedAfterRebase: true,
+              });
+            }
+            return;
+          }
+          emitChatStreamLog({
+            event: "chat.cursor.rebase_retry_failed",
+            level: "error",
+            outcome: "fail",
+            agent: target,
+            sessionId: authority?.sessionId,
+            summary: `fresh-cursor retry after rebase still rejected by Gateway for ${target}`,
+            data: {
+              cursorRowId: cursor.rowId,
+              cursorSeq: cursor.seq ?? null,
+              generation,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          });
         }
         if (isStaleSourceRead(error) || isInterruptedHistoryRead(error)) {
           // T-967: a stale read is discarded quietly; the lane keeps its rows.
           return;
         }
+        emitChatStreamLog({
+          event: "chat.history.load_before_failed",
+          level: "warn",
+          outcome: "fail",
+          agent: target,
+          sessionId: authority?.sessionId,
+          summary: `failed to load earlier history for ${target}`,
+          data: {
+            cursorRowId: cursor.rowId,
+            cursorSeq: cursor.seq ?? null,
+            generation,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        });
         if (observer && observer.count > 0 && this.sessionObserverRefs.get(key) === observer) {
           observer.historyFailureCurrent = historyReadCurrent;
           this.publishSessionHistory(
@@ -5993,6 +6385,7 @@ export class NexusUi {
     target: string,
     failedGeneration: number,
     authority?: NexusSessionLaneAuthority,
+    reason = "cursor_rebase",
   ): Promise<void> {
     const key = this.sessionLaneKey(target, authority);
     const currentGeneration = this.sessionPactGenerations.get(key) ?? 0;
@@ -6002,13 +6395,30 @@ export class NexusUi {
         ? currentLoad.promise
         : Promise.resolve();
     }
+    const prevSnap = this.sessionStream.getSnapshot(key);
     const nextGeneration = failedGeneration + 1;
     this.sessionPactGenerations.set(key, nextGeneration);
     this.sessionPageLoads.delete(key);
     this.sessionDeltaLoads.delete(key);
     this.blockedSessionBeforeCursors.delete(key);
+    emitChatStreamLog({
+      event: "chat.cursor.rebase",
+      level: "info",
+      outcome: "retry",
+      agent: target,
+      sessionId: authority?.sessionId,
+      summary: `rebasing PACT cursors via syncLatest (${reason})`,
+      data: {
+        reason,
+        failedGeneration,
+        nextGeneration,
+        previousRows: prevSnap.rows.size,
+        wasSynthetic: Boolean(prevSnap.beforeCursorSynthetic),
+        hadBefore: prevSnap.hasBefore,
+      },
+    });
     this.sessionStream.invalidatePactCursors(key);
-    return this.hydrateLatestSessionPage(target, authority);
+    return this.hydrateLatestSessionPage(target, authority, { rebase: true });
   }
 
   /**
@@ -6136,14 +6546,28 @@ export class NexusUi {
       gapPending = false;
       rows.push(row);
     };
+    const indexSavedAnchorKey = (anchorKey: string, entry: SavedAnchorEntry) => {
+      if (!savedEntriesByAnchor) return;
+      const list = savedEntriesByAnchor.get(anchorKey);
+      if (list) {
+        if (!list.includes(entry)) list.push(entry);
+      } else {
+        savedEntriesByAnchor.set(anchorKey, [entry]);
+      }
+    };
     const recordSavedAnchor = (
       eventIndex: number,
       anchor: string | null,
       docKind: string,
       row: HistoryRow,
       occ: { occurrenceId: string | null; hasExplicitOccurrence: boolean },
+      extraAnchors?: readonly string[],
     ) => {
-      if (!savedEntriesByAnchor || !anchor) return;
+      if (!savedEntriesByAnchor) return;
+      const occAnchor = occ.occurrenceId
+        ? JSON.stringify(["occurrence", docKind, occ.occurrenceId])
+        : null;
+      if (!anchor && !occAnchor && !extraAnchors?.length) return;
       const entry: SavedAnchorEntry = {
         index: eventIndex,
         docKind,
@@ -6153,9 +6577,13 @@ export class NexusUi {
         occurrenceConflict: false,
       };
       rowAnchorMeta.set(row, entry);
-      const list = savedEntriesByAnchor.get(anchor);
-      if (list) list.push(entry);
-      else savedEntriesByAnchor.set(anchor, [entry]);
+      if (anchor) indexSavedAnchorKey(anchor, entry);
+      if (occAnchor) indexSavedAnchorKey(occAnchor, entry);
+      if (extraAnchors) {
+        for (const extra of extraAnchors) {
+          if (extra) indexSavedAnchorKey(extra, entry);
+        }
+      }
     };
     let endedText: HistoryRow | undefined;
     const updateSavedAnchor = (
@@ -6163,7 +6591,15 @@ export class NexusUi {
       occ: { occurrenceId: string | null; hasExplicitOccurrence: boolean },
     ) => {
       const entry = rowAnchorMeta.get(row);
-      if (entry) mergeSavedProducerOccurrence(entry, occ);
+      if (!entry) return;
+      const prevOcc = entry.occurrenceId;
+      mergeSavedProducerOccurrence(entry, occ);
+      if (!entry.occurrenceConflict && entry.occurrenceId && entry.occurrenceId !== prevOcc) {
+        indexSavedAnchorKey(
+          JSON.stringify(["occurrence", entry.docKind, entry.occurrenceId]),
+          entry,
+        );
+      }
     };
     const legacyDeliveryTs = new Map<string, number>();
     for (const ev of events) {
@@ -6600,6 +7036,7 @@ export class NexusUi {
           if (openUnkeyed.row.when <= 0 && event.when > 0) {
             openUnkeyed.row.when = event.when;
           }
+          updateSavedAnchor(openUnkeyed.row, savedProducerOccurrenceId(event, data));
           continue;
         }
         const row: HistoryRow = {
@@ -6615,6 +7052,13 @@ export class NexusUi {
           finalTool = undefined;
           if (data.text.length > 0) lastUnansweredUserInput = undefined;
         }
+        recordSavedAnchor(
+          eventIndex,
+          null,
+          kind,
+          row,
+          savedProducerOccurrenceId(event, data),
+        );
         push(row);
       } else if (kind === "user_input" && typeof data.text === "string") {
         finalText = undefined;
@@ -6658,12 +7102,18 @@ export class NexusUi {
         if (clientMessageId) {
           userInputsByClientId.set(clientMessageId, row);
         }
+        const docMessageId = stableProducerId(data.messageId ?? data.message_id);
+        const extraUserAnchors =
+          clientMessageId && docMessageId && docMessageId !== clientMessageId
+            ? [JSON.stringify(["user_input", docMessageId])]
+            : undefined;
         recordSavedAnchor(
           eventIndex,
           clientMessageId || messageId ? JSON.stringify(["user_input", clientMessageId || messageId]) : null,
           kind,
           row,
           savedProducerOccurrenceId(event, data),
+          extraUserAnchors,
         );
         push(row);
       } else if (kind === "turn_end") {
@@ -6875,17 +7325,39 @@ export class NexusUi {
         ),
       );
     }
-    // Anchor live and saved rows strictly by producer-stamped stable ID across
-    // all four renderable item kinds (user_input, text, thinking, tool_call).
-    // Never merge or suppress by text overlap.
-    const liveAnchorKey = (row: NexusStreamRow): string | null => {
-      if (row.tool?.id) return JSON.stringify(["tool_call", row.tool.id]);
-      if (row.channel === "compaction") return null;
-      const id = liveProducerId(row);
-      if (!id) return null;
-      if (row.role === "operator") return JSON.stringify(["user_input", id]);
-      if (row.channel === "reasoning") return JSON.stringify(["thinking", id]);
-      return JSON.stringify(["text", id]);
+    // Anchor live and saved rows strictly by producer-stamped stable ID or exact
+    // shared occurrenceId across all four renderable item kinds (user_input, text,
+    // thinking, tool_call). Never merge or suppress by text overlap.
+    const liveAnchorKeys = (row: NexusStreamRow): string[] => {
+      if (row.channel === "compaction") return [];
+      const keys: string[] = [];
+      let kind: "tool_call" | "user_input" | "thinking" | "text";
+      if (row.tool?.id) {
+        kind = "tool_call";
+        keys.push(JSON.stringify(["tool_call", row.tool.id]));
+      } else if (row.role === "operator") {
+        kind = "user_input";
+        const mid = liveProducerId(row);
+        if (mid) keys.push(JSON.stringify(["user_input", mid]));
+      } else if (row.channel === "reasoning") {
+        kind = "thinking";
+        const id = liveProducerId(row);
+        if (id) keys.push(JSON.stringify(["thinking", id]));
+      } else {
+        kind = "text";
+        const id = liveProducerId(row);
+        if (id) keys.push(JSON.stringify(["text", id]));
+      }
+      const occ =
+        nonEmptyIdentity(row.occurrenceId) ??
+        (typeof row.messageId === "string" &&
+        row.messageId.trim().startsWith("nexus-occurrence:v1:")
+          ? row.messageId.trim()
+          : null);
+      if (occ && !occ.startsWith("nexus-hook:")) {
+        keys.push(JSON.stringify(["occurrence", kind, occ]));
+      }
+      return keys;
     };
 
     const raw = (event: NexusStreamRow) =>
@@ -6908,11 +7380,14 @@ export class NexusUi {
 
     const liveIndicesByAnchor = new Map<string, number[]>();
     live.forEach((row, index) => {
-      const anchor = liveAnchorKey(row);
-      if (anchor === null) return;
-      const list = liveIndicesByAnchor.get(anchor);
-      if (list) list.push(index);
-      else liveIndicesByAnchor.set(anchor, [index]);
+      for (const anchor of liveAnchorKeys(row)) {
+        const list = liveIndicesByAnchor.get(anchor);
+        if (list) {
+          if (!list.includes(index)) list.push(index);
+        } else {
+          liveIndicesByAnchor.set(anchor, [index]);
+        }
+      }
     });
     // A Stop can close the live bracket between two MessageDisplay deltas.
     // The recording still has one keyed item. Keep the first live key and
@@ -7000,11 +7475,13 @@ export class NexusUi {
         }
         return;
       }
-      const anchor = liveAnchorKey(row);
-      const at = anchor !== null ? findExactSavedMatch(anchor, row) : undefined;
-      if (at !== undefined && !matchedLiveBySaved.has(at)) {
-        matchedLiveBySaved.set(at, index);
-        matchedLiveIndices.add(index);
+      for (const anchor of liveAnchorKeys(row)) {
+        const at = findExactSavedMatch(anchor, row);
+        if (at !== undefined && !matchedLiveBySaved.has(at)) {
+          matchedLiveBySaved.set(at, index);
+          matchedLiveIndices.add(index);
+          break;
+        }
       }
     });
     const deliveryOrderForClientId = (clientMessageId: string | null | undefined) => {
@@ -7215,6 +7692,14 @@ export class NexusUi {
       return null;
     };
 
+    const savedIndexByRowKey = new Map<string, number>();
+    const savedRowByKey = new Map<string, HistoryRow>();
+    for (let i = 0; i < savedRows.length; i++) {
+      const row = savedRows[i]!;
+      savedIndexByRowKey.set(row.key, i);
+      savedRowByKey.set(row.key, row);
+    }
+
     const unmatchedLiveRows: HistoryRow[] = [];
     let lastMatchedKey: string | null = null;
     for (let j = 0; j < live.length; j++) {
@@ -7229,14 +7714,38 @@ export class NexusUi {
       let nextRow = projected;
       if (projected.order?.kind !== "proxy" && projected.order?.kind !== "transcript") {
         const queueOrd = queueOrderForRow(projected);
+        // Pick the matched successor `k > j` with the EARLIEST `savedRows` index,
+        // not blindly the first `k > j` in `live`. A long-running tool call that
+        // started earlier in `live` but completed later in PACT must not pull all
+        // preceding unmatched live rows into the middle of `savedRows`.
         const nextMatchedKey = (() => {
+          let bestKey: string | null = null;
+          let bestSavedIdx = Number.POSITIVE_INFINITY;
           for (let k = j + 1; k < live.length; k++) {
-            if (matchedLiveIndices.has(k)) {
-              return matchedRowKeyByLiveIndex.get(k) ?? null;
+            if (!matchedLiveIndices.has(k)) continue;
+            const candidateKey = matchedRowKeyByLiveIndex.get(k) ?? null;
+            if (!candidateKey) continue;
+            const candidateIdx =
+              savedIndexByRowKey.get(candidateKey) ?? Number.POSITIVE_INFINITY;
+            if (candidateIdx < bestSavedIdx) {
+              bestSavedIdx = candidateIdx;
+              bestKey = candidateKey;
             }
           }
-          return null;
+          return bestKey;
         })();
+        // Never let a settled historical live row borrow a much newer (>60s)
+        // `afterAnchors` tail neighbor when real epoch timestamps prove it is
+        // strictly older than that anchor.
+        const lastMatchedRow = lastMatchedKey
+          ? savedRowByKey.get(lastMatchedKey)
+          : undefined;
+        const staleAfterAnchor =
+          !isLiveRowIncomplete(liveEvent) &&
+          projected.when >= 1_000_000_000_000 &&
+          typeof lastMatchedRow?.when === "number" &&
+          lastMatchedRow.when >= 1_000_000_000_000 &&
+          projected.when + 60_000 < lastMatchedRow.when;
         nextRow = {
           ...projected,
           order: {
@@ -7246,7 +7755,7 @@ export class NexusUi {
             ...(queueOrd?.createdAt ? { queueCreatedAt: queueOrd.createdAt } : {}),
             ...(queueOrd?.sequence ? { queueSequence: queueOrd.sequence } : {}),
             ...(nextMatchedKey && !ceiling ? { beforeAnchor: nextMatchedKey } : {}),
-            ...(lastMatchedKey && nextMatchedKey && !ceiling
+            ...(lastMatchedKey && !ceiling && !staleAfterAnchor
               ? { afterAnchors: [lastMatchedKey] }
               : {}),
             placeByOrder: true,
@@ -10266,7 +10775,7 @@ export class NexusUi {
     if (!this.messageInFlight.has(id) && !this.messageFailed.has(id)) {
       this.messageInFlight.add(id);
       void this.ctx.backend
-        .invoke<NexusResolvedMessage>("read_message", { id })
+        .invoke<NexusResolvedMessage | null>("read_message", { id })
         .then((message) => {
           if (message) {
             this.messageCache.delete(id);
@@ -10275,6 +10784,14 @@ export class NexusUi {
               const oldest = this.messageCache.keys().next().value;
               if (oldest === undefined) break;
               this.messageCache.delete(oldest);
+            }
+          } else {
+            this.messageFailed.delete(id);
+            this.messageFailed.add(id);
+            while (this.messageFailed.size > NexusUi.MESSAGE_FAILED_MAX) {
+              const oldest = this.messageFailed.values().next().value;
+              if (oldest === undefined) break;
+              this.messageFailed.delete(oldest);
             }
           }
         })
@@ -11182,6 +11699,7 @@ export class NexusUi {
       }
       for (const laneKey of laneKeysToClear) {
         this.pendingTranscriptPushSeq.delete(laneKey);
+        this.clearTranscriptPushCoalesce(laneKey);
         this.observedBaselineActivityRevisions.delete(laneKey);
         this.sessionBootstraps.delete(laneKey);
         this.sessionPactGenerations.delete(laneKey);
@@ -14848,10 +15366,34 @@ function transcriptPageMeta(
           hasBefore: true,
         }
       : null;
+  const pageCuts = Array.isArray(page.page_cuts)
+    ? page.page_cuts
+        .filter(
+          (entry): entry is { first_row_id: string; before: { row_id: string; seq?: number | null } } =>
+            Boolean(
+              entry &&
+                typeof entry.first_row_id === "string" &&
+                entry.first_row_id &&
+                entry.before &&
+                typeof entry.before.row_id === "string" &&
+                entry.before.row_id,
+            ),
+        )
+        .map((entry) => ({
+          firstRowId: entry.first_row_id,
+          beforeCursor: {
+            rowId: entry.before.row_id,
+            seq: entry.before.seq ?? null,
+          },
+          hasBefore: true,
+        }))
+    : undefined;
   return {
     canonicalRowIds: events.map(rowIdentity),
     canonicalContent: events,
     pageCut,
+    ...(pageCuts && pageCuts.length > 0 ? { pageCuts } : {}),
+    ...(page.before_synthetic === true ? { beforeCursorSynthetic: true } : {}),
     hasBefore,
     hasAfter: Boolean(page.has_after),
     beforeCursor,
@@ -14868,10 +15410,18 @@ function sessionCursorKey(cursor: NexusStreamCursor): string {
   return `${cursor.rowId}\u0000${cursor.seq ?? ""}`;
 }
 
+function isSyntheticGatewayCursor(cursor: NexusStreamCursor): boolean {
+  const id = cursor.rowId.trim();
+  return id.startsWith("nexus-hook:") || id.startsWith("nexus-occurrence:");
+}
+
 function isMessageStreamAnchorInvalidation(error: unknown): boolean {
   const message = (
     error instanceof Error ? error.message : String(error)
   ).toLowerCase();
+  if (message.includes("invalid_cursor") || message.includes("invalid cursor")) {
+    return true;
+  }
   return (
     message.includes("message stream anchor") &&
     (message.includes("stale") || message.includes("not found"))

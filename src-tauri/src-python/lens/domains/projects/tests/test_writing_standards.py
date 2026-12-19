@@ -259,3 +259,42 @@ def test_rename_without_new_slug_generates_from_title_and_decision_rejects_bare_
         },
     )
     assert good_dec["ref"].startswith("D-")
+
+
+def test_report_inverted_pyramid_hint_when_evidence_comes_first():
+    evidence_first = (
+        "---\n"
+        "title: Bus lock audit\n"
+        "section: reports\n"
+        "---\n\n"
+        "## Evidence\n\n"
+        "See `bus.py:166`, `queue.py:301`, `hooks.py:447`, and `store.py:1936`.\n\n"
+        "## Summary\n\n"
+        "- Lock inversion freezes the bridge.\n\n"
+        "## Findings\n\n"
+        "### Deadlock\n\n"
+        "Fix the lock order.\n"
+    )
+    issues = check_page(evidence_first, page_kind="reports", slug="bus-lock-audit")
+    assert [i for i in issues if i.level == "error"] == []
+    warnings = [i for i in issues if i.level == "warning" and i.rule == "structure"]
+    assert len(warnings) == 1
+    assert "## Summary" in warnings[0].message and "## Evidence" in warnings[0].message
+
+    inverted_pyramid = (
+        "---\n"
+        "title: Bus lock audit\n"
+        "template: report\n"
+        "section: reports\n"
+        "---\n\n"
+        "## Summary\n\n"
+        "- Lock inversion freezes the bridge.\n\n"
+        "## Findings\n\n"
+        "### Deadlock\n\n"
+        "Fix the lock order.\n\n"
+        "## Fix order\n\n"
+        "1. Release the lock before hooks.\n\n"
+        "## Evidence\n\n"
+        "Touches `bus.py:166`, `queue.py:301`, `hooks.py:447`, and `store.py:1936`.\n"
+    )
+    assert check_page(inverted_pyramid, page_kind="reports", slug="bus-lock-audit") == []

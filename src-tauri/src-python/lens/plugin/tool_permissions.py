@@ -145,10 +145,26 @@ class PluginToolPermissionStore:
     """Lens-owned SQLite store for per-agent tool focus switches and audit trail."""
 
     def __init__(self, path: Path):
-        path.parent.mkdir(parents=True, exist_ok=True)
+        from lens.plugin.data import open_relational_handle
+
         self._lock = RLock()
-        self.path = path
-        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.path = Path(path)
+        self._handle = open_relational_handle(
+            owner_plugin="core",
+            slug="tool-permissions",
+            tables=("agent_plugin_focus", "agent_tool_focus"),
+            durability="product",
+            storage_class="durable",
+            retention="keep",
+            path_override=self.path,
+        )
+        self.db = self._handle.open(
+            mode="rw",
+            timeout=10.0,
+            isolation_level=None,
+            check_same_thread=False,
+            journal_mode=None,
+        )
         self._init_schema()
 
     def _init_schema(self) -> None:

@@ -28,6 +28,7 @@ import type {
   RecordLayoutMeasurementInput,
   RecordLayoutResult,
 } from "@/stores/session/sessions/displayShape/types";
+import { decodeBase64BytesOrThrow } from "@/lib/base64";
 import { editBaselineIsWhole } from "@/lib/transportTruncation";
 import { devJsonFallback } from "../transports/devFallback";
 import {
@@ -906,12 +907,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 function base64ToBytes(encoded: string): Uint8Array {
-  const raw = atob(encoded);
-  const out = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i += 1) {
-    out[i] = raw.charCodeAt(i);
-  }
-  return out;
+  return decodeBase64BytesOrThrow(encoded, "tauri.artifact_base64");
 }
 
 async function sha256HexOfBytes(bytes: Uint8Array): Promise<string | null> {

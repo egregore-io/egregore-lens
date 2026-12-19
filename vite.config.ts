@@ -1,6 +1,6 @@
 import path from "node:path";
 import { readFileSync, realpathSync } from "node:fs";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type HtmlTagDescriptor, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { inspectorPlugin } from "./src/ui/dev/inspector-plugin";
 import { linkedPluginRoots } from "./vite/linkedPluginRoots";
@@ -10,6 +10,85 @@ const preserveLoggingBuild =
   process.env.VITE_LENS_PRESERVE_LOGGING === "1" ||
   process.env.LENS_PRESERVE_LOGGING === "1" ||
   process.env.LENS_BUILD_FLAVOR === "prealpha-dev";
+
+/**
+ * T-1875: `entry.ts` dynamically imports `./main` so phone `/lens/` routes can
+ * gate workbench connection before mounting React. Without preload hints, Vite
+ * emits only `entry-*.js` in `dist/index.html`, causing a serial waterfall where
+ * the browser waits for `index.html` -> `entry-*.js` -> `main-*.js` + `main-*.css`.
+ * Inject `<link rel="modulepreload">` for `main` (and its static JS imports)
+ * plus `<link rel="preload" as="style">` for its static CSS so the browser
+ * fetches the boot graph in parallel while `entry.ts` executes.
+ */
+function lensBootPreloadPlugin(): Plugin {
+  return {
+    name: "lens-boot-preload",
+    apply: "build",
+    transformIndexHtml: {
+      order: "post",
+      handler(html, ctx) {
+        const bundle = ctx.bundle;
+        if (!bundle) return html;
+
+        const chunks = Object.values(bundle).filter(
+          (item): item is Extract<typeof item, { type: "chunk" }> => item.type === "chunk",
+        );
+        const mainChunk =
+          chunks.find((chunk) =>
+            chunk.facadeModuleId?.replace(/\\/g, "/").endsWith("/src/app/main.tsx"),
+          ) ?? chunks.find((chunk) => chunk.name === "main");
+        if (!mainChunk) return html;
+
+        const seenChunks = new Set<string>();
+        const jsFiles: string[] = [];
+        const cssFiles = new Set<string>();
+        const queue = [mainChunk.fileName];
+
+        while (queue.length > 0) {
+          const fileName = queue.shift()!;
+          if (seenChunks.has(fileName)) continue;
+          seenChunks.add(fileName);
+          const item = bundle[fileName];
+          if (!item || item.type !== "chunk") continue;
+          jsFiles.push(item.fileName);
+          const importedCss = (item as { viteMetadata?: { importedCss?: Set<string> } })
+            .viteMetadata?.importedCss;
+          if (importedCss) {
+            for (const cssFile of importedCss) {
+              cssFiles.add(cssFile);
+            }
+          }
+          for (const dep of item.imports) {
+            if (!seenChunks.has(dep)) {
+              queue.push(dep);
+            }
+          }
+        }
+
+        const tags: HtmlTagDescriptor[] = [];
+        for (const jsFile of jsFiles) {
+          const href = `./${jsFile}`;
+          if (html.includes(href)) continue;
+          tags.push({
+            tag: "link",
+            attrs: { rel: "modulepreload", crossorigin: true, href },
+            injectTo: "head",
+          });
+        }
+        for (const cssFile of cssFiles) {
+          const href = `./${cssFile}`;
+          if (html.includes(href)) continue;
+          tags.push({
+            tag: "link",
+            attrs: { rel: "preload", as: "style", crossorigin: true, href },
+            injectTo: "head",
+          });
+        }
+        return { html, tags };
+      },
+    },
+  };
+}
 
 function lensDevIdentityPlugin(): Plugin {
   const root = realpathSync(__dirname);
@@ -53,6 +132,7 @@ export default defineConfig(async ({ command }) => ({
   plugins: [
     vimCoreGuard({ root: realpathSync(__dirname) }),
     lensDevIdentityPlugin(),
+    lensBootPreloadPlugin(),
     react(),
     inspectorPlugin(),
   ],

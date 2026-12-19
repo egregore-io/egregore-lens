@@ -557,6 +557,8 @@ export type ChatTranscriptContract = {
   /** Optional durable-history cursor owned by the runtime projection. */
   pagination?: {
     hasBefore: boolean;
+    hasAfter?: boolean;
+    canAutoFillBefore?: boolean;
     loadingBefore: boolean;
     loadBefore(): Promise<void> | void;
   };

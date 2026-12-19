@@ -57,6 +57,11 @@
   opacity: 0.55;
 }
 .nx-mgr-error {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   padding: var(--lens-space-3) var(--lens-space-4);
   border: 1px solid color-mix(in srgb, var(--lens-danger) 40%, transparent);
   border-radius: var(--lens-radius-lg);
@@ -66,8 +71,11 @@
 .nx-mgr-inline {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--lens-space-2);
   min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .nx-mgr .nx-panel > .nx-search {
   margin-bottom: var(--lens-space-1);

@@ -7,13 +7,23 @@ export type ChatImageThumbnailRef = {
   src?: string;
 };
 
+export const IMAGE_UNAVAILABLE_TEXT = "Image no longer available";
+
 export function ChatImageThumbnail({ image }: { image: ChatImageThumbnailRef }) {
   const [src, setSrc] = useState(image.src ?? null);
+  const [unavailable, setUnavailable] = useState(false);
   useEffect(() => {
     setSrc(image.src ?? null);
+    setUnavailable(false);
     if (image.src || !image.localPath) return;
     const bridge = typeof window !== "undefined" ? window.lensElectron : undefined;
     let cancelled = false;
+    const markUnavailable = () => {
+      if (!cancelled) {
+        setSrc(null);
+        setUnavailable(true);
+      }
+    };
     const fallback = () => {
       if (!cancelled) setSrc(localImageUrl(image.localPath!));
     };
@@ -27,14 +37,24 @@ export function ChatImageThumbnail({ image }: { image: ChatImageThumbnailRef }) 
       .readImageDataUrl(image.localPath, image.mimeType)
       .then((dataUrl) => {
         if (!cancelled && isRenderableImageUrl(dataUrl)) setSrc(dataUrl);
-        else fallback();
+        else markUnavailable();
       })
-      .catch(fallback);
+      .catch(markUnavailable);
     return () => {
       cancelled = true;
     };
   }, [image.localPath, image.mimeType, image.src]);
 
+  if (unavailable) {
+    return (
+      <div
+        className="lens-chat-user-media-placeholder lens-chat-user-media-unavailable"
+        role="status"
+      >
+        {IMAGE_UNAVAILABLE_TEXT}
+      </div>
+    );
+  }
   if (!src) {
     return (
       <div className="lens-chat-user-media-placeholder">
@@ -47,6 +67,10 @@ export function ChatImageThumbnail({ image }: { image: ChatImageThumbnailRef }) 
       alt={image.label}
       className="lens-chat-user-media-thumb"
       loading="lazy"
+      onError={() => {
+        setSrc(null);
+        setUnavailable(true);
+      }}
       src={src}
     />
   );

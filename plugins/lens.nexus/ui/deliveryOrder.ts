@@ -42,7 +42,7 @@ export function isNexusDeliveryConfirmed(
   return (
     event.kind === "input_seen" ||
     event.kind === "transcript_seen" ||
-    event.kind === "hook_seen" ||
+    (event.kind === "hook_seen" && event.confirmed !== false) ||
     event.kind === "pact_recorded" ||
     event.state === "in_context"
   );
@@ -382,11 +382,13 @@ function findPrimaryPositionSlot(
   let minSlot = 0;
   let indexMatch: number | null = null;
   let pactMatch: number | null = null;
+  let liveReplyMatch: number | null = null;
   let tsMatch: number | null = null;
   const advanceMinSlot = (nextMin: number) => {
     if (nextMin > minSlot) {
       minSlot = nextMin;
       if (pactMatch !== null && pactMatch < minSlot) pactMatch = null;
+      if (liveReplyMatch !== null && liveReplyMatch < minSlot) liveReplyMatch = null;
       if (tsMatch !== null && tsMatch < minSlot) tsMatch = null;
     }
   };
@@ -411,16 +413,36 @@ function findPrimaryPositionSlot(
       continue;
     }
     // 2. Against a row that has no primary key of its own (e.g. a PACT assistant reply whose
-    //    projected `when` is 0 on Back/Forward remount): align by shared PACT file order so
-    //    an earlier user message never jumps below later `when === 0` replies.
-    if (myPact !== null && pactMatch === null) {
+    //    projected `when` is 0 on Back/Forward remount): align by shared PACT file order.
+    //    - Earlier PACT predecessors (`candPact < myPact`) establish a lower bound `minSlot = i + 1`
+    //      so timestamp skew on an earlier row can NEVER teleport `row` above its own PACT
+    //      predecessors (T-1891: prevented -210 jump to index 0).
+    //    - Later PACT successors (`candPact > myPact`) establish an upper bound `pactMatch = i`.
+    if (myPact !== null) {
       const candPact = pactOrderOf(candidate);
-      if (
-        candPact &&
-        candPact.fileIdentity === myPact.fileIdentity &&
-        comparePactOrder(candPact, myPact) > 0
+      if (candPact && candPact.fileIdentity === myPact.fileIdentity) {
+        const pactCmp = comparePactOrder(candPact, myPact);
+        if (pactCmp < 0) {
+          advanceMinSlot(i + 1);
+          continue;
+        }
+        if (pactCmp > 0 && pactMatch === null) {
+          pactMatch = i;
+        }
+      } else if (
+        candPact === null &&
+        liveReplyMatch === null &&
+        !candidate.mine &&
+        candidate.authorKind !== "human"
       ) {
-        pactMatch = i;
+        const candTs = effectiveTimestampOf(candidate);
+        // Only treat an unrecorded live assistant/tool row as a streaming reply to this
+        // prompt if its timestamp is unknown or >= myTs; earlier non-PACT rows (e.g. a
+        // previous turn's unrecorded reply or an earlier channel message from another
+        // agent) must stay BEFORE this prompt (T-1891 review r1).
+        if (candTs === null || myTs === null || candTs >= myTs) {
+          liveReplyMatch = i;
+        }
       }
     }
     // 3. Timestamp fallback against pre-PACT live rows (when > 0).
@@ -431,7 +453,7 @@ function findPrimaryPositionSlot(
       }
     }
   }
-  const chosen = indexMatch ?? pactMatch ?? tsMatch ?? rows.length;
+  const chosen = indexMatch ?? pactMatch ?? liveReplyMatch ?? tsMatch ?? rows.length;
   return Math.max(minSlot, chosen);
 }
 
@@ -516,6 +538,9 @@ function findArrivalSlot(
     if (idx >= 0) position = idx;
   }
 
+  const myTs = validPositiveNumber(arrival.tsMs);
+  let minPosition = 0;
+  let hasAfterAnchorFloor = false;
   if (position === null && arrival.afterAnchors && arrival.afterAnchors.length > 0) {
     let anchorIdx = -1;
     for (let i = base.length - 1; i >= 0; i -= 1) {
@@ -527,20 +552,36 @@ function findArrivalSlot(
     }
     // If pre-send anchors were replaced (e.g. cursor-less reconnect replay with rotated IDs
     // and newer timestamps), stay at the tail rather than splicing above historical rows.
-    position = anchorIdx >= 0 ? anchorIdx + 1 : base.length;
+    // However, if this row's own timestamp is strictly older than the tail of `base` by >60s,
+    // its neighbor was front-evicted from an older window — fall through to timestamp placement
+    // instead of pinning an old user/agent message to the bottom below later replies.
+    if (anchorIdx >= 0) {
+      minPosition = anchorIdx + 1;
+      hasAfterAnchorFloor = true;
+    } else {
+      const lastBaseTs = base.length > 0 ? effectiveTimestampOf(base[base.length - 1]!) : null;
+      const isEvictedOlderRow =
+        myTs !== null && lastBaseTs !== null && myTs + 60_000 < lastBaseTs;
+      if (!isEvictedOlderRow) {
+        position = base.length;
+      }
+    }
   }
 
-  const myTs = validPositiveNumber(arrival.tsMs);
   if (position === null && myTs !== null && base.length > 0) {
-    const firstLater = base.findIndex((cand) => {
-      const candTs = effectiveTimestampOf(cand);
-      return candTs !== null && candTs > myTs;
-    });
+    let firstLater = -1;
+    for (let i = minPosition; i < base.length; i += 1) {
+      const candTs = effectiveTimestampOf(base[i]!);
+      if (candTs !== null && candTs > myTs) {
+        firstLater = i;
+        break;
+      }
+    }
     position = firstLater >= 0 ? firstLater : base.length;
   }
 
   if (position === null) {
-    position = arrival.emptyLaneAtSend ? 0 : base.length;
+    position = hasAfterAnchorFloor ? minPosition : arrival.emptyLaneAtSend ? 0 : base.length;
   }
 
   while (
@@ -876,6 +917,7 @@ export function detectPactOrderDisagreements(
 type TrackedRowOrder = {
   initialIndex: number;
   lastIndex: number;
+  lastObservedEpoch: number;
   lastPactRank: number | null;
   hadPact: boolean;
   pactKey: string | null;
@@ -885,6 +927,7 @@ type TrackedRowOrder = {
 
 type TrackedSessionState = {
   seeded: boolean;
+  epoch: number;
   rows: Map<string, TrackedRowOrder>;
 };
 
@@ -938,6 +981,8 @@ function primaryPosKeyOf(row: NexusConversationRow): string | null {
 
 export interface SessionOrderAuditContext {
   session: string;
+  /** Optional per-view identifier so concurrently mounted panes/peeks for the same session do not cross-contaminate indices (T-1891). */
+  viewerId?: string | null;
   harness?: string | null;
   isReload?: boolean;
   deliveryEvents?: ReadonlyMap<string, NexusDeliveryStatusEvent>;
@@ -1075,7 +1120,11 @@ export class SessionOrderAuditor {
   clear(session?: string): void {
     if (session) {
       const clean = session.trim();
-      this.sessions.delete(clean);
+      for (const key of [...this.sessions.keys()]) {
+        if (key === clean || key.startsWith(`${clean}\0`)) {
+          this.sessions.delete(key);
+        }
+      }
       this.pendingReloadSessions.delete(clean);
       return;
     }
@@ -1089,6 +1138,11 @@ export class SessionOrderAuditor {
   ): ChatOrderAuditRecord[] {
     const session = context.session.trim();
     if (!session) return [];
+    const viewerId =
+      typeof context.viewerId === "string" && context.viewerId.trim()
+        ? context.viewerId.trim()
+        : null;
+    const stateKey = viewerId ? `${session}\0${viewerId}` : session;
     const now = context.now ?? (() => Date.now());
     const harness =
       typeof context.harness === "string" && context.harness.trim()
@@ -1097,10 +1151,10 @@ export class SessionOrderAuditor {
     const isReload =
       context.isReload === true || this.pendingReloadSessions.delete(session);
 
-    let state = this.sessions.get(session);
+    let state = this.sessions.get(stateKey);
     if (!state) {
-      state = { seeded: false, rows: new Map() };
-      this.sessions.set(session, state);
+      state = { seeded: false, epoch: 0, rows: new Map() };
+      this.sessions.set(stateKey, state);
     }
 
     const pactDisagreements = detectPactOrderDisagreements(rows);
@@ -1142,10 +1196,12 @@ export class SessionOrderAuditor {
     if (!state.seeded) {
       if (currentItems.length === 0) return [];
       state.seeded = true;
+      state.epoch = 1;
       for (const item of currentItems) {
         state.rows.set(item.id, {
           initialIndex: item.index,
           lastIndex: item.index,
+          lastObservedEpoch: state.epoch,
           lastPactRank: currentPactRank.get(item.id) ?? null,
           hadPact: item.pactKey !== null,
           pactKey: item.pactKey,
@@ -1156,6 +1212,14 @@ export class SessionOrderAuditor {
       return [];
     }
 
+    const prevEpoch = state.epoch;
+    state.epoch += 1;
+    const nextEpoch = state.epoch;
+
+    // Only compare relative positions among rows that were ALL present in the
+    // immediately preceding observation (`prev.lastObservedEpoch === prevEpoch`).
+    // Mixing a row's stale `lastIndex` from an earlier window size against freshly
+    // updated indices from `prevEpoch` produces phantom inversions (T-1891).
     const sharedEntries: Array<{
       id: string;
       prevIndex: number;
@@ -1163,7 +1227,7 @@ export class SessionOrderAuditor {
     }> = [];
     for (const item of currentItems) {
       const prev = state.rows.get(item.id);
-      if (!prev) continue;
+      if (!prev || prev.lastObservedEpoch !== prevEpoch) continue;
       const pactChanged = item.pactKey !== null && item.pactKey !== prev.pactKey;
       const primaryPosChanged =
         item.primaryPosKey !== null && item.primaryPosKey !== prev.primaryPosKey;
@@ -1230,6 +1294,7 @@ export class SessionOrderAuditor {
         state.rows.set(item.id, {
           initialIndex: item.index,
           lastIndex: item.index,
+          lastObservedEpoch: nextEpoch,
           lastPactRank: nextPactRank,
           hadPact: item.pactKey !== null,
           pactKey: item.pactKey,
@@ -1259,6 +1324,7 @@ export class SessionOrderAuditor {
       }
 
       prev.lastIndex = item.index;
+      prev.lastObservedEpoch = nextEpoch;
       if (nextPactRank !== null) {
         prev.lastPactRank = nextPactRank;
       }
@@ -1270,9 +1336,13 @@ export class SessionOrderAuditor {
         prev.primaryPosKey = item.primaryPosKey;
       }
       prev.flaggedPactDisagreement = item.pactDisagrees;
+      // Refresh LRU insertion order so currently visible rows are never evicted.
+      state.rows.delete(item.id);
+      state.rows.set(item.id, prev);
     }
 
-    while (state.rows.size > this.MAX_TRACKED_ROWS_PER_SESSION) {
+    const maxTracked = Math.max(this.MAX_TRACKED_ROWS_PER_SESSION, currentItems.length + 100);
+    while (state.rows.size > maxTracked) {
       const oldest = state.rows.keys().next().value;
       if (oldest === undefined) break;
       state.rows.delete(oldest);

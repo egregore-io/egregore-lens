@@ -39,6 +39,17 @@ if (app && app.commandLine && typeof app.commandLine.appendSwitch === "function"
 
 const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
 const {
+  DEFAULT_MAX_AGE_MS,
+  DEFAULT_MAX_TOTAL_BYTES,
+  DEFAULT_PRUNE_INTERVAL_MS,
+  DEFAULT_STARTUP_DELAY_MS,
+  pruneAttachments,
+} = require("./attachmentRetention.cjs");
+const {
+  ensurePrivateSubdir,
+  getActiveUploadPaths,
+} = require("./mobileDesktop.cjs");
+const {
   readImageDataUrl,
   readWorkspaceImageDataUrl,
 } = require("./imageDataUrl.cjs");
@@ -61,6 +72,7 @@ const { installMockupHost } = require("./mockupHost.cjs");
 const { resolveMockupRoot, readMockupVersion, hardenMockupWebviewPreferences } = require("./mockupHostCore.cjs");
 const { createMockupPicking } = require("./mockupPicker.cjs");
 const { createWorkbenchWindows } = require("./workbenchWindows.cjs");
+const { createNexusSupervisor } = require("./nexusSupervisor.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -87,6 +99,10 @@ function resolveLensDataHome() {
 
 function lensTempRoot() {
   return path.join(app.getPath("temp"), "egregore-lens");
+}
+
+function lensAttachmentsRoot() {
+  return path.join(resolveLensDataHome(), "attachments");
 }
 
 function imageAttachmentTempRoot() {
@@ -274,8 +290,98 @@ class PythonBridge {
 }
 
 const bridge = new PythonBridge();
+const nexusSupervisor = createNexusSupervisor({
+  rootDir,
+  dataHome: resolveLensDataHome(),
+  env: process.env,
+  onStatusChange(status) {
+    for (const win of BrowserWindow.getAllWindows()) {
+      sendToWindow(win, "lens:nexus-status", status);
+    }
+  },
+});
 let mobileServer = null;
 let signalQuitRequested = false;
+let attachmentRetentionStartupTimer = null;
+let attachmentRetentionIntervalTimer = null;
+let attachmentRetentionInFlight = false;
+
+function runAttachmentRetentionPrune() {
+  if (attachmentRetentionInFlight || bridge.shuttingDown || signalQuitRequested) return;
+  attachmentRetentionInFlight = true;
+  const roots = [
+    { rootDir: lensAttachmentsRoot(), allowedParent: resolveLensDataHome() },
+    { rootDir: imageAttachmentTempRoot(), allowedParent: lensTempRoot() },
+  ];
+  const maxAgeDays = Math.round(DEFAULT_MAX_AGE_MS / (24 * 60 * 60 * 1000));
+  void pruneAttachments({
+    roots,
+    maxAgeMs: DEFAULT_MAX_AGE_MS,
+    maxTotalBytes: DEFAULT_MAX_TOTAL_BYTES,
+    activePartPaths: getActiveUploadPaths,
+    onBatch: (batch) => {
+      if (!bridge.child || bridge.shuttingDown || signalQuitRequested) return;
+      try {
+        bridge
+          .invoke("logs.append_nexus_events", {
+            entries: [
+              {
+                event: "lens.attachments.pruned",
+                summary: `Pruned ${batch.deletedCount} chat attachment(s) (${batch.deletedBytes} bytes, reason=${batch.reason})`,
+                level: "info",
+                component: "lens.electron",
+                outcome: "ok",
+                data: {
+                  reason: batch.reason,
+                  deletedCount: batch.deletedCount,
+                  deletedBytes: batch.deletedBytes,
+                  remainingBytes: batch.remainingBytes,
+                  maxAgeDays,
+                  maxTotalBytes: batch.maxTotalBytes,
+                },
+              },
+            ],
+          })
+          .catch(() => {});
+      } catch {
+        // Best-effort structured logging; never fail retention prune.
+      }
+    },
+  })
+    .catch((error) => {
+      console.error("Attachment retention prune failed:", error?.message || error);
+    })
+    .finally(() => {
+      attachmentRetentionInFlight = false;
+    });
+}
+
+function scheduleAttachmentRetention() {
+  if (typeof setTimeout === "function") {
+    attachmentRetentionStartupTimer = setTimeout(() => {
+      attachmentRetentionStartupTimer = null;
+      runAttachmentRetentionPrune();
+    }, DEFAULT_STARTUP_DELAY_MS);
+    attachmentRetentionStartupTimer?.unref?.();
+  }
+  if (typeof setInterval === "function") {
+    attachmentRetentionIntervalTimer = setInterval(() => {
+      runAttachmentRetentionPrune();
+    }, DEFAULT_PRUNE_INTERVAL_MS);
+    attachmentRetentionIntervalTimer?.unref?.();
+  }
+}
+
+function stopAttachmentRetention() {
+  if (attachmentRetentionStartupTimer && typeof clearTimeout === "function") {
+    clearTimeout(attachmentRetentionStartupTimer);
+    attachmentRetentionStartupTimer = null;
+  }
+  if (attachmentRetentionIntervalTimer && typeof clearInterval === "function") {
+    clearInterval(attachmentRetentionIntervalTimer);
+    attachmentRetentionIntervalTimer = null;
+  }
+}
 const artifactServers = createArtifactServerRegistry({
   allowedOrigins: allowedArtifactOrigins(),
 });
@@ -432,8 +538,73 @@ async function createWindow({ windowId = null, bounds = null, onCreated } = {}) 
   win.webContents.on("did-fail-load", (_e, code, desc, url) => {
     process.stdout.write(`[renderer:did-fail-load] ${code} ${desc} ${String(url).split("#", 1)[0]}\n`);
   });
+  const RENDERER_CRASH_WINDOW_MS = 60_000;
+  const RENDERER_CRASH_MAX_RELOADS = 3;
+  const rendererCrashTimestamps = [];
   win.webContents.on("render-process-gone", (_e, details) => {
-    process.stdout.write(`[renderer:gone] ${JSON.stringify(details)}\n`);
+    const reason = (details && details.reason) || "unknown";
+    const exitCode = details && typeof details.exitCode === "number" ? details.exitCode : null;
+    const now = Date.now();
+    while (
+      rendererCrashTimestamps.length > 0 &&
+      now - rendererCrashTimestamps[0] > RENDERER_CRASH_WINDOW_MS
+    ) {
+      rendererCrashTimestamps.shift();
+    }
+    const shouldIgnore =
+      reason === "clean-exit" || bridge.shuttingDown || win.isDestroyed();
+    let action = "ignored";
+    let attempt = rendererCrashTimestamps.length;
+    if (!shouldIgnore) {
+      if (rendererCrashTimestamps.length < RENDERER_CRASH_MAX_RELOADS) {
+        rendererCrashTimestamps.push(now);
+        attempt = rendererCrashTimestamps.length;
+        action = "auto_reload";
+      } else {
+        action = "reload_suppressed_crash_loop";
+      }
+    }
+    const record = {
+      reason,
+      exitCode,
+      windowId: windowId || "main",
+      action,
+      attempt,
+      maxAttempts: RENDERER_CRASH_MAX_RELOADS,
+      windowMs: RENDERER_CRASH_WINDOW_MS,
+    };
+    process.stdout.write(`[renderer:gone] ${JSON.stringify(record)}\n`);
+    if (bridge.child && !bridge.shuttingDown) {
+      try {
+        void bridge
+          .invoke("logs.append_nexus_events", {
+            entries: [
+              {
+                event: "lens.renderer.process_gone",
+                summary: `Renderer process gone (${reason}, exit=${exitCode}): ${action}`,
+                level: action === "ignored" ? "info" : "error",
+                component: "lens.electron",
+                outcome: action === "auto_reload" ? "recovered" : action,
+                data: record,
+              },
+            ],
+          })
+          .catch(() => {});
+      } catch {
+        // Best-effort structured logging; never block crash recovery.
+      }
+    }
+    if (action === "auto_reload") {
+      Promise.resolve(loadAppWindow(win, windowId)).catch((err) => {
+        process.stdout.write(
+          `[renderer:gone-reload-failed] ${JSON.stringify({
+            windowId: windowId || "main",
+            reason,
+            error: err && err.message ? err.message : String(err),
+          })}\n`,
+        );
+      });
+    }
   });
   // Web links that ask for a new window (Streamdown "Open link", _blank) open in the
   // system browser; the app never spawns a child window for them, and main-frame
@@ -553,7 +724,7 @@ installStorageFlush({ ipcMain, app, session });
 
 ipcMain.handle("lens:read-image-data-url", async (_event, filePath, mimeType) => {
   return readImageDataUrl(filePath, {
-    attachmentsRoot: imageAttachmentTempRoot(),
+    attachmentsRoots: [lensAttachmentsRoot(), imageAttachmentTempRoot()],
     maxBytes: maxImageDataUrlBytes,
     mimeType,
     sessionsRoot: lensSessionsRoot(),
@@ -751,10 +922,44 @@ ipcMain.handle("lens:browser-dispose-guest", (_event, input) => {
 });
 
 ipcMain.handle("lens:write-image-attachment", async (_event, input) => {
-  return writeImageAttachmentTemp(input, {
-    allowedRoot: lensTempRoot(),
-    baseDir: imageAttachmentTempRoot(),
+  // T-1893: Persist chat image attachments in durable LENS_DATA_HOME/attachments
+  // instead of ephemeral /tmp so thumbnails survive reboots and tmpfiles sweeps.
+  const dataHome = resolveLensDataHome();
+  const baseDir = lensAttachmentsRoot();
+  const filePath = await writeImageAttachmentTemp(input, {
+    allowedRoot: dataHome,
+    baseDir,
   });
+  const byteLength =
+    Buffer.isBuffer(input?.bytes)
+      ? input.bytes.length
+      : input?.bytes?.byteLength ?? (Array.isArray(input?.bytes) ? input.bytes.length : null);
+  if (bridge.child && !bridge.shuttingDown) {
+    try {
+      void bridge
+        .invoke("logs.append_nexus_events", {
+          entries: [
+            {
+              event: "lens.attachments.written",
+              summary: `Saved durable chat image attachment (${byteLength ?? "?"} bytes)`,
+              level: "info",
+              component: "lens.electron",
+              outcome: "ok",
+              data: {
+                kind: "image",
+                durable: true,
+                mime_type: typeof input?.mimeType === "string" ? input.mimeType : null,
+                bytes: byteLength,
+              },
+            },
+          ],
+        })
+        .catch(() => {});
+    } catch {
+      // Best-effort structured logging; never fail attachment writes.
+    }
+  }
+  return filePath;
 });
 
 ipcMain.handle("lens:write-file-attachment", async (event, input) => {
@@ -772,21 +977,33 @@ ipcMain.handle("lens:write-file-attachment", async (event, input) => {
   if (bytes.length > MAX_LOCAL_FILE_BYTES) {
     throw new Error("File is too large. Uploads are limited to 100 MB.");
   }
-  const rootDir = lensTempRoot();
-  const baseDir = path.join(rootDir, "attachments", "files");
-  await fs.promises.mkdir(baseDir, { recursive: true, mode: 0o700 });
-  const stat = await fs.promises.lstat(baseDir);
-  const realBase = await fs.promises.realpath(baseDir);
-  const realRoot = await fs.promises.realpath(rootDir);
-  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077) ||
-      realBase !== path.join(realRoot, "attachments", "files")) {
-    throw new Error("Lens attachment storage is not private.");
-  }
+  const storageRoot = resolveLensDataHome();
+  const baseDir = await ensurePrivateSubdir(storageRoot, ["attachments", "files"]);
   const safe = path.basename(typeof input?.name === "string" && input.name.trim() ? input.name.trim() : "upload")
     .replace(/[^A-Za-z0-9._-]/g, "-")
     .slice(-160) || "upload";
   const file = path.join(baseDir, `${crypto.randomUUID()}-${safe === "." || safe === ".." ? "upload" : safe}`);
   await fs.promises.writeFile(file, bytes, { mode: 0o600, flag: "wx" });
+  if (bridge.child && !bridge.shuttingDown) {
+    try {
+      void bridge
+        .invoke("logs.append_nexus_events", {
+          entries: [
+            {
+              event: "lens.attachments.written",
+              summary: `Saved durable chat file attachment (${bytes.length} bytes)`,
+              level: "info",
+              component: "lens.electron",
+              outcome: "ok",
+              data: { kind: "file", durable: true, bytes: bytes.length },
+            },
+          ],
+        })
+        .catch(() => {});
+    } catch {
+      // Best-effort structured logging; never fail attachment writes.
+    }
+  }
   return file;
 });
 
@@ -881,30 +1098,96 @@ ipcMain.handle("lens:export-slides-pdf", async (event, input) => {
   return exportSlidesPdf(input || {}, win ?? undefined);
 });
 
+ipcMain.handle("lens:nexus-status", (event) => {
+  assertWorkbenchMainFrame(event, "read Nexus supervisor status");
+  return nexusSupervisor.getStatus();
+});
+
+ipcMain.handle("lens:nexus-health", async (event) => {
+  assertWorkbenchMainFrame(event, "check Nexus supervisor health");
+  return nexusSupervisor.checkHealth();
+});
+
+ipcMain.handle("lens:nexus-restart", async (event, input) => {
+  assertWorkbenchMainFrame(event, "restart supervised Nexus");
+  const reason =
+    typeof input?.reason === "string" && input.reason.trim()
+      ? input.reason.trim().slice(0, 120)
+      : "renderer_restart";
+  return nexusSupervisor.restart({ reason });
+});
+
 app.whenReady().then(() => {
+  const readyAt = Date.now();
   mockups = installMockupHost(session);
+  void nexusSupervisor.start().catch((error) => {
+    console.error("Lens Nexus supervisor start error:", error?.message || error);
+  });
   bridge.start();
+  const createStartAt = Date.now();
+  // T-1875: Start creating and loading the main window immediately before requiring
+  // and booting mobileServer.cjs so synchronous module loading never delays first paint.
+  void createWindow()
+    .then((win) => {
+      const loadedAt = Date.now();
+      const record = {
+        whenReadyToCreateMs: createStartAt - readyAt,
+        loadWindowMs: loadedAt - createStartAt,
+        totalToLoadMs: loadedAt - readyAt,
+        mobileDeferredMs: 150,
+      };
+      process.stdout.write(`[electron:window-boot] ${JSON.stringify(record)}\n`);
+      if (bridge.child && !bridge.shuttingDown) {
+        try {
+          void bridge
+            .invoke("logs.append_nexus_events", {
+              entries: [
+                {
+                  event: "lens.electron.window_boot",
+                  summary: `Main Electron window loaded in ${record.totalToLoadMs}ms (create=${record.whenReadyToCreateMs}ms, load=${record.loadWindowMs}ms)`,
+                  level: "info",
+                  component: "lens.electron",
+                  outcome: "ok",
+                  duration_ms: record.totalToLoadMs,
+                  data: record,
+                },
+              ],
+            })
+            .catch(() => {});
+        } catch {
+          // Best-effort boot telemetry; never block startup.
+        }
+      }
+      // T-1806: pop-outs of the last run come back one at a time, after the main window.
+      return osWindows.restore();
+    })
+    .catch((error) => console.error("Could not open Lens window", error));
+  scheduleAttachmentRetention();
   // Disabled startup also reconciles the Lens Android registration; it
   // never opens a socket or starts a second bridge.
-  void Promise.resolve().then(() => {
-    const { startMobileServer } = require("./mobileServer.cjs");
-    return startMobileServer({
-      dist: path.join(rootDir, "dist"),
-      tempRoot: lensTempRoot(),
-      sessionsRoot: lensSessionsRoot(),
-      dataHome: resolveLensDataHome(),
-      maxImageBytes: maxImageDataUrlBytes,
-      invoke: (command, args, readSignal) => bridge.invoke(command, args, readSignal),
-      timeoutMs: bridge.pending.timeoutMs,
-    });
-  }).then(server => {
-    if (bridge.shuttingDown || signalQuitRequested) server?.close();
-    else mobileServer = server;
-  }).catch(error => console.error("Lens mobile unavailable:", error.message));
-  void createWindow()
-    // T-1806: pop-outs of the last run come back one at a time, after the main window.
-    .then(() => osWindows.restore())
-    .catch((error) => console.error("Could not open Lens window", error));
+  const startMobileDeferred = () => {
+    if (bridge.shuttingDown || signalQuitRequested) return;
+    void Promise.resolve().then(() => {
+      const { startMobileServer } = require("./mobileServer.cjs");
+      return startMobileServer({
+        dist: path.join(rootDir, "dist"),
+        tempRoot: lensTempRoot(),
+        sessionsRoot: lensSessionsRoot(),
+        dataHome: resolveLensDataHome(),
+        maxImageBytes: maxImageDataUrlBytes,
+        invoke: (command, args, readSignal) => bridge.invoke(command, args, readSignal),
+        timeoutMs: bridge.pending.timeoutMs,
+      });
+    }).then(server => {
+      if (bridge.shuttingDown || signalQuitRequested) server?.close();
+      else mobileServer = server;
+    }).catch(error => console.error("Lens mobile unavailable:", error.message));
+  };
+  if (typeof setTimeout === "function") {
+    setTimeout(startMobileDeferred, 150);
+  } else {
+    void Promise.resolve().then(startMobileDeferred);
+  }
 });
 
 app.on("window-all-closed", () => {
@@ -920,10 +1203,15 @@ app.on("activate", () => {
 app.on("before-quit", () => {
   // T-1806: quitting keeps every pop-out (and its tabs) for the next start.
   osWindows.beginQuit();
+  stopAttachmentRetention();
   mobileServer?.close();
   mobileServer = null;
 });
-installGracefulBridgeQuit({ app, bridge });
+installGracefulBridgeQuit({
+  app,
+  bridge,
+  extraStoppers: [nexusSupervisor],
+});
 
 // Systemd unit restarts send SIGTERM; route through graceful quit so mobileServer
 // closes and unlinks lens.sock cleanly before exit.

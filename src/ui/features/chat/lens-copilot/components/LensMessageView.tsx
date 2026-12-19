@@ -101,7 +101,7 @@ export function LensMessageView({
   }, []);
   const paginationReadyRef = useRef(false);
   const paginationRequestRef = useRef(false);
-  const checkPaginationRef = useRef<(() => void) | null>(null);
+  const checkPaginationRef = useRef<((options?: { userIntent?: boolean }) => void) | null>(null);
   const pendingPrependRef = useRef<{
     scrollHeight: number;
     scrollTop: number;
@@ -310,28 +310,41 @@ export function LensMessageView({
     };
   }, [scrollEl]);
 
+  const MAX_PINNED_AUTO_FILL_PAGES = 2;
+  const pinnedAutoLoadRef = useRef<{ threadKey: string; count: number }>({
+    threadKey,
+    count: 0,
+  });
+
   // Pagination can re-evaluate on render. Follow intent cannot: a resize or
   // a rerender may put a detached reader exactly at the end temporarily.
   useEffect(() => {
     if (!scrollEl) return;
-    const onScroll = () => {
+    const checkPagination = (options?: { userIntent?: boolean }) => {
+      const isUserIntent = options?.userIntent === true;
       const pagination = viewModel.pagination;
       const canExpandLocal = hiddenBeforeCount > 0;
       const canLoadRemote = Boolean(
         !canExpandLocal && pagination?.hasBefore && !pagination.loadingBefore,
       );
+      const isPinnedShortViewport =
+        pinnedRef.current && scrollEl.scrollHeight <= scrollEl.clientHeight;
+      if (!pinnedRef.current || scrollEl.scrollHeight > scrollEl.clientHeight) {
+        pinnedAutoLoadRef.current = { threadKey, count: 0 };
+      }
       if (
         viewModel.rows.length === 0 ||
         !paginationReadyRef.current ||
         (!canExpandLocal && !canLoadRemote) ||
         paginationRequestRef.current ||
-        pendingPrependRef.current !== null ||
-        (pinnedRef.current && scrollEl.scrollHeight > scrollEl.clientHeight) ||
+        (!isUserIntent && pendingPrependRef.current !== null) ||
+        (!isUserIntent && pinnedRef.current && scrollEl.scrollHeight > scrollEl.clientHeight) ||
         scrollEl.scrollTop > LOAD_BEFORE_PX
       ) {
         return;
       }
       if (canExpandLocal) {
+        if (isUserIntent) follow(false);
         pendingPrependRef.current = {
           scrollHeight: scrollEl.scrollHeight,
           scrollTop: scrollEl.scrollTop,
@@ -350,6 +363,28 @@ export function LensMessageView({
         return;
       }
       if (!pagination) return;
+      // While anchored to the bottom of a dense transcript (e.g. Codex pages with
+      // many tool/thinking records per visible bubble), never auto-loop loadBefore()
+      // once the store is detached from the tail (`hasAfter`), near its row cap
+      // (`canAutoFillBefore === false`), or past MAX_PINNED_AUTO_FILL_PAGES.
+      // Explicit user-intent gestures (downward pull/swipe, wheel up, PageUp/ArrowUp
+      // at the top) bypass the auto-fill cap under the single-flight guard so older
+      // history is always reachable even when scrollHeight <= clientHeight.
+      if (isPinnedShortViewport && !isUserIntent) {
+        const tracker =
+          pinnedAutoLoadRef.current.threadKey === threadKey
+            ? pinnedAutoLoadRef.current
+            : { threadKey, count: 0 };
+        if (
+          pagination.hasAfter === true ||
+          pagination.canAutoFillBefore === false ||
+          tracker.count >= MAX_PINNED_AUTO_FILL_PAGES
+        ) {
+          return;
+        }
+        pinnedAutoLoadRef.current = { threadKey, count: tracker.count + 1 };
+      }
+      if (isUserIntent) follow(false);
       paginationRequestRef.current = true;
       pendingPrependRef.current = {
         scrollHeight: scrollEl.scrollHeight,
@@ -364,23 +399,32 @@ export function LensMessageView({
           surfaceUserActionError(error, {
             action: "chat.history.loadBefore",
             area: "chat",
-            message: "Could not load earlier history.",
+            message: (caught) => {
+              const raw = caught instanceof Error ? caught.message : String(caught ?? "");
+              return /gatewayerror\s*\(\s*http\s+\d+/i.test(raw)
+                ? "Could not load earlier history."
+                : raw
+                  ? `Could not load earlier history. ${raw}`
+                  : "Could not load earlier history.";
+            },
           });
         })
         .finally(() => {
           paginationRequestRef.current = false;
         });
     };
-    checkPaginationRef.current = onScroll;
-    onScroll();
+    const onScroll = () => checkPagination();
+    checkPaginationRef.current = checkPagination;
+    checkPagination();
     scrollEl.addEventListener("scroll", onScroll, { passive: true });
     return () => {
-      if (checkPaginationRef.current === onScroll) {
+      if (checkPaginationRef.current === checkPagination) {
         checkPaginationRef.current = null;
       }
       scrollEl.removeEventListener("scroll", onScroll);
     };
   }, [
+    follow,
     hiddenBeforeCount,
     initialScreenfulCount,
     scrollEl,
@@ -432,7 +476,8 @@ export function LensMessageView({
       },
     });
     scrollControllerRef.current = controller;
-    const intent = (delta: number) => {
+    let touchTriggeredPagination = false;
+    const intent = (delta: number, fromTouch = false) => {
       if (!delta) return;
       controller.cancel();
       // A touch flick may coast after lift-off. Let the gesture carry over
@@ -443,7 +488,17 @@ export function LensMessageView({
         viewport: scrollEl.clientHeight,
       } : undefined;
       // Stop before the next ResizeObserver callback can undo the gesture.
-      if (delta < 0 && scrollEl.scrollTop > 0) follow(false);
+      // At scrollTop === 0 on short content (scrollHeight <= clientHeight),
+      // an explicit upward gesture (downward swipe / PageUp / ArrowUp) still
+      // requests earlier history once per gesture under the single-flight guard.
+      if (delta < 0) {
+        if (scrollEl.scrollTop > 0) {
+          follow(false);
+        } else if (!fromTouch || !touchTriggeredPagination) {
+          if (fromTouch) touchTriggeredPagination = true;
+          checkPaginationRef.current?.({ userIntent: true });
+        }
+      }
     };
     const wheel = (event: WheelEvent) => {
       if (event.ctrlKey) return;
@@ -453,13 +508,23 @@ export function LensMessageView({
           height: scrollEl.scrollHeight,
           viewport: scrollEl.clientHeight,
         } : undefined;
+        if (event.deltaY < 0 && scrollEl.scrollTop <= LOAD_BEFORE_PX) {
+          checkPaginationRef.current?.({ userIntent: true });
+        }
       }
       controller.onWheel(event);
     };
     const touch = (event: TouchEvent) => {
-      if (event.type === "touchstart") controller.cancel();
+      if (event.type === "touchstart") {
+        controller.cancel();
+        touchTriggeredPagination = false;
+      } else if (event.type === "touchend" || event.type === "touchcancel") {
+        touchTriggeredPagination = false;
+      }
       const y = event.touches.length === 1 ? event.touches[0].clientY : undefined;
-      if (event.type === "touchmove" && y !== undefined && touchY !== undefined) intent(touchY - y);
+      if (event.type === "touchmove" && y !== undefined && touchY !== undefined) {
+        intent(touchY - y, true);
+      }
       touchY = y;
     };
     const key = (event: KeyboardEvent) => {
@@ -505,6 +570,8 @@ export function LensMessageView({
     scrollEl.addEventListener("wheel", wheel, { passive: false, signal: events.signal });
     scrollEl.addEventListener("touchstart", touch, passiveOpts);
     scrollEl.addEventListener("touchmove", touch, passiveOpts);
+    scrollEl.addEventListener("touchend", touch, passiveOpts);
+    scrollEl.addEventListener("touchcancel", touch, passiveOpts);
     scrollEl.addEventListener("keydown", key, passiveOpts);
     scrollEl.addEventListener("pointerdown", pointer, passiveOpts);
     scrollEl.addEventListener("pointermove", pointer, passiveOpts);
@@ -559,6 +626,7 @@ export function LensMessageView({
     paginationReadyRef.current = false;
     paginationRequestRef.current = false;
     pendingPrependRef.current = null;
+    pinnedAutoLoadRef.current = { threadKey, count: 0 };
     pendingRevealRowIdRef.current = null;
     wasHiddenRef.current = false;
     seenOutgoingIdsRef.current = null;

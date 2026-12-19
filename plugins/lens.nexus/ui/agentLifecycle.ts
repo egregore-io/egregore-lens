@@ -6,6 +6,7 @@
 //   plus authoritative native idle (`active === true && presence === "online"`), handling either ordering.
 // - Never infer Ready from 202 / done / resumed / memory; canonical runtime/model evidence owns readiness.
 
+import { emitChatStreamLog } from "./chatStreamLog";
 import type {
   NexusMember,
   NexusRuntime,
@@ -958,6 +959,7 @@ type StatusRefreshHandle = {
 const MAX_CONSECUTIVE_REFRESH_ERRORS = 4;
 
 type RuntimeIncarnationEvidence = {
+  turnActive?: boolean;
   incarnationId: string | null;
   incarnationStartedAt: number | null;
   incarnationRevision: number;
@@ -988,6 +990,7 @@ function runtimeIncarnationEvidenceOf(
         ? validInc.startedAt
         : null,
     incarnationRevision: rev,
+    turnActive: runtime.turnActive,
     live: isRuntimeLiveForLifecycle(null, runtime),
     idle: isRuntimeAuthoritativeIdleForLifecycle(runtime),
     operatorStopped: isOperatorStoppedRuntime(runtime),
@@ -996,6 +999,8 @@ function runtimeIncarnationEvidenceOf(
 }
 
 export type ReconcileRuntimeOptions = {
+  /** REST request start or watch frame arrival, never React render time. */
+  observedAt?: number;
   /**
    * Explicit provenance of the runtime rows:
    * - `"watch"`: live exact-lane WebSocket watch (`runtime.snapshot` frames).
@@ -1416,6 +1421,10 @@ export class AgentLifecycleTracker {
         row.node,
       );
       touchedKeys.add(rowKey);
+      const pendingFailure = this.operations.get(rowKey);
+      // A stale response must not consume the transition before a fresh poll.
+      if (pendingFailure?.phase === "failed" && options.observedAt !== undefined &&
+          options.observedAt <= pendingFailure.updatedAt) continue;
       const beforeEffective = this.effectiveEvidence(rowKey);
       const nextEvidence = runtimeIncarnationEvidenceOf(row, ++this.evidenceSeq);
 
@@ -1488,6 +1497,16 @@ export class AgentLifecycleTracker {
         changed = true;
       }
       const afterEffective = this.effectiveEvidence(rowKey);
+      const failed = this.operations.get(rowKey);
+      if (failed?.phase === "failed" && (options.observedAt ?? 0) > failed.updatedAt &&
+          afterEffective === nextEvidence &&
+          nextEvidence.live && !nextEvidence.operatorStopped) {
+        if (nextEvidence.idle && nextEvidence.turnActive !== true && beforeEffective?.idle === false) {
+          this.clearFailure(failed, "ready");
+        } else if (beforeEffective?.turnActive === false && nextEvidence.turnActive === true) {
+          this.clearFailure(failed, "new_turn");
+        }
+      }
       const op = this.operations.get(rowKey);
       if (
         op &&
@@ -1610,6 +1629,22 @@ export class AgentLifecycleTracker {
       this.triggerStatusRefresh(key);
     }
     return applied;
+  }
+
+  clearFailure(
+    op: AgentLifecycleOperation,
+    reason: "dismissed" | "new_turn" | "ready" | "in_context",
+  ): void {
+    const { gatewayUrl, agentId, sessionId, node } = op;
+    // A stale menu must never clear a later operation on the same lane.
+    if (op.phase !== "failed" || this.getOperation(gatewayUrl, agentId, sessionId, node) !== op) return;
+    this.clearOperation(gatewayUrl, agentId, sessionId, node);
+    emitChatStreamLog({
+      event: "agent.lifecycle.failure_cleared",
+      summary: "Cleared failed lifecycle badge",
+      level: "info", outcome: "ok", sessionId,
+      data: { agentId, action: op.action, commandId: op.commandId, reason },
+    });
   }
 
   clearOperation(

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/ui/design/primitives";
 import { getPluginInteropManagement, type PluginAccessReviewPair } from "@/plugin/interop";
 import { getRegisteredPluginManifest } from "@/plugin/registerManifestPlugins";
+import { isCoreModuleId } from "@/stores/extensions/coreModules";
 import type { InteropDecision, InteropManagementCatalogEntry } from "@/plugin/interopTypes";
 import { PluginInterfaces } from "./PluginInterfaces";
 import { AccessControls, matchesDependency, PluginMark, readInteropPages } from "./pluginInteropPresentation";
@@ -69,13 +70,14 @@ export function PluginAccess({ reviewPair, onReviewBack, reviewBackLabel }: {
   }
 
   const consumer = pair && catalog.find((entry) => entry.pluginId === pair.consumerId);
+  const storeCatalog = catalog.filter((entry) => !isCoreModuleId(entry.pluginId));
   return <div className="lens-plugin-access">
     <div hidden={Boolean(consumer)}>
       <div className="lens-plugin-access-toolbar"><p>Review what plugins use and control their access to one another.</p><Button size="sm" variant="outline" disabled={loading || busy} onClick={() => setRevision((current) => current + 1)}>Refresh plugins</Button></div>
       {loading ? <p role="status">Loading plugins…</p> : null}
       {error ? <p role="alert" className="lens-plugin-access-error">{error}</p> : null}
-      {!loading && !error && catalog.length === 0 ? <p>No installed plugins were reported by the host.</p> : null}
-      {catalog.map((plugin) => {
+      {!loading && !error && storeCatalog.length === 0 ? <p>No installed plugins were reported by the host.</p> : null}
+      {storeCatalog.map((plugin) => {
         const users = catalog.filter((entry) => entry.dependencies.some((dependency) => matchesDependency(plugin, dependency)));
         const providers = new Map<string, InteropManagementCatalogEntry | undefined>();
         const unmatched = plugin.dependencies.filter((dependency) => {

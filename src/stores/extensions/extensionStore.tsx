@@ -23,11 +23,17 @@ import {
   listRegisteredExtensionRailContributions,
   listRegisteredExtensionSurfaces,
 } from "./extensionHost";
+import { isCoreModuleId } from "./coreModules";
 
 export type BundledExtension = RegisteredExtension;
 
 export function listBundledExtensions(): BundledExtension[] {
   return listRegisteredExtensions();
+}
+
+/** Optional plugins shown in the Plugin Store (excludes core Lens modules like Nexus). */
+export function listPluginStoreExtensions(): BundledExtension[] {
+  return listRegisteredExtensions().filter((extension) => !isCoreModuleId(extension.id));
 }
 
 export function listExtensionSurfaces(): Array<{

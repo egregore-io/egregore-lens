@@ -14,24 +14,38 @@ from lens.plugin.data.api import (
     ExtensionHandle,
     KVHandle,
     PluginDataAPI,
+    RelationalStoreHandle,
     StoreAccessHandle,
     TransactionHandle,
     default_data_layer,
+    open_external_sqlite,
     open_headless_data_layer,
+    open_memory_sqlite,
+    open_relational_handle,
+)
+from lens.plugin.data.backend import (
+    PostgresDataBackend,
+    StorageBackend,
+    create_storage_backend,
 )
 from lens.plugin.data.declarations import (
     DATA_CAPABILITY,
+    LENS_KERNEL_VERSION,
     CollectionDecl,
     ExportDecl,
     ExtensionDecl,
+    FileDecl,
     PluginDataDeclaration,
     StoreDecl,
     compute_manifest_data_hash,
+    is_kernel_compatible,
     kernel_store_id,
+    parse_kernel_range,
     parse_manifest_data,
     plugin_store_id,
 )
 from lens.plugin.data.errors import (
+    BackendUnavailableError,
     CollectionNotFoundError,
     DataAccessDeniedError,
     DataLayerError,
@@ -40,6 +54,7 @@ from lens.plugin.data.errors import (
     InvalidFilterError,
     RevisionConflictError,
     StoreNotFoundError,
+    VersionIncompatibleError,
 )
 from lens.plugin.data.models import (
     AuditEvent,
@@ -51,9 +66,13 @@ from lens.plugin.data.models import (
     LensLink,
     LensRecord,
     Ref,
+    RegisteredCollectionInfo,
+    RegisteredFileInfo,
     RegisteredStoreInfo,
+    RetentionPruneReport,
     SearchHit,
     StoreCheckReport,
+    VectorHit,
     generate_record_id,
 )
 from lens.plugin.data.query import (

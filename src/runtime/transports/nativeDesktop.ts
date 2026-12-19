@@ -1,4 +1,3 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   LensCreateLocalFileResult,
   LensFileAttachmentWriteInput,
@@ -115,6 +114,7 @@ export async function runNativeWindowCommand(
   }
 
   if (isTauriRuntime()) {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
     const win = getCurrentWindow();
     if (command === "minimize") await win.minimize();
     if (command === "maximize") await win.toggleMaximize();

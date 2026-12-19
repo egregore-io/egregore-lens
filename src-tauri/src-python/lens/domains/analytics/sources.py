@@ -109,7 +109,15 @@ def _normalize_status_label(raw: str | None) -> str | None:
 
 
 def _open_readonly(path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+    from lens.plugin.data import open_external_sqlite
+
+    conn = open_external_sqlite(
+        path,
+        caller_plugin="lens.analytics",
+        reason="analytics_external_source_read",
+        mode="ro",
+        timeout=2.0,
+    )
     conn.row_factory = sqlite3.Row
     return conn
 

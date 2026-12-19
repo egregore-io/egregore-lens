@@ -189,7 +189,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     {
       id: "gateway",
       command: ["nexus", "daemon"],
-      health: { kind: "http", url: "/api/v1/capabilities" },
+      health: { kind: "http", url: "/api/v1/health" },
       restart: "backoff",
     },
   ]);

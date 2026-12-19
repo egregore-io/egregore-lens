@@ -60,7 +60,7 @@ async def apply_offer(backend, body: HookRuleRequest, *, always: bool):
             stream_incarnation=offer.incarnation, offer_seq=offer.sequence,
             method=PERMISSION, outcome={"outcome": "selected", "optionId": offer.option_id},
         )
-        store = ApprovalRuleStore(backend._host.storage_dir)
+        store = ApprovalRuleStore(backend._host.storage_dir, host_data=getattr(backend._host, "data", None))
         claim = watches.claim_rule_attempt(viewer, offer)
         if claim is None:
             return RuleResult(status="busy")
@@ -137,5 +137,5 @@ async def management_scope(backend, body):
     _, gateway, auth = await backend._captured_source(body.expected_gateway_url, mismatch="Rules Gateway changed")
     proved = backend._read_viewer(gateway)
     if proved and backend._rail_current(gateway, auth, backend._session_source_generation, proved)():
-        return ApprovalRuleStore(backend._host.storage_dir), proved[0]
+        return ApprovalRuleStore(backend._host.storage_dir, host_data=getattr(backend._host, "data", None)), proved[0]
     return None, None

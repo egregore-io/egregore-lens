@@ -56,6 +56,7 @@ export type NexusSnapshot = {
   runtimes: readonly NexusRuntime[];
   /** True only when `runtimes` came from a fresh, un-truncated live fleet read. */
   runtimesAuthoritative?: boolean;
+  runtimesReadStartedAt?: number;
   avatars: ReadonlyMap<string, NexusAvatar>;
   conversationRevisions: Readonly<Record<string, number>>;
   /** Load/refresh failures, keyed by read — surfaces render these LOUDLY. */
@@ -230,10 +231,33 @@ type DeletedAgentTombstone = {
  * local status cache can layer directly on top of the live-patch overlay.
  */
 const DEFAULT_STATUS_COALESCE_MS = 160;
+/**
+ * T-1902: Gateway `members/events` pushes `roster.changed` (`fleet-roster`,
+ * `runtimes`) alongside inline `fleet.event` presence/subagent updates. Coalesce
+ * echo bursts and skip redundant `status`/`threads` calls when already connected.
+ */
+const DEFAULT_INLINE_STATUS_ECHO_WINDOW_MS = 2_000;
+const DEFAULT_ROSTER_STATUS_ECHO_COALESCE_MS = 15_000;
+const DEFAULT_ROSTER_STRUCTURAL_DEBOUNCE_MS = 350;
+const DEFAULT_STATUS_FALLBACK_REVALIDATE_MS = 60_000;
+const DEFAULT_THREADS_FALLBACK_REVALIDATE_MS = 60_000;
+const DEFAULT_UNKNOWN_SESSION_REFRESH_COOLDOWN_MS = 30_000;
 
 export type NexusStoreOptions = {
   /** Override trailing coalesce window for `agent_lifecycle: status` bursts (0 disables). */
   statusCoalesceMs?: number;
+  /** Override echo window after an inline status patch during which roster.changed coalesces slowly. */
+  inlineStatusEchoWindowMs?: number;
+  /** Override trailing coalesce delay for roster.changed echoes of inline status patches. */
+  rosterStatusEchoCoalesceMs?: number;
+  /** Override trailing debounce delay for structural roster.changed bursts. */
+  rosterStructuralDebounceMs?: number;
+  /** Override slow-fallback interval for re-checking nexus.status on scoped roster refreshes. */
+  statusFallbackRevalidateMs?: number;
+  /** Override slow-fallback interval for re-checking nexus.threads on scoped roster refreshes. */
+  threadsFallbackRevalidateMs?: number;
+  /** Override per-sessionId cooldown for repeated unknown-session fleet.event refreshes. */
+  unknownSessionRefreshCooldownMs?: number;
 };
 
 function memberStructureEqual(a: NexusMember, b: NexusMember): boolean {
@@ -296,9 +320,24 @@ export class NexusStore {
     }
   >();
   private readonly statusCoalesceMs: number;
+  private readonly inlineStatusEchoWindowMs: number;
+  private readonly rosterStatusEchoCoalesceMs: number;
+  private readonly rosterStructuralDebounceMs: number;
+  private readonly statusFallbackRevalidateMs: number;
+  private readonly threadsFallbackRevalidateMs: number;
+  private readonly unknownSessionRefreshCooldownMs: number;
   private pendingStatusSessionIds = new Set<string>();
   private statusCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
   private lastStatusCommitAt = 0;
+  private lastInlineStatusPatchAt = 0;
+  private lastStatusVerifiedAt = 0;
+  private lastThreadsRefreshedAt = 0;
+  private unknownSessionRefreshAt = new Map<string, number>();
+  private rosterRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private rosterRefreshDeadline = 0;
+  private pendingRosterKeys = new Set<string>();
+  private rosterCoalescedCount = 0;
+  private scopedRefreshInFlight: Promise<void> | null = null;
   private commitVersion = 0;
   private structureVersion = 0;
   private agentAuthorityVersion = 0;
@@ -311,17 +350,54 @@ export class NexusStore {
       options?.statusCoalesceMs !== undefined
         ? Math.max(0, options.statusCoalesceMs)
         : DEFAULT_STATUS_COALESCE_MS;
+    this.inlineStatusEchoWindowMs =
+      options?.inlineStatusEchoWindowMs !== undefined
+        ? Math.max(0, options.inlineStatusEchoWindowMs)
+        : DEFAULT_INLINE_STATUS_ECHO_WINDOW_MS;
+    this.rosterStatusEchoCoalesceMs =
+      options?.rosterStatusEchoCoalesceMs !== undefined
+        ? Math.max(0, options.rosterStatusEchoCoalesceMs)
+        : DEFAULT_ROSTER_STATUS_ECHO_COALESCE_MS;
+    this.rosterStructuralDebounceMs =
+      options?.rosterStructuralDebounceMs !== undefined
+        ? Math.max(0, options.rosterStructuralDebounceMs)
+        : DEFAULT_ROSTER_STRUCTURAL_DEBOUNCE_MS;
+    this.statusFallbackRevalidateMs =
+      options?.statusFallbackRevalidateMs !== undefined
+        ? Math.max(0, options.statusFallbackRevalidateMs)
+        : DEFAULT_STATUS_FALLBACK_REVALIDATE_MS;
+    this.threadsFallbackRevalidateMs =
+      options?.threadsFallbackRevalidateMs !== undefined
+        ? Math.max(0, options.threadsFallbackRevalidateMs)
+        : DEFAULT_THREADS_FALLBACK_REVALIDATE_MS;
+    this.unknownSessionRefreshCooldownMs =
+      options?.unknownSessionRefreshCooldownMs !== undefined
+        ? Math.max(0, options.unknownSessionRefreshCooldownMs)
+        : DEFAULT_UNKNOWN_SESSION_REFRESH_COOLDOWN_MS;
   }
 
   dispose(): void {
     this.disposed = true;
     this.clearPendingStatusFlush();
+    this.clearPendingRosterRefresh();
+    this.unknownSessionRefreshAt.clear();
     this.refreshPending = false;
     this.refreshCanQueuePending = false;
     this.refreshInFlight = null;
+    this.scopedRefreshInFlight = null;
     const followUp = this.refreshFollowUp;
     this.refreshFollowUp = null;
     followUp?.resolve();
+  }
+
+  private clearPendingRosterRefresh(): void {
+    if (this.rosterRefreshTimer !== null) {
+      clearTimeout(this.rosterRefreshTimer);
+      this.rosterRefreshTimer = null;
+    }
+    this.rosterRefreshDeadline = 0;
+    this.pendingRosterKeys.clear();
+    this.rosterCoalescedCount = 0;
   }
 
   private clearPendingStatusFlush(): void {
@@ -991,6 +1067,10 @@ export class NexusStore {
     if (key === sourceAuthorityKey(this.snapshot.status) || key === this.announcedAuthority) return;
     this.announcedAuthority = key;
     this.announcedStatus = status;
+    this.clearPendingRosterRefresh();
+    this.unknownSessionRefreshAt.clear();
+    this.lastStatusVerifiedAt = 0;
+    this.lastThreadsRefreshedAt = 0;
     const prev = this.snapshot;
     this.snapshot = { ...this.snapshot, ...this.retireColdRoster(),
       sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
@@ -1005,6 +1085,11 @@ export class NexusStore {
     // A refresh requested for the new Gateway/credentials must not join the
     // old authority's in-flight status or queue probe.
     this.refreshInFlight = null;
+    this.scopedRefreshInFlight = null;
+    this.clearPendingRosterRefresh();
+    this.unknownSessionRefreshAt.clear();
+    this.lastStatusVerifiedAt = 0;
+    this.lastThreadsRefreshedAt = 0;
     this.refreshPending = false;
     this.refreshCanQueuePending = false;
     const followUp = this.refreshFollowUp;
@@ -1160,6 +1245,9 @@ export class NexusStore {
       event.lifecycle === "rename" ||
       event.lifecycle === "resync"
     ) {
+      if (event.lifecycle === "spawned" || event.lifecycle === "removed") {
+        this.unknownSessionRefreshAt.clear();
+      }
       void this.refresh();
       return;
     }
@@ -1259,9 +1347,22 @@ export class NexusStore {
           })
         : this.snapshot.runtimes;
       if (runtimesChanged) this.commit({ runtimes });
-      void this.refresh();
+      // T-1902: first sighting of an unmatched session refreshes immediately,
+      // but repeated status ticks for a non-member/ephemeral runtime must not
+      // trigger an unbounded refresh storm.
+      const now = Date.now();
+      const lastUnknownRefresh = this.unknownSessionRefreshAt.get(event.sessionId) ?? 0;
+      if (
+        this.unknownSessionRefreshCooldownMs === 0 ||
+        now - lastUnknownRefresh >= this.unknownSessionRefreshCooldownMs
+      ) {
+        if (this.unknownSessionRefreshAt.size >= 512) this.unknownSessionRefreshAt.clear();
+        this.unknownSessionRefreshAt.set(event.sessionId, now);
+        void this.refresh();
+      }
       return;
     }
+    this.lastInlineStatusPatchAt = Date.now();
     this.pendingStatusSessionIds.add(event.sessionId);
     const presenceChanged =
       typeof presence === "string" && matchedMember.presence !== presence;
@@ -1318,6 +1419,7 @@ export class NexusStore {
 
   refresh(): Promise<void> {
     if (this.disposed) return Promise.resolve();
+    this.clearPendingRosterRefresh();
     if (this.refreshInFlight) {
       if (!this.refreshCanQueuePending) {
         return this.refreshInFlight;
@@ -1370,6 +1472,295 @@ export class NexusStore {
       (error) => settle(false, error),
     );
     return pending;
+  }
+
+  /**
+   * T-1902: Event-driven roster refresh triggered by Gateway `members/events`
+   * (`roster.changed`). Coalesces rapid bursts and presence-echo updates so
+   * already-applied inline `fleet.event` patches do not storm the Gateway with
+   * full 4-endpoint refreshes; skips `status` and `threads` when healthy.
+   */
+  refreshFromRosterEvent(details?: { keys?: readonly string[]; resync?: boolean }): void {
+    if (this.disposed) return;
+    const keys =
+      details?.keys && details.keys.length > 0
+        ? details.keys
+        : ["fleet-roster", "runtimes"];
+    const resync = details?.resync === true;
+    const status = this.snapshot.status;
+    if (
+      resync ||
+      !status?.connected ||
+      this.offlineViewer !== null ||
+      !isRosterCurrentForAuthority(this.snapshot)
+    ) {
+      this.clearPendingRosterRefresh();
+      void this.refresh();
+      return;
+    }
+    for (const key of keys) this.pendingRosterKeys.add(key);
+    const now = Date.now();
+    const onlyPresenceEchoKeys = keys.every(
+      (k) => k === "fleet-roster" || k === "runtimes",
+    );
+    const isStatusEcho =
+      onlyPresenceEchoKeys &&
+      this.lastInlineStatusPatchAt > 0 &&
+      now - this.lastInlineStatusPatchAt < this.inlineStatusEchoWindowMs;
+    const delayMs = isStatusEcho
+      ? this.rosterStatusEchoCoalesceMs
+      : this.rosterStructuralDebounceMs;
+    const desiredAt = now + delayMs;
+    if (this.rosterRefreshTimer !== null) {
+      this.rosterCoalescedCount += 1;
+      if (desiredAt < this.rosterRefreshDeadline) {
+        clearTimeout(this.rosterRefreshTimer);
+        this.rosterRefreshDeadline = desiredAt;
+        this.rosterRefreshTimer = setTimeout(() => {
+          this.rosterRefreshTimer = null;
+          this.rosterRefreshDeadline = 0;
+          void this.flushRosterRefresh();
+        }, delayMs);
+      }
+      return;
+    }
+    if (delayMs === 0) {
+      void this.flushRosterRefresh();
+      return;
+    }
+    this.rosterRefreshDeadline = desiredAt;
+    this.rosterRefreshTimer = setTimeout(() => {
+      this.rosterRefreshTimer = null;
+      this.rosterRefreshDeadline = 0;
+      void this.flushRosterRefresh();
+    }, delayMs);
+  }
+
+  private async flushRosterRefresh(): Promise<void> {
+    if (this.disposed) return;
+    const keys = new Set(this.pendingRosterKeys);
+    const coalesced = this.rosterCoalescedCount;
+    this.pendingRosterKeys.clear();
+    this.rosterCoalescedCount = 0;
+    if (this.refreshInFlight) {
+      return;
+    }
+    const status = this.snapshot.status;
+    const now = Date.now();
+    if (
+      !status?.connected ||
+      this.offlineViewer !== null ||
+      !isRosterCurrentForAuthority(this.snapshot) ||
+      (this.statusFallbackRevalidateMs > 0 &&
+        now - this.lastStatusVerifiedAt >= this.statusFallbackRevalidateMs)
+    ) {
+      emitNexusPluginLog({
+        component: "lens.nexus.fleet",
+        event: "nexus.roster.refresh_flush",
+        level: "debug",
+        outcome: "ok",
+        summary: `roster.changed full refresh (coalesced=${coalesced})`,
+        data: { mode: "full", coalesced, keys: [...keys] },
+      });
+      await this.refresh();
+      return;
+    }
+    if (this.scopedRefreshInFlight) {
+      for (const key of keys) this.pendingRosterKeys.add(key);
+      this.rosterCoalescedCount += coalesced + 1;
+      return;
+    }
+    const pending = this.refreshScoped(status, keys, coalesced);
+    this.scopedRefreshInFlight = pending;
+    try {
+      await pending;
+    } finally {
+      if (this.scopedRefreshInFlight === pending) {
+        this.scopedRefreshInFlight = null;
+      }
+      if (!this.disposed && this.pendingRosterKeys.size > 0 && this.rosterRefreshTimer === null) {
+        const trailing = [...this.pendingRosterKeys];
+        this.pendingRosterKeys.clear();
+        this.refreshFromRosterEvent({ keys: trailing, resync: false });
+      }
+    }
+  }
+
+  private async refreshScoped(
+    status: NexusStatus,
+    keys: ReadonlySet<string>,
+    coalesced: number,
+  ): Promise<void> {
+    const startedUnder = this.snapshot.sourceEpoch;
+    const fleetRevisionAtStart = this.fleetRevision;
+    const now = Date.now();
+    const includeMembers = keys.has("fleet-roster") || keys.has("agent-metadata");
+    const includeRuntimes = keys.has("runtimes");
+    const includeThreads =
+      keys.has("threads") ||
+      (this.threadsFallbackRevalidateMs > 0 &&
+        now - this.lastThreadsRefreshedAt >= this.threadsFallbackRevalidateMs);
+    if (!includeMembers && !includeRuntimes && !includeThreads) return;
+
+    emitNexusPluginLog({
+      component: "lens.nexus.fleet",
+      event: "nexus.roster.refresh_scoped",
+      level: "debug",
+      outcome: "ok",
+      summary: `roster.changed scoped refresh members=${includeMembers} runtimes=${includeRuntimes} threads=${includeThreads} (coalesced=${coalesced})`,
+      data: {
+        coalesced,
+        keys: [...keys],
+        includeMembers,
+        includeRuntimes,
+        includeThreads,
+        skippedStatus: true,
+      },
+    });
+
+    const errors: Record<string, string> = {};
+    const rosterArgs = status.gatewayUrl
+      ? { expectedGatewayUrl: status.gatewayUrl }
+      : undefined;
+    const [threads, members, runtimesResult] = await Promise.all([
+      includeThreads
+        ? this.read<{ threads: NexusThread[] }>("threads", errors, rosterArgs)
+        : Promise.resolve(null),
+      includeMembers
+        ? this.read<{ members: NexusMember[] }>("members", errors, rosterArgs)
+        : Promise.resolve(null),
+      includeRuntimes
+        ? this.readRuntimes(rosterArgs)
+        : Promise.resolve(null),
+    ]);
+    if (this.disposed || this.snapshot.sourceEpoch !== startedUnder) return;
+    const gateway = status.gatewayUrl;
+    const failures = Object.values(errors);
+    if (
+      gateway &&
+      failures.length &&
+      failures.every(
+        (error) =>
+          isGatewayTransportFailure(error, gateway) ||
+          isMobileTransportFailure(error),
+      ) &&
+      this.holdOffline(gateway, failures[0]!)
+    ) {
+      return;
+    }
+
+    const previous = this.snapshot;
+    const currentGateway = status.gatewayUrl?.trim() ?? "";
+    let nextMembers = previous.members;
+    if (members !== null) {
+      if (this.deletedAgentTombstones.length > 0) {
+        const rawMembers = members.members;
+        for (const tombstone of this.deletedAgentTombstones) {
+          if (tombstone.gatewayUrl === null) tombstone.gatewayUrl = currentGateway;
+          if (tombstone.gatewayUrl !== currentGateway || !tombstone.agentId) continue;
+          for (const member of rawMembers) {
+            const memberAgentId = member.agentId?.trim() || null;
+            const memberSessionId = member.sessionId?.trim() || null;
+            if (memberAgentId === tombstone.agentId && memberSessionId) {
+              tombstone.sessionIds.add(memberSessionId);
+            }
+          }
+        }
+        this.deletedAgentTombstones = this.deletedAgentTombstones.filter(
+          (tombstone) =>
+            tombstone.gatewayUrl !== currentGateway ||
+            rawMembers.some((member) =>
+              matchesDeletedAgentTombstone(tombstone, currentGateway, member),
+            ),
+        );
+      }
+      const visibleServerMembers = members.members.filter(
+        (member) => !this.isMemberTombstoned(member, currentGateway),
+      );
+      const refreshedMembers = visibleServerMembers.map((member) => {
+        if (member.subagents === undefined) return member;
+        const subagents = normalizeNexusSubagents(member.subagents);
+        if (subagents) return { ...member, subagents };
+        const { subagents: _dropped, ...rest } = member;
+        return rest;
+      });
+      const reconciledMembers = refreshedMembers.map((member) => {
+        const live = this.memberLivePatches.get(member.sessionId);
+        const subagentsPatch = this.runtimeLivePatches.get(member.sessionId);
+        const applyLive = Boolean(live && live.revision > fleetRevisionAtStart);
+        const applySubagents = Boolean(
+          subagentsPatch && subagentsPatch.revision > fleetRevisionAtStart,
+        );
+        if (!applyLive && !applySubagents) return member;
+        return {
+          ...member,
+          ...(applyLive && live?.presence !== undefined ? { presence: live.presence } : {}),
+          ...(applyLive && live && Object.prototype.hasOwnProperty.call(live, "currentWork")
+            ? { currentWork: live.currentWork ?? null }
+            : {}),
+          ...(applySubagents && subagentsPatch
+            ? { subagents: subagentsPatch.subagents }
+            : {}),
+        };
+      });
+      nextMembers = sameRows(previous.members, reconciledMembers, memberRowKey);
+    }
+
+    let nextRuntimes = previous.runtimes;
+    let nextRuntimesAuthoritative = previous.runtimesAuthoritative;
+    if (runtimesResult !== null) {
+      const reconciledRuntimes = runtimesResult.rows.map((runtime) => {
+        const runtimeId = runtime.runtimeId;
+        if (!runtimeId) return runtime;
+        const subagentsPatch = this.runtimeLivePatches.get(runtimeId);
+        if (!subagentsPatch || subagentsPatch.revision <= fleetRevisionAtStart) {
+          return runtime;
+        }
+        return {
+          ...runtime,
+          subagents: subagentsPatch.subagents,
+        };
+      });
+      nextRuntimes = sameValue(previous.runtimes, reconciledRuntimes);
+      nextRuntimesAuthoritative = runtimesResult.authoritative;
+    }
+
+    const nextThreads =
+      threads !== null
+        ? sameRows(previous.threads, threads.threads, threadRowKey)
+        : previous.threads;
+    if (threads !== null) {
+      this.lastThreadsRefreshedAt = Date.now();
+    }
+    const mergedErrors: Record<string, string> = { ...previous.errors };
+    if (includeThreads) {
+      if (errors.threads !== undefined) mergedErrors.threads = errors.threads;
+      else delete mergedErrors.threads;
+    }
+    if (includeMembers) {
+      if (errors.members !== undefined) mergedErrors.members = errors.members;
+      else delete mergedErrors.members;
+    }
+
+    this.commitChanged(
+      {
+        ...(includeThreads ? { threads: nextThreads } : {}),
+        ...(includeMembers
+          ? {
+              members: nextMembers,
+              avatars: nextMembers === previous.members ? previous.avatars : buildAvatars(nextMembers),
+            }
+          : {}),
+        ...(includeRuntimes
+          ? {
+              runtimes: nextRuntimes,
+              runtimesAuthoritative: nextRuntimesAuthoritative,
+            }
+          : {}),
+        errors: sameValue(previous.errors, mergedErrors),
+      },
+      { rosterRead: includeMembers && members !== null },
+    );
   }
 
   private async refreshOnce(confirmedStatus?: NexusStatus): Promise<void> {
@@ -1445,6 +1836,7 @@ export class NexusStore {
           members: visibleCachedMembers,
           threads: cached.threads,
           runtimes: cached.runtimes,
+          runtimesReadStartedAt: undefined,
           avatars: buildAvatars(visibleCachedMembers),
           hydratedFromCache: true,
         });
@@ -1458,6 +1850,7 @@ export class NexusStore {
       ...(recovering && status.writeAuthenticated && status.localOperatorName && status.localOperatorProject ? { expectedViewer: { localOperatorName: status.localOperatorName,
         localOperatorProject: status.localOperatorProject } } : {}),
     } : undefined;
+    const runtimesReadStartedAt = Date.now();
     const [threads, members, runtimesResult] = await Promise.all([
       this.read<{ threads: NexusThread[] }>("threads", errors, rosterArgs),
       this.read<{ members: NexusMember[] }>("members", errors, rosterArgs),
@@ -1598,6 +1991,7 @@ export class NexusStore {
         members: nextMembers,
         runtimes: sameValue(previous.runtimes, reconciledRuntimes),
         runtimesAuthoritative: runtimesResult.authoritative,
+        runtimesReadStartedAt,
         avatars: nextMembers === previous.members ? previous.avatars : buildAvatars(nextMembers),
         errors: sameValue(previous.errors, errors),
       },
@@ -1607,6 +2001,10 @@ export class NexusStore {
     );
     if (members !== null && this.snapshot.sourceEpoch === startedUnder) {
       this.lastProvedRefresh = { seq, sourceEpoch: startedUnder, status };
+      this.lastStatusVerifiedAt = Date.now();
+    }
+    if (threads !== null && this.snapshot.sourceEpoch === startedUnder) {
+      this.lastThreadsRefreshedAt = Date.now();
     }
   }
 

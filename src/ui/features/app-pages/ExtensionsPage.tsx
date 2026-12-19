@@ -2,7 +2,7 @@ import "./app-pages.css";
 import { KanbanSquare, Puzzle } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { TabStrip } from "@/ui/design/patterns";
-import { listBundledExtensions } from "@/stores/extensions";
+import { isCoreModuleId, listBundledExtensions } from "@/stores/extensions";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { PluginAccess } from "./plugin-access/PluginAccess";
 import {
@@ -20,7 +20,7 @@ const PLUGINS_PAGE_TABS = [
 
 export function ExtensionsPage() {
   const navigation = useNavigation();
-  const extensions = listBundledExtensions();
+  const extensions = listBundledExtensions().filter((extension) => !isCoreModuleId(extension.id));
   const { tab, review } = usePluginAccessState();
 
   // T-1771: Back on a review a link opened returns to the view that asked for it.

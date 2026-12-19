@@ -47,3 +47,11 @@ class InvalidFilterError(DataLayerError):
 
 class DataAccessDeniedError(DataLayerError):
     """Raised when a caller is not permitted to perform a cross-plugin data operation."""
+
+
+class BackendUnavailableError(DataLayerError):
+    """Raised when a configured swappable storage backend (e.g. Postgres) is unavailable."""
+
+
+class VersionIncompatibleError(DataLayerError):
+    """Raised when a plugin manifest's kernel version range is incompatible with Lens."""

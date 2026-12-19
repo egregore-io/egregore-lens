@@ -872,6 +872,7 @@ export function makeRailSection(ui: NexusUi) {
           waitingCount={waitingCount}
           subagents={subagents}
           lifecycleOp={lifecycleOp}
+          lifecycleTracker={ui.agentLifecycle}
           lifecycleDisplay={agentActionsDisabled ? null : lifecycleDisplay}
           operatorStopped={
             !agentActionsDisabled && lifecycleAvail.isOperatorStopped
@@ -1526,6 +1527,7 @@ type AgentRowProps = {
   compaction?: NexusCompactionEpisode | null;
   waitingCount?: number;
   subagents?: readonly NexusSubagent[];
+  lifecycleTracker?: NexusUi["agentLifecycle"];
   lifecycleOp?: AgentLifecycleOperation | null;
   lifecycleDisplay?: AgentLifecycleDisplay | null;
   operatorStopped?: boolean;
@@ -1626,6 +1628,7 @@ function areAgentRowPropsEqual(prev: AgentRowProps, next: AgentRowProps): boolea
     prev.compaction === next.compaction &&
     prev.waitingCount === next.waitingCount &&
     sameSubagents(prev.subagents, next.subagents) &&
+    prev.lifecycleTracker === next.lifecycleTracker &&
     prev.lifecycleOp === next.lifecycleOp &&
     sameLifecycleDisplay(prev.lifecycleDisplay, next.lifecycleDisplay) &&
     prev.operatorStopped === next.operatorStopped &&
@@ -1669,6 +1672,7 @@ const AgentRow = memo(function AgentRow({
   compaction: initialCompaction = null,
   waitingCount: initialWaitingCount = 0,
   subagents: initialSubagents = EMPTY_SUBAGENTS,
+  lifecycleTracker,
   lifecycleOp = null,
   lifecycleDisplay = null,
   operatorStopped: initialOperatorStopped = false,
@@ -2036,6 +2040,8 @@ const AgentRow = memo(function AgentRow({
                   }
                 : undefined
             }
+            onDismissFailure={lifecycleTracker && lifecycleOp?.phase === "failed"
+              ? () => lifecycleTracker.clearFailure(lifecycleOp, "dismissed") : undefined}
             onRestart={onRestart ? () => onRestart(member) : undefined}
             onStop={onStop ? () => onStop(member) : undefined}
             onResume={onResume ? () => onResume(member) : undefined}

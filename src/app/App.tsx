@@ -4,13 +4,13 @@ import { recordLensPerfMark } from "@/lib/perfMarks";
 import "@/ui/scaffolds";
 import "@/ui/workbench/views";
 import "@/ui/workbench/overlays/register";
-import "@/ui/extensions/bundled";
+import "@/app/bundledExtensions";
 import { WorkbenchShell } from "@/ui/workbench/chrome";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { currentWindowId, isPopoutWindowId } from "@/stores/workbench/windows/osWindows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
-import { ControlRequestsHost } from "@/ui/features/chat/ControlRequests";
+import { useControlRequests } from "@/stores/controlRequests/controlRequests";
 import { PhoneBannerProvider } from "@/ui/features/notifications/PhoneBanner";
 import { ToastHost } from "@/ui/features/notifications/ToastHost";
 import { useHookRequestPluginActivation } from "@/plugin/registerManifestPlugins";
@@ -20,6 +20,22 @@ import {
   createTauriPythonRuntime,
   type LensRuntimeContract,
 } from "@/runtime";
+
+const LazyControlRequestsHost = lazy(() =>
+  import("@/ui/features/chat/ControlRequests").then((m) => ({ default: m.ControlRequestsHost })),
+);
+
+function ControlRequestsHost() {
+  // T-1875: Keep chat control-request card UI & CSS out of cold boot unless
+  // at least one control request is actually active.
+  const requests = useControlRequests();
+  if (requests.length === 0) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyControlRequestsHost />
+    </Suspense>
+  );
+}
 
 const LazyTilingSmokeHarness = lazy(async () => {
   const [{ TilingSmokeHarness }, { createTestRuntime }] = await Promise.all([
@@ -84,10 +100,32 @@ function ColdOpenPerfMark() {
     coldOpenMarkRecorded = true;
     const emit = () => {
       const now = typeof performance !== "undefined" ? performance.now() : 0;
+      const nav =
+        typeof performance !== "undefined" && typeof performance.getEntriesByType === "function"
+          ? (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)
+          : undefined;
+      const firstPaint =
+        typeof performance !== "undefined" && typeof performance.getEntriesByType === "function"
+          ? performance
+              .getEntriesByType("paint")
+              .find((entry) => entry.name === "first-contentful-paint" || entry.name === "first-paint")
+          : undefined;
+      const entryStartMs =
+        typeof window !== "undefined"
+          ? (window as typeof window & { __lensEntryStartMs?: number }).__lensEntryStartMs
+          : undefined;
+      const roundMilliseconds = (v: number) => Math.round(Math.max(0, v) * 100) / 100;
       recordLensPerfMark("cold_open", now, {
         source: "app.mount",
         details: {
-          mountDeltaMs: Math.round(Math.max(0, now - APP_BOOT_START_MS) * 100) / 100,
+          mountDeltaMs: roundMilliseconds(now - APP_BOOT_START_MS),
+          bootStartMs: roundMilliseconds(APP_BOOT_START_MS),
+          ...(typeof entryStartMs === "number" ? { entryStartMs: roundMilliseconds(entryStartMs) } : {}),
+          ...(nav && Number.isFinite(nav.responseEnd) ? { navResponseEndMs: roundMilliseconds(nav.responseEnd) } : {}),
+          ...(nav && Number.isFinite(nav.domInteractive) ? { domInteractiveMs: roundMilliseconds(nav.domInteractive) } : {}),
+          ...(firstPaint && Number.isFinite(firstPaint.startTime)
+            ? { firstPaintMs: roundMilliseconds(firstPaint.startTime) }
+            : {}),
         },
       });
     };

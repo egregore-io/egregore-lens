@@ -202,6 +202,16 @@ test("main.cjs PythonBridge permanently blocks renderer invoke restarts and iden
     "./browserGuestSecurity.cjs": { installBrowserGuestSecurity() {} },
     "./terminalPtyHost.cjs": { createTerminalPtyHost: () => ({}) },
     "./exportSlidesPdf.cjs": { exportSlidesPdf: () => ({}) },
+    "./nexusSupervisor.cjs": {
+      createNexusSupervisor: () => ({
+        start: async () => ({ state: "disabled", ownership: "none" }),
+        stop: async () => ({ forced: false, alreadyExited: true }),
+        restart: async () => ({ state: "disabled", ownership: "none" }),
+        checkHealth: async () => ({ state: "disabled", ownership: "none" }),
+        isRunning: () => false,
+        getStatus: () => ({ state: "disabled", ownership: "none" }),
+      }),
+    },
     "node:child_process": {
       spawn() {
         const child = new FakeChild();

@@ -25,7 +25,7 @@ _EMBED_BATCH_SIZE = 8
 _MAX_EMBED_BATCH_SIZE = 32
 _DEFAULT_WORKER_TIMEOUT_S = 30.0
 _DEFAULT_WORKER_STARTUP_TIMEOUT_S = 45.0
-_DEFAULT_WORKER_IDLE_SHUTDOWN_S = 60.0
+_DEFAULT_WORKER_IDLE_SHUTDOWN_S = 15.0
 _WORKER_SCRIPT = Path(__file__).with_name("onnx_embed_worker.py")
 
 
@@ -269,12 +269,12 @@ class _PersistentOnnxWorker:
     def _on_idle_timeout(self) -> None:
         with self._lock:
             self._idle_timer = None
-            self._close_locked()
+            self._close_locked(reason="idle_timeout")
 
     def _ensure_started(self) -> subprocess.Popen[bytes]:
         if self._proc is not None and self._proc.poll() is None:
             return self._proc
-        self._close_locked()
+        self._close_locked(reason="restart_dead_worker")
         startup_timeout = _worker_timeout_s(
             "LENS_LOG_EMBEDDING_STARTUP_TIMEOUT_S",
             _DEFAULT_WORKER_STARTUP_TIMEOUT_S,
@@ -340,12 +340,13 @@ class _PersistentOnnxWorker:
                 self._arm_idle_timer_locked()
         return out
 
-    def _close_locked(self) -> None:
+    def _close_locked(self, reason: str = "close") -> bool:
         self._cancel_idle_timer_locked()
         proc = self._proc
         self._proc = None
         if proc is None:
-            return
+            return False
+        pid = getattr(proc, "pid", None)
         try:
             if proc.stdin:
                 proc.stdin.close()
@@ -359,10 +360,24 @@ class _PersistentOnnxWorker:
                 proc.kill()
             except Exception:
                 pass
+        try:
+            from lens.trace_context import emit_lens_nexus_event
 
-    def close(self) -> None:
+            emit_lens_nexus_event(
+                event="lens.memory.onnx_worker_closed",
+                summary=f"Closed persistent ONNX embed worker (pid={pid}, reason={reason})",
+                level="info",
+                component="lens.memory",
+                outcome="ok",
+                data={"pid": pid, "reason": reason},
+            )
+        except Exception:
+            pass
+        return True
+
+    def close(self, reason: str = "close") -> bool:
         with self._lock:
-            self._close_locked()
+            return self._close_locked(reason=reason)
 
 
 _WORKERS: dict[tuple[str, str], _PersistentOnnxWorker] = {}
@@ -377,6 +392,17 @@ def _get_worker(python_bin: str, snapshot_dir: Path) -> _PersistentOnnxWorker:
             worker = _PersistentOnnxWorker(python_bin, snapshot_dir)
             _WORKERS[key] = worker
         return worker
+
+
+def close_onnx_workers(reason: str = "explicit") -> int:
+    """Close any idle/active persistent ONNX embed workers to release ~165 MB PSS immediately (T-1874)."""
+    with _WORKERS_LOCK:
+        workers = list(_WORKERS.values())
+    closed = 0
+    for worker in workers:
+        if worker._proc is not None and worker.close(reason=reason):
+            closed += 1
+    return closed
 
 
 class LocalOnnxBgeSmallProvider:

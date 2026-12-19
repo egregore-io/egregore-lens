@@ -355,7 +355,7 @@ async def generate_session_title(
         return _meta_to_model(body.session_id, meta)
 
     _write_session_ui_title(body.session_id, title, "semantic")
-    logger.info("[session-title] generated %s -> %r", body.session_id, title)
+    logger.info("[session-title] generated for %s (chars=%d)", body.session_id, len(title))
     return _meta_to_model(body.session_id, meta)
 
 

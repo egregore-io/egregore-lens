@@ -29,6 +29,8 @@ import {
   assertPluginNamespaceUnique,
   assertSurfaceDeclaresHeaderInset,
 } from "@/ui/workbench/contracts/conformanceGate";
+import { registerWorkspaceTicketsView } from "@/plugin/workspaceTicketsDoor";
+import { registerSettingsContribution } from "@/ui/features/app-pages/settings/settingsContribution";
 import { assertSurfaceHeaderDeclaration } from "./surfaceHeaderDescriptor";
 
 const extensionRegistry = new Map<string, RegisteredExtension>();
@@ -158,6 +160,8 @@ export function registerBundledExtension(
     ports: {},
     projectIntegrations: projectIntegrations.registry,
     rail: rail.registry,
+    registerSettings: registerSettingsContribution,
+    registerWorkspaceTicketsView,
     surfaces: surfacesRegistry,
     toasts: toasts.registry,
     views: views.registry,

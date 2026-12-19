@@ -10,11 +10,18 @@ import contextlib
 import os
 import threading
 from pathlib import Path
-from typing import Any, Generic, Iterator, TypeVar
+from typing import Any, Callable, Generic, Iterator, TypeVar
 
+from lens.plugin.data.backend import StorageBackend, create_storage_backend
 from lens.plugin.data.declarations import (
+    FileDecl,
+    LENS_KERNEL_VERSION,
     PluginDataDeclaration,
+    RetentionClass,
+    SharedAccess,
+    StorageClass,
     StoreDecl,
+    kernel_store_id,
     plugin_store_id,
 )
 from lens.plugin.data.engine import SQLiteDataEngine, _StoreRuntimeMeta
@@ -33,11 +40,33 @@ from lens.plugin.data.models import (
     LensExtension,
     LensLink,
     LensRecord,
+    RegisteredCollectionInfo,
+    RegisteredFileInfo,
     RegisteredStoreInfo,
+    RetentionPruneReport,
     SearchHit,
     StoreCheckReport,
+    VectorHit,
 )
 from lens.plugin.data.query import ExtFilter, Filter, OrderBy, where_ext
+
+# Lazy structured-event emitter (see engine.py).
+emit_lens_nexus_event: Any = None
+
+
+def _emit_api_event(**kwargs: Any) -> None:
+    fn = emit_lens_nexus_event
+    if fn is None:
+        try:
+            from lens.trace_context import emit_lens_nexus_event as _real
+
+            fn = _real
+        except Exception:
+            return
+    try:
+        fn(**kwargs)
+    except Exception:
+        pass
 
 T = TypeVar("T", bound=LensDataModel)
 E = TypeVar("E", bound=LensExtension)
@@ -82,8 +111,25 @@ def _resolve_store_slug(
     )
 
 
+def _deny_access(caller_plugin: str, store_id: str, collection: str, mode: str, message: str) -> None:
+    _emit_api_event(
+        component="lens.plugin.data",
+        event="data.access_denied",
+        level="warn",
+        outcome="refused",
+        summary=message,
+        data={
+            "caller_plugin": caller_plugin,
+            "store_id": store_id,
+            "collection": collection,
+            "mode": mode,
+        },
+    )
+    raise DataAccessDeniedError(message)
+
+
 def _check_access(
-    engine: SQLiteDataEngine,
+    engine: StorageBackend,
     meta: _StoreRuntimeMeta,
     *,
     caller_plugin: str,
@@ -93,8 +139,12 @@ def _check_access(
     if caller_plugin == meta.owner_plugin or caller_plugin == "lens.core":
         return
     if engine.is_grant_denied(caller_plugin, meta.store_id, mode):
-        raise DataAccessDeniedError(
-            f'plugin "{caller_plugin}" is denied {mode} access to "{meta.store_id}"'
+        _deny_access(
+            caller_plugin,
+            meta.store_id,
+            collection,
+            mode,
+            f'plugin "{caller_plugin}" is denied {mode} access to "{meta.store_id}"',
         )
     if mode == "write":
         decl = meta.collections.get(collection)
@@ -104,15 +154,21 @@ def _check_access(
             )
         if meta.owner_plugin == "core":
             if decl.writable_by is None or caller_plugin not in decl.writable_by:
-                raise DataAccessDeniedError(
-                    f'plugin "{caller_plugin}" cannot write to kernel store '
-                    f'"{meta.store_id}.{collection}"'
+                _deny_access(
+                    caller_plugin,
+                    meta.store_id,
+                    collection,
+                    mode,
+                    f'plugin "{caller_plugin}" cannot write to kernel store "{meta.store_id}.{collection}"',
                 )
         elif decl.writable_by is not None:
             if "*" not in decl.writable_by and caller_plugin not in decl.writable_by:
-                raise DataAccessDeniedError(
-                    f'plugin "{caller_plugin}" is not listed in writableBy for '
-                    f'"{meta.store_id}.{collection}"'
+                _deny_access(
+                    caller_plugin,
+                    meta.store_id,
+                    collection,
+                    mode,
+                    f'plugin "{caller_plugin}" is not listed in writableBy for "{meta.store_id}.{collection}"',
                 )
 
 
@@ -350,6 +406,192 @@ class CollectionHandle(Generic[T]):
         if deleted:
             self._audit_if_cross_plugin("delete", [entity_id])
         return deleted
+
+
+    def upsert_vector(
+        self,
+        entity_id: str,
+        vector: list[float] | tuple[float, ...],
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        _check_access(
+            self._engine,
+            self._meta,
+            caller_plugin=self._caller_plugin,
+            collection=self._collection,
+            mode="write",
+        )
+        self._engine.upsert_vector(
+            self._meta.store_id,
+            self._collection,
+            entity_id,
+            vector,
+            metadata=metadata,
+            conn=self._conn,
+        )
+        self._audit_if_cross_plugin("vector.upsert", [entity_id])
+
+    def delete_vector(self, entity_id: str) -> bool:
+        _check_access(
+            self._engine,
+            self._meta,
+            caller_plugin=self._caller_plugin,
+            collection=self._collection,
+            mode="write",
+        )
+        deleted = self._engine.delete_vector(
+            self._meta.store_id,
+            self._collection,
+            entity_id,
+            conn=self._conn,
+        )
+        self._audit_if_cross_plugin("vector.delete", [entity_id] if deleted else [])
+        return deleted
+
+    def search_vectors(
+        self,
+        query_vector: list[float] | tuple[float, ...],
+        *,
+        limit: int = 10,
+        min_score: float = -1.0,
+    ) -> list[VectorHit]:
+        _check_access(
+            self._engine,
+            self._meta,
+            caller_plugin=self._caller_plugin,
+            collection=self._collection,
+            mode="read",
+        )
+        hits = self._engine.query_vectors(
+            self._meta.store_id,
+            self._collection,
+            query_vector,
+            limit=limit,
+            min_score=min_score,
+            conn=self._conn,
+        )
+        self._audit_if_cross_plugin("vector.search", [h.id for h in hits[:25]])
+        return hits
+
+
+class RelationalStoreHandle:
+    """Host-managed relational door for declared plugin/core stores (T-1896).
+
+    Plugins and domains never import ``sqlite3`` or construct ``.db`` paths;
+    all connections, ownership checks, read-only enforcement, permissions,
+    auditing, and migration version recording flow through ``StorageBackend``.
+    """
+
+    def __init__(
+        self,
+        engine: StorageBackend,
+        meta: _StoreRuntimeMeta,
+        *,
+        caller_plugin: str,
+        actor: str,
+    ) -> None:
+        self._engine = engine
+        self._meta = meta
+        self._caller_plugin = caller_plugin
+        self._actor = actor
+
+    @property
+    def store_id(self) -> str:
+        return self._meta.store_id
+
+    @property
+    def owner_plugin(self) -> str:
+        return self._meta.owner_plugin
+
+    @property
+    def schema_version(self) -> int:
+        return self._engine.get_store_meta(self._meta.store_id).schema_version
+
+    def exists(self) -> bool:
+        return self._engine.get_store_meta(self._meta.store_id).db_path.exists()
+
+    def stat_key(self) -> tuple[str, int, int] | None:
+        db_path = self._engine.get_store_meta(self._meta.store_id).db_path
+        try:
+            st = os.lstat(db_path)
+        except OSError:
+            return None
+        return (str(db_path), st.st_dev, st.st_ino)
+
+    def open(
+        self,
+        *,
+        mode: str = "rw",
+        timeout: float = 10.0,
+        isolation_level: str | None = None,
+        check_same_thread: bool = False,
+        synchronous: str | None = None,
+        journal_mode: str | None = "WAL",
+        create: bool = True,
+    ) -> Any:
+        return self._engine.open_relational_connection(
+            self._meta.store_id,
+            caller_plugin=self._caller_plugin,
+            actor=self._actor,
+            mode=mode,
+            timeout=timeout,
+            isolation_level=isolation_level,
+            check_same_thread=check_same_thread,
+            synchronous=synchronous,
+            journal_mode=journal_mode,
+            create=create,
+        )
+
+    @contextlib.contextmanager
+    def connect(
+        self,
+        *,
+        mode: str = "rw",
+        timeout: float = 10.0,
+        isolation_level: str | None = None,
+        check_same_thread: bool = False,
+        synchronous: str | None = None,
+        journal_mode: str | None = "WAL",
+        create: bool = True,
+    ) -> Iterator[Any]:
+        conn = self.open(
+            mode=mode,
+            timeout=timeout,
+            isolation_level=isolation_level,
+            check_same_thread=check_same_thread,
+            synchronous=synchronous,
+            journal_mode=journal_mode,
+            create=create,
+        )
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def migrate(self, target_version: int, migrate_fn: Callable[[Any], None]) -> bool:
+        """Run ``migrate_fn(conn)`` inside an immediate write transaction when
+        ``schema_version < target_version``, then update the Storage Registry."""
+        if target_version < 1:
+            raise DataLayerError("target_version must be >= 1")
+        current = self.schema_version
+        if current >= target_version:
+            return False
+        with self.connect(mode="rw", isolation_level=None) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                migrate_fn(conn)
+                conn.execute("COMMIT")
+            except BaseException:
+                if getattr(conn, "in_transaction", False):
+                    conn.execute("ROLLBACK")
+                raise
+        self._engine.record_relational_migration(
+            self._meta.store_id,
+            schema_version=target_version,
+            owner_plugin=self._caller_plugin,
+        )
+        return True
 
 
 class KVHandle:
@@ -955,16 +1197,55 @@ class PluginDataAPI:
             actor=self._actor,
         )
 
+    def relational(self, store: str | None = None, *, store_id: str | None = None) -> RelationalStoreHandle:
+        """Open a host-managed relational handle for a declared store (T-1896)."""
+        meta = (
+            self._engine.get_store_meta(store_id)
+            if store_id
+            else _resolve_store_slug(self._engine, self._plugin_id, store)
+        )
+        return RelationalStoreHandle(
+            self._engine,
+            meta,
+            caller_plugin=self._plugin_id,
+            actor=self._actor,
+        )
+
     def stores(self) -> list[RegisteredStoreInfo]:
         return self._layer.list_stores(owner_plugin=self._plugin_id)
 
+    def files(self) -> list[RegisteredFileInfo]:
+        return self._layer.list_files(owner_plugin=self._plugin_id)
+
 
 class DataLayer:
-    """Host-level C24 Data Layer coordinator (backed by ``SQLiteDataEngine``)."""
+    """Host-level C24 / T-1896 Data Layer coordinator over a swappable ``StorageBackend``."""
 
-    def __init__(self, data_root: Path | None = None) -> None:
+    def __init__(
+        self,
+        data_root: Path | None = None,
+        *,
+        backend: StorageBackend | None = None,
+        backend_kind: str | None = None,
+        dsn: str | None = None,
+    ) -> None:
         self._data_root = (data_root or _default_data_root()).expanduser()
-        self._engine = SQLiteDataEngine(self._data_root)
+        self._engine: StorageBackend = (
+            backend
+            if backend is not None
+            else create_storage_backend(self._data_root, backend=backend_kind, dsn=dsn)
+        )
+
+    @property
+    def backend_kind(self) -> str:
+        return self._engine.backend_kind
+
+    def adopt_legacy_stores_at_startup(self) -> dict[str, str]:
+        """Adopt pre-T-1896 plugin SQLite files ONCE at startup before stores open (T-1896 r3)."""
+        fn = getattr(self._engine, "adopt_legacy_stores_at_startup", None)
+        if callable(fn):
+            return fn()
+        return {}
 
     def register_manifest_data(self, decl: PluginDataDeclaration) -> list[RegisteredStoreInfo]:
         registered: list[RegisteredStoreInfo] = []
@@ -973,8 +1254,11 @@ class DataLayer:
                 decl.plugin_id,
                 store,
                 decl.manifest_hash,
+                kernel_range=decl.kernel_range,
             )
             registered.append(info)
+        for file_decl in decl.files:
+            self._engine.register_file(decl.plugin_id, file_decl)
         for ext in decl.extensions:
             if not ext.index_paths:
                 continue
@@ -1000,17 +1284,137 @@ class DataLayer:
         self,
         store: StoreDecl,
         manifest_hash: str = "kernel-v1",
+        *,
+        path_override: Path | None = None,
     ) -> RegisteredStoreInfo:
-        return self._engine.register_store("core", store, manifest_hash)
+        return self._engine.register_store(
+            "core",
+            store,
+            manifest_hash,
+            path_override=path_override,
+        )
+
+    def register_relational_store(
+        self,
+        owner_plugin: str,
+        slug: str,
+        *,
+        tables: tuple[str, ...] | list[str],
+        durability: str = "product",
+        storage_class: StorageClass = "durable",
+        retention: RetentionClass = "keep",
+        shared_access: SharedAccess = "none",
+        schema_version: int = 1,
+        path_override: Path | None = None,
+        manifest_hash: str = "relational-v1",
+        kernel_range: str = "",
+    ) -> RegisteredStoreInfo:
+        sid = kernel_store_id(slug) if owner_plugin == "core" else plugin_store_id(owner_plugin, slug)
+        decl = StoreDecl(
+            slug=slug,
+            store_id=sid,
+            durability=durability,  # type: ignore[arg-type]
+            collections=(),
+            exports=(),
+            storage_class=storage_class,
+            retention=retention,
+            schema_version=schema_version,
+            shared_access=shared_access,
+            tables=tuple(tables),
+        )
+        return self._engine.register_store(
+            owner_plugin,
+            decl,
+            manifest_hash,
+            kernel_range=kernel_range,
+            path_override=path_override,
+        )
+
+    def relational(
+        self,
+        store_id: str,
+        *,
+        caller_plugin: str = "lens.core",
+        actor: str = "system",
+    ) -> RelationalStoreHandle:
+        meta = self._engine.get_store_meta(store_id)
+        return RelationalStoreHandle(
+            self._engine,
+            meta,
+            caller_plugin=caller_plugin,
+            actor=actor,
+        )
+
+    def open_external_readonly(
+        self,
+        db_path: Path,
+        *,
+        caller_plugin: str = "lens.core",
+        actor: str = "system",
+        reason: str = "external_read",
+        timeout: float = 2.0,
+    ) -> Any:
+        return self._engine.open_external_readonly(
+            db_path,
+            caller_plugin=caller_plugin,
+            actor=actor,
+            reason=reason,
+            timeout=timeout,
+        )
+
+    def open_external_connection(
+        self,
+        db_path: Path | str,
+        *,
+        caller_plugin: str = "lens.core",
+        actor: str = "system",
+        reason: str = "external_access",
+        mode: str = "ro",
+        timeout: float = 2.0,
+        isolation_level: str | None = "",
+        check_same_thread: bool = False,
+    ) -> Any:
+        return self._engine.open_external_connection(
+            db_path,
+            caller_plugin=caller_plugin,
+            actor=actor,
+            reason=reason,
+            mode=mode,
+            timeout=timeout,
+            isolation_level=isolation_level,
+            check_same_thread=check_same_thread,
+        )
 
     def set_plugin_state(self, plugin_id: str, state: str) -> None:
         self._engine.set_plugin_state(plugin_id, state)
+
+    def reconcile_kernel_version(self, kernel_version: str = LENS_KERNEL_VERSION) -> list[str]:
+        return self._engine.reconcile_kernel_version(kernel_version)
 
     def for_plugin(self, plugin_id: str, *, actor: str | None = None) -> PluginDataAPI:
         return PluginDataAPI(self, plugin_id, actor=actor)
 
     def list_stores(self, *, owner_plugin: str | None = None) -> list[RegisteredStoreInfo]:
         return self._engine.list_stores(owner_plugin=owner_plugin)
+
+    def list_collections(
+        self,
+        *,
+        store_id: str | None = None,
+        owner_plugin: str | None = None,
+    ) -> list[RegisteredCollectionInfo]:
+        return self._engine.list_collections(store_id=store_id, owner_plugin=owner_plugin)
+
+    def list_files(self, *, owner_plugin: str | None = None) -> list[RegisteredFileInfo]:
+        return self._engine.list_files(owner_plugin=owner_plugin)
+
+    def prune_retention(
+        self,
+        *,
+        now_s: float | None = None,
+        batch_size: int = 250,
+    ) -> RetentionPruneReport:
+        return self._engine.prune_retention(now_s=now_s, batch_size=batch_size)
 
     def search(
         self,
@@ -1105,3 +1509,126 @@ def open_headless_data_layer(data_root: Path | None = None) -> DataLayer:
     registry auditing — never raw SQLite.
     """
     return DataLayer(data_root or _default_data_root())
+
+
+def open_relational_handle(
+    *,
+    owner_plugin: str,
+    slug: str,
+    tables: tuple[str, ...] | list[str] = (),
+    durability: str = "product",
+    storage_class: StorageClass = "durable",
+    retention: RetentionClass = "keep",
+    shared_access: SharedAccess = "none",
+    schema_version: int = 1,
+    host_data: PluginDataAPI | None = None,
+    path_override: Path | None = None,
+    data_root: Path | None = None,
+) -> RelationalStoreHandle:
+    """Return a managed :class:`RelationalStoreHandle` backed by ``BackendHost.data``
+    or the process-shared :class:`DataLayer` registry (T-1896).
+
+    When ``host_data`` is provided (normal plugin runtime), this opens the
+    manifest-declared store directly via ``host.data.relational(slug)``.
+    When ``path_override`` is provided (core/domain stores or standalone tests
+    with explicit paths), the store is registered in ``lens.kernel.registry.db``
+    under ``owner_plugin`` without clobbering concurrent test paths.
+    """
+    if host_data is not None:
+        return host_data.relational(slug)
+    import hashlib
+
+    layer = default_data_layer(data_root)
+    resolved_override = path_override.expanduser() if path_override is not None else None
+    effective_slug = slug
+    base_sid = (
+        kernel_store_id(slug)
+        if owner_plugin == "core"
+        else plugin_store_id(owner_plugin, slug)
+    )
+    if resolved_override is not None:
+        try:
+            existing = layer._engine.get_store_meta(base_sid)
+        except StoreNotFoundError:
+            existing = None
+        if existing is not None and existing.db_path == resolved_override:
+            caller = "lens.core" if owner_plugin == "core" else owner_plugin
+            return layer.relational(base_sid, caller_plugin=caller, actor=caller)
+        if existing is not None and existing.db_path != resolved_override:
+            digest = hashlib.sha256(str(resolved_override).encode("utf-8")).hexdigest()[:8]
+            effective_slug = f"{slug[:22]}-{digest}"
+            alt_sid = (
+                kernel_store_id(effective_slug)
+                if owner_plugin == "core"
+                else plugin_store_id(owner_plugin, effective_slug)
+            )
+            try:
+                alt_existing = layer._engine.get_store_meta(alt_sid)
+            except StoreNotFoundError:
+                alt_existing = None
+            if alt_existing is not None and alt_existing.db_path == resolved_override:
+                caller = "lens.core" if owner_plugin == "core" else owner_plugin
+                return layer.relational(alt_sid, caller_plugin=caller, actor=caller)
+    else:
+        try:
+            existing = layer._engine.get_store_meta(base_sid)
+        except StoreNotFoundError:
+            existing = None
+        if existing is not None:
+            caller = "lens.core" if owner_plugin == "core" else owner_plugin
+            return layer.relational(base_sid, caller_plugin=caller, actor=caller)
+    info = layer.register_relational_store(
+        owner_plugin,
+        effective_slug,
+        tables=tables,
+        durability=durability,
+        storage_class=storage_class,
+        retention=retention,
+        shared_access=shared_access,
+        schema_version=schema_version,
+        path_override=resolved_override,
+    )
+    caller = "lens.core" if owner_plugin == "core" else owner_plugin
+    return layer.relational(info.store_id, caller_plugin=caller, actor=caller)
+
+
+def open_external_sqlite(
+    db_path: Path | str,
+    *,
+    caller_plugin: str = "lens.core",
+    reason: str = "external_read",
+    mode: str = "ro",
+    timeout: float = 2.0,
+    isolation_level: str | None = "",
+    check_same_thread: bool = False,
+) -> Any:
+    """Open an external SQLite database (outside Lens's managed stores) through
+    the host Data Layer engine."""
+    return default_data_layer().open_external_connection(
+        db_path,
+        caller_plugin=caller_plugin,
+        actor=caller_plugin,
+        reason=reason,
+        mode=mode,
+        timeout=timeout,
+        isolation_level=isolation_level,
+        check_same_thread=check_same_thread,
+    )
+
+
+def open_memory_sqlite(
+    *,
+    caller_plugin: str = "lens.core",
+    reason: str = "in_memory",
+    isolation_level: str | None = "",
+    check_same_thread: bool = False,
+) -> Any:
+    """Open an in-memory SQLite connection through the host Data Layer engine."""
+    return open_external_sqlite(
+        ":memory:",
+        caller_plugin=caller_plugin,
+        reason=reason,
+        mode="rw",
+        isolation_level=isolation_level,
+        check_same_thread=check_same_thread,
+    )

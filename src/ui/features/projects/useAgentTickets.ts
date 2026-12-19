@@ -1,10 +1,10 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   actionColumnOf,
-  actionItemKind,
-  isActionItemOpen,
+  itemKind as actionItemKind,
+  isOpen as isActionItemOpen,
   useActionColumnScopes,
-} from "@/ui/extensions/host";
+} from "@/stores/actionColumns";
 import { useBundledBoardIntegration } from "./bundledBoard";
 
 const empty = () => undefined;

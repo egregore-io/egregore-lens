@@ -72,6 +72,39 @@ export type LensWindowInbox = {
   savedLayout?: string;
 };
 
+export type LensNexusSupervisorStatus = {
+  state:
+    | "idle"
+    | "starting"
+    | "healthy"
+    | "unhealthy"
+    | "restarting"
+    | "failed"
+    | "version_mismatch"
+    | "unbundled"
+    | "disabled"
+    | "stopped";
+  ownership: "none" | "adopted" | "supervised";
+  nexusHome: string;
+  bundleDir: string | null;
+  binaryPath: string | null;
+  lensVersion: string | null;
+  nexusVersion: string | null;
+  expectedNexusVersion: string | null;
+  pid: number | null;
+  daemonBootId: string | null;
+  restartCount: number;
+  consecutiveFailures: number;
+  lastError: string | null;
+  restartRefused?: "adopted_external_service";
+  lastHealth: {
+    ok: boolean;
+    checkedAt: string;
+    reason: string | null;
+  } | null;
+  logFilePath: string | null;
+};
+
 declare global {
   interface Window {
     lensElectron?: {
@@ -243,6 +276,11 @@ declare global {
         identity: string;
         surfaceId: string;
       }): Promise<void>;
+      /** T-1895: bundled, version-locked Nexus runtime supervision status and control. */
+      getNexusStatus?(): Promise<LensNexusSupervisorStatus>;
+      checkNexusHealth?(): Promise<LensNexusSupervisorStatus>;
+      restartNexus?(reason?: string): Promise<LensNexusSupervisorStatus>;
+      onNexusStatus?(callback: (status: LensNexusSupervisorStatus) => void): () => void;
     };
     /** Mounted browser webviews by `<pane id>:<tab id>` (one tab can be open in two panes). */
     lensBrowserWebviews?: Record<string, {

@@ -3,8 +3,7 @@ import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import {
   getOverlay,
   registerOverlay,
-  registerSettingsContribution,
-} from "@/ui/extensions/host";
+} from "@/ui/workbench/overlays/overlayRegistry";
 import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
 import {
   Activity,
@@ -15,10 +14,9 @@ import {
 } from "lucide-react";
 import type { ExtensionHost, ExtensionMeta } from "@/ports";
 
-import { registerPageComments } from "../project-wiki/pageComments";
+import { registerPageComments } from "../project-wiki/pageComments/mount";
 import { registerPageHistoryDoor } from "../project-wiki/pageSlots";
 import { registerPageComponents } from "../project-wiki/components/builtinComponents";
-import { ProjectsPreferencesSurface } from "./ProjectsPreferences";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function lazyComponent<C extends ComponentType<any>>(
@@ -33,6 +31,10 @@ function lazyComponent<C extends ComponentType<any>>(
     );
   };
 }
+
+const ProjectsPreferencesSurface = lazyComponent(() =>
+  import("./ProjectsPreferences").then((m) => ({ default: m.ProjectsPreferencesSurface })),
+);
 
 const ProjectDocumentSurface = lazyComponent(() =>
   import("../project-wiki/ProjectDocumentSurface").then((m) => ({ default: m.ProjectDocumentSurface })),
@@ -255,5 +257,5 @@ export function registerProjectsExtension(host: ExtensionHost): void {
     dataBoundary: { kind: "plugin" },
     render: { surfaceId: "extension:lens.projects:projects-preferences" },
   } as const;
-  registerSettingsContribution(preferences);
+  host.registerSettings(preferences);
 }

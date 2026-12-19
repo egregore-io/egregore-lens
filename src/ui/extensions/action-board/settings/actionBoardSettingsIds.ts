@@ -1,25 +1,20 @@
 import { openSettingsLink } from "@/ui/extensions/host";
-
-/** T-1768: Settings page ids, section keys and row ids (C15 deep links). */
-export const ACTION_BOARD_SETTINGS_PAGE = "plugin:lens.action-board:settings";
-export const JIRA_ROUTING_PAGE = "plugin:lens.action-board:jira-routing";
-
-export const BOARD_SECTIONS = { views: "views", jira: "jira", sync: "sync" } as const;
-export const ROUTING_SECTION = "routing";
-
-export const BOARD_ROWS = {
-  defaultView: "default-view",
-  groupBy: "group-by",
-  showArchived: "show-archived",
-  jiraConnections: "jira-connections",
-  boardSync: "board-sync",
-} as const;
-
-export const ROUTING_ROWS = {
-  connection: "jira-connection",
-  project: "jira-project",
-  statusMapping: "status-mapping",
-} as const;
+import {
+  ACTION_BOARD_SETTINGS_PAGE,
+  BOARD_ROWS,
+  BOARD_SECTIONS,
+  JIRA_ROUTING_PAGE,
+  ROUTING_ROWS,
+  ROUTING_SECTION,
+} from "./actionBoardSettingsConstants";
+export {
+  ACTION_BOARD_SETTINGS_PAGE,
+  BOARD_ROWS,
+  BOARD_SECTIONS,
+  JIRA_ROUTING_PAGE,
+  ROUTING_ROWS,
+  ROUTING_SECTION,
+} from "./actionBoardSettingsConstants";
 
 /** A project's Jira routing: Settings, the routing page, that project. */
 export function openJiraRouting(projectId: string, row: string = ROUTING_ROWS.connection): boolean {

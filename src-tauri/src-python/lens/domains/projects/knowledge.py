@@ -35,8 +35,25 @@ _STEPS = (
 
 @contextmanager
 def _snapshot(project_id, *, write=False):
-    uri = scaffold_cache.UI_CACHE_DB_PATH.absolute().as_uri() + ("?mode=rw" if write else "?mode=ro")
-    with closing(sqlite3.connect(uri, uri=True)) as db, db:
+    from lens.plugin.data import open_relational_handle
+
+    handle = open_relational_handle(
+        owner_plugin="core",
+        slug="ui-cache",
+        tables=("project_knowledge_aliases",),
+        durability="product",
+        storage_class="durable",
+        retention="keep",
+        path_override=scaffold_cache.UI_CACHE_DB_PATH,
+    )
+    with closing(
+        handle.open(
+            mode="rw" if write else "ro",
+            isolation_level="",
+            journal_mode=None,
+            create=False,
+        )
+    ) as db, db:
         db.create_function("coverage_binding", 3, coverage._binding, deterministic=True)
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         coverage._project(db, project_id)

@@ -6,6 +6,13 @@ import { createRuntimeSnapshotState, normalizeGatewayUrl, reduceRuntimeSnapshotS
 import { nextCompactionEpoch } from "./sessionStreamStore";
 import { clearCachedRuntimeSnapshot, writeCachedRuntimeSnapshot } from "./nexusStatusCache";
 
+// Only a newly accepted live frame proves recovery. Joining a watch or
+// replaying its cached state must never give old evidence a new timestamp.
+const arrivals = new WeakMap<object, number>();
+export function runtimeFrameArrival(runtime: object): number | undefined {
+  return arrivals.get(runtime);
+}
+
 export function useRuntimeSnapshot(
   ctx: Pick<PluginContext, "events" | "backend" | "fail">,
   binding: RuntimeReportBinding | undefined,
@@ -66,9 +73,13 @@ export function useRuntimeSnapshot(
     const accept = (event: unknown) => {
       if (!live || !event || typeof event !== "object") return;
       const value = event as Record<string, unknown>;
+      const observedAt = Date.now();
       setCurrent(previous => {
         const next = reduceRuntimeSnapshotState(previous?.owner === owner ? previous.state : initial, event);
         remember(next, value);
+        if (next.runtime && next.runtime !== previous?.state.runtime && !arrivals.has(next.runtime)) {
+          arrivals.set(next.runtime, observedAt);
+        }
         return { owner, state: next };
       });
     };

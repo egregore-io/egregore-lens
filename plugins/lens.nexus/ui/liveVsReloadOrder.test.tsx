@@ -1027,4 +1027,292 @@ describe("single conversation-order authority across live, reload, cache, and lo
       expect(orderConversationRows(perm).map((r) => r.messageId)).toEqual(["A", "B", "C"]);
     }
   });
+
+  it("10. transcript/proxy user prompt with PACT order never teleports above PACT predecessors or drifts below live assistant replies", () => {
+    const file = "f_t1891";
+    // Earlier PACT history row at index 0 whose `when` is skewed AFTER the user's transcript tsMs.
+    const earlierReplySkewed = makeRow({
+      key: "a_early",
+      messageId: "a_early",
+      rowSource: "pact",
+      mine: false,
+      author: "triage",
+      authorKind: "agent",
+      body: "Earlier answer",
+      when: 90_000,
+      pactOrder: { kind: "pact", fileIdentity: file, revision: 10, ordinal: 0 },
+      order: { kind: "pact", fileIdentity: file, revision: 10, ordinal: 0 },
+    });
+    const earlierPrompt = makeRow({
+      key: "u_prev",
+      messageId: "u_prev",
+      rowSource: "pact",
+      mine: true,
+      author: "owner",
+      authorKind: "human",
+      body: "Previous prompt",
+      when: 15_000,
+      pactOrder: { kind: "pact", fileIdentity: file, revision: 20, ordinal: 0 },
+      order: { kind: "pact", fileIdentity: file, revision: 20, ordinal: 0 },
+    });
+    // Current user message confirmed by transcript AND recorded in PACT rev 30.
+    const currentPrompt = makeRow({
+      key: "u_curr",
+      clientMessageId: "lens:nexus:triage:mxtp583d:qa5v9k8d",
+      messageId: "u_curr",
+      rowSource: "pact",
+      mine: true,
+      author: "owner",
+      authorKind: "human",
+      body: "Current prompt",
+      when: 20_000,
+      pactOrder: { kind: "pact", fileIdentity: file, revision: 30, ordinal: 0 },
+      order: { kind: "transcript", index: 12, tsMs: 20_000 },
+    });
+    // Live streaming assistant replies that have NOT been recorded in PACT yet
+    // (one undated `when: 0`, one same-ms `when: 20_000`).
+    const liveReply1 = makeRow({
+      key: "a_live_1",
+      messageId: "a_live_1",
+      rowSource: "live",
+      mine: false,
+      author: "triage",
+      authorKind: "agent",
+      body: "Live chunk 1",
+      when: 0,
+      order: { kind: "arrival", tsMs: 0 },
+    });
+    const liveReply2 = makeRow({
+      key: "a_live_2",
+      messageId: "a_live_2",
+      rowSource: "live",
+      mine: false,
+      author: "triage",
+      authorKind: "agent",
+      body: "Live chunk 2",
+      when: 20_000,
+      order: { kind: "arrival", tsMs: 20_000 },
+    });
+
+    const auditor = new SessionOrderAuditor();
+    const promptsOnlyOrder = orderConversationRows([earlierReplySkewed, earlierPrompt, currentPrompt]);
+    expect(promptsOnlyOrder.map((r) => r.key)).toEqual(["a_early", "u_prev", "u_curr"]);
+    auditor.observe(promptsOnlyOrder, { session: "s_claude_t1891", viewerId: "main", harness: "claude" });
+
+    const firstLiveReplyOrder = orderConversationRows([earlierReplySkewed, earlierPrompt, currentPrompt, liveReply1]);
+    expect(firstLiveReplyOrder.map((r) => r.key)).toEqual(["a_early", "u_prev", "u_curr", "a_live_1"]);
+    const firstLiveReplyMoves = auditor.observe(firstLiveReplyOrder, { session: "s_claude_t1891", viewerId: "main", harness: "claude" });
+    expect(firstLiveReplyMoves.every((e) => e.moved_by === 0)).toBe(true);
+
+    const secondLiveReplyOrder = orderConversationRows([earlierReplySkewed, earlierPrompt, currentPrompt, liveReply1, liveReply2]);
+    expect(secondLiveReplyOrder.map((r) => r.key)).toEqual(["a_early", "u_prev", "u_curr", "a_live_1", "a_live_2"]);
+    const secondLiveReplyMoves = auditor.observe(secondLiveReplyOrder, { session: "s_claude_t1891", viewerId: "main", harness: "claude" });
+    expect(secondLiveReplyMoves.every((e) => e.moved_by === 0)).toBe(true);
+  });
+
+  it("10b. liveReplyMatch never catches earlier non-PACT rows (headless reply A before prompt B; earlier channel agent message before proxy prompt)", () => {
+    // Counterexample (a): headless agy/Codex — prompt A (PACT), A's unrecorded reply (when 11s),
+    // prompt B (transcript + PACT, ts 20s) => must render [A, reply, B], NOT [A, B, reply].
+    const file = "f_headless";
+    const promptA = makeRow({
+      key: "u_a",
+      messageId: "u_a",
+      rowSource: "pact",
+      mine: true,
+      author: "owner",
+      authorKind: "human",
+      body: "Prompt A",
+      when: 10_000,
+      pactOrder: { kind: "pact", fileIdentity: file, revision: 10, ordinal: 0 },
+      order: { kind: "pact", fileIdentity: file, revision: 10, ordinal: 0 },
+    });
+    const replyAUnrecorded = makeRow({
+      key: "a_reply_unrecorded",
+      messageId: "a_reply_unrecorded",
+      rowSource: "live",
+      mine: false,
+      author: "codex",
+      authorKind: "agent",
+      body: "Unrecorded reply to A",
+      when: 11_000,
+      order: { kind: "arrival", tsMs: 11_000 },
+    });
+    const promptB = makeRow({
+      key: "u_b",
+      messageId: "u_b",
+      rowSource: "pact",
+      mine: true,
+      author: "owner",
+      authorKind: "human",
+      body: "Prompt B",
+      when: 20_000,
+      pactOrder: { kind: "pact", fileIdentity: file, revision: 20, ordinal: 0 },
+      order: { kind: "transcript", index: 2, tsMs: 20_000 },
+    });
+    expect(orderConversationRows([promptA, replyAUnrecorded, promptB]).map((r) => r.key)).toEqual([
+      "u_a",
+      "a_reply_unrecorded",
+      "u_b",
+    ]);
+
+    // Counterexample (b): channel — another agent's earlier non-PACT message (5s),
+    // followed by my proxy prompt (20s, carrying PACT order) => must render [other, prompt].
+    const otherAgentMsg = makeRow({
+      key: "ch_other",
+      messageId: "ch_other",
+      rowSource: "live",
+      mine: false,
+      author: "kernel",
+      authorKind: "agent",
+      body: "Earlier channel message from kernel",
+      when: 5_000,
+      order: { kind: "arrival", tsMs: 5_000 },
+    });
+    const myProxyPrompt = makeRow({
+      key: "ch_me",
+      messageId: "ch_me",
+      rowSource: "pact",
+      mine: true,
+      author: "owner",
+      authorKind: "human",
+      body: "My later proxy prompt",
+      when: 20_000,
+      pactOrder: { kind: "pact", fileIdentity: "f_chan", revision: 5, ordinal: 0 },
+      order: { kind: "proxy", index: 1, tsMs: 20_000 },
+    });
+    expect(orderConversationRows([otherAgentMsg, myProxyPrompt]).map((r) => r.key)).toEqual([
+      "ch_other",
+      "ch_me",
+    ]);
+  });
+
+  it("11. runtime.ts sessionConversationRows anchors tail live agy row via afterAnchors so it never splices backward above PACT history", () => {
+    const ui = new NexusUi({
+      backend: { invoke: async () => ({}) },
+      events: { on: () => () => {} },
+    } as never);
+    const authority: NexusSessionLaneAuthority = {
+      agentId: "a_timber",
+      sessionId: "s_timber",
+      gatewayUrl: "http://127.0.0.1:4100",
+    };
+    const key = ui.sessionLaneKey("Timber", authority);
+
+    // Saved PACT rows: prompt at 50s, committed reply at 60s (item_agy_2).
+    const saved1 = pactHookStreamRow(
+      1,
+      { kind: "user_input", data: { clientMessageId: "cm_agy_1", text: "PACT prompt 1" } },
+      50_000_000_000,
+    );
+    const saved2 = pactHookStreamRow(
+      2,
+      { kind: "text", data: { itemId: "item_agy_2", text: "PACT committed reply 2" } },
+      60_000_000_000,
+    );
+    // Live rows: item_agy_2 matches saved2 (setting lastMatchedKey), followed by an
+    // unmatched tail agy row whose step timestamp (55s) precedes saved2's PACT commit ts (60s),
+    // with NO subsequent matched live row (nextMatchedKey === null).
+    const liveMatched: NexusStreamRow = {
+      id: "live_m2",
+      messageId: "item_agy_2",
+      role: "agent",
+      text: "PACT committed reply 2",
+      when: 60_000,
+      settled: true,
+    };
+    const liveTail: NexusStreamRow = {
+      id: "live_tail_3",
+      messageId: "item_agy_3",
+      role: "agent",
+      text: "Live agy tail row",
+      when: 55_000,
+      settled: false,
+    };
+
+    ui.sessionStream.seed(key, [saved1, saved2, liveMatched, liveTail], true, 0, {
+      canonicalRowIds: [saved1.id!, saved2.id!],
+      canonicalContent: [saved1, saved2],
+      hasBefore: false,
+      hasAfter: false,
+      beforeCursor: null,
+      headRootId: "pact_t1803_file",
+      headRevision: 2,
+    });
+    ui.sessionStream.setFollowingHistory(key, false);
+
+    const projectedLive = ui.sessionConversationRows("Timber", "Owner", authority);
+    expect(projectedLive.map((r) => r.body)).toEqual([
+      "PACT prompt 1",
+      "PACT committed reply 2",
+      "Live agy tail row",
+    ]);
+    // Verify the real runtime.ts:7250 path stamped afterAnchors onto the tail live row.
+    const tailOrder = projectedLive[2]?.order;
+    expect(tailOrder?.kind).toBe("arrival");
+    if (tailOrder?.kind === "arrival") {
+      expect(tailOrder.afterAnchors).toEqual([projectedLive[1]!.key]);
+    }
+
+    // When PACT catches up with live_tail at revision 3, zero order movement occurs.
+    const auditor = new SessionOrderAuditor();
+    auditor.observe(projectedLive, { session: "s_agy_tail", viewerId: "main:s_timber", harness: "agy" });
+    const saved3 = pactHookStreamRow(
+      3,
+      { kind: "text", data: { itemId: "item_agy_3", text: "Live agy tail row" } },
+      65_000_000_000,
+    );
+    ui.sessionStream.seed(key, [saved1, saved2, saved3], false, 1, {
+      canonicalRowIds: [saved1.id!, saved2.id!, saved3.id!],
+      canonicalContent: [saved1, saved2, saved3],
+      hasBefore: false,
+      hasAfter: false,
+      beforeCursor: null,
+      headRootId: "pact_t1803_file",
+      headRevision: 3,
+    });
+    const projectedPact = ui.sessionConversationRows("Timber", "Owner", authority);
+    expect(projectedPact.map((r) => r.body)).toEqual([
+      "PACT prompt 1",
+      "PACT committed reply 2",
+      "Live agy tail row",
+    ]);
+    const events = auditor.observe(projectedPact, {
+      session: "s_agy_tail",
+      viewerId: "main:s_timber",
+      harness: "agy",
+    });
+    expect(events.every((e) => e.moved_by === 0)).toBe(true);
+  });
+
+  it("12. SessionOrderAuditor ignores stale-epoch window trims and isolates concurrent viewers for the same session", () => {
+    const file = "f_win";
+    const mkPact = (n: number) =>
+      makeRow({
+        key: `r_${n}`,
+        messageId: `m_${n}`,
+        rowSource: "pact",
+        body: `Row ${n}`,
+        when: 1000 + n * 10,
+        pactOrder: { kind: "pact", fileIdentity: file, revision: n, ordinal: 0 },
+        order: { kind: "pact", fileIdentity: file, revision: n, ordinal: 0 },
+      });
+    const fullWindow = Array.from({ length: 40 }, (_, i) => mkPact(i + 1));
+    const tailWindow = fullWindow.slice(25); // 15 tail rows (indices 0..14)
+
+    const auditor = new SessionOrderAuditor();
+    // 1. Single viewer trims from 40 rows to 15 tail rows, then expands back to 40 rows:
+    //    older rows r_1..r_25 were absent during the tail epoch and must NOT cause phantom moves.
+    auditor.observe(fullWindow, { session: "s_win", viewerId: "main", harness: "agy" });
+    const evTrim = auditor.observe(tailWindow, { session: "s_win", viewerId: "main", harness: "agy" });
+    const evExpand = auditor.observe(fullWindow, { session: "s_win", viewerId: "main", harness: "agy" });
+    expect(evTrim.filter((e) => e.moved_by !== 0)).toHaveLength(0);
+    expect(evExpand.filter((e) => e.moved_by !== 0)).toHaveLength(0);
+
+    // 2. Concurrent second viewer (e.g. Peek card or split pane) alternating with main pane on same session:
+    auditor.observe(tailWindow, { session: "s_win", viewerId: "peek", harness: "agy" });
+    const evMainAfterPeek = auditor.observe(fullWindow, { session: "s_win", viewerId: "main", harness: "agy" });
+    const evPeekAfterMain = auditor.observe(tailWindow, { session: "s_win", viewerId: "peek", harness: "agy" });
+    expect(evMainAfterPeek.filter((e) => e.moved_by !== 0)).toHaveLength(0);
+    expect(evPeekAfterMain.filter((e) => e.moved_by !== 0)).toHaveLength(0);
+  });
 });

@@ -179,7 +179,15 @@ def _parse_iso_or_rel_to_ms(raw: str | None) -> int | None:
 
 
 def _open_readonly(db_path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+    from lens.plugin.data import open_external_sqlite
+
+    conn = open_external_sqlite(
+        db_path,
+        caller_plugin="lens.core",
+        reason="nexus_logs_db_read",
+        mode="ro",
+        timeout=2.0,
+    )
     conn.row_factory = sqlite3.Row
     return conn
 

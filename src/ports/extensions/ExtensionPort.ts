@@ -26,6 +26,7 @@ import type {
   ProjectDetail,
   ProjectMeta,
 } from "@/runtime/types/projects";
+import type { SettingsContribution } from "@/ui/features/app-pages/settings/settingsContribution";
 import type {
   PresentationMark,
   ProjectIntegrationContribution,
@@ -380,6 +381,8 @@ export type ExtensionHost = {
   ports: ExtensionPorts;
   projectIntegrations: ProjectIntegrationRegistry;
   rail: ExtensionRailRegistry;
+  registerSettings: (contribution: SettingsContribution) => SettingsContribution;
+  registerWorkspaceTicketsView?: (Component: ComponentType) => () => void;
   surfaces: ExtensionSurfaceRegistry;
   toasts: ExtensionToastRegistry;
   views: ExtensionViewRegistry;

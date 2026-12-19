@@ -49,15 +49,41 @@ export function toast(input: {
   onExpire?: () => void;
   durationMs?: number;
 }): string {
+  const kind = input.kind ?? "info";
+  const durationMs = input.durationMs ?? DEFAULT_DURATION_MS;
+  // Deduplicate identical active non-actionable toasts (e.g. repeated error
+  // banners) by refreshing the existing entry's expiry timer instead of stacking
+  // duplicate inline notices.
+  if (!input.actionLabel && !input.onAction && !input.onExpire) {
+    const existing = entries.find(
+      (item) =>
+        item.kind === kind &&
+        item.message === input.message &&
+        !item.actionLabel &&
+        !item.onAction &&
+        !item.onExpire,
+    );
+    if (existing) {
+      const prevTimer = expiryTimers.get(existing.id);
+      if (prevTimer !== undefined) clearTimeout(prevTimer);
+      expiryTimers.set(
+        existing.id,
+        setTimeout(() => {
+          removeEntry(existing.id);
+        }, durationMs),
+      );
+      return existing.id;
+    }
+  }
   const id = `toast-${(nextId += 1)}`;
   const entry: ToastEntry = {
     id,
-    kind: input.kind ?? "info",
+    kind,
     message: input.message,
     actionLabel: input.actionLabel,
     onAction: input.onAction,
     onExpire: input.onExpire,
-    durationMs: input.durationMs ?? DEFAULT_DURATION_MS,
+    durationMs,
   };
   entries = [...entries, entry];
   emit();

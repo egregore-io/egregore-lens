@@ -1,5 +1,7 @@
 # Lens Contracts — the registry
 
+[T-1864 · Lifecycle failures](nexus-python-client-boundary.md#operator-runtime-lifecycle-t-795) surface failed commands even on successful status reads.
+
 T-1756 · [Mobile workbench](mobile-workbench.md) owns the in-flow phone Needs you strip and sheet selection.
 [Phone agent ordering](./mobile-workbench.md#phone-agent-switcher-t-1817) uses receipt-free Gateway DM times.
 [T-1739 · Shared peek protocol](./shared-peek-protocol.md) defines the single peek host frame, `contributes.peeks` registration, described and custom body modes, and T-1740 scoped themes (18-check contract).
@@ -321,6 +323,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-12-19 — T-1897 [C26](./durable-harness-queue.md) retires stale dispatch mirrors on exact Nexus delivery evidence.
 - 2026-12-16 — T-1561 adds [C47 design runs](./mockups-pane.md#design-runs-r--t-1561): a validated, versioned run manifest (R1–R2), atomic publication into immutable revision folders (R3), review binding per board file (R4) and the legacy folder fallback (R5).
 - 2026-12-14 — T-1138 covers [first visit and creation](./project-workspace-links.md#first-visit-and-creation-t-1138), [center themes](./project-workspace-links.md#center-themes-t-1138), [agent launch and channel actions](./project-runtime-link-port.md), [Float placement](./surface-frame.md) and [C40 agent filtering](./comment-threads-ui.md#project-agent-filter-t-1138).
 - 2026-12-14 — T-1138 adds [C45 project pages and history](./nerve-center.md#t-1138-page-commands-and-templates), [C39 page anchors and ownership](./comment-threads.md#t-1140-page-ownership-and-anchors) and [C37 writing checks](./action-board-store.md#t-1104-writing-checks).

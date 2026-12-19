@@ -167,3 +167,32 @@ def test_source_lifetime_and_runs_share_recorded_operator_context(tmp_path, monk
     assert execute(record) == 0
     change_source(record, "rm")
     assert receipt.read_text().splitlines() == ["source", "push", "notify", "source"]
+
+
+def test_companion_ready_absent_marker_does_not_warn_probe_failed(tmp_path, monkeypatch, caplog):
+    """Missing companion-ready.json is normal when running in-process fallback
+    (not a probe failure); corrupt markers must still emit loops.companion.probe_failed."""
+    import logging
+
+    emitted: list[dict] = []
+    monkeypatch.setattr(
+        companion,
+        "_emit_loop_event",
+        lambda event, summary, **kw: emitted.append({"event": event, "summary": summary, **kw}),
+    )
+
+    with caplog.at_level(logging.WARNING, logger="lens_nexus_plugin.loop_companion"):
+        assert companion.companion_ready(tmp_path) is False
+
+    assert emitted == []
+    assert caplog.records == []
+
+    # Corrupt marker still emits loops.companion.probe_failed warning.
+    (tmp_path / "companion-ready.json").write_text("{not-json")
+    with caplog.at_level(logging.WARNING, logger="lens_nexus_plugin.loop_companion"):
+        assert companion.companion_ready(tmp_path) is False
+
+    assert len(emitted) == 1
+    assert emitted[0]["event"] == "loops.companion.probe_failed"
+    assert emitted[0]["data"]["error_type"] == "JSONDecodeError"
+    assert len(caplog.records) == 1

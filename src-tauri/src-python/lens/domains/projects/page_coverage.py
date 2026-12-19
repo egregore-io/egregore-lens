@@ -228,9 +228,19 @@ _QUERY = f"""
 
 def read_coverage(body: ProjectPageCoverageArgs) -> ProjectPageCoverageResult:
     """Bounded revision lookup and totals from the same read-only snapshot."""
+    from lens.plugin.data import open_relational_handle
+
     out = ProjectPageCoverageResult(project_id=body.project_id, release=body.release)
-    uri = scaffold_cache.UI_CACHE_DB_PATH.absolute().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as conn:
+    handle = open_relational_handle(
+        owner_plugin="core",
+        slug="ui-cache",
+        tables=("board_meta",),
+        durability="product",
+        storage_class="durable",
+        retention="keep",
+        path_override=scaffold_cache.UI_CACHE_DB_PATH,
+    )
+    with closing(handle.open(mode="ro", isolation_level="")) as conn:
         conn.create_function("coverage_binding", 3, _binding, deterministic=True)
         conn.execute("BEGIN")
         _project(conn, body.project_id)

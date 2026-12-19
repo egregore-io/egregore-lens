@@ -374,7 +374,7 @@ function NerveCenterTab({
         }}
         onOpenDocument={openPage}
         onCreate={() => startCreate({ template: null, section: null })}
-        onNewReport={() => startCreate({ template: "report-24h", section: "reports" })}
+        onNewReport={() => startCreate({ template: "report", section: "reports" })}
         onNewBrief={() => startCreate({ template: "brief", section: "briefs" })}
         onRefresh={refresh}
         layout={layout}

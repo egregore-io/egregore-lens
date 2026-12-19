@@ -286,7 +286,59 @@ describe("tiered delivery confirmation", () => {
     expect(outgoing.pendingAuxMessages(LANE)).toHaveLength(1);
   });
 
-  it("Finding 5: correlates session-scoped proxy input_seen without clientMessageId (__turn_latest__) to active sending row", () => {
+  it.each(["claimed", "started", "completed"] as const)(
+    "retires only the confirmed %s command and its mirrors despite replay",
+    state => {
+      const stream = new NexusSessionStreamStore();
+      const lane = { session: LANE, runtimeSessionId: "s_agy", agentId: "a_agy" };
+      const snapshot = (revision: number) => stream.apply({
+        ...lane, op: "queue_snapshot", correlationCurrent: true, queueRevision: revision, queueSequence: revision,
+        commands: ["first", "second"].map(id => ({
+          commandId: id, clientMessageId: "cm_" + id, sessionId: "s_agy",
+          text: "same", state, nativeQueued: state === "completed", revision, sequence: revision,
+          createdAt: 1000, correlationOwned: true,
+        })),
+        nativeQueue: {
+          sessionId: "s_agy", revision, owner: "owner", trayObservable: true,
+          trayCount: 2, trayMessageCount: 2, trayCapacity: 16, autoSendNowThreshold: 10,
+          sending: true, sendNowAvailable: true,
+          tray: ["first", "second"].map((id, index) => ({
+            index, origin: "operator", commandId: id, clientMessageId: "cm_" + id,
+            messageCount: 1, preview: "same", sendNow: false, truncated: false,
+          })),
+          overflowCount: 1, overflow: [{ index: 0, origin: "operator", id: "second",
+            clientMessageId: "cm_second", preview: "same", createdAt: 1000 }],
+        },
+      });
+      const confirm = (sessionId: string) => stream.apply({
+        ...lane, op: "delivery_status", delivery: {
+          kind: "input_seen", tier: "proxy", state: "sent", sessionId,
+          clientMessageId: "cm_second", ts: 2000,
+        },
+      });
+      snapshot(1);
+      stream.apply({
+        ...lane, op: "delivery_status", delivery: {
+          kind: "hook_seen", tier: "hook", state: "sent", confirmed: false,
+          clientMessageId: "cm_second", ts: 1000,
+        },
+      });
+      confirm("other");
+      expect(stream.getSnapshot(LANE).queueCommands.size).toBe(2);
+      confirm("s_agy");
+      for (const revision of [2, 3]) {
+        const current = stream.getSnapshot(LANE);
+        expect([...current.queueCommands.keys()]).toEqual(["first"]);
+        expect(current.nativeQueue).toMatchObject({
+          trayCount: 1, trayMessageCount: 1, tray: [{ commandId: "first" }],
+          overflowCount: 0, overflow: [],
+        });
+        snapshot(revision);
+      }
+    },
+  );
+
+  it("never infer client identity from a session-scoped proxy success", () => {
     const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000 });
     const stream = new NexusSessionStreamStore();
     outgoing.begin(LANE, {
@@ -302,7 +354,7 @@ describe("tiered delivery confirmation", () => {
     expect(outgoing.project(LANE, [makeCanonicalRow()], "Owner")).toHaveLength(1);
     expect(outgoing.pendingAuxMessages(LANE)).toHaveLength(1);
 
-    // Proxy input_seen without clientMessageId lands under __turn_latest__
+    // Another request in the session does not prove this message was received.
     stream.applyBatch([
       {
         session: LANE,
@@ -318,9 +370,8 @@ describe("tiered delivery confirmation", () => {
       },
     ]);
     outgoing.observe(stream);
-    const row = outgoing.project(LANE, [makeCanonicalRow()], "Owner")[1];
-    expect(row?.outgoingStatus).toBe("sent");
-    expect(row?.outgoingTier).toBe("proxy");
+    expect(outgoing.pendingAuxMessages(LANE)).toHaveLength(1);
+    expect(stream.getSnapshot(LANE).deliveryEvents.size).toBe(0);
   });
 
   it("settles directly to in_context on pact_recorded delivery_status push (healing failed) without transcript polling", () => {

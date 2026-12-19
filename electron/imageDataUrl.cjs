@@ -48,12 +48,20 @@ async function readImageDataUrl(filePath, options = {}) {
 }
 
 async function assertAllowedImageReadPath(filePath, options = {}) {
-  const attachmentsRoot = stringOption(options.attachmentsRoot);
+  const roots = [];
+  const singular = stringOption(options.attachmentsRoot);
+  if (singular) roots.push(singular);
+  if (Array.isArray(options.attachmentsRoots)) {
+    for (const candidate of options.attachmentsRoots) {
+      const normalized = stringOption(candidate);
+      if (normalized && !roots.includes(normalized)) roots.push(normalized);
+    }
+  }
   const sessionsRoot = stringOption(options.sessionsRoot);
-  if (!attachmentsRoot && !sessionsRoot) return;
+  if (roots.length === 0 && !sessionsRoot) return;
 
   const realFile = await fs.promises.realpath(filePath);
-  if (attachmentsRoot) {
+  for (const attachmentsRoot of roots) {
     const realAttachmentsRoot = await maybeRealpath(attachmentsRoot);
     if (realAttachmentsRoot && isPathInside(realFile, realAttachmentsRoot)) {
       return;

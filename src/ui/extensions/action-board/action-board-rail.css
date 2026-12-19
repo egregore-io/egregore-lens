@@ -31,6 +31,20 @@
     gap: 2px;
   }
 
+  .lens-board-rail-skeleton-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    padding: 0 var(--lens-space-2);
+  }
+
+  .lens-board-rail-skeleton-row {
+    height: 24px;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: var(--lens-bg-hover);
+    opacity: 0.55;
+  }
+
   /* Rail item button (filter nav item) */
   .lens-board-rail-item {
     display: flex;

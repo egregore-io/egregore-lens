@@ -1,3 +1,4 @@
+import * as diagnostics from "./chatStreamLog";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AgentLifecycleTracker,
@@ -964,7 +965,10 @@ describe("AgentLifecycleTracker", () => {
     expect(tracker.getOperation(GATEWAY, "a_rover", "s_rover")).toBeNull();
   });
 
-  it("wires NexusUi.runAgentLifecycleAction through exact IPC verbs and rejects writeAuthenticated alone", async () => {
+  it.each(["stop", "dismissed", "new_turn", "ready", "in_context"] as const)("reports the terminal outcome and respects %s evidence", async (reason) => {
+    const action = reason === "stop" ? "stop" : "restart";
+    const log = vi.spyOn(diagnostics, "emitChatStreamLog");
+    let receive!: (mutation: unknown) => void;
     vi.useFakeTimers();
     const calls: Array<{ verb: string; args: unknown }> = [];
     let authorized = false;
@@ -980,7 +984,7 @@ describe("AgentLifecycleTracker", () => {
           }
           if (verb === "members") return { members: [MEMBER_LIVE] };
           if (verb === "threads") return { threads: [] };
-          if (verb === "runtimes") return { runtimes: [RUNTIME_LIVE] };
+          if (verb === "runtimes") return { runtimes: reason === "ready" ? [] : [RUNTIME_LIVE] };
           if (verb === "agent_lifecycle_submit") {
             return {
               commandId: "cmd_rt_1",
@@ -995,9 +999,9 @@ describe("AgentLifecycleTracker", () => {
               commandId: "cmd_rt_1",
               agentId: "a_rover",
               sessionId: "s_rover",
-              action: "stop",
-              phase: "stopped",
-              reason: "operator_stopped",
+              action,
+              phase: action === "stop" ? "stopped" : "failed",
+              reason: action === "stop" ? "operator_stopped" : "busy",
               revision: 2,
             };
           }
@@ -1005,7 +1009,7 @@ describe("AgentLifecycleTracker", () => {
         }),
       },
       storage: { get: (_k: string, d: unknown) => d, set: vi.fn() },
-      events: { on: () => () => {} },
+      events: { on: (name: string, cb: typeof receive) => { if (name === "session-stream") receive = cb; return () => {}; } },
       nav: { openSurface: vi.fn(), focusSurface: vi.fn(), closeSurface: vi.fn() },
       fail: vi.fn(),
     } as unknown as PluginContext;
@@ -1023,7 +1027,8 @@ describe("AgentLifecycleTracker", () => {
       // Verified human admin + agent:lifecycle -> dispatches exact submit & polls status.
       authorized = true;
       await ui.store.refresh();
-      const op = await ui.runAgentLifecycleAction(MEMBER_LIVE, "stop");
+      vi.mocked(ctx.fail).mockClear();
+      const op = await ui.runAgentLifecycleAction(MEMBER_LIVE, action);
       await vi.advanceTimersByTimeAsync(0);
 
       expect(op?.commandId).toBe("cmd_rt_1");
@@ -1031,7 +1036,7 @@ describe("AgentLifecycleTracker", () => {
       expect(submitCall?.args).toMatchObject({
         agentId: "a_rover",
         sessionId: "s_rover",
-        action: "stop",
+        action,
         expectedGatewayUrl: GATEWAY,
         expectedSourceGeneration: "gen-1",
         expectedOperator: { localOperatorName: "Owner", localOperatorProject: "egregore" },
@@ -1041,14 +1046,49 @@ describe("AgentLifecycleTracker", () => {
         agentId: "a_rover",
         commandId: "cmd_rt_1",
         sessionId: "s_rover",
-        action: "stop",
+        action,
         expectedGatewayUrl: GATEWAY,
       });
       expect(ui.agentLifecycle.getOperation(GATEWAY, "a_rover", "s_rover")).toMatchObject({
-        phase: "stopped",
-        reason: "operator_stopped",
+        phase: action === "stop" ? "stopped" : "failed",
+        reason: action === "stop" ? "operator_stopped" : "busy",
       });
+      if (action === "restart") {
+        const failure = ui.agentLifecycle.getOperation(GATEWAY, "a_rover", "s_rover")!;
+        const fresh = { observedAt: failure.updatedAt + 1 };
+        ui.agentLifecycle.reconcileCanonicalRuntimes(GATEWAY, [RUNTIME_LIVE], fresh);
+        expect(ui.agentLifecycle.getOperation(GATEWAY, "a_rover", "s_rover")).toBe(failure);
+        ui.agentLifecycle.clearFailure({ ...failure }, "dismissed");
+        expect(ui.agentLifecycle.getOperation(GATEWAY, "a_rover", "s_rover")).toBe(failure);
+        ui.agentLifecycle.reconcileCanonicalRuntimes(GATEWAY, [{ ...RUNTIME_LIVE, presence: "busy", turnActive: false }], fresh);
+        ui.agentLifecycle.reconcileCanonicalRuntimes(GATEWAY, [RUNTIME_LIVE], {
+          observedAt: failure.updatedAt - 1, source: "fleet",
+        });
+        expect(ui.agentLifecycle.getOperation(GATEWAY, "a_rover", "s_rover")).toBe(failure);
+        if (reason === "dismissed") ui.agentLifecycle.clearFailure(failure, "dismissed");
+        if (reason === "ready") ui.agentLifecycle.reconcileCanonicalRuntimes(GATEWAY, [RUNTIME_LIVE], fresh);
+        if (reason === "new_turn") ui.agentLifecycle.reconcileCanonicalRuntimes(GATEWAY, [{ ...RUNTIME_LIVE, presence: "busy", turnActive: true }], fresh);
+        if (reason === "in_context") {
+          for (const delta of [-1, 1]) {
+            receive({ op: "delivery_status", session: "rover", gateway: GATEWAY, agentId: "a_rover", runtimeSessionId: "s_rover",
+              delivery: { state: "in_context", tier: "pact", kind: "pact_recorded", clientMessageId: "msg", ts: failure.updatedAt + delta } });
+            await vi.advanceTimersByTimeAsync(20);
+            if (delta < 0) expect(ui.agentLifecycle.getOperation(GATEWAY, "a_rover", "s_rover")).toBe(failure);
+          }
+        }
+        expect(log).toHaveBeenCalledWith(expect.objectContaining({
+          event: "agent.lifecycle.failure_cleared", data: expect.objectContaining({ reason }),
+        }));
+        expect(ui.agentLifecycle.getOperation(GATEWAY, "a_rover", "s_rover")).toBeNull();
+        expect(ctx.fail).toHaveBeenCalledTimes(1);
+        expect(ctx.fail).toHaveBeenCalledWith("Restart rover", expect.objectContaining({
+          message: expect.stringContaining("active turn or prompt"),
+        }));
+      } else {
+        expect(ctx.fail).not.toHaveBeenCalled();
+      }
     } finally {
+      log.mockRestore();
       ui.dispose();
     }
   });

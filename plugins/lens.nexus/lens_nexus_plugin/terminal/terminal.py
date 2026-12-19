@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import os
 import signal
 import struct
@@ -25,6 +26,8 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from lens_nexus.config import nexus_home
+
+logger = logging.getLogger(__name__)
 
 # Frame kinds — must match terminal_socket.rs.
 FRAME_AUTH = 0x01
@@ -35,7 +38,64 @@ FRAME_OUTPUT = 0x11
 FRAME_ERROR = 0x7F
 
 MAX_FRAME_LEN = 16 * 1024 * 1024
+# Keep each emitted base64 chunk strictly below electron_bridge's
+# MAX_BRIDGE_STRING_CHARS (500,000) so bridge string truncation never slices a
+# base64 payload mid-stream and corrupts renderer decoding.
+# 196,608 raw bytes (192 KiB, multiple of 3) encodes to exactly 262,144 chars.
+MAX_OUTPUT_RAW_BYTES = 196_608
 ATTACH_DIAL_TIMEOUT_SEC = 5.0
+
+
+def _emit_output_chunks(
+    emit_next: Callable[[dict], None],
+    payload: bytes,
+    *,
+    attach_id: str,
+    max_raw_bytes: int = MAX_OUTPUT_RAW_BYTES,
+) -> None:
+    if not payload:
+        return
+    if len(payload) <= max_raw_bytes:
+        emit_next(
+            {
+                "kind": "output",
+                "chunk": base64.b64encode(payload).decode("ascii"),
+            }
+        )
+        return
+    parts = 0
+    for offset in range(0, len(payload), max_raw_bytes):
+        part = payload[offset : offset + max_raw_bytes]
+        emit_next(
+            {
+                "kind": "output",
+                "chunk": base64.b64encode(part).decode("ascii"),
+            }
+        )
+        parts += 1
+    logger.info(
+        "Split large terminal output frame (%d bytes) into %d bridge-safe chunks",
+        len(payload),
+        parts,
+    )
+    try:
+        from lens.trace_context import emit_lens_nexus_event
+
+        emit_lens_nexus_event(
+            event="terminal.output.chunked",
+            level="info",
+            component="lens.nexus.terminal",
+            outcome="ok",
+            summary=f"Split large terminal output frame ({len(payload)} bytes) into {parts} bridge-safe chunks",
+            data={
+                "attachId": attach_id,
+                "rawBytes": len(payload),
+                "parts": parts,
+                "maxRawBytes": max_raw_bytes,
+            },
+        )
+    except Exception:
+        pass
 
 
 def encode_frame(kind: int, payload: bytes) -> bytes:
@@ -269,12 +329,7 @@ class TerminalAttach(_DeferredReader):
                     break
                 kind, payload = frame
                 if kind == FRAME_OUTPUT and payload:
-                    self._next(
-                        {
-                            "kind": "output",
-                            "chunk": base64.b64encode(payload).decode("ascii"),
-                        }
-                    )
+                    _emit_output_chunks(self._next, payload, attach_id=self.attach_id)
                     self._output_ready()
                 elif kind == FRAME_RESIZE:
                     # Daemon -> client on attach: the pty's authoritative size. The
@@ -414,9 +469,7 @@ class SubprocessTerminalAttach(_DeferredReader):
                     break  # pty closed — child exited
                 if not chunk:
                     break
-                self._next(
-                    {"kind": "output", "chunk": base64.b64encode(chunk).decode("ascii")}
-                )
+                _emit_output_chunks(self._next, chunk, attach_id=self.attach_id)
                 self._output_ready()
         except asyncio.CancelledError:
             raise
@@ -650,12 +703,7 @@ class RemoteTerminalAttach(_DeferredReader):
                     if isinstance(chunk, str) and chunk:
                         raw = base64.b64decode(chunk, validate=True)
                         if raw:
-                            self._next(
-                                {
-                                    "kind": "output",
-                                    "chunk": base64.b64encode(raw).decode("ascii"),
-                                }
-                            )
+                            _emit_output_chunks(self._next, raw, attach_id=self.attach_id)
                             self._output_ready()
                 elif kind == "resize":
                     cols, rows = frame.get("cols"), frame.get("rows")

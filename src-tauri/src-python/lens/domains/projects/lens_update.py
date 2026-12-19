@@ -140,10 +140,28 @@ def main(argv: list[str] | None = None) -> int:
             if not who:
                 raise ValueError("Provide an author name with --who or NEXUS_NAME.")
             args.who = who
+        from lens.plugin.data import DataLayerError, open_relational_handle
+
         home = (args.home or resolve_lens_data_home()).expanduser()
         path = home / "cache" / "ui-cache.sqlite3"
-        uri = path.absolute().as_uri() + ("?mode=rw" if writes else "?mode=ro")
-        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn:
+        handle = open_relational_handle(
+            owner_plugin="core",
+            slug="ui-cache",
+            tables=("board_meta",),
+            durability="product",
+            storage_class="durable",
+            retention="keep",
+            path_override=path,
+        )
+        with closing(
+            handle.open(
+                mode="rw" if writes else "ro",
+                timeout=10.0,
+                isolation_level="",
+                journal_mode=None,
+                create=False,
+            )
+        ) as conn:
             if writes:
                 ensure_action_board_schema(conn)
                 board_lane.ensure_out_of_process_schema(conn)
@@ -156,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 1
-    except (sqlite3.Error, OSError, UnicodeError, RuntimeError) as exc:
+    except (sqlite3.Error, DataLayerError, OSError, UnicodeError, RuntimeError) as exc:
         print(f"Could not access Action Board updates: {exc}", file=sys.stderr)
         return 1
 

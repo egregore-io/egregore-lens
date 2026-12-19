@@ -81,16 +81,21 @@ BACKEND_PROCESS_FIELDS = frozenset(("kind", "command"))
 SIDECAR_FIELDS = frozenset(("id", "command", "health", "restart", "env"))
 HEALTH_FIELDS = frozenset(("kind", "url"))
 FRONTEND_FIELDS = frozenset(("entry",))
-DATA_FIELDS = frozenset(("stores", "extensions"))
-DATA_STORE_FIELDS = frozenset(("slug", "durability", "collections", "exports"))
-DATA_COLLECTION_FIELDS = frozenset(("name", "base", "extensible", "indexes", "writableBy", "immutableDeleteKinds"))
+DATA_FIELDS = frozenset(("stores", "extensions", "files"))
+DATA_STORE_FIELDS = frozenset(("slug", "durability", "storageClass", "retention", "schemaVersion", "sharedAccess", "collections", "tables", "exports"))
+DATA_COLLECTION_FIELDS = frozenset(("name", "base", "extensible", "retention", "vectorDim", "indexes", "writableBy", "immutableDeleteKinds"))
 DATA_EXPORT_FIELDS = frozenset(("name", "collection", "mode", "allow"))
 DATA_EXTENSION_FIELDS = frozenset(("targetPlugin", "targetCollection", "targetStore", "indexPaths"))
+DATA_FILE_FIELDS = frozenset(("name", "storageClass", "retention", "description"))
 DATA_STORE_SLUG_PATTERN = re.compile("^[a-z][a-z0-9-]{0,63}$")
 DATA_COLLECTION_NAME_PATTERN = re.compile("^[a-z][a-z0-9_]{0,63}$")
 DATA_FIELD_NAME_PATTERN = re.compile("^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
 DATA_EXPORT_NAME_PATTERN = re.compile("^[a-z][a-z0-9_.-]{0,63}$")
+DATA_FILE_NAME_PATTERN = re.compile("^[a-z][a-z0-9._-]{0,63}$")
 DATA_DURABILITIES = frozenset(("product", "rebuildable"))
+DATA_STORAGE_CLASSES = frozenset(("durable", "transport", "stream", "cache"))
+DATA_RETENTIONS = frozenset(("keep", "14d", "24h", "on_delivery"))
+DATA_SHARED_ACCESSES = frozenset(("none", "read", "read_write"))
 DATA_BASES = frozenset(("LensRecord", "LensLink", "LensEvent", "LensKV"))
 
 GATE_FIXES = {
@@ -651,9 +656,49 @@ GATE_FIXES = {
     "violation": "invalid durability",
     "fix": "Set durability to \"product\" or \"rebuildable\""
   },
+  "dataStoreStorageClassInvalid": {
+    "violation": "invalid storageClass",
+    "fix": "Set storageClass to \"durable\", \"transport\", \"stream\", or \"cache\""
+  },
+  "dataStoreRetentionInvalid": {
+    "violation": "invalid retention",
+    "fix": "Set retention to \"keep\", \"14d\", \"24h\", or \"on_delivery\""
+  },
+  "dataStoreSchemaVersionInvalid": {
+    "violation": "invalid schemaVersion",
+    "fix": "Set schemaVersion to an integer >= 1"
+  },
+  "dataStoreSharedAccessInvalid": {
+    "violation": "invalid sharedAccess",
+    "fix": "Set sharedAccess to \"none\", \"read\", or \"read_write\""
+  },
+  "dataStoreTablesInvalid": {
+    "violation": "invalid tables declaration",
+    "fix": "Use an array of lowercase snake_case table names matching ^[a-z][a-z0-9_]{0,63}$"
+  },
   "dataStoreCollectionsInvalid": {
     "violation": "store must declare at least one collection",
     "fix": "Add one or more collection entries to data.stores[].collections"
+  },
+  "dataCollectionVectorDimInvalid": {
+    "violation": "invalid vectorDim",
+    "fix": "Set vectorDim to an integer between 1 and 4096"
+  },
+  "dataFilesArray": {
+    "violation": "data.files must be a JSON array",
+    "fix": "Provide an array of file declarations under data.files"
+  },
+  "dataFileObject": {
+    "violation": "file declaration must be an object",
+    "fix": "Use a JSON object for each entry in data.files"
+  },
+  "dataFileNameInvalid": {
+    "violation": "invalid storage file name",
+    "fix": "Use a lowercase file name matching ^[a-z][a-z0-9._-]{0,63}$"
+  },
+  "dataFileNameDuplicate": {
+    "violation": "duplicate storage file name",
+    "fix": "File names must be unique within data.files"
   },
   "dataCollectionObject": {
     "violation": "collection must be an object",
@@ -1873,8 +1918,23 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             seen_slugs.add(slug)
             if store_rec.get("durability") not in DATA_DURABILITIES:
                 return _gate(folder, f"{s_locus}.durability", "dataStoreDurabilityInvalid")
-            cols = store_rec.get("collections")
-            if not isinstance(cols, list) or len(cols) == 0:
+            if "storageClass" in store_rec and store_rec.get("storageClass") not in DATA_STORAGE_CLASSES:
+                return _gate(folder, f"{s_locus}.storageClass", "dataStoreStorageClassInvalid")
+            if "retention" in store_rec and store_rec.get("retention") not in DATA_RETENTIONS:
+                return _gate(folder, f"{s_locus}.retention", "dataStoreRetentionInvalid")
+            if "schemaVersion" in store_rec:
+                sv = store_rec.get("schemaVersion")
+                if isinstance(sv, bool) or not isinstance(sv, int) or sv < 1:
+                    return _gate(folder, f"{s_locus}.schemaVersion", "dataStoreSchemaVersionInvalid")
+            if "sharedAccess" in store_rec and store_rec.get("sharedAccess") not in DATA_SHARED_ACCESSES:
+                return _gate(folder, f"{s_locus}.sharedAccess", "dataStoreSharedAccessInvalid")
+            tables = store_rec.get("tables", [])
+            if not isinstance(tables, list) or not all(
+                isinstance(t, str) and DATA_COLLECTION_NAME_PATTERN.match(t) for t in tables
+            ):
+                return _gate(folder, f"{s_locus}.tables", "dataStoreTablesInvalid")
+            cols = store_rec.get("collections", [])
+            if not isinstance(cols, list) or (len(cols) == 0 and len(tables) == 0):
                 return _gate(folder, f"{s_locus}.collections", "dataStoreCollectionsInvalid")
             seen_cols: set[str] = set()
             for c_idx, col in enumerate(cols):
@@ -1898,6 +1958,12 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     return _gate(folder, f"{c_locus}.extensible", "dataCollectionExtensibleInvalid")
                 if col_rec.get("extensible") is True and col_base == "LensKV":
                     return _gate(folder, f"{c_locus}.extensible", "dataCollectionKvExtensible")
+                if "retention" in col_rec and col_rec.get("retention") not in DATA_RETENTIONS:
+                    return _gate(folder, f"{c_locus}.retention", "dataStoreRetentionInvalid")
+                if "vectorDim" in col_rec:
+                    vd = col_rec.get("vectorDim")
+                    if isinstance(vd, bool) or not isinstance(vd, int) or vd < 1 or vd > 4096:
+                        return _gate(folder, f"{c_locus}.vectorDim", "dataCollectionVectorDimInvalid")
                 if "indexes" in col_rec:
                     idxs = col_rec["indexes"]
                     if not isinstance(idxs, list):
@@ -1954,6 +2020,29 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                         or not all(isinstance(v, str) and (v == "*" or PLUGIN_ID_PATTERN.match(v)) for v in allow)
                     ):
                         return _gate(folder, f"{e_locus}.allow", "dataExportAllowInvalid")
+
+        files = data_record.get("files", [])
+        if not isinstance(files, list):
+            return _gate(folder, "lens-plugin.json#data.files", "dataFilesArray")
+        seen_files: set[str] = set()
+        for f_idx, file_item in enumerate(files):
+            f_locus = f"lens-plugin.json#data.files[{f_idx}]"
+            file_rec = _record(file_item)
+            if file_rec is None:
+                return _gate(folder, f_locus, "dataFileObject")
+            extra_file = _extra_key(file_rec, DATA_FILE_FIELDS)
+            if extra_file:
+                return _gate(folder, f"{f_locus}.{extra_file}", "extraField")
+            file_name = file_rec.get("name")
+            if not isinstance(file_name, str) or not DATA_FILE_NAME_PATTERN.match(file_name):
+                return _gate(folder, f"{f_locus}.name", "dataFileNameInvalid")
+            if file_name in seen_files:
+                return _gate(folder, f"{f_locus}.name", "dataFileNameDuplicate")
+            seen_files.add(file_name)
+            if file_rec.get("storageClass") not in DATA_STORAGE_CLASSES:
+                return _gate(folder, f"{f_locus}.storageClass", "dataStoreStorageClassInvalid")
+            if "retention" in file_rec and file_rec.get("retention") not in DATA_RETENTIONS:
+                return _gate(folder, f"{f_locus}.retention", "dataStoreRetentionInvalid")
 
         extensions = data_record.get("extensions", [])
         if not isinstance(extensions, list):

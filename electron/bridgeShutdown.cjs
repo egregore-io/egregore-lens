@@ -68,7 +68,7 @@ function stopChildGracefully(child, options = {}) {
   });
 }
 
-function installGracefulBridgeQuit({ app, bridge, timeoutMs = 1500 }) {
+function installGracefulBridgeQuit({ app, bridge, extraStoppers = [], timeoutMs = 1500 }) {
   let quitting = false;
   let stopped = false;
 
@@ -83,7 +83,14 @@ function installGracefulBridgeQuit({ app, bridge, timeoutMs = 1500 }) {
     if (typeof bridge.beginShutdown === "function") {
       bridge.beginShutdown();
     }
-    if (typeof bridge.isRunning === "function" && !bridge.isRunning()) {
+    const bridgeRunning =
+      typeof bridge.isRunning !== "function" || bridge.isRunning();
+    const extraRunning = extraStoppers.some(
+      (stopper) =>
+        stopper &&
+        (typeof stopper.isRunning !== "function" || stopper.isRunning()),
+    );
+    if (!bridgeRunning && !extraRunning) {
       stopped = true;
       return;
     }
@@ -91,8 +98,15 @@ function installGracefulBridgeQuit({ app, bridge, timeoutMs = 1500 }) {
       event.preventDefault();
     }
     quitting = true;
-    Promise.resolve(bridge.stopGracefully(timeoutMs))
-      .catch(() => {})
+    const stopTasks = [
+      Promise.resolve(bridge.stopGracefully(timeoutMs)).catch(() => {}),
+      ...extraStoppers.map((stopper) => {
+        if (!stopper) return Promise.resolve();
+        const fn = typeof stopper === "function" ? stopper : () => stopper.stop(timeoutMs);
+        return Promise.resolve().then(fn).catch(() => {});
+      }),
+    ];
+    Promise.all(stopTasks)
       .finally(() => {
         stopped = true;
         app.quit();

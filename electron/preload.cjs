@@ -252,4 +252,18 @@ contextBridge.exposeInMainWorld("lensElectron", {
   browserDisposeGuest(input) {
     return ipcRenderer.invoke("lens:browser-dispose-guest", input || {});
   },
+  getNexusStatus() {
+    return ipcRenderer.invoke("lens:nexus-status");
+  },
+  checkNexusHealth() {
+    return ipcRenderer.invoke("lens:nexus-health");
+  },
+  restartNexus(reason) {
+    return ipcRenderer.invoke("lens:nexus-restart", reason ? { reason } : {});
+  },
+  onNexusStatus(callback) {
+    const wrapped = (_event, status) => callback(status);
+    ipcRenderer.on("lens:nexus-status", wrapped);
+    return () => ipcRenderer.removeListener("lens:nexus-status", wrapped);
+  },
 });

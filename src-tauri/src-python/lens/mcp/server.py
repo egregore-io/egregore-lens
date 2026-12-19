@@ -353,16 +353,54 @@ TOOL_SPECS: dict[str, ToolSpec] = {
 server = Server("lens")
 
 
-def _ensure_plugin_tools() -> None:
-    """Lazily load bundled plugins for plugin MCP tool execution without
-    importing Egregore or ``lens.runtime.app`` (preserves T-610 lazy startup)."""
+_LOADED_PLUGIN_IDS: set[str] = set()
+
+
+def _ensure_plugin_tools(tool_name: str | None = None) -> None:
+    """Lazily load only the bundled plugin declaring *tool_name* (or all plugins if
+    unspecified) without importing Egregore or ``lens.runtime.app`` (T-610 / T-1874)."""
     global _PLUGINS_READY
     if _PLUGINS_READY or _SERVICES_READY:
         return
     from lens.appspace import declare_environment
-    from lens.plugin.loader import load_bundled_plugins
+    from lens.plugin.loader import (
+        _default_plugins_root,
+        _load_one,
+        load_bundled_plugins,
+    )
 
     declare_environment()
+    if tool_name:
+        from lens.bus import default_bus
+        from lens.plugin.data.api import default_data_layer
+        from lens.plugin.generated_schema import agent_tool_wire_name
+        from lens.plugin.interop_commands import default_broker
+        from lens.plugin.manifest import MANIFEST_FILENAME, load_manifest
+        from lens.plugin.tools import default_tool_registry
+
+        root = _default_plugins_root()
+        if root.is_dir():
+            for plugin_dir in sorted(root.iterdir()):
+                if not plugin_dir.is_dir() or not (plugin_dir / MANIFEST_FILENAME).exists():
+                    continue
+                try:
+                    manifest = load_manifest(plugin_dir)
+                except Exception:
+                    continue
+                if any(agent_tool_wire_name(manifest.id, t.id) == tool_name for t in manifest.contributes.agent_tools):
+                    if manifest.id not in _LOADED_PLUGIN_IDS:
+                        os.environ.setdefault("LENS_BOARD_SCHEDULER_DISABLED", "1")
+                        _load_one(
+                            plugin_dir,
+                            {},
+                            default_broker(),
+                            default_tool_registry(),
+                            default_bus(),
+                            default_data_layer(),
+                        )
+                        _LOADED_PLUGIN_IDS.add(manifest.id)
+                    return
+    os.environ.setdefault("LENS_BOARD_SCHEDULER_DISABLED", "1")
     load_bundled_plugins()
     _PLUGINS_READY = True
 
@@ -498,7 +536,7 @@ async def run_tool(
         declare_environment()
         registry = default_tool_registry()
         if registry.get_tool(name) is None:
-            _ensure_plugin_tools()
+            _ensure_plugin_tools(name)
         if registry.get_tool(name) is None:
             return {"ok": False, "error": f"unknown tool {name!r}"}
         resolved_caller = caller if caller is not None else _mcp_caller_from_env()
@@ -589,7 +627,7 @@ async def handle_call_tool(name: str, arguments: dict[str, Any]) -> list[TextCon
         try:
             from lens.runtime.memory_trim import maybe_trim_allocator_if_rss_high
 
-            maybe_trim_allocator_if_rss_high(threshold_mb=120.0)
+            maybe_trim_allocator_if_rss_high(threshold_mb=90.0)
         except Exception:  # noqa: BLE001 - best-effort memory hygiene
             pass
 

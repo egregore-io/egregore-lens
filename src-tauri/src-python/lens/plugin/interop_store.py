@@ -22,11 +22,27 @@ def _locked(fn):
 
 class InteropStore:
     def __init__(self, path: Path):
-        path.parent.mkdir(parents=True, exist_ok=True)
+        from lens.plugin.data import open_relational_handle
+
         # Boot constructs on the main thread; Tauri invokes use its AnyIO portal.
         # Serialize entire transactions, not only individual execute() calls.
         self._lock = RLock()
-        self.db = sqlite3.connect(path, check_same_thread=False)
+        self._handle = open_relational_handle(
+            owner_plugin="core",
+            slug="interop",
+            tables=("installations", "decisions"),
+            durability="product",
+            storage_class="durable",
+            retention="keep",
+            path_override=Path(path),
+        )
+        self.db = self._handle.open(
+            mode="rw",
+            timeout=10.0,
+            isolation_level="",
+            check_same_thread=False,
+            journal_mode=None,
+        )
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS installations (
                 plugin TEXT PRIMARY KEY, source TEXT NOT NULL, identity TEXT NOT NULL,

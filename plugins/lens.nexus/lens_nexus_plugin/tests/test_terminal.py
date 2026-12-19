@@ -262,3 +262,61 @@ def test_attach_open_times_out_when_dial_hangs(monkeypatch, tmp_path):
             await TerminalAttach.open(ep, lambda _e: None, attach_id="a_hang", timeout=0.05)
 
     asyncio.run(scenario())
+
+
+def test_large_output_frame_chunks_below_bridge_string_limit(monkeypatch, tmp_path):
+    """Frames >375 KB previously base64-encoded past electron_bridge's 500,000-char
+    limit, getting truncated to 500,079 chars and dropped by renderer atob().
+    Verify large frames split into bridge-safe valid base64 chunks and round-trip."""
+    from lens.electron_bridge import MAX_BRIDGE_STRING_CHARS, compact_for_bridge
+    from lens_nexus_plugin.terminal.terminal import MAX_OUTPUT_RAW_BYTES
+
+    logged: list[dict] = []
+    monkeypatch.setattr("lens.trace_context.emit_lens_nexus_event", lambda **kw: logged.append(kw))
+
+    big_payload = bytes(i % 251 for i in range(600_000))
+    assert len(base64.b64encode(big_payload)) > MAX_BRIDGE_STRING_CHARS
+
+    async def scenario():
+        sock = str(tmp_path / "t_big.sock")
+
+        async def handle(reader, writer):
+            await read_frame(reader)  # auth
+            await read_frame(reader)  # hello
+            writer.write(encode_frame(FRAME_OUTPUT, big_payload))
+            await writer.drain()
+            await asyncio.sleep(0.2)
+
+        server = await asyncio.start_unix_server(handle, path=sock)
+        emitted = []
+        ep = TerminalEndpoint(session_id="s_big", path=sock, token="tok")
+        attach = await TerminalAttach.open(ep, emitted.append, attach_id="a_big")
+        await attach.start()
+
+        expected_parts = (len(big_payload) + MAX_OUTPUT_RAW_BYTES - 1) // MAX_OUTPUT_RAW_BYTES
+        await _wait_until(
+            lambda: len([e for e in emitted if e["kind"] == "output"]) == expected_parts
+        )
+        outs = [e for e in emitted if e["kind"] == "output"]
+        assert len(outs) == expected_parts == 4
+        assert [o["seq"] for o in outs] == [1, 2, 3, 4]
+        reconstructed = bytearray()
+        for o in outs:
+            sanitized = compact_for_bridge(o)
+            chunk = sanitized["chunk"]
+            assert len(chunk) < MAX_BRIDGE_STRING_CHARS
+            assert "truncated" not in chunk
+            reconstructed.extend(base64.b64decode(chunk, validate=True))
+        assert bytes(reconstructed) == big_payload
+
+        await attach.close()
+        server.close()
+        await server.wait_closed()
+
+    asyncio.run(scenario())
+    assert any(
+        ev.get("event") == "terminal.output.chunked"
+        and ev.get("data", {}).get("rawBytes") == 600_000
+        and ev.get("data", {}).get("parts") == 4
+        for ev in logged
+    )

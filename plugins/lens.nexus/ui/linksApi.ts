@@ -3,10 +3,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createChangeSignal } from "./changeSignal";
 
-/** T-1170 audit B7: the Gateway pushed a peer-links change (members/events,
- * routed onto lens.nexus/link). Views waiting for a link re-read on it. */
+/** T-1170 audit B7 / T-1902: the Gateway pushed a peer-links change
+ * (members/events, routed onto lens.nexus/link). Mark cached entries stale
+ * immediately so listeners re-read fresh data without 15s polling. */
 const peerLinksChanged = createChangeSignal();
-export const notifyPeerLinksChanged = (): void => peerLinksChanged.notify();
+export const notifyPeerLinksChanged = (): void => {
+  markPeerLinksCacheStale();
+  peerLinksChanged.notify();
+};
 export const subscribePeerLinksChanged = (listener: () => void): (() => void) => peerLinksChanged.subscribe(listener);
 
 export type PeerLinkDirection = "inbound" | "outbound";
@@ -545,6 +549,17 @@ const peerLinksCache = new Map<string, CachedLinksEntry>();
 const peerLinksInFlight = new Map<string, Promise<void>>();
 const peerLinksCacheListeners = new Set<() => void>();
 let peerLinksCacheEpoch = 0;
+// T-1902: `peer-links.changed` on `lens.nexus/link` invalidates immediately via
+// `notifyPeerLinksChanged()`; keep a slow 5-minute fallback TTL instead of 15s polling.
+const PEER_LINKS_FALLBACK_TTL_MS = 300_000;
+
+function markPeerLinksCacheStale(): void {
+  for (const [key, entry] of peerLinksCache.entries()) {
+    if (entry.updatedAt !== 0) {
+      peerLinksCache.set(key, { ...entry, updatedAt: 0 });
+    }
+  }
+}
 
 function normalizeScopeKey(scopeKey?: string | null): string {
   return scopeKey?.trim() || "";
@@ -683,7 +698,7 @@ export function ensurePeerLinksCached(
     return;
   }
   const cached = peerLinksCache.get(cacheKey);
-  const stale = !cached || Date.now() - cached.updatedAt > 15_000;
+  const stale = !cached || cached.updatedAt === 0 || Date.now() - cached.updatedAt > PEER_LINKS_FALLBACK_TTL_MS;
   if (!stale || peerLinksInFlight.has(cacheKey)) return;
   const requestEpoch = peerLinksCacheEpoch;
   const inFlight = createPeerLinksApi(backend, cleanGateway)

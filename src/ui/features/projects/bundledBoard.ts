@@ -3,7 +3,7 @@ import {
   listRegisteredProjectIntegrations,
   registeredExtensionIsDisabled,
   subscribeRegisteredExtensions,
-} from "@/ui/extensions/host";
+} from "@/stores/extensions/extensionHost";
 
 /** The host-only bundled Action Board contribution, never a plugin lookalike. */
 export function readBundledBoardIntegration() {

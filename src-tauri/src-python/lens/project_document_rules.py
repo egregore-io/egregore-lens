@@ -22,6 +22,7 @@ HEADINGS = {
     "plan": (("Goals", "Tasks"), ("Non-goals", "Design notes")),
     "design": (("The design",), ("Versions", "Verdicts")),
     "brief": (("What changed", "What you need to do"), ()),
+    "report": (("Summary", "Findings", "Fix order", "Evidence"), ()),
     "report-24h": (("Completed", "Ongoing", "Decisions", "Actions"), ("Reviews", "Holds", "Contributions", "Usage")),
     "decision": (("Question", "Options"), ("Recommendation", "Ruling")),
     "rca": (("Impact", "Cause", "Fix"), ("Timeline", "Verification")),
@@ -182,7 +183,17 @@ _MD_LINK_RE = re.compile(r"(?<!!)\[[^\]\n]+\]\(([^)\s]+)\)")
 _INLINE_CODE_RE = re.compile(r"(`+)([^`]+?)\1")
 _RAW_ANGLE_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9_.-]*(?:\s[^>\n]*)?/?>")
 _INLINE_REF_RE = re.compile(r"(?<![A-Za-z0-9_-])([TD]-[1-9][0-9]{0,15})(?![A-Za-z0-9_])")
-_TECHNICAL_SECTIONS = frozenset({"technical details", "technical reference", "copy the source"})
+_TECHNICAL_SECTIONS = frozenset({"technical details", "technical reference", "copy the source", "evidence"})
+_REPORT_LEAD_HEADINGS = frozenset({"summary", "impact", "findings"})
+_REPORT_EVIDENCE_HEADINGS = frozenset({
+    "evidence",
+    "technical details",
+    "technical reference",
+    "appendix",
+    "raw data",
+    "measurements",
+    "logs",
+})
 _DECISION_SECTIONS = frozenset({"open questions", "decisions"})
 
 # Proper nouns, product names, protocols and acronyms kept capitalized in sentence case.
@@ -1007,6 +1018,7 @@ def check_page(content: str, *, sources: Mapping[str, Path] | None = None,
     problems: list[Issue] = []
     warnings: list[Issue] = []
     headings: set[str] = set()
+    h2_order: list[tuple[str, int]] = []
     raw_fm_title = header.get("title")
     fm_title = raw_fm_title.strip() if isinstance(raw_fm_title, str) else ""
     fm_title_line = 2
@@ -1150,6 +1162,7 @@ def check_page(content: str, *, sources: Mapping[str, Path] | None = None,
                 flush_decision_section()
                 current_h2 = raw_line[3:].strip().lower()
                 headings.add(current_h2)
+                h2_order.append((current_h2, number))
             if starter_id is None:
                 problems.extend(check_heading(raw_line, number))
             continue
@@ -1282,13 +1295,27 @@ def check_page(content: str, *, sources: Mapping[str, Path] | None = None,
         if not effective_kind:
             sec = str(header.get("section") or "").strip().lower()
             effective_kind = "plans" if sec == "plans" else ("reports" if sec in ("reports", "rcas") else "docs")
-        if effective_kind == "reports" and not (headings & {"summary", "impact", "findings"}):
-            warnings.append(Issue(
-                "structure",
-                start + 1,
-                "Consider starting a report with ## Summary, ## Findings, ## Evidence, and ## What's next.",
-                "warning",
-            ))
+        if effective_kind == "reports" and template != "report-24h":
+            first_evidence = next(((name, ln) for name, ln in h2_order if name in _REPORT_EVIDENCE_HEADINGS), None)
+            first_summary = next(((name, ln) for name, ln in h2_order if name == "summary"), None)
+            first_lead = next(((name, ln) for name, ln in h2_order if name in _REPORT_LEAD_HEADINGS), None)
+            if not (headings & _REPORT_LEAD_HEADINGS):
+                warnings.append(Issue(
+                    "structure",
+                    start + 1,
+                    "Consider starting a report with ## Summary, ## Findings, ## Fix order, and ## Evidence.",
+                    "warning",
+                ))
+            elif first_evidence is not None and (
+                (first_summary is not None and first_evidence[1] < first_summary[1])
+                or (first_lead is not None and first_evidence[1] < first_lead[1])
+            ):
+                warnings.append(Issue(
+                    "structure",
+                    first_evidence[1],
+                    "Start reports with ## Summary, then ## Findings and ## Fix order, and place ## Evidence at the bottom.",
+                    "warning",
+                ))
         elif effective_kind == "plans" and not (headings & {"goal", "goals", "approach", "summary"}):
             warnings.append(Issue(
                 "structure",

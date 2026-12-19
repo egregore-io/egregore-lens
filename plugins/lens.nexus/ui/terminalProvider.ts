@@ -10,6 +10,7 @@
  */
 
 import type { Unsubscribe } from "./plugin-api";
+import { emitNexusPluginLog } from "./chatStreamLog";
 import { reportLaneAttention } from "./laneAttention";
 import type {
   TerminalConnection,
@@ -42,7 +43,11 @@ function deliveryHold(event: TerminalOutputEvent): boolean | undefined {
   const chunk = event.chunk;
   // First six bytes of an OSC Nexus title are ESC ] 0 ; N e.
   if (event.kind !== "output" || !chunk?.startsWith("G10wO05l") || chunk.length > 8192) return;
-  const notice = atob(chunk);
+  const notice = safeAtob(chunk, "terminal.delivery_hold", {
+    attachId: event.attachId,
+    seq: event.seq,
+  });
+  if (notice === null) return undefined;
   if (notice === "\x1b]0;Nexus\x07") return false;
   const match = /^\x1b\]0;Nexus: ([^\x07\x1b]+)\x07\x1b\]9;Nexus: \1\x07$/.exec(notice);
   return match ? match[1].startsWith("bus message waiting:") : undefined;
@@ -273,7 +278,11 @@ export function createNexusTerminalProvider(
         }
         if (held !== undefined) setHeld(held);
         if (event.kind === "output" && typeof event.chunk === "string") {
-          const bytes = base64ToBytes(event.chunk);
+          const bytes = base64ToBytes(event.chunk, {
+            attachId: event.attachId,
+            seq: event.seq,
+          });
+          if (bytes === null) return;
           if (trackedHandle && trackedSessionId && held === undefined) {
             const decoded = stripAnsiForScreenTail(textDecoder.decode(bytes, { stream: true }));
             if (decoded) {
@@ -578,8 +587,57 @@ function attachArgs(endpointId: string): { name: string } | { expectedGatewayUrl
   return { name: clean };
 }
 
-function base64ToBytes(b64: string): Uint8Array {
-  const binary = atob(b64);
+function safeAtob(
+  b64: string,
+  source: string,
+  meta?: { attachId?: string; seq?: number },
+): string | null {
+  const cleaned = b64.replace(/\s+/g, "");
+  const rem = cleaned.length % 4;
+  if (rem === 1) {
+    emitNexusPluginLog({
+      component: "lens.nexus.terminal",
+      event: "terminal.base64_decode_failed",
+      level: "warn",
+      outcome: "skip",
+      summary: `Skipped malformed terminal base64 chunk (${source})`,
+      data: {
+        source,
+        chunkLength: b64.length,
+        ...(meta?.attachId ? { attachId: meta.attachId } : {}),
+        ...(typeof meta?.seq === "number" ? { seq: meta.seq } : {}),
+      },
+    });
+    return null;
+  }
+  const padded = rem === 0 ? cleaned : cleaned + "=".repeat(4 - rem);
+  try {
+    return atob(padded);
+  } catch (error) {
+    emitNexusPluginLog({
+      component: "lens.nexus.terminal",
+      event: "terminal.base64_decode_failed",
+      level: "warn",
+      outcome: "skip",
+      summary: `Skipped malformed terminal base64 chunk (${source})`,
+      data: {
+        source,
+        chunkLength: b64.length,
+        error: error instanceof Error ? error.message : String(error),
+        ...(meta?.attachId ? { attachId: meta.attachId } : {}),
+        ...(typeof meta?.seq === "number" ? { seq: meta.seq } : {}),
+      },
+    });
+    return null;
+  }
+}
+
+function base64ToBytes(
+  b64: string,
+  meta?: { attachId?: string; seq?: number },
+): Uint8Array | null {
+  const binary = safeAtob(b64, "terminal.output", meta);
+  if (binary === null) return null;
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return bytes;

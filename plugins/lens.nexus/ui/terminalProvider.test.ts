@@ -320,4 +320,47 @@ describe("createNexusTerminalProvider", () => {
     expect(errors).toEqual(["terminal backend timed out during attach"]);
   });
 
+  it("skips malformed base64 output and deliveryHold chunks without throwing", async () => {
+    let handler: ((e: unknown) => void) | undefined;
+    const invoke = vi.fn(async (verb: string) =>
+      verb === "terminal_attach" ? { attachId: "a-bad-b64" } : { ok: true },
+    );
+    const provider = createNexusTerminalProvider({
+      backend: { invoke },
+      events: {
+        on: (_stream: "terminal", fn: (e: unknown) => void) => {
+          handler = fn;
+          return vi.fn();
+        },
+      },
+    } as NexusTerminalDeps);
+
+    const conn = await provider.connect({
+      providerId: "lens.plugins.nexus.terminal",
+      endpointId: "agent:rover",
+    });
+    const outputs: Uint8Array[] = [];
+    conn.onOutput((d) => outputs.push(d as Uint8Array));
+
+    // Malformed deliveryHold-prefixed chunk and malformed general output chunk
+    // must not throw DOMException inside the synchronous event listener.
+    expect(() =>
+      handler?.({ attachId: "a-bad-b64", seq: 1, kind: "output", chunk: "G10wO05l!!!" }),
+    ).not.toThrow();
+    expect(() =>
+      handler?.({ attachId: "a-bad-b64", seq: 2, kind: "output", chunk: "not!valid*base64" }),
+    ).not.toThrow();
+    expect(() =>
+      handler?.({ attachId: "a-bad-b64", seq: 3, kind: "output", chunk: "A" }),
+    ).not.toThrow();
+    expect(outputs).toHaveLength(0);
+
+    // Subsequent valid chunk (including whitespace/unpadded) still decodes cleanly.
+    handler?.({ attachId: "a-bad-b64", seq: 4, kind: "output", chunk: " aGk \n" });
+    expect(outputs).toHaveLength(1);
+    expect(Array.from(outputs[0]!)).toEqual([104, 105]);
+
+    await conn.close();
+  });
+
 });

@@ -174,12 +174,24 @@ class LogAppendNexusEventsResult(BaseModel):
 class LogPerfMarkDto(BaseModel):
     schemaVersion: int = 1
     ts_ms: int
-    kind: Literal["cold_open", "chat_switch", "refresh"]
+    kind: Literal[
+        "cold_open",
+        "chat_switch",
+        "refresh",
+        "pane_first_paint",
+        "interaction_paint",
+        "history_load",
+        "lifecycle_ready",
+        "ui_stall",
+    ]
     duration_ms: float = Field(ge=0.0)
     target_ms: float = Field(gt=0.0)
     within_target: bool
     source: str = Field(default="lens", max_length=80)
     renderer: str = Field(default="", max_length=32)
+    trace_id: str | None = None
+    agent: str | None = None
+    session_id: str | None = None
     details: dict[str, Any] | None = None
 
 

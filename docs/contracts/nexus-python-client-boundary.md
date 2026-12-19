@@ -592,6 +592,11 @@ shape against an older replacement-semantics Gateway). Enforcement:
 
 ### Operator runtime lifecycle (T-795)
 
+A successful status read only confirms retrieval. A terminal failed command
+must surface through the host error notification with the requested action,
+target and safe reason. The busy reason covers a turn or prompt holding input.
+An HTTP success must never imply the agent restarted.
+
 `AgentsResource.submit_lifecycle` and `AgentsResource.lifecycle_status` (exposed
 through `nexus.agent_lifecycle_submit` and `nexus.agent_lifecycle_status`)
 implement Nexus's exact-target operator lifecycle contract (`POST
@@ -611,3 +616,4 @@ strictly validate optional `reboundIncarnation` (forbidden on `stop`) and
 `memory` (`process_tree_rss` available or bounded unavailable reason, never
 fabricating zero bytes). Enforcement: `test_agent_lifecycle.py`,
 `agentLifecycle.test.ts`, and `RailSection.lifecycle.test.tsx`.
+The rail clears a failed command on a fresh canonical idle or turn transition, a newer in-context receipt on that lane, or explicit dismissal of that exact failure. Lens logs the clearing reason and command ID.

@@ -584,18 +584,26 @@ const FRONTEND_FIELDS = [
 ] as const;
 const DATA_FIELDS = [
   "stores",
-  "extensions"
+  "extensions",
+  "files"
 ] as const;
 const DATA_STORE_FIELDS = [
   "slug",
   "durability",
+  "storageClass",
+  "retention",
+  "schemaVersion",
+  "sharedAccess",
   "collections",
+  "tables",
   "exports"
 ] as const;
 const DATA_COLLECTION_FIELDS = [
   "name",
   "base",
   "extensible",
+  "retention",
+  "vectorDim",
   "indexes",
   "writableBy",
   "immutableDeleteKinds"
@@ -612,13 +620,37 @@ const DATA_EXTENSION_FIELDS = [
   "targetStore",
   "indexPaths"
 ] as const;
+const DATA_FILE_FIELDS = [
+  "name",
+  "storageClass",
+  "retention",
+  "description"
+] as const;
 const DATA_STORE_SLUG_PATTERN = new RegExp("^[a-z][a-z0-9-]{0,63}$");
 const DATA_COLLECTION_NAME_PATTERN = new RegExp("^[a-z][a-z0-9_]{0,63}$");
 const DATA_FIELD_NAME_PATTERN = new RegExp("^[a-zA-Z_][a-zA-Z0-9_]{0,63}$");
 const DATA_EXPORT_NAME_PATTERN = new RegExp("^[a-z][a-z0-9_.-]{0,63}$");
+const DATA_FILE_NAME_PATTERN = new RegExp("^[a-z][a-z0-9._-]{0,63}$");
 export const PLUGIN_DATA_DURABILITIES = [
   "product",
   "rebuildable"
+] as const;
+export const PLUGIN_DATA_STORAGE_CLASSES = [
+  "durable",
+  "transport",
+  "stream",
+  "cache"
+] as const;
+export const PLUGIN_DATA_RETENTIONS = [
+  "keep",
+  "14d",
+  "24h",
+  "on_delivery"
+] as const;
+export const PLUGIN_DATA_SHARED_ACCESSES = [
+  "none",
+  "read",
+  "read_write"
 ] as const;
 export const PLUGIN_DATA_BASES = [
   "LensRecord",
@@ -1185,9 +1217,49 @@ const GATE_FIXES = {
     "violation": "invalid durability",
     "fix": "Set durability to \"product\" or \"rebuildable\""
   },
+  "dataStoreStorageClassInvalid": {
+    "violation": "invalid storageClass",
+    "fix": "Set storageClass to \"durable\", \"transport\", \"stream\", or \"cache\""
+  },
+  "dataStoreRetentionInvalid": {
+    "violation": "invalid retention",
+    "fix": "Set retention to \"keep\", \"14d\", \"24h\", or \"on_delivery\""
+  },
+  "dataStoreSchemaVersionInvalid": {
+    "violation": "invalid schemaVersion",
+    "fix": "Set schemaVersion to an integer >= 1"
+  },
+  "dataStoreSharedAccessInvalid": {
+    "violation": "invalid sharedAccess",
+    "fix": "Set sharedAccess to \"none\", \"read\", or \"read_write\""
+  },
+  "dataStoreTablesInvalid": {
+    "violation": "invalid tables declaration",
+    "fix": "Use an array of lowercase snake_case table names matching ^[a-z][a-z0-9_]{0,63}$"
+  },
   "dataStoreCollectionsInvalid": {
     "violation": "store must declare at least one collection",
     "fix": "Add one or more collection entries to data.stores[].collections"
+  },
+  "dataCollectionVectorDimInvalid": {
+    "violation": "invalid vectorDim",
+    "fix": "Set vectorDim to an integer between 1 and 4096"
+  },
+  "dataFilesArray": {
+    "violation": "data.files must be a JSON array",
+    "fix": "Provide an array of file declarations under data.files"
+  },
+  "dataFileObject": {
+    "violation": "file declaration must be an object",
+    "fix": "Use a JSON object for each entry in data.files"
+  },
+  "dataFileNameInvalid": {
+    "violation": "invalid storage file name",
+    "fix": "Use a lowercase file name matching ^[a-z][a-z0-9._-]{0,63}$"
+  },
+  "dataFileNameDuplicate": {
+    "violation": "duplicate storage file name",
+    "fix": "File names must be unique within data.files"
   },
   "dataCollectionObject": {
     "violation": "collection must be an object",
@@ -2631,11 +2703,50 @@ export function validateRawPluginManifest(
       ) {
         return fail(folder, `${sLocus}.durability`, "dataStoreDurabilityInvalid");
       }
-      if (!Array.isArray(store.collections) || store.collections.length === 0) {
+      if (
+        store.storageClass !== undefined &&
+        (typeof store.storageClass !== "string" ||
+          !(PLUGIN_DATA_STORAGE_CLASSES as readonly string[]).includes(store.storageClass))
+      ) {
+        return fail(folder, `${sLocus}.storageClass`, "dataStoreStorageClassInvalid");
+      }
+      if (
+        store.retention !== undefined &&
+        (typeof store.retention !== "string" ||
+          !(PLUGIN_DATA_RETENTIONS as readonly string[]).includes(store.retention))
+      ) {
+        return fail(folder, `${sLocus}.retention`, "dataStoreRetentionInvalid");
+      }
+      if (
+        store.schemaVersion !== undefined &&
+        (typeof store.schemaVersion !== "number" ||
+          !Number.isInteger(store.schemaVersion) ||
+          store.schemaVersion < 1)
+      ) {
+        return fail(folder, `${sLocus}.schemaVersion`, "dataStoreSchemaVersionInvalid");
+      }
+      if (
+        store.sharedAccess !== undefined &&
+        (typeof store.sharedAccess !== "string" ||
+          !(PLUGIN_DATA_SHARED_ACCESSES as readonly string[]).includes(store.sharedAccess))
+      ) {
+        return fail(folder, `${sLocus}.sharedAccess`, "dataStoreSharedAccessInvalid");
+      }
+      const tables = store.tables ?? [];
+      if (
+        !Array.isArray(tables) ||
+        !(tables as unknown[]).every(
+          (t) => typeof t === "string" && DATA_COLLECTION_NAME_PATTERN.test(t),
+        )
+      ) {
+        return fail(folder, `${sLocus}.tables`, "dataStoreTablesInvalid");
+      }
+      const storeCollections = store.collections ?? [];
+      if (!Array.isArray(storeCollections) || (storeCollections.length === 0 && tables.length === 0)) {
         return fail(folder, `${sLocus}.collections`, "dataStoreCollectionsInvalid");
       }
       const seenCols = new Set<string>();
-      for (const [cIdx, col] of (store.collections as unknown[]).entries()) {
+      for (const [cIdx, col] of (storeCollections as unknown[]).entries()) {
         const cLocus = `${sLocus}.collections[${cIdx}]`;
         if (!isRecord(col)) return fail(folder, cLocus, "dataCollectionObject");
         const extraCol = firstExtraKey(col, DATA_COLLECTION_FIELDS);
@@ -2658,6 +2769,22 @@ export function validateRawPluginManifest(
         }
         if (col.extensible === true && col.base === "LensKV") {
           return fail(folder, `${cLocus}.extensible`, "dataCollectionKvExtensible");
+        }
+        if (
+          col.retention !== undefined &&
+          (typeof col.retention !== "string" ||
+            !(PLUGIN_DATA_RETENTIONS as readonly string[]).includes(col.retention))
+        ) {
+          return fail(folder, `${cLocus}.retention`, "dataStoreRetentionInvalid");
+        }
+        if (
+          col.vectorDim !== undefined &&
+          (typeof col.vectorDim !== "number" ||
+            !Number.isInteger(col.vectorDim) ||
+            col.vectorDim < 1 ||
+            col.vectorDim > 4096)
+        ) {
+          return fail(folder, `${cLocus}.vectorDim`, "dataCollectionVectorDimInvalid");
         }
         if (col.indexes !== undefined) {
           if (!Array.isArray(col.indexes)) {
@@ -2732,6 +2859,38 @@ export function validateRawPluginManifest(
             return fail(folder, `${eLocus}.allow`, "dataExportAllowInvalid");
           }
         }
+      }
+    }
+
+    const files = raw.data.files ?? [];
+    if (!Array.isArray(files)) {
+      return fail(folder, "lens-plugin.json#data.files", "dataFilesArray");
+    }
+    const seenFiles = new Set<string>();
+    for (const [fIdx, fileDecl] of (files as unknown[]).entries()) {
+      const fLocus = `lens-plugin.json#data.files[${fIdx}]`;
+      if (!isRecord(fileDecl)) return fail(folder, fLocus, "dataFileObject");
+      const extraFile = firstExtraKey(fileDecl, DATA_FILE_FIELDS);
+      if (extraFile) return fail(folder, `${fLocus}.${extraFile}`, "extraField");
+      if (typeof fileDecl.name !== "string" || !DATA_FILE_NAME_PATTERN.test(fileDecl.name)) {
+        return fail(folder, `${fLocus}.name`, "dataFileNameInvalid");
+      }
+      if (seenFiles.has(fileDecl.name)) {
+        return fail(folder, `${fLocus}.name`, "dataFileNameDuplicate");
+      }
+      seenFiles.add(fileDecl.name);
+      if (
+        typeof fileDecl.storageClass !== "string" ||
+        !(PLUGIN_DATA_STORAGE_CLASSES as readonly string[]).includes(fileDecl.storageClass)
+      ) {
+        return fail(folder, `${fLocus}.storageClass`, "dataStoreStorageClassInvalid");
+      }
+      if (
+        fileDecl.retention !== undefined &&
+        (typeof fileDecl.retention !== "string" ||
+          !(PLUGIN_DATA_RETENTIONS as readonly string[]).includes(fileDecl.retention))
+      ) {
+        return fail(folder, `${fLocus}.retention`, "dataStoreRetentionInvalid");
       }
     }
 

@@ -62,6 +62,31 @@ function cancellation(backend: Backend, handle: Handle, signal: AbortSignal) {
   };
 }
 
+import { emitNexusPluginLog } from "./chatStreamLog";
+
+function decodeAudioBase64(b64: string): Uint8Array | null {
+  const cleaned = b64.replace(/\s+/g, "");
+  const rem = cleaned.length % 4;
+  if (rem === 1) return null;
+  const padded = rem === 0 ? cleaned : cleaned + "=".repeat(4 - rem);
+  try {
+    return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+  } catch (error) {
+    emitNexusPluginLog({
+      component: "lens.nexus.speech",
+      event: "speech.audio_base64_decode_failed",
+      level: "warn",
+      outcome: "skip",
+      summary: "Skipped malformed base64 audio frame in speakSentence",
+      data: {
+        length: b64.length,
+        error: error instanceof Error ? error.message : String(error),
+      },
+    });
+    return null;
+  }
+}
+
 export async function* speakSentence(backend: Backend, binding: string, text: string, signal: AbortSignal,
   more = false, onWarming?: () => void) {
   signal.throwIfAborted();
@@ -79,7 +104,10 @@ export async function* speakSentence(backend: Backend, binding: string, text: st
       if (frame.failed) throw Error("Speech unavailable");
       if (frame.warming) onWarming?.();
       done = frame.done;
-      if (frame.audioBase64) yield Uint8Array.from(atob(frame.audioBase64), c => c.charCodeAt(0));
+      if (frame.audioBase64) {
+        const bytes = decodeAudioBase64(frame.audioBase64);
+        if (bytes) yield bytes;
+      }
     }
   } finally {
     release(done);

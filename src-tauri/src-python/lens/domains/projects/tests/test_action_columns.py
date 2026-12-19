@@ -512,3 +512,356 @@ def test_a_rolled_back_column_write_queues_nothing(lane: dict[str, Any], monkeyp
     assert _column_seq(lane, project, column) == seq
     assert lane_support.last_seq(lane["db"], "action_items", card.id) == card_seq
     assert column in _ids(project) and _columns(project).fallback_id == "todo"
+
+
+def test_columns_list_resolves_unique_project_name_and_logs(
+    tmp_path: Path, events: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    emitted: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "lens.domains.projects.action_columns.emit_lens_nexus_event",
+        lambda **kw: emitted.append(kw),
+    )
+    nexus_id = _project("Nexus")
+    qa_col = _add(nexus_id, "QA", "review").columns[-1].id
+
+    res = _columns("Nexus")
+    assert res.project_scope == nexus_id
+    assert qa_col in [c.id for c in res.columns]
+    # Case-insensitive lookup also resolves cleanly.
+    res_lower = _columns("nexus")
+    assert res_lower.project_scope == nexus_id
+    assert any(
+        kw.get("event") == "action_columns.scope_resolved_by_name"
+        and kw.get("data", {}).get("resolved_project_id") == nexus_id
+        for kw in emitted
+    )
+
+    # Ambiguous whitespace-colliding duplicate active project names still refuse cleanly.
+    conn = sqlite3.connect(tmp_path / "ui-cache.sqlite3")
+    try:
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at, status) VALUES (?, ?, 1, 1, 'active')",
+            ("dup-1", "DuplicateName"),
+        )
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at, status) VALUES (?, ?, 1, 1, 'active')",
+            ("dup-2", " DuplicateName "),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    with pytest.raises(RuntimeError, match="project not found: DuplicateName"):
+        _columns("DuplicateName")
+    assert any(kw.get("event") == "action_columns.scope_not_found" for kw in emitted)
+
+
+def test_action_items_normalize_and_repair_named_project_ids(
+    tmp_path: Path, events: Any
+) -> None:
+    nexus_id = _project("Nexus")
+
+    # 1. Creating a ticket with project name in egregoreProjectId stores the canonical UUID.
+    created = _create("Normalize project name on create", egregoreProjectId="Nexus")
+    assert created.egregoreProjectId == nexus_id
+    assert created.project == "Nexus"
+
+    # 2. Legacy poisoned row directly in SQLite (project_id = 'Nexus') is served
+    # with the canonical UUID and repaired in place on action_items_list.
+    conn = sqlite3.connect(tmp_path / "ui-cache.sqlite3")
+    try:
+        raw_payload = json.loads(
+            conn.execute("SELECT item_json FROM action_items WHERE id = ?", (created.id,)).fetchone()[0]
+        )
+        raw_payload["egregoreProjectId"] = "Nexus"
+        conn.execute(
+            "UPDATE action_items SET project_id = 'Nexus', item_json = ? WHERE id = ?",
+            (json.dumps(raw_payload), created.id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    listed = _list()
+    assert listed[created.id].egregoreProjectId == nexus_id
+    assert listed[created.id].project == "Nexus"
+
+    conn = sqlite3.connect(tmp_path / "ui-cache.sqlite3")
+    try:
+        stored_pid, stored_json = conn.execute(
+            "SELECT project_id, item_json FROM action_items WHERE id = ?",
+            (created.id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert stored_pid == nexus_id
+    assert json.loads(stored_json)["egregoreProjectId"] == nexus_id
+
+
+def test_create_and_update_reject_ambiguous_and_unknown_projects(
+    tmp_path: Path, events: Any
+) -> None:
+    from lens.domains.projects.action_items import action_item_update_impl
+    from lens.schemas import ActionItemUpdateArgs
+
+    valid_id = _project("ValidOne")
+    conn = sqlite3.connect(tmp_path / "ui-cache.sqlite3")
+    try:
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at, status) VALUES ('dup-a', 'Nexus', 1, 1, 'active')"
+        )
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at, status) VALUES ('dup-b', ' Nexus ', 1, 1, 'active')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with pytest.raises(RuntimeError, match="ambiguous project name"):
+        _create("Should refuse ambiguous", egregoreProjectId="Nexus")
+    with pytest.raises(RuntimeError, match="project not found"):
+        _create("Should refuse unknown", egregoreProjectId="DoesNotExist")
+
+    item = _create("Valid item", egregoreProjectId=valid_id)
+    with pytest.raises(RuntimeError, match="ambiguous project name"):
+        _run(action_item_update_impl(ActionItemUpdateArgs(id=item.id, patch={"egregoreProjectId": "Nexus"}), _FakeHandle()))
+    with pytest.raises(RuntimeError, match="project not found"):
+        _run(action_item_update_impl(ActionItemUpdateArgs(id=item.id, patch={"egregoreProjectId": "Ghost"}), _FakeHandle()))
+    assert _list()[item.id].egregoreProjectId == valid_id
+
+
+def test_repair_preserves_corrupt_json_syncs_mirrors_publishes_after_commit_and_updates_head_seq(
+    tmp_path: Path, events: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lens.domains.projects import board_lane
+    from lens.domains.projects.action_items import _action_items_list_sync
+    from lens.domains.projects.project_scope import repair_named_project_ids_in_conn
+
+    # 1. Timber's repro: corrupt action_items JSON preserved verbatim; valid board_items JSON updated;
+    #    bounded scan skips valid rows cleanly; log emits strictly after COMMIT.
+    mem = sqlite3.connect(":memory:")
+    mem.executescript(
+        """
+        CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, status TEXT);
+        INSERT INTO projects VALUES ('A', 'Nexus', 'active');
+        CREATE TABLE action_items (id TEXT PRIMARY KEY, project_id TEXT, item_json TEXT);
+        CREATE TABLE board_items (id TEXT PRIMARY KEY, project_id TEXT, item_json TEXT);
+        INSERT INTO action_items VALUES ('corrupt-0', 'Nexus', '{broken');
+        INSERT INTO board_items VALUES ('corrupt-0', 'Nexus', '{"egregoreProjectId":"Nexus"}');
+        INSERT INTO action_items VALUES ('valid-1', 'Nexus', '{"id":"valid-1","egregoreProjectId":"Nexus"}');
+        INSERT INTO board_items VALUES ('valid-1', 'Nexus', '{"id":"valid-1","egregoreProjectId":"Nexus"}');
+        """
+    )
+    mem.executemany(
+        "INSERT INTO action_items VALUES (?, ?, ?)",
+        [(f"ok-{i}", "A", json.dumps({"id": f"ok-{i}", "egregoreProjectId": "A"})) for i in range(500)],
+    )
+    mem.commit()
+
+    log_events: list[tuple[bool, dict[str, Any]]] = []
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            "lens.domains.projects.project_scope.emit_lens_nexus_event",
+            lambda **kw: log_events.append((bool(mem.in_transaction), kw)),
+        )
+        res = repair_named_project_ids_in_conn(mem, batch_size=50)
+    assert res["action_items"] == 1
+    assert res["board_items"] == 2
+    assert res["malformed_skipped"] == 1
+    # Corrupt action_items record preserved untouched (NOT overwritten with two-field JSON!).
+    assert mem.execute("SELECT project_id, item_json FROM action_items WHERE id = 'corrupt-0'").fetchone() == (
+        "Nexus",
+        "{broken",
+    )
+    # Valid board_items mirror updated (both project_id AND item_json!).
+    b0_pid, b0_json = mem.execute("SELECT project_id, item_json FROM board_items WHERE id = 'corrupt-0'").fetchone()
+    assert b0_pid == "A"
+    assert json.loads(b0_json)["egregoreProjectId"] == "A"
+    # Valid action_items + board_items updated together.
+    a1_pid, a1_json = mem.execute("SELECT project_id, item_json FROM action_items WHERE id = 'valid-1'").fetchone()
+    b1_pid, b1_json = mem.execute("SELECT project_id, item_json FROM board_items WHERE id = 'valid-1'").fetchone()
+    assert (a1_pid, b1_pid) == ("A", "A")
+    assert json.loads(a1_json)["egregoreProjectId"] == "A"
+    assert json.loads(b1_json)["egregoreProjectId"] == "A"
+    # Every log event fired strictly AFTER commit (in_transaction == False).
+    assert all(in_tx is False for in_tx, _ in log_events)
+    assert any(ev.get("event") == "action_items.named_project_id_malformed_json" for _, ev in log_events)
+    assert any(ev.get("event") == "action_items.named_project_ids_repaired" for _, ev in log_events)
+    mem.close()
+
+    # 2. Verify rollback emits NO event and NO board_lane.committed() call.
+    log_events.clear()
+    committed_calls: list[int] = []
+    rollback_db = sqlite3.connect(":memory:")
+    rollback_db.executescript(
+        """
+        CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, status TEXT);
+        INSERT INTO projects VALUES ('A', 'Nexus', 'active');
+        CREATE TABLE action_items (id TEXT PRIMARY KEY, project_id TEXT, item_json TEXT);
+        INSERT INTO action_items VALUES ('rb-1', 'Nexus', '{"id":"rb-1","egregoreProjectId":"Nexus"}');
+        CREATE TRIGGER fail_update BEFORE UPDATE ON action_items BEGIN SELECT RAISE(ABORT, 'boom'); END;
+        """
+    )
+    rollback_db.commit()
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            "lens.domains.projects.project_scope.emit_lens_nexus_event",
+            lambda **kw: log_events.append((bool(rollback_db.in_transaction), kw)),
+        )
+        mp.setattr(board_lane, "committed", lambda: committed_calls.append(1))
+        with pytest.raises(sqlite3.IntegrityError, match="boom"):
+            repair_named_project_ids_in_conn(rollback_db)
+    assert committed_calls == []
+    assert log_events == []
+    assert rollback_db.execute("SELECT project_id FROM action_items WHERE id = 'rb-1'").fetchone()[0] == "Nexus"
+    rollback_db.close()
+
+    # 3. Verify _action_items_list_sync publishes board_lane changes + last_seq and returns post-repair headSeq.
+    nexus_id = _project("Nexus")
+    created = _create("HeadSeq post-repair check", egregoreProjectId=nexus_id)
+    db_file = tmp_path / "ui-cache.sqlite3"
+    conn = sqlite3.connect(db_file)
+    try:
+        raw_payload = json.loads(
+            conn.execute("SELECT item_json FROM action_items WHERE id = ?", (created.id,)).fetchone()[0]
+        )
+        raw_payload["egregoreProjectId"] = "Nexus"
+        conn.execute(
+            "UPDATE action_items SET project_id = 'Nexus', item_json = ? WHERE id = ?",
+            (json.dumps(raw_payload), created.id),
+        )
+        conn.execute(
+            "UPDATE board_items SET project_id = 'Nexus' WHERE id = ?",
+            (created.id,),
+        )
+        conn.commit()
+        head_before_row = conn.execute(
+            "SELECT head_seq FROM lens_bus_lane_heads WHERE lane = ?",
+            (board_lane.LANE,),
+        ).fetchone()
+        head_before = int(head_before_row[0]) if head_before_row else 0
+    finally:
+        conn.close()
+
+    result = _action_items_list_sync(include_archived=False)
+    conn = sqlite3.connect(db_file)
+    try:
+        head_after_row = conn.execute(
+            "SELECT head_seq FROM lens_bus_lane_heads WHERE lane = ?",
+            (board_lane.LANE,),
+        ).fetchone()
+        head_after = int(head_after_row[0]) if head_after_row else 0
+        row_seq = conn.execute("SELECT last_seq FROM action_items WHERE id = ?", (created.id,)).fetchone()[0]
+    finally:
+        conn.close()
+    # T-1879 r3: _action_items_list_sync keeps the original snapshot headSeq
+    # watermark (not the post-repair head_after), so any concurrent insert
+    # between the snapshot read and repair is never skipped by subscribers.
+    assert result.headSeq == head_before
+    if head_before > 0:
+        assert head_after > head_before
+        assert row_seq == head_after
+
+
+def test_list_keeps_snapshot_watermark_across_concurrent_insert(
+    tmp_path: Path, events: Any, monkeypatch: pytest.MonkeyPatch
+):
+    """T-1879 r3 race #1 (Timber): a ticket inserted between the snapshot read and
+    the post-snapshot repair must NOT be hidden behind a later headSeq."""
+    from lens.domains.projects import action_items, board_lane, project_scope
+
+    nexus_id = _project("Nexus")
+    created = _create("Legacy named row", egregoreProjectId=nexus_id)
+    db_file = tmp_path / "ui-cache.sqlite3"
+    conn = sqlite3.connect(db_file)
+    try:
+        raw_payload = json.loads(
+            conn.execute("SELECT item_json FROM action_items WHERE id = ?", (created.id,)).fetchone()[0]
+        )
+        raw_payload["egregoreProjectId"] = "Nexus"
+        conn.execute(
+            "UPDATE action_items SET project_id = 'Nexus', item_json = ? WHERE id = ?",
+            (json.dumps(raw_payload), created.id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    orig_repair = project_scope.repair_named_project_ids_in_conn
+    inserted_id: list[str] = []
+
+    def _repair_after_concurrent_insert(rconn, *args, **kwargs):
+        concurrent = _create("Concurrent ticket", egregoreProjectId=nexus_id)
+        inserted_id.append(concurrent.id)
+        return orig_repair(rconn, *args, **kwargs)
+
+    monkeypatch.setattr(project_scope, "repair_named_project_ids_in_conn", _repair_after_concurrent_insert)
+    result = action_items._action_items_list_sync(include_archived=False)
+
+    assert len(inserted_id) == 1
+    returned_ids = {item.id for item in result.items}
+    assert inserted_id[0] not in returned_ids
+    conn = sqlite3.connect(db_file)
+    try:
+        concurrent_seq = conn.execute(
+            "SELECT last_seq FROM action_items WHERE id = ?", (inserted_id[0],)
+        ).fetchone()[0]
+        head_now = conn.execute(
+            "SELECT head_seq FROM lens_bus_lane_heads WHERE lane = ?", (board_lane.LANE,)
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert result.headSeq < int(concurrent_seq) <= int(head_now)
+
+
+def test_repair_revalidates_project_ambiguity_under_write_lock(tmp_path):
+    """T-1879 r3 race #2 (Timber): if a second active project with the same name is
+    inserted between candidate scan and BEGIN IMMEDIATE, repair must skip the row
+    under the write lock instead of writing a wrong canonical ID."""
+    from lens.domains.projects.project_scope import repair_named_project_ids_in_conn
+
+    db_file = tmp_path / "ambig-race.sqlite3"
+    conn = sqlite3.connect(db_file)
+    conn.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, status TEXT)")
+    conn.execute("CREATE TABLE action_items (id TEXT PRIMARY KEY, project_id TEXT, item_json TEXT, last_seq INTEGER)")
+    conn.execute("INSERT INTO projects VALUES ('proj_a', 'Nexus', 'active')")
+    conn.execute(
+        "INSERT INTO action_items VALUES ('item-race', 'Nexus', ?, 0)",
+        (json.dumps({"id": "item-race", "egregoreProjectId": "Nexus"}),),
+    )
+    conn.commit()
+
+    # Intercept BEGIN IMMEDIATE to simulate another writer adding a second 'Nexus'
+    # project after candidate discovery but before the write transaction acquires the lock.
+    class _RaceConn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+            self._injected = False
+
+        @property
+        def in_transaction(self) -> bool:
+            return self._inner.in_transaction
+
+        def execute(self, sql: str, params=()):
+            if not self._injected and sql.strip().upper() == "BEGIN IMMEDIATE":
+                self._injected = True
+                other = sqlite3.connect(db_file)
+                try:
+                    other.execute("INSERT INTO projects VALUES ('proj_b', 'Nexus', 'active')")
+                    other.commit()
+                finally:
+                    other.close()
+            return self._inner.execute(sql, params)
+
+        def commit(self) -> None:
+            self._inner.commit()
+
+        def rollback(self) -> None:
+            self._inner.rollback()
+
+    counts = repair_named_project_ids_in_conn(_RaceConn(conn))
+    assert counts["action_items"] == 0
+    row = conn.execute("SELECT project_id, item_json FROM action_items WHERE id = 'item-race'").fetchone()
+    conn.close()
+    assert row[0] == "Nexus"
+    assert json.loads(row[1])["egregoreProjectId"] == "Nexus"

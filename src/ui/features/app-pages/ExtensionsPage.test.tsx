@@ -11,9 +11,17 @@ import {
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(), back: vi.fn(), canGoBack: true,
+  bundledExtensions: [] as Array<{ id: string; name: string; description: string; status: string; surfaces: Array<{ id: string; label: string }> }>,
   catalog: vi.fn(), decisions: vi.fn(), decide: vi.fn(), decideDiscovery: vi.fn(), invoke: vi.fn(),
 }));
-vi.mock("@/stores/extensions", () => ({ listBundledExtensions: () => [], getRegisteredExtension: () => undefined }));
+vi.mock("@/stores/extensions", async () => {
+  const core = await vi.importActual<typeof import("@/stores/extensions/coreModules")>("@/stores/extensions/coreModules");
+  return {
+    ...core,
+    listBundledExtensions: () => mocks.bundledExtensions,
+    getRegisteredExtension: () => undefined,
+  };
+});
 vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
   useNavigation: () => ({ to: mocks.navigate, back: mocks.back, canGoBack: mocks.canGoBack }),
 }));
@@ -28,6 +36,7 @@ let decisions: InteropPairDecision[];
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.canGoBack = true;
+  mocks.bundledExtensions = [];
   resetPluginAccessStateForTests();
   catalog = [
     { pluginId: "example.consumer", installationId: "c", name: "Reader", version: "1", status: "active", exports: [], discoveryDecision: "pending",
@@ -116,5 +125,47 @@ describe("Plugins marketplace page hosts plugin access", () => {
     const pair = await screen.findByRole("region", { name: "Reader uses Mirror" });
     fireEvent.click(within(pair).getByRole("button", { name: "Back to plugins" }));
     expect(mocks.back).not.toHaveBeenCalled();
+  });
+
+  it("hides core module lens.nexus from the Plugin Store Bundled and top-level Access lists while keeping it resolvable as a dependency provider", async () => {
+    mocks.bundledExtensions = [
+      { id: "lens.nexus", name: "Nexus", description: "Core Nexus module", status: "installed", surfaces: [{ id: "nexus", label: "Nexus" }] },
+      { id: "lens.action-board", name: "Action Board", description: "Tasks and tickets", status: "installed", surfaces: [{ id: "board", label: "Board" }] },
+    ];
+    catalog = [
+      ...catalog,
+      {
+        pluginId: "lens.nexus",
+        installationId: "nx",
+        name: "Nexus",
+        version: "0.1.0",
+        status: "active",
+        dependencies: [],
+        discoveryDecision: "allow",
+        exports: [{ contractId: "lens.nexus.agents", majorVersion: 1, title: "Agents", operations: [] }],
+      },
+      {
+        pluginId: "lens.video",
+        installationId: "vid",
+        name: "Video",
+        version: "0.1.0",
+        status: "active",
+        exports: [],
+        discoveryDecision: "pending",
+        dependencies: [
+          { pluginId: "lens.nexus", contractId: "lens.nexus.agents", majorVersion: 1, feature: "Agents", reason: "Call agents", required: false, operations: [] },
+        ],
+      },
+    ];
+    render(<ExtensionsPage />);
+    // Bundled store tab excludes Nexus, keeps optional bundled plugins.
+    expect(screen.getByText("Action Board")).toBeTruthy();
+    expect(screen.queryByText("Core Nexus module")).toBeNull();
+
+    // Access tab excludes Nexus as a top-level plugin card, but resolves it under Video's Uses.
+    fireEvent.click(screen.getByRole("tab", { name: "Access" }));
+    const video = await screen.findByRole("region", { name: "Video" });
+    expect(within(video).getByRole("button", { name: "View interfaces with Nexus" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Nexus" })).toBeNull();
   });
 });

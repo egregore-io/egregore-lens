@@ -574,6 +574,7 @@ export function AgentContextMenuContent({
   onOpenDetails,
   currentJobRole,
   onSetJobRole,
+  onDismissFailure,
   onRestart,
   restartDisabled = false,
   onStop,
@@ -599,6 +600,7 @@ export function AgentContextMenuContent({
   onOpenDetails?: () => void;
   currentJobRole?: string | null;
   onSetJobRole?: (jobRoleId: string | null) => void;
+  onDismissFailure?: () => void;
   onRestart?: () => void;
   restartDisabled?: boolean;
   onStop?: () => void;
@@ -688,6 +690,9 @@ export function AgentContextMenuContent({
             </ContextMenuItem>
           </ContextMenuSubContent>
         </ContextMenuSub>
+      ) : null}
+      {onDismissFailure ? (
+        <ContextMenuItem onSelect={onDismissFailure}>Dismiss failure</ContextMenuItem>
       ) : null}
       {allowLifecycle && onRestart ? (
         <ContextMenuItem onSelect={onRestart} disabled={restartDisabled}>

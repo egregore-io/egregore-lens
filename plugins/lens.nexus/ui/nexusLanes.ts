@@ -151,17 +151,38 @@ export function routeNexusLaneGap(
   if (lane === "lens.nexus/link") actions.peerLinksChanged?.();
 }
 
-/** T-1170 audit B7: the Gateway's roster change stream (members/events).
- * Roster or runtime changes re-read the fleet; peer-link changes tell the
- * peer-links view. Returns false for any other event. */
+export type RosterChangedRefreshDetails = {
+  keys: readonly string[];
+  resync: boolean;
+};
+
+/** T-1170 audit B7 / T-1902: the Gateway's roster change stream (members/events).
+ * Roster or runtime changes re-read the fleet (forwarding keys + resync so the
+ * store can coalesce presence-echo bursts and scope reads); peer-link changes
+ * tell the peer-links view. Returns false for any other event. */
 export function routeRosterChanged(
   event: unknown,
-  actions: { refreshFleet(): void; peerLinksChanged(): void; refreshPermissions?(): void },
+  actions: {
+    refreshFleet(details?: RosterChangedRefreshDetails): void;
+    peerLinksChanged(): void;
+    refreshPermissions?(): void;
+  },
 ): boolean {
-  const payload = event as { kind?: unknown; keys?: unknown } | null;
+  const payload = event as { kind?: unknown; keys?: unknown; resync?: unknown } | null;
   if (!payload || payload.kind !== "roster_changed") return false;
-  const keys = Array.isArray(payload.keys) ? payload.keys : [];
-  if (keys.includes("fleet-roster") || keys.includes("runtimes")) actions.refreshFleet();
+  const keys = Array.isArray(payload.keys)
+    ? payload.keys.filter((k): k is string => typeof k === "string")
+    : [];
+  const resync = payload.resync === true;
+  if (
+    keys.includes("fleet-roster") ||
+    keys.includes("runtimes") ||
+    keys.includes("agent-metadata") ||
+    keys.includes("threads") ||
+    resync
+  ) {
+    actions.refreshFleet({ keys, resync });
+  }
   if (keys.includes("peer-links")) actions.peerLinksChanged();
   if (keys.includes("permissions")) actions.refreshPermissions?.();
   return true;

@@ -173,16 +173,30 @@ def _ensure_cache_columns(conn: sqlite3.Connection) -> None:
 
 
 def _open_cache_rw(path: Path) -> sqlite3.Connection | None:
+    from lens.plugin.data import open_relational_handle
+
     if not _ensure_private_file(path):
         return None
+    handle = open_relational_handle(
+        owner_plugin="lens.analytics",
+        slug="cache",
+        tables=("pact_db_cache",),
+        durability="rebuildable",
+        storage_class="cache",
+        retention="14d",
+        path_override=Path(path),
+    )
     for attempt in range(2):
         conn: sqlite3.Connection | None = None
         try:
-            conn = sqlite3.connect(str(path), timeout=2.0)
+            conn = handle.open(
+                mode="rw",
+                timeout=2.0,
+                isolation_level="",
+                synchronous="NORMAL",
+                journal_mode="WAL",
+            )
             conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode = WAL")
-            conn.execute("PRAGMA synchronous = NORMAL")
-            conn.execute("PRAGMA busy_timeout = 2000")
             conn.executescript(_SCHEMA_SQL)
             _ensure_cache_columns(conn)
             return conn
@@ -209,10 +223,21 @@ def _open_cache_rw(path: Path) -> sqlite3.Connection | None:
 
 
 def _open_cache_ro(path: Path) -> sqlite3.Connection | None:
+    from lens.plugin.data import open_relational_handle
+
     if not _is_safe_path(path) or not path.is_file():
         return None
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        handle = open_relational_handle(
+            owner_plugin="lens.analytics",
+            slug="cache",
+            tables=("pact_db_cache",),
+            durability="rebuildable",
+            storage_class="cache",
+            retention="14d",
+            path_override=Path(path),
+        )
+        conn = handle.open(mode="ro", timeout=2.0, isolation_level="")
         conn.row_factory = sqlite3.Row
         return conn
     except Exception:

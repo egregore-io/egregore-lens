@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Bell, BellOff } from "lucide-react";
 import { useLensRuntimeOptional } from "@/runtime";
+import { decodeBase64BytesOrThrow } from "@/lib/base64";
 import { Button } from "@/ui/design/primitives";
 import "./phoneWebPush.css";
 
@@ -73,15 +74,7 @@ export function isPhonePushSupported(): boolean {
 }
 
 export function urlBase64ToUint8Array(base64Url: string): Uint8Array {
-  const cleaned = base64Url.trim();
-  const padding = "=".repeat((4 - (cleaned.length % 4)) % 4);
-  const base64 = (cleaned + padding).replace(/-/g, "+").replace(/_/g, "/");
-  const raw = atob(base64);
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i += 1) {
-    bytes[i] = raw.charCodeAt(i);
-  }
-  return bytes;
+  return decodeBase64BytesOrThrow(base64Url, "phoneWebPush.vapidKey", { urlSafe: true });
 }
 
 function bytesToBase64Url(buffer: ArrayBuffer): string {

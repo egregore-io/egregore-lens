@@ -8,6 +8,7 @@ tables, then carry on from the returned ``headSeq``.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 from typing import Any, Callable
@@ -16,7 +17,7 @@ from pydantic import BaseModel
 
 from lens.bus import default_bus
 from lens.bus.registry import BusRefused
-from lens.runtime.command import CommandService, register_command
+from lens.runtime.command import CommandService, ensure_domain_loaded, register_command
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +49,28 @@ class LanesService(CommandService):
     name = "lanes"
 
     @register_command
-    def subscribe(self, body: SubscribeLaneArgs, app_handle: Any) -> dict[str, Any]:
+    async def subscribe(self, body: SubscribeLaneArgs, app_handle: Any) -> dict[str, Any]:
+        # T-1876: If the lane belongs to a lazily loaded plugin, wait for that
+        # plugin's backend registration (including lanes.bind_store) off the
+        # event loop before subscribing so a fast renderer never binds the lane
+        # to the bus default store mid-load and never blocks the bridge loop.
+        owner_plugin = body.lane.split("/", 1)[0] if "/" in body.lane else ""
+        owner_ns = owner_plugin.rsplit(".", 1)[-1] if "." in owner_plugin else owner_plugin
+        if owner_ns and owner_ns != "core":
+            if await asyncio.to_thread(ensure_domain_loaded, owner_ns):
+                try:
+                    from lens.trace_context import emit_lens_nexus_event
+
+                    emit_lens_nexus_event(
+                        event="lens.bus.lane_subscribe_loaded_owner",
+                        summary=f"Loaded lazy plugin namespace {owner_ns!r} before subscribing to {body.lane}",
+                        level="info",
+                        component="lens.bus",
+                        outcome="ok",
+                        data={"lane": body.lane, "owner_namespace": owner_ns, "subscriber": body.plugin_id},
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
         bus = default_bus()
         channel = f"{LANES_CHANNEL_PREFIX}{body.channel_id}"
 

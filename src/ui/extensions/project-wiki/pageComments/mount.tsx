@@ -3,7 +3,7 @@
 // chip in its top bar, the comment layer around the drawn body and a comment
 // frame around each drawn block. The page decides where each goes, and mounts
 // only the scope and the chip in Edit and where comments are off (C-071).
-import { useMemo } from "react";
+import { lazy, Suspense, useMemo } from "react";
 import {
   registerPageCommentsSlot,
   type PageBlockAnchor,
@@ -12,13 +12,26 @@ import {
   type PageCommentsScopeSlotProps,
   type PageOwnerSlotProps,
 } from "../pageSlots";
-import { sourceLines } from "./commentsDoor";
-import { PageCommentBlockFrame, PageCommentsLayer, PageCommentsProvider, PageOwnerChip } from "./PageComments";
 import { tightRange, type PageCommentBlock } from "./pageCommentBlocks";
+
+// T-1875: Keep PageComments (and the ~286 kB comments/ feature tree) out of
+// the cold-boot main-*.js chunk until a Nerve Center page actually mounts.
+const LazyPageCommentsProvider = lazy(() =>
+  import("./PageComments").then((m) => ({ default: m.PageCommentsProvider })),
+);
+const LazyPageOwnerChip = lazy(() =>
+  import("./PageComments").then((m) => ({ default: m.PageOwnerChip })),
+);
+const LazyPageCommentsLayer = lazy(() =>
+  import("./PageComments").then((m) => ({ default: m.PageCommentsLayer })),
+);
+const LazyPageCommentBlockFrame = lazy(() =>
+  import("./PageComments").then((m) => ({ default: m.PageCommentBlockFrame })),
+);
 
 /** The page's drawn blocks as comment blocks: the page's own ids, ranges trimmed to their text. */
 export function pageCommentBlocksFromAnchors(source: string, anchors: readonly PageBlockAnchor[]): PageCommentBlock[] {
-  const lines = sourceLines(source);
+  const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const blocks: PageCommentBlock[] = [];
   for (const anchor of anchors) {
     const range = tightRange(lines, anchor.range);
@@ -38,32 +51,46 @@ export function pageCommentBlocksFromAnchors(source: string, anchors: readonly P
 function PageCommentsScope({ projectId, pagePath, source, blocks, enabled, onPageChanged, pageAuthor, readRevision, legacySelection, children }: PageCommentsScopeSlotProps) {
   const commentBlocks = useMemo(() => pageCommentBlocksFromAnchors(source, blocks), [blocks, source]);
   return (
-    <PageCommentsProvider
-      pagePath={pagePath}
-      projectId={projectId}
-      source={source}
-      blocks={commentBlocks}
-      enabled={enabled}
-      onPageChanged={onPageChanged}
-      pageAuthor={pageAuthor}
-      readRevision={readRevision}
-      legacySelection={legacySelection}
-    >
-      {children}
-    </PageCommentsProvider>
+    <Suspense fallback={<>{children}</>}>
+      <LazyPageCommentsProvider
+        pagePath={pagePath}
+        projectId={projectId}
+        source={source}
+        blocks={commentBlocks}
+        enabled={enabled}
+        onPageChanged={onPageChanged}
+        pageAuthor={pageAuthor}
+        readRevision={readRevision}
+        legacySelection={legacySelection}
+      >
+        {children}
+      </LazyPageCommentsProvider>
+    </Suspense>
   );
 }
 
 function PageCommentsOwnerChip({ projectId, pagePath, fallbackOwner }: PageOwnerSlotProps) {
-  return <PageOwnerChip projectId={projectId} pagePath={pagePath} fallbackOwner={fallbackOwner} />;
+  return (
+    <Suspense fallback={null}>
+      <LazyPageOwnerChip projectId={projectId} pagePath={pagePath} fallbackOwner={fallbackOwner} />
+    </Suspense>
+  );
 }
 
 function PageCommentsBody({ children }: PageCommentsBodySlotProps) {
-  return <PageCommentsLayer>{children}</PageCommentsLayer>;
+  return (
+    <Suspense fallback={<>{children}</>}>
+      <LazyPageCommentsLayer>{children}</LazyPageCommentsLayer>
+    </Suspense>
+  );
 }
 
 function PageCommentsBlockFrame({ block, children }: PageBlockFrameSlotProps) {
-  return <PageCommentBlockFrame blockId={block.id}>{children}</PageCommentBlockFrame>;
+  return (
+    <Suspense fallback={<>{children}</>}>
+      <LazyPageCommentBlockFrame blockId={block.id}>{children}</LazyPageCommentBlockFrame>
+    </Suspense>
+  );
 }
 
 /** Mounts page comments on every Nerve Center page; returns the unmount. Call once. */

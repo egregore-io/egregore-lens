@@ -307,14 +307,32 @@ def _derived_cache_path(conn: sqlite3.Connection) -> Path | None:
 
 def _open_derived_cache(conn: sqlite3.Connection) -> sqlite3.Connection:
     from lens.domains.projects import ticket_search_index
+    from lens.plugin.data import open_memory_sqlite, open_relational_handle
 
     cache_path = _derived_cache_path(conn)
-    target = str(cache_path) if cache_path is not None else ":memory:"
-    if cache_path is not None:
+    if cache_path is None:
+        cache_conn = open_memory_sqlite(caller_plugin="lens.action-board", reason="action_dedupe_cache")
+    else:
         ticket_search_index._ensure_private_file_no_symlink(cache_path)
-    cache_conn = sqlite3.connect(target, timeout=5.0)
-    cache_conn.execute("PRAGMA journal_mode = WAL")
-    cache_conn.execute("PRAGMA synchronous = NORMAL")
+        handle = open_relational_handle(
+            owner_plugin="lens.action-board",
+            slug="ticket-search-index",
+            tables=("ticket_vectors", "ticket_fts"),
+            durability="rebuildable",
+            storage_class="cache",
+            retention="14d",
+            path_override=Path(cache_path),
+        )
+        cache_conn = handle.open(
+            mode="rw",
+            timeout=5.0,
+            isolation_level="",
+            synchronous="NORMAL",
+            journal_mode="WAL",
+        )
+    if cache_path is None:
+        cache_conn.execute("PRAGMA journal_mode = WAL")
+        cache_conn.execute("PRAGMA synchronous = NORMAL")
     cache_conn.execute(
         """
         CREATE TABLE IF NOT EXISTS ticket_vectors (

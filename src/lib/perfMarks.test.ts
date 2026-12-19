@@ -31,17 +31,22 @@ describe("Lens perf marks (cold_open, chat_switch, refresh)", () => {
       details: { trigger: "reveal", ok: true },
     });
 
-    expect(LENS_PERF_TARGETS_MS).toEqual({
-      cold_open: 2000,
+    expect(LENS_PERF_TARGETS_MS).toMatchObject({
+      cold_open: 1000,
       chat_switch: 150,
       refresh: 300,
+      pane_first_paint: 300,
+      interaction_paint: 100,
+      history_load: 500,
+      lifecycle_ready: 3000,
+      ui_stall: 50,
     });
     expect(open).toMatchObject({
       schemaVersion: 1,
       kind: "cold_open",
       duration_ms: 1250.46,
-      target_ms: 2000,
-      within_target: true,
+      target_ms: 1000,
+      within_target: false,
       details: { mountDeltaMs: 180.5 },
     });
     expect(sw).toMatchObject({

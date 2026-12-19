@@ -54,6 +54,7 @@ MAX_INLINE_EMBED_ON_SEARCH = 24
 DEFAULT_BG_EMBED_BATCH = 32
 DEFAULT_SEARCH_LIMIT = 50
 MAX_SEARCH_LIMIT = 200
+DEFAULT_CACHE_IDLE_TTL_S = 180.0
 _UNAVAILABLE_COOLDOWN_S = 30.0
 
 _EXACT_REF_RE = re.compile(r"^T-([1-9][0-9]*)$", re.IGNORECASE)
@@ -133,10 +134,58 @@ class _DbIndexCache:
     entries: dict[str, _IndexedEntry]
     matrix_ids: tuple[str, ...] = ()
     matrix_np: Any = None
+    last_accessed_monotonic: float = 0.0
 
 
 # Bounded LRU cache across database paths (at most MAX_CACHED_DBS databases).
 _CACHE_BY_DB: OrderedDict[str, _DbIndexCache] = OrderedDict()
+
+
+def evict_idle_ticket_search_caches(
+    *,
+    max_idle_s: float | None = None,
+    now_monotonic: float | None = None,
+) -> int:
+    """Evict idle in-memory ticket-search caches (~35-67 MB PSS) when no search has run recently (T-1874)."""
+    if max_idle_s is None:
+        raw = os.getenv("LENS_TICKET_SEARCH_CACHE_IDLE_TTL_S", "").strip()
+        try:
+            ttl = max(0.0, float(raw)) if raw else DEFAULT_CACHE_IDLE_TTL_S
+        except ValueError:
+            ttl = DEFAULT_CACHE_IDLE_TTL_S
+    else:
+        ttl = max(0.0, float(max_idle_s))
+    now = time.monotonic() if now_monotonic is None else float(now_monotonic)
+    evicted = 0
+    with _STATE_LOCK:
+        stale_keys = [
+            key
+            for key, cache in _CACHE_BY_DB.items()
+            if (now - cache.last_accessed_monotonic) >= ttl
+        ]
+        for key in stale_keys:
+            _CACHE_BY_DB.pop(key, None)
+            evicted += 1
+        remaining = len(_CACHE_BY_DB)
+    if evicted > 0:
+        try:
+            from lens.trace_context import emit_lens_nexus_event
+
+            emit_lens_nexus_event(
+                event="lens.memory.ticket_search_cache_evicted",
+                summary=f"Evicted {evicted} idle ticket-search cache(s) (ttl={ttl:.0f}s, remaining={remaining})",
+                level="info",
+                component="lens.memory",
+                outcome="ok",
+                data={
+                    "evicted_count": evicted,
+                    "remaining_caches": remaining,
+                    "ttl_s": round(ttl, 2),
+                },
+            )
+        except Exception:
+            pass
+    return evicted
 
 
 @dataclass(frozen=True)
@@ -621,13 +670,24 @@ def _ensure_index_schema(idx_conn: sqlite3.Connection) -> None:
 
 
 def _open_index_conn(index_path: Path | None, *, recreate_if_corrupt: bool = True) -> sqlite3.Connection:
+    from lens.plugin.data import open_memory_sqlite, open_relational_handle
+
     if index_path is None:
-        conn = sqlite3.connect(":memory:", timeout=5.0)
+        conn = open_memory_sqlite(caller_plugin="lens.action-board", reason="ticket_search_index_memory")
         _ensure_index_schema(conn)
         return conn
     _ensure_private_file_no_symlink(index_path)
+    handle = open_relational_handle(
+        owner_plugin="lens.action-board",
+        slug="ticket-search-index",
+        tables=("search_meta", "ticket_vectors", "ticket_fts"),
+        durability="rebuildable",
+        storage_class="cache",
+        retention="14d",
+        path_override=Path(index_path),
+    )
     try:
-        conn = sqlite3.connect(str(index_path), timeout=5.0)
+        conn = handle.open(mode="rw", timeout=5.0, isolation_level="", journal_mode=None)
         _ensure_index_schema(conn)
         return conn
     except sqlite3.DatabaseError:
@@ -636,7 +696,7 @@ def _open_index_conn(index_path: Path | None, *, recreate_if_corrupt: bool = Tru
         logger.warning("corrupt ticket search index at %s; recreating cleanly", index_path)
         _unlink_index_files(index_path)
         _ensure_private_file_no_symlink(index_path)
-        conn = sqlite3.connect(str(index_path), timeout=5.0)
+        conn = handle.open(mode="rw", timeout=5.0, isolation_level="", journal_mode=None)
         _ensure_index_schema(conn)
         return conn
 
@@ -1006,6 +1066,8 @@ def _store_cache_bounded(db_key: str, cache: _DbIndexCache) -> None:
         )[:MAX_CACHED_VECTORS]
         cache.entries = {e.item_id: e for e in ordered}
     cache.matrix_ids, cache.matrix_np = _build_vector_matrix(cache.entries, cache.dim)
+    if cache.last_accessed_monotonic <= 0.0:
+        cache.last_accessed_monotonic = time.monotonic()
     with _STATE_LOCK:
         _CACHE_BY_DB[db_key] = cache
         _CACHE_BY_DB.move_to_end(db_key)
@@ -1018,6 +1080,7 @@ def _get_or_sync_index(
     *,
     max_inline_embed: int = MAX_INLINE_EMBED_ON_SEARCH,
     embed_all: bool = False,
+    keep_in_memory: bool = True,
 ) -> tuple[dict[str, _IndexedEntry], sqlite3.Connection | None, str, int]:
     """Ensure the derived index reflects the latest board state, returning
     ``(entries_by_id, open_idx_conn_or_None, active_model_id, dim)``.
@@ -1033,6 +1096,8 @@ def _get_or_sync_index(
     with _STATE_LOCK:
         cached = _CACHE_BY_DB.get(db_key)
         if cached is not None:
+            if keep_in_memory:
+                cached.last_accessed_monotonic = time.monotonic()
             _CACHE_BY_DB.move_to_end(db_key)
 
     mtime_ns, fsize = _stat_path(idx_path)
@@ -1178,21 +1243,46 @@ def _get_or_sync_index(
             now = time.time()
             for entry in changed_entries:
                 _upsert_index_row_and_fts(idx_conn, entry, now=now)
+            idx_conn.execute(
+                "INSERT OR REPLACE INTO search_meta (key, value) VALUES ('source_fingerprint', ?)",
+                (json.dumps(list(fingerprint), separators=(",", ":")),),
+            )
             idx_conn.commit()
+        else:
+            # Record source fingerprint once so idle background scheduler ticks can skip full hydration.
+            try:
+                fp_json = json.dumps(list(fingerprint), separators=(",", ":"))
+                row = idx_conn.execute(
+                    "SELECT value FROM search_meta WHERE key = 'source_fingerprint'"
+                ).fetchone()
+                if row is None or str(row[0] or "") != fp_json:
+                    idx_conn.execute(
+                        "INSERT OR REPLACE INTO search_meta (key, value) VALUES ('source_fingerprint', ?)",
+                        (fp_json,),
+                    )
+                    idx_conn.commit()
+            except sqlite3.Error:
+                pass
 
         new_mtime, new_size = _stat_path(idx_path)
-        _store_cache_bounded(
-            db_key,
-            _DbIndexCache(
-                index_path=str(idx_path) if idx_path is not None else ":memory:",
-                source_fingerprint=fingerprint,
-                index_mtime_ns=new_mtime,
-                index_size=new_size,
-                model_id=model_id,
-                dim=dim,
-                entries=entries,
-            ),
-        )
+        if keep_in_memory or cached is not None:
+            _store_cache_bounded(
+                db_key,
+                _DbIndexCache(
+                    index_path=str(idx_path) if idx_path is not None else ":memory:",
+                    source_fingerprint=fingerprint,
+                    index_mtime_ns=new_mtime,
+                    index_size=new_size,
+                    model_id=model_id,
+                    dim=dim,
+                    entries=entries,
+                    last_accessed_monotonic=(
+                        time.monotonic()
+                        if keep_in_memory
+                        else (cached.last_accessed_monotonic if cached is not None else time.monotonic())
+                    ),
+                ),
+            )
         return entries, idx_conn, model_id, dim
     except (sqlite3.Error, OSError) as exc:
         logger.debug("ticket search index sync fallback: %s", exc)
@@ -1629,21 +1719,80 @@ def rebuild_ticket_search_index(
     }
 
 
+def _fast_scheduler_status_if_clean(
+    conn: sqlite3.Connection,
+    db_key: str,
+    idx_path: Path | None,
+) -> dict[str, Any] | None:
+    """SQLite-only O(1) check so idle background ticks never hydrate _CACHE_BY_DB (~67 MB)
+    or wake the ONNX worker (~165 MB) when the derived index is already up to date (T-1874)."""
+    if idx_path is None or not idx_path.is_file():
+        return None
+    with _STATE_LOCK:
+        dirty = _DIRTY_BY_DB.get(db_key)
+        if dirty and (dirty[0] or dirty[1]):
+            return None
+    fingerprint = _source_fingerprint(conn)
+    fp_json = json.dumps(list(fingerprint), separators=(",", ":"))
+    try:
+        idx_conn = _open_index_conn(idx_path)
+    except (sqlite3.Error, OSError):
+        return None
+    try:
+        fp_row = idx_conn.execute(
+            "SELECT value FROM search_meta WHERE key = 'source_fingerprint'"
+        ).fetchone()
+        if fp_row is None or str(fp_row[0] or "") != fp_json:
+            return None
+        total, embedded, model_id = idx_conn.execute(
+            "SELECT COUNT(*), SUM(CASE WHEN vector_blob IS NOT NULL THEN 1 ELSE 0 END), "
+            "COALESCE(MAX(NULLIF(model_id, '')), '') FROM search_items"
+        ).fetchone()
+        total_i = int(total or 0)
+        embedded_i = int(embedded or 0)
+        remaining = max(0, total_i - embedded_i)
+        embed_cooldown = _EMBED_UNAVAILABLE_UNTIL > time.monotonic()
+        if remaining > 0 and not _vector_disabled_by_env() and not embed_cooldown:
+            return None
+        return {
+            "indexed": total_i,
+            "embedded": embedded_i,
+            "remaining": remaining,
+            "modelId": str(model_id or ""),
+        }
+    except sqlite3.Error:
+        return None
+    finally:
+        idx_conn.close()
+
+
 def scheduler_tick(*, max_embed_per_tick: int = DEFAULT_BG_EMBED_BATCH) -> dict[str, Any]:
     """Incrementally index & embed dirty/missing board items in the background scheduler."""
+    from lens.domains.logs.embeddings import close_onnx_workers
     from lens.stores import scaffold_cache as sc
 
+    evict_idle_ticket_search_caches()
     conn = sc._connect_ui_cache_db()
     try:
+        db_key = _db_key_for_connection(conn)
+        idx_path = index_path_for_connection(conn)
+        clean_status = _fast_scheduler_status_if_clean(conn, db_key, idx_path)
+        if clean_status is not None:
+            return clean_status
+
         entries, idx_conn, model_id, _dim = _get_or_sync_index(
             conn,
             max_inline_embed=max(1, int(max_embed_per_tick)),
             embed_all=False,
+            keep_in_memory=False,
         )
         if idx_conn is not None:
             idx_conn.close()
         embedded = sum(1 for e in entries.values() if e.vector is not None)
         remaining = len(entries) - embedded
+        if remaining == 0:
+            # Release the ~165 MB ONNX worker once background catch-up finishes (T-1874).
+            close_onnx_workers(reason="scheduler_catchup_complete")
         return {
             "indexed": len(entries),
             "embedded": embedded,

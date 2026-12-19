@@ -36,6 +36,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# T-1895: Core Lens modules bundled and supervised with Lens (not optional
+# plugin-store integrations). Always loaded; never user-disableable.
+CORE_MODULE_PLUGIN_IDS: frozenset[str] = frozenset({"lens.nexus"})
+
 _DEADLOCK_ERROR_TYPE: type[BaseException] | None = getattr(
     getattr(importlib, "_bootstrap", None), "_DeadlockError", None
 )
@@ -75,6 +79,10 @@ class LoadedPlugin:
     @property
     def ok(self) -> bool:
         return self.error is None
+
+    @property
+    def is_core_module(self) -> bool:
+        return self.plugin_id in CORE_MODULE_PLUGIN_IDS
 
 
 @dataclass
@@ -118,6 +126,7 @@ def load_bundled_plugins(
     tool_registry = tool_registry or default_tool_registry()
     lane_bus = lane_bus or default_bus()
     data_layer = data_layer or default_data_layer()
+    data_layer.adopt_legacy_stores_at_startup()
     InteropService(interop)
     PluginToolsService(tool_registry)
     registry = PluginRegistry(interop=interop, tools=tool_registry, data_layer=data_layer)
@@ -148,6 +157,8 @@ def load_bundled_plugins(
                 )
         if loaded.ok and loaded.manifest is not None:
             namespaces[loaded.manifest.namespace] = loaded.plugin_id
+            if loaded.is_core_module:
+                _emit_core_module_loaded(loaded.plugin_id, loaded.manifest.version)
         registry.plugins.append(loaded)
     loaded_ids = {p.plugin_id for p in registry.plugins if p.manifest is not None}
     interop.reconcile(loaded_ids)
@@ -222,6 +233,8 @@ class LazyBundledPlugins:
             self._loaded_dirs.add(plugin_dir)
             if loaded.ok and loaded.manifest is not None:
                 self._namespaces[loaded.manifest.namespace] = loaded.plugin_id
+                if loaded.is_core_module:
+                    _emit_core_module_loaded(loaded.plugin_id, loaded.manifest.version)
             self.registry.plugins.append(loaded)
             return loaded
 
@@ -282,6 +295,7 @@ def register_lazy_bundled_plugins(
     tool_registry = tool_registry or default_tool_registry()
     lane_bus = lane_bus or default_bus()
     data_layer = data_layer or default_data_layer()
+    data_layer.adopt_legacy_stores_at_startup()
 
     discovered: list[tuple[str, Path]] = []
     if root.is_dir():
@@ -345,6 +359,20 @@ def _load_one(
     data_registered = False
     try:
         manifest = load_manifest(plugin_dir)
+        from lens.plugin.data.declarations import LENS_KERNEL_VERSION, is_kernel_compatible
+
+        if manifest.kernel and not is_kernel_compatible(manifest.kernel, LENS_KERNEL_VERSION):
+            if data_layer is not None:
+                try:
+                    data_layer.set_plugin_state(manifest.id, "disabled")
+                except Exception:
+                    pass
+            raise PluginGateError(
+                manifest.id,
+                "lens-plugin.json#kernel",
+                f'kernel range "{manifest.kernel}" is incompatible with Lens kernel {LENS_KERNEL_VERSION}',
+                f'Update plugin for Lens kernel {LENS_KERNEL_VERSION} (existing plugin data preserved)',
+            )
         if lane_bus is not None:
             from lens.bus.declarations import parse_manifest_lanes
 
@@ -358,6 +386,7 @@ def _load_one(
                 manifest.data,
                 manifest.capabilities,
                 manifest.requires,
+                kernel_range=manifest.kernel or "",
             )
             if data_decl is not None:
                 data_layer.register_manifest_data(data_decl)
@@ -513,3 +542,20 @@ def _register_python_backend(
             "Export `def register(host: BackendHost) -> None`",
         )
     register(host)
+
+
+def _emit_core_module_loaded(plugin_id: str, version: str) -> None:
+    logger.info("core Lens module loaded: %s (%s)", plugin_id, version)
+    try:
+        from lens import trace_context
+
+        trace_context.emit_lens_nexus_event(
+            event="lens.core.module_loaded",
+            level="info",
+            component="lens.core",
+            outcome="ok",
+            summary=f"core Lens module {plugin_id} ({version}) loaded",
+            data={"moduleId": plugin_id, "version": version},
+        )
+    except Exception:
+        logger.debug("could not emit lens.core.module_loaded for %s", plugin_id, exc_info=True)

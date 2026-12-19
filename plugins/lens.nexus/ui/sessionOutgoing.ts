@@ -36,6 +36,7 @@ export type OutgoingDeliveryCheckResult =
 type Submission = {
   key: string;
   clientMessageId: string;
+  traceId: string;
   retiredClients: Set<string>;
   gateway: string;
   agentId: string;
@@ -127,6 +128,14 @@ function flushDeliveryLogs() {
   }
 }
 
+function mintDeliveryTraceId(): string {
+  const rand =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().replace(/-/g, "").slice(0, 18)
+      : `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 12)}`.slice(0, 18);
+  return `tr_${rand}`;
+}
+
 function logDeliveryTransition(
   row: Submission,
   fromState: string,
@@ -135,12 +144,15 @@ function logDeliveryTransition(
   extra?: { provider?: string; status?: number; errorKind?: string; retryAfterMs?: number; reason?: string },
 ) {
   if (fromState === toState) return;
+  const elapsedMs = Math.max(0, Date.now() - row.when);
   const payload = {
+    traceId: row.traceId,
     clientMessageId: row.clientMessageId,
     sessionId: row.sessionId,
     fromState,
     toState,
     confirmedBy: confirmedBy ?? row.tier ?? null,
+    elapsedMs,
     ...(extra?.provider ? { provider: extra.provider } : {}),
     ...(typeof extra?.status === "number" ? { status: extra.status } : {}),
     ...(extra?.errorKind ? { errorKind: extra.errorKind } : {}),
@@ -148,15 +160,17 @@ function logDeliveryTransition(
     ...(extra?.reason ? { reason: extra.reason } : {}),
   };
   try {
-    console.info("[lens:delivery]", JSON.stringify(payload));
     pendingDeliveryLogs.push({
       event: "lens.delivery.transition",
       level: toState === "failed" ? "warn" : "info",
       component: "lens.delivery",
-      summary: `delivery ${fromState} -> ${toState}${extra?.reason ? ` (${extra.reason})` : ""}`,
-      outcome: toState === "failed" ? "fail" : toState === "confirmed" || toState === "sent" ? "ok" : "held",
+      summary: `delivery ${fromState} -> ${toState} (${elapsedMs}ms)${extra?.reason ? ` (${extra.reason})` : ""}`,
+      outcome: toState === "failed" ? "fail" : toState === "confirmed" || toState === "sent" || toState === "in_context" || toState === "delivered" ? "ok" : "held",
+      trace_id: row.traceId,
+      agent: row.agentId || undefined,
       session_id: row.sessionId,
       client_message_id: row.clientMessageId,
+      duration_ms: elapsedMs,
       data: payload,
     });
     if (pendingDeliveryLogs.length > 200) {
@@ -249,7 +263,7 @@ export class SessionOutgoingRows {
   }
 
   begin(lane: string, options: {
-    clientMessageId: string; gateway: string; agentId: string; sessionId: string; text: string;
+    clientMessageId: string; traceId?: string; gateway: string; agentId: string; sessionId: string; text: string;
     canonical: readonly NexusConversationRow[]; isCurrent(): boolean;
     activityState?: () => "idle" | "busy" | "compacting";
     retry?: (clientId: string) => Promise<void>;
@@ -272,13 +286,26 @@ export class SessionOutgoingRows {
       if (victim) this.clearTimer(victim.row);
       this.rows.delete(victimKey);
     }
-    this.rows.set(key, { lane, row: {
-      key, clientMessageId: options.clientMessageId, retiredClients: new Set(),
-      gateway: options.gateway, agentId: options.agentId, sessionId: options.sessionId,
-      text: options.text, when: this.now(), anchors, status: "sending", retryable: false,
-      retry: options.retry, checkDelivered: options.checkDelivered,
-      activityState: options.activityState, isCurrent: options.isCurrent,
-    } });
+    const row: Submission = {
+      key,
+      clientMessageId: options.clientMessageId,
+      traceId: options.traceId?.trim() || mintDeliveryTraceId(),
+      retiredClients: new Set(),
+      gateway: options.gateway,
+      agentId: options.agentId,
+      sessionId: options.sessionId,
+      text: options.text,
+      when: this.now(),
+      anchors,
+      status: "sending",
+      retryable: false,
+      retry: options.retry,
+      checkDelivered: options.checkDelivered,
+      activityState: options.activityState,
+      isCurrent: options.isCurrent,
+    };
+    this.rows.set(key, { lane, row });
+    logDeliveryTransition(row, "init", "sending");
     this.change();
   }
 
@@ -627,10 +654,7 @@ export class SessionOutgoingRows {
           exact?.state === "started" ||
           (exact?.state === "completed" && exact?.nativeQueued === true);
         const applicableEvent = exactEvent ?? (
-          !isPendingDispatch && latestTurnEvent && latestTurnEvent.ts >= row.when && (
-            latestTurnEvent.state === "failed" ||
-            (isNexusDeliveryConfirmed(latestTurnEvent) && row.status === "sending")
-          )
+          !isPendingDispatch && latestTurnEvent?.state === "failed" && latestTurnEvent.ts >= row.when
             ? latestTurnEvent
             : undefined
         );
@@ -671,7 +695,7 @@ export class SessionOutgoingRows {
               row.orderKey = nextOrderKey;
               changed = true;
             }
-            if (row.status === "sending") {
+            if (row.status === "sending" || row.status === UNKNOWN) {
               row.status = "sent";
               row.sentAt = this.now();
               row.turnEndRevisionAtSent = snapshot.turnEndRevision;
@@ -689,8 +713,9 @@ export class SessionOutgoingRows {
         // advances. PACT recording is the final authority; the 30s settle watchdog
         // (with T-1594 busy/compacting deferral) remains the bounded fallback.
 
-        const uncertain = Boolean(exact?.deliveryEvidence);
-        const failed = exact?.state === "failed" || exact?.state === "cancelled";
+        const confirmed = isNexusDeliveryConfirmed(exactEvent);
+        const uncertain = !confirmed && Boolean(exact?.deliveryEvidence);
+        const failed = !confirmed && (exact?.state === "failed" || exact?.state === "cancelled");
         const delivered = Boolean(exact && exact.state === "completed");
         const next = uncertain ? UNKNOWN : failed ? "failed"
           : delivered && row.status === "sending" ? "sent" : row.status;

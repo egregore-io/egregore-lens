@@ -102,7 +102,8 @@ _SECTION_KINDS = frozenset(_PROJECT_DOC_INDEX_KINDS)
 # id -> (label, description, icon); the text v27's Create dialog shows.
 BUILT_IN_TEMPLATES: dict[str, tuple[str, str, str]] = {
     "brief": ("Brief", "Where something stands, and what you need to do", "bookOpen"),
-    "report-24h": ("Report", "What happened over the last 24 hours", "activity"),
+    "report": ("Report", "Technical findings in inverted-pyramid order", "activity"),
+    "report-24h": ("24-hour report", "What happened over the last 24 hours", "activity"),
     "plan": ("Plan", "Goals, non-goals, design notes, tasks", "compass"),
     "design": ("Design", "A design with versions and verdicts", "layers"),
     "runbook": ("Runbook", "Run, undo, verify", "term"),
@@ -119,7 +120,7 @@ SEEDED_SECTIONS: tuple[tuple[str, str, str, str, str], ...] = (
     ("plans", "Plans", "plans", "plan", "compass"),
     ("specs", "Specs", "docs", "design", "layers"),
     ("briefs", "Briefs", "docs", "brief", "bookOpen"),
-    ("reports", "Reports", "reports", "report-24h", "activity"),
+    ("reports", "Reports", "reports", "report", "activity"),
     ("documents", "Documents", "docs", "note", "bookOpen"),
     ("decisions", "Decisions", "docs", "decision", "check"),
     ("rcas", "RCAs", "docs", "rca", "activity"),

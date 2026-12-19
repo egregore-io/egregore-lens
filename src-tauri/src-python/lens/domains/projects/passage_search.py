@@ -39,13 +39,24 @@ def cache_path(project_id: str) -> Path:
 
 
 def _connect(project_id: str) -> sqlite3.Connection:
+    from lens.plugin.data import open_relational_handle
+
     path = cache_path(project_id)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.parent.is_symlink() or path.is_symlink() or (path.exists() and (
         not path.is_file() or path.stat().st_nlink != 1
     )):
         raise docs.ProjectPageRefused("destination_refused", "The search cache is unavailable.")
-    db = sqlite3.connect(path, timeout=15)
+    handle = open_relational_handle(
+        owner_plugin="lens.project",
+        slug="nerve-search",
+        tables=("blocks", "passages"),
+        durability="rebuildable",
+        storage_class="cache",
+        retention="14d",
+        path_override=path,
+    )
+    db = handle.open(mode="rw", timeout=15.0, isolation_level="", journal_mode=None)
     try:
         db.row_factory = sqlite3.Row
         db.executescript(_SCHEMA)

@@ -253,4 +253,39 @@ describe("boot and lazy chunk CSS reachability", () => {
       }
     }
   });
+
+  it("lazy boot fallbacks have real CSS classes and non-empty loading states", () => {
+    const abRegister = readFileSync(
+      resolve(ROOT, "src/ui/extensions/action-board/register.ts"),
+      "utf8",
+    );
+    const abRailCss = readFileSync(
+      resolve(ROOT, "src/ui/extensions/action-board/action-board-rail.css"),
+      "utf8",
+    );
+    const scaffoldsIndex = readFileSync(
+      resolve(ROOT, "src/ui/scaffolds/index.ts"),
+      "utf8",
+    );
+
+    // Action Board rail skeleton uses real classes defined in action-board-rail.css.
+    for (const cls of [
+      "lens-board-rail-wrap",
+      "lens-board-rail-heading",
+      "lens-board-rail-skeleton-list",
+      "lens-board-rail-skeleton-row",
+    ]) {
+      expect(abRegister).toContain(cls);
+      expect(abRailCss).toContain(`.${cls}`);
+    }
+    expect(abRegister).not.toContain("ab-rail--loading");
+
+    // TrackData renders children with empty tracks / unavailable status while suspended.
+    expect(abRegister).toContain("UNAVAILABLE_TRACK_STATUS");
+    expect(abRegister).toContain("children({ tracks: EMPTY_ACTION_ITEMS, status: UNAVAILABLE_TRACK_STATUS })");
+
+    // NewPanePicker (and lazy panes) supply an explicit loading state instead of null.
+    expect(scaffoldsIndex).toContain("Opening pane picker");
+    expect(scaffoldsIndex).toContain('role: "status"');
+  });
 });

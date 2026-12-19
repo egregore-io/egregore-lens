@@ -1,8 +1,14 @@
 export {
+  CORE_MODULE_IDS,
+  isCoreModuleId,
+  isCoreModuleSettingsId,
+} from "./coreModules";
+export {
   extensionPaneId,
   getExtensionSurface,
   listExtensionRailContributions,
   listBundledExtensions,
+  listPluginStoreExtensions,
   listExtensionSurfaces,
   listProjectDashboardWidgets,
   useOpenExtensionSurface,

@@ -60,6 +60,28 @@ class CliTicketProjectTests(unittest.TestCase):
         )
         self.assertEqual((pid, pname), ("", ""))
 
+    def test_ambiguous_active_project_name_raises_cli_error(self) -> None:
+        dup_projects = [
+            {"id": "A", "name": "Nexus", "status": "active"},
+            {"id": "B", "name": "Nexus", "status": "active"},
+        ]
+        with self.assertRaises(cli.CliError) as ctx:
+            asyncio.run(cli._resolve_ticket_project(_FakeClient(dup_projects), "Nexus", env={}))
+        self.assertIn("ambiguous", str(ctx.exception).lower())
+
+    def test_lookup_failure_raises_cli_error_instead_of_returning_name(self) -> None:
+        class _FailingClient:
+            async def invoke(self, method: str, payload: dict) -> dict:
+                raise TimeoutError("gateway timed out")
+
+        with self.assertRaises(cli.CliError) as ctx:
+            asyncio.run(cli._resolve_ticket_project(_FailingClient(), "Nexus", env={}))
+        self.assertIn("failed", str(ctx.exception).lower())
+
+    def test_unknown_explicit_project_raises_cli_error(self) -> None:
+        with self.assertRaises(cli.CliError):
+            asyncio.run(cli._resolve_ticket_project(_FakeClient(PROJECTS), "NoSuchProject", env={}))
+
 
 if __name__ == "__main__":
     unittest.main()

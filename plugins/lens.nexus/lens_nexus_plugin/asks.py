@@ -97,17 +97,43 @@ class AsksLedger:
     """The asks table plus its lane. ``lanes`` is the plugin's ``host.lanes``;
     without one (an older host) the table is still written."""
 
-    def __init__(self, path: Path, lanes: Any, *, clock: Callable[[], int] = _now_ms) -> None:
+    def __init__(
+        self,
+        path: Path,
+        lanes: Any,
+        *,
+        host_data: Any = None,
+        clock: Callable[[], int] = _now_ms,
+    ) -> None:
+        from lens.plugin.data import open_relational_handle
+
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lanes = lanes
         self._clock = clock
         self._lock = threading.RLock()
+        self._handle = open_relational_handle(
+            owner_plugin="lens.nexus",
+            slug="asks",
+            tables=("asks",),
+            durability="product",
+            storage_class="durable",
+            retention="keep",
+            host_data=host_data,
+            path_override=self.path,
+        )
         if lanes is not None:
-            lanes.bind_store(LANE_ASKS, self.path)     # the bus queue lives in this same file
-        self._conn = sqlite3.connect(str(self.path), timeout=10, isolation_level=None, check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=10000")
+            if host_data is not None and hasattr(lanes, "bind_data_store"):
+                lanes.bind_data_store(LANE_ASKS, "asks")
+            else:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                lanes.bind_store(LANE_ASKS, self.path)     # the bus queue lives in this same file
+        self._conn = self._handle.open(
+            mode="rw",
+            timeout=10.0,
+            isolation_level=None,
+            check_same_thread=False,
+            journal_mode="WAL",
+        )
         self._conn.executescript(_SCHEMA)
 
     # ------------------------------------------------------------------ writes

@@ -1309,6 +1309,31 @@ def create_item(
         conn.execute("BEGIN IMMEDIATE")
         if conn.execute("SELECT 1 FROM board_items WHERE id = ?", (eff_id,)).fetchone() is not None:
             raise ValueError(f"Item already exists: {eff_id}")
+        clean_project_id = project_id.strip() if isinstance(project_id, str) and project_id.strip() else None
+        if clean_project_id:
+            from lens.domains.projects.project_scope import resolve_project_scope_detailed
+            from lens.trace_context import emit_lens_nexus_event
+
+            scope_res = resolve_project_scope_detailed(conn, clean_project_id)
+            if scope_res.status == "ambiguous":
+                raise ValueError(
+                    f"ambiguous project name {clean_project_id!r}; specify canonical project id ({', '.join(scope_res.candidate_ids)})"
+                )
+            if scope_res.status == "name" and scope_res.canonical_id:
+                emit_lens_nexus_event(
+                    component="lens.board.store",
+                    event="board.project_id_resolved_from_name",
+                    level="warn",
+                    outcome="resolved",
+                    summary=f"Normalized board create project_id {clean_project_id!r} to {scope_res.canonical_id}",
+                    data={
+                        "item_id": eff_id,
+                        "requested_project_id": clean_project_id,
+                        "resolved_project_id": scope_res.canonical_id,
+                        "project_name": scope_res.canonical_name or "",
+                    },
+                )
+                clean_project_id = scope_res.canonical_id
         conn.execute(
             """
             INSERT INTO board_items
@@ -1327,7 +1352,7 @@ def create_item(
                 priority.strip().lower(),
                 owner.strip(),
                 required_role.strip().lower(),
-                project_id.strip() if isinstance(project_id, str) and project_id.strip() else None,
+                clean_project_id,
                 track_id.strip() if isinstance(track_id, str) and track_id.strip() else None,
                 json.dumps(norm_tow, ensure_ascii=False),
                 json.dumps(labels or [], ensure_ascii=False),
@@ -1338,7 +1363,7 @@ def create_item(
                 now,
             ),
         )
-        alias = _ensure_alias(conn, eff_id, item_type, project_id, now)
+        alias = _ensure_alias(conn, eff_id, item_type, clean_project_id, now)
         for target_id in decides_item_ids or []:
             _insert_link_conn(
                 conn,
@@ -1472,6 +1497,30 @@ def update_item(
         new_owner = owner.strip() if owner is not None else before["owner"]
         new_role = required_role.strip().lower() if required_role is not None else before["requiredRole"]
         new_project = before["projectId"] if project_id is ... else (project_id.strip() if isinstance(project_id, str) and project_id.strip() else None)
+        if new_project:
+            from lens.domains.projects.project_scope import resolve_project_scope_detailed
+            from lens.trace_context import emit_lens_nexus_event
+
+            scope_res = resolve_project_scope_detailed(conn, new_project)
+            if scope_res.status == "ambiguous":
+                raise ValueError(
+                    f"ambiguous project name {new_project!r}; specify canonical project id ({', '.join(scope_res.candidate_ids)})"
+                )
+            if scope_res.status == "name" and scope_res.canonical_id:
+                emit_lens_nexus_event(
+                    component="lens.board.store",
+                    event="board.project_id_resolved_from_name",
+                    level="warn",
+                    outcome="resolved",
+                    summary=f"Normalized board update project_id {new_project!r} to {scope_res.canonical_id}",
+                    data={
+                        "item_id": item_id,
+                        "requested_project_id": new_project,
+                        "resolved_project_id": scope_res.canonical_id,
+                        "project_name": scope_res.canonical_name or "",
+                    },
+                )
+                new_project = scope_res.canonical_id
         new_track = before["trackId"] if track_id is ... else (track_id.strip() if isinstance(track_id, str) and track_id.strip() else None)
         new_labels = labels if labels is not None else before["labels"]
         new_meta = metadata if metadata is not None else before["metadata"]

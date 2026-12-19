@@ -18,7 +18,8 @@ from __future__ import annotations
 import json
 import logging
 import os
-from threading import Lock
+import re
+from threading import Lock, local
 from typing import Any
 
 # pytauri is only present inside the Tauri host. Headless callers
@@ -48,6 +49,46 @@ _QUIET_THIRD_PARTY_LOGGERS = (
     "aiohttp.client",
 )
 _BUFFER_LIMIT = 5000
+_IN_LOG_FORWARD = local()
+_SESSION_TITLE_LOG_RE = re.compile(r"(\[session-title\]\s+generated\s+\S+)\s*->\s*.*$", re.IGNORECASE)
+
+
+def _sanitize_forwarded_backend_message(record: logging.LogRecord, message: str) -> str:
+    """Drop generated session titles and free-text payloads before forwarding INFO logs to Nexus."""
+    if "[session-title]" in message:
+        return _SESSION_TITLE_LOG_RE.sub(r"\1 -> [REDACTED_TITLE]", message)
+    return message
+
+
+def _forward_python_log_to_nexus(record: logging.LogRecord, message: str) -> None:
+    """Mirror structured Python backend log records into unified Nexus logs.db (T-1886)."""
+    if getattr(_IN_LOG_FORWARD, "active", False):
+        return
+    if record.name.startswith("lens.trace_context"):
+        return
+    if record.levelno < logging.INFO:
+        return
+    _IN_LOG_FORWARD.active = True
+    try:
+        from lens.trace_context import emit_lens_nexus_event
+
+        level = record.levelname.lower()
+        if level == "warning":
+            level = "warn"
+        elif level == "critical":
+            level = "error"
+        sanitized_message = _sanitize_forwarded_backend_message(record, message)
+        emit_lens_nexus_event(
+            event="lens.backend.log",
+            summary=sanitized_message[:300],
+            level=level,
+            component="lens.backend",
+            data={"logger": record.name, "pathname": record.filename, "lineno": record.lineno},
+        )
+    except Exception:
+        pass
+    finally:
+        _IN_LOG_FORWARD.active = False
 
 
 class _FrontendLogHandler(logging.Handler):
@@ -85,15 +126,18 @@ class _FrontendLogHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
+            message = record.getMessage()
             payload = {
                 "ts": int(record.created * 1000),
                 "level": record.levelname,
                 "logger": record.name,
-                "message": record.getMessage(),
+                "message": message,
             }
         except Exception:
             self.handleError(record)
             return
+
+        _forward_python_log_to_nexus(record, message)
 
         with self._lock:
             handle = self._app_handle

@@ -188,7 +188,7 @@ def test_an_unreadable_sections_file_is_left_alone(project) -> None:
 
 
 def test_built_in_templates_have_header_and_tags() -> None:
-    expected = {"brief", "report-24h", "note", "decision", "rca", "design-review", "install-steps", "plan", "design", "runbook", "contract"}
+    expected = {"brief", "report", "report-24h", "note", "decision", "rca", "design-review", "install-steps", "plan", "design", "runbook", "contract"}
     assert set(page_templates.BUILT_IN_TEMPLATES) == expected
     for template_id in expected:
         text = (page_templates.BUILT_IN_TEMPLATE_DIR / f"{template_id}.md").read_text()
@@ -197,6 +197,9 @@ def test_built_in_templates_have_header_and_tags() -> None:
         assert isinstance(header.get("plugins"), list)
         assert header["section"] in {"briefs", "reports", "plans", "specs", "documents", "decisions", "rcas"}
         assert "# {{title}}" in text and "<BottomLine />" in text
+    findings_report = (page_templates.BUILT_IN_TEMPLATE_DIR / "report.md").read_text()
+    for heading in ("## Summary", "## Findings", "## Fix order", "## Evidence"):
+        assert heading in findings_report
     report = (page_templates.BUILT_IN_TEMPLATE_DIR / "report-24h.md").read_text()
     assert "range: {{range}}" in report
     brief = docs._document_header((page_templates.BUILT_IN_TEMPLATE_DIR / "brief.md").read_text())
@@ -246,9 +249,16 @@ def test_create_uses_the_section_template_and_a_free_slug(project) -> None:
     assert Path(first.page.path).read_text() != "" and Path(first.page.path).exists()
 
 
-def test_create_fills_the_report_range(project) -> None:
+def test_create_reports_defaults_to_findings_report_and_keeps_report_24h(project) -> None:
+    default_report = page_templates.create_project_page(project, "reports", "Architecture audit")
+    assert default_report.template == "report"
+    assert default_report.page.kind == "reports" and default_report.page.header["template"] == "report"
+    default_text = Path(default_report.page.path).read_text()
+    assert "## Summary" in default_text and "## Findings" in default_text
+    assert "## Fix order" in default_text and "## Evidence" in default_text
+
     now = datetime(2026, 12, 2, 8, 0, tzinfo=timezone.utc)
-    result = page_templates.create_project_page(project, "reports", "24-hour report", now=now)
+    result = page_templates.create_project_page(project, "reports", "24-hour report", template="report-24h", now=now)
     header = result.page.header
     assert result.page.kind == "reports" and header["template"] == "report-24h"
     assert header["range"].endswith("/ " + now.astimezone().isoformat(timespec="minutes"))

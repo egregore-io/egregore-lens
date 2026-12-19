@@ -816,7 +816,19 @@ async def read_history(binding: dict, bearer: str, *, cursor: str | None, direct
         if isinstance(node_param, str) and node_param.strip() and "node" not in request.url.params:
             request.url = request.url.copy_add_param("node", node_param.strip())
 
-    request_hooks = [_attach_remote_node] if isinstance(node_param, str) and node_param.strip() else []
+    async def _attach_trace_id(request: httpx.Request) -> None:
+        try:
+            from lens.trace_context import current_trace_id
+
+            trace_id = current_trace_id()
+            if trace_id and "x-nexus-trace-id" not in request.headers:
+                request.headers["X-Nexus-Trace-Id"] = trace_id
+        except Exception:
+            pass
+
+    request_hooks = [_attach_trace_id]
+    if isinstance(node_param, str) and node_param.strip():
+        request_hooks.append(_attach_remote_node)
     async with httpx.AsyncClient(
         trust_env=False,
         follow_redirects=False,

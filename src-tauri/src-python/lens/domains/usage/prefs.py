@@ -20,9 +20,16 @@ DEFAULT_ALERT = 10
 def _read_legacy_thresholds_readonly(legacy_db: Path) -> tuple[int, int] | None:
     if not legacy_db.is_file():
         return None
-    uri = f"file:{quote(str(legacy_db.resolve()))}?mode=ro&immutable=1"
+    from lens.plugin.data import open_external_sqlite
+
     try:
-        conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+        conn = open_external_sqlite(
+            legacy_db.resolve(),
+            caller_plugin="lens.usage",
+            reason="usage_legacy_thresholds_read",
+            mode="ro",
+            timeout=1.0,
+        )
         try:
             row = conn.execute(
                 "SELECT warn, alert FROM settings WHERE id = 1 LIMIT 1"

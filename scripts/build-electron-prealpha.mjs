@@ -4,6 +4,10 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { bundleElectronPython } from "./bundle-electron-python.mjs";
+import {
+  bundleElectronNexus,
+  NEXUS_VERSION_LOCK_FILE,
+} from "./bundle-electron-nexus.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packageJsonPath = path.join(root, "package.json");
@@ -69,8 +73,13 @@ await copyAppEntry("electron");
 await copyAppEntry(path.join("node_modules", "ws"));
 await copyAppEntry(path.join("src-tauri", "src-python"));
 await copyAppEntry("plugins");
+await fs.copyFile(
+  path.join(root, NEXUS_VERSION_LOCK_FILE),
+  path.join(appDir, NEXUS_VERSION_LOCK_FILE),
+);
 
 const bundledPython = await bundleElectronPython({ root, outDir, appDir });
+const bundledNexus = await bundleElectronNexus({ root, outDir, packageJson });
 
 await fs.writeFile(
   path.join(appDir, "package.json"),
@@ -94,6 +103,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BUNDLED_PYTHON="$HERE/resources/python/bin/python3"
+BUNDLED_NEXUS_DIR="$HERE/resources/nexus"
 
 if [[ -z "\${LENS_PYTHON:-}" ]]; then
   if [[ ! -x "$BUNDLED_PYTHON" ]]; then
@@ -103,6 +113,10 @@ if [[ -z "\${LENS_PYTHON:-}" ]]; then
   export LENS_PYTHON="$BUNDLED_PYTHON"
   export PYTHONNOUSERSITE=1
   unset PYTHONHOME VIRTUAL_ENV
+fi
+
+if [[ -z "\${LENS_BUNDLED_NEXUS_DIR:-}" && -d "$BUNDLED_NEXUS_DIR" ]]; then
+  export LENS_BUNDLED_NEXUS_DIR="$BUNDLED_NEXUS_DIR"
 fi
 
 export NODE_ENV=production
@@ -159,6 +173,14 @@ await fs.writeFile(
       appDir: "resources/app",
       python: bundledPython.relativePython,
       pythonVersion: bundledPython.version,
+      nexus: bundledNexus
+        ? {
+            dir: bundledNexus.relativeDir,
+            binary: bundledNexus.relativeBin,
+            version: bundledNexus.nexusVersion,
+            binarySha256: bundledNexus.binarySha256,
+          }
+        : null,
       logging: {
         frontendDevLogsCompiledIn: true,
         frontendMinified: false,

@@ -5,6 +5,7 @@ import {
   interactionLoggingBuildEnabled,
   logInteraction,
   recentInteractions,
+  sanitizeInteractionDetails,
 } from "./interactionLog";
 
 // This repo runs tests in the `node` environment (no jsdom — DOM-ish suites use
@@ -44,4 +45,21 @@ test("interaction logging env gate can disable dev listeners for performance tes
     }),
     false,
   );
+});
+
+test("sanitizeInteractionDetails strips clicked element text and titles before forwarding", () => {
+  const cleaned = sanitizeInteractionDetails({
+    tag: "button",
+    role: "button",
+    text: "Private message text",
+    title: "Secret Session Title",
+    testid: "msg-row",
+    nested: { text: "nested text", title: "nested title", cls: "lens-msg" },
+  });
+  assert.deepEqual(cleaned, {
+    tag: "button",
+    role: "button",
+    testid: "msg-row",
+    nested: { cls: "lens-msg" },
+  });
 });

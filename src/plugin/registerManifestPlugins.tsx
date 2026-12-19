@@ -28,6 +28,7 @@ import {
   subscribeRegisteredExtensions,
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
+import { isCoreModuleId } from "@/stores/extensions/coreModules";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { openAsTabInMain, useLayoutPort } from "@/stores/workbench/layout";
 import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
@@ -1769,6 +1770,10 @@ function installDevProofSeam(): void {
       else devForcedFailures.delete(wire);
     },
     async disablePlugin(pluginId: string): Promise<boolean> {
+      if (isCoreModuleId(pluginId)) {
+        console.warn(`[lens.core] refusing to disable core module "${pluginId}"`);
+        return false;
+      }
       if (!registeredManifests.has(pluginId)) return false;
       setRegisteredExtensionDisabled(pluginId, true);
       await unregisterExtension(pluginId);

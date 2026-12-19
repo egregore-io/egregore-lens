@@ -110,6 +110,16 @@ function loadMainInSimulatedBundle({
         beginQuit() {},
       }),
     },
+    "./nexusSupervisor.cjs": {
+      createNexusSupervisor: () => ({
+        start: async () => ({ state: "disabled", ownership: "none" }),
+        stop: async () => ({ forced: false, alreadyExited: true }),
+        restart: async () => ({ state: "disabled", ownership: "none" }),
+        checkHealth: async () => ({ state: "disabled", ownership: "none" }),
+        isRunning: () => false,
+        getStatus: () => ({ state: "disabled", ownership: "none" }),
+      }),
+    },
   };
 
   vm.runInNewContext(

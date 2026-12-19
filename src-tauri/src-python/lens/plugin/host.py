@@ -355,6 +355,7 @@ class BackendHost:
                     self.manifest.data,
                     self.manifest.capabilities,
                     self.manifest.requires,
+                    kernel_range=self.manifest.kernel or "",
                 )
                 if decl is not None:
                     layer.register_manifest_data(decl)
@@ -411,7 +412,7 @@ class BackendHost:
         if self._lanes is None:
             from lens.bus import default_bus
 
-            self._lanes = PluginLanes(self.plugin_id, self._lane_bus or default_bus())
+            self._lanes = PluginLanes(self.plugin_id, self._lane_bus or default_bus(), host=self)
         return self._lanes
 
     # -- sidecars ----------------------------------------------------------
@@ -456,9 +457,10 @@ class PluginLanes:
     """``host.lanes``: publish declared changes, set now-lane values, and
     subscribe to lanes the plugin lists in ``laneUses`` (or owns)."""
 
-    def __init__(self, plugin_id: str, bus: "LaneBus") -> None:
+    def __init__(self, plugin_id: str, bus: "LaneBus", *, host: "BackendHost | None" = None) -> None:
         self._plugin_id = plugin_id
         self._bus = bus
+        self._host = host
         self._unsubscribes: list[Callable[[], None]] = []
 
     def publish(self, lane: str, event_type: str, payload: Any, *, key: str | None = None,
@@ -491,6 +493,20 @@ class PluginLanes:
             raise PluginGateError(self._plugin_id, f'lanes.bind_store("{lane}")', "is not a lane this plugin declares",
                                   "Bind only lanes declared in this plugin's lanes")
         self._bus.bind_store(lane, path)
+
+    def bind_data_store(self, lane: str, slug: str) -> None:
+        """Bind one of the plugin's own event lanes to its declared ``BackendHost.data`` store
+        without exposing the backing filesystem path to the plugin (T-1896)."""
+        if self._host is None:
+            raise PluginGateError(
+                self._plugin_id,
+                f'lanes.bind_data_store("{lane}", "{slug}")',
+                "no BackendHost attached",
+                "Load the plugin through the manifest loader",
+            )
+        handle = self._host.data.relational(slug)
+        meta = handle._engine.get_store_meta(handle.store_id)
+        self.bind_store(lane, meta.db_path)
 
     def subscribe(self, lane: str, handler: Callable[[Any], None], *, on_gap: Callable[[str], None] | None = None) -> Callable[[], None]:
         unsubscribe, _ack = self._bus.subscribe(self._plugin_id, lane, handler, on_gap=on_gap)

@@ -640,10 +640,19 @@ def _insert_recipient(conn: Any, thread_id: str, identity: tuple[str, str, str, 
 
 def latest_entry_id() -> str | None:
     """A single rowid-index seek, skipping store initialization on each poll."""
+    from lens.plugin.data import open_relational_handle
     from lens.stores.scaffold_cache import UI_CACHE_DB_PATH
 
-    uri = UI_CACHE_DB_PATH.absolute().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as conn:
+    handle = open_relational_handle(
+        owner_plugin="core",
+        slug="ui-cache",
+        tables=("comment_entries",),
+        durability="product",
+        storage_class="durable",
+        retention="keep",
+        path_override=UI_CACHE_DB_PATH,
+    )
+    with closing(handle.open(mode="ro", timeout=0.1, isolation_level="")) as conn:
         require_available(conn)
         row = conn.execute("SELECT id FROM comment_entries ORDER BY rowid DESC LIMIT 1").fetchone()
     return row[0] if row else None

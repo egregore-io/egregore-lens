@@ -7,11 +7,16 @@ import type {
   RuntimePerfMarkKind,
 } from "@/runtime/types/logs";
 
-/** T-586 / T-1692 launch-bar p95 targets (milliseconds). */
+/** T-586 / T-1692 / T-1824 / T-1875 / T-1888 launch-bar and responsiveness p95 targets (milliseconds). */
 export const LENS_PERF_TARGETS_MS: Readonly<Record<RuntimePerfMarkKind, number>> = {
-  cold_open: 2000,
+  cold_open: 1000,
   chat_switch: 150,
   refresh: 300,
+  pane_first_paint: 300,
+  interaction_paint: 100,
+  history_load: 500,
+  lifecycle_ready: 3000,
+  ui_stall: 50,
 };
 
 const RING_LIMIT = 200;
@@ -127,10 +132,13 @@ export async function flushLensPerfMarks(): Promise<void> {
 
 export interface PerfMarkOptions {
   source?: string;
+  trace_id?: string;
+  agent?: string;
+  session_id?: string;
   details?: Record<string, unknown>;
 }
 
-/** Record one T-1692 / T-586 client perf mark (browser timeline + 0600 JSONL). */
+/** Record one T-1692 / T-586 / T-1888 client perf mark (browser timeline + 0600 JSONL + logs.db). */
 export function recordLensPerfMark(
   kind: RuntimePerfMarkKind,
   durationMs: number,
@@ -148,6 +156,9 @@ export function recordLensPerfMark(
     within_target: roundedMs <= targetMs,
     source: (options?.source || "lens").slice(0, 80),
     renderer: detectRenderer(),
+    ...(options?.trace_id ? { trace_id: options.trace_id } : {}),
+    ...(options?.agent ? { agent: options.agent } : {}),
+    ...(options?.session_id ? { session_id: options.session_id } : {}),
     ...(sanitizeDetails(options?.details)
       ? { details: sanitizeDetails(options?.details) }
       : {}),
@@ -200,6 +211,9 @@ export function startLensPerfMark(
           : undefined;
       return recordLensPerfMark(kind, Math.max(0, now - startedAt), {
         source: options?.source,
+        trace_id: options?.trace_id,
+        agent: options?.agent,
+        session_id: options?.session_id,
         details: mergedDetails,
       });
     },

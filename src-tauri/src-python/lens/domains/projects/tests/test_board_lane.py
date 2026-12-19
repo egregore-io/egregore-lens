@@ -118,8 +118,14 @@ def test_manifest_declares_the_board_lane():
         "item.priority_changed",
         "item.commented",
         "item.deleted",
+        "item.planning_moved",
+        "todo.reordered",
         "link.added",
+        "link.updated",
         "link.removed",
+        "link.pruned",
+        "link.reattributed",
+        "audit.reattributed",
         "review.started",
         "review.verdict",
         "decision.answered",
@@ -128,6 +134,7 @@ def test_manifest_declares_the_board_lane():
         "close_policy.updated",
         "ticket.switch_requested",
         "inbox.changed",
+        "inbox.queued",
     }
 
 

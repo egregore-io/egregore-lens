@@ -48,12 +48,26 @@ class DisplayShapeStore:
         self.db_path = db_path
 
     def connect(self) -> sqlite3.Connection:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.db_path, timeout=10)
+        from lens.plugin.data import open_relational_handle
+
+        handle = open_relational_handle(
+            owner_plugin="core",
+            slug="display-shape",
+            tables=("schema_meta", "display_shape_revision"),
+            durability="rebuildable",
+            storage_class="cache",
+            retention="14d",
+            path_override=Path(self.db_path),
+        )
+        conn = handle.open(
+            mode="rw",
+            timeout=10.0,
+            isolation_level="",
+            synchronous="NORMAL",
+            journal_mode="WAL",
+        )
         try:
             conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA foreign_keys=ON")
             self._migrate(conn)
         except BaseException:

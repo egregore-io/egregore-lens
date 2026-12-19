@@ -60,7 +60,14 @@ console.log(`Electron AppImage: ${path.relative(root, outputPath)}`);
 
 async function prepareAppDir() {
   const prealphaPythonDir = path.join(prealphaDir, "resources", "python");
+  const prealphaNexusDir = path.join(prealphaDir, "resources", "nexus");
   await assertDirectory(prealphaPythonDir, "bundled Python runtime");
+  let hasBundledNexus = false;
+  try {
+    hasBundledNexus = (await fs.stat(prealphaNexusDir)).isDirectory();
+  } catch {
+    hasBundledNexus = false;
+  }
 
   await fs.rm(appDir, { recursive: true, force: true });
   await fs.mkdir(payloadDir, { recursive: true });
@@ -69,6 +76,12 @@ async function prepareAppDir() {
     dereference: true,
     filter: (source) => {
       if (source === prealphaPythonDir || source.startsWith(prealphaPythonDir + path.sep)) {
+        return false;
+      }
+      if (
+        hasBundledNexus &&
+        (source === prealphaNexusDir || source.startsWith(prealphaNexusDir + path.sep))
+      ) {
         return false;
       }
       return shouldCopyPayloadFile(source);
@@ -86,6 +99,18 @@ async function prepareAppDir() {
     path.join(payloadDir, "resources", "python", "bin", "python3"),
     "AppDir bundled Python interpreter",
   );
+  if (hasBundledNexus) {
+    await fs.cp(prealphaNexusDir, path.join(payloadDir, "resources", "nexus"), {
+      recursive: true,
+      dereference: false,
+      verbatimSymlinks: true,
+      filter: shouldCopyPayloadFile,
+    });
+    await assertExecutable(
+      path.join(payloadDir, "resources", "nexus", "bin", "nexus"),
+      "AppDir bundled Nexus binary",
+    );
+  }
 
   await fs.mkdir(path.join(appDir, "usr", "bin"), { recursive: true });
   await fs.symlink("../lib/egregore-lens/egregore-lens", path.join(appDir, "usr", "bin", "egregore-lens"));
@@ -118,6 +143,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BUNDLED_PYTHON="$HERE/usr/lib/egregore-lens/resources/python/bin/python3"
+BUNDLED_NEXUS_DIR="$HERE/usr/lib/egregore-lens/resources/nexus"
 
 if [[ -z "\${LENS_PYTHON:-}" ]]; then
   if [[ ! -x "$BUNDLED_PYTHON" ]]; then
@@ -127,6 +153,10 @@ if [[ -z "\${LENS_PYTHON:-}" ]]; then
   export LENS_PYTHON="$BUNDLED_PYTHON"
   export PYTHONNOUSERSITE=1
   unset PYTHONHOME VIRTUAL_ENV
+fi
+
+if [[ -z "\${LENS_BUNDLED_NEXUS_DIR:-}" && -d "$BUNDLED_NEXUS_DIR" ]]; then
+  export LENS_BUNDLED_NEXUS_DIR="$BUNDLED_NEXUS_DIR"
 fi
 
 export NODE_ENV=production

@@ -45,8 +45,10 @@ function finished(tx: IDBTransaction) {
     tx.onabort = () => reject(tx.error);
   });
 }
-async function resetStore(db: IDBDatabase, next?: string, previous?: string) {
+async function resetStore(db: IDBDatabase, next?: string, previous?: string, signal?: AbortSignal) {
   const tx = db.transaction(["meta", "rows", "sizes"], "readwrite");
+  const abort = () => { try { tx.abort(); } catch { /* already settled */ } };
+  signal?.addEventListener("abort", abort, { once: true });
   const meta = tx.objectStore("meta");
   const read = meta.get("scope");
   read.onsuccess = () => {
@@ -57,7 +59,7 @@ async function resetStore(db: IDBDatabase, next?: string, previous?: string) {
     if (next) meta.put(next, "scope");
     else meta.clear();
   };
-  await finished(tx);
+  try { await finished(tx); } finally { signal?.removeEventListener("abort", abort); }
 }
 function forget() {
   generation++;
@@ -93,6 +95,28 @@ export async function activatePhoneCache(raw: unknown) {
     return true; // Older Gateway: live IPC only.
   }
   const attempt = ++generation;
+  const prior = owner;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<boolean>(resolve => {
+    timer = setTimeout(() => {
+      if (generation !== attempt) { resolve(false); return; }
+      controller.abort();
+      owner?.db.close();
+      forget();
+      console.warn("mobile.cache.activation_timeout", { budgetMs: 1500 });
+      // A pre-existing owner whose scope could not be verified must remount.
+      resolve(!prior);
+    }, 1500);
+  });
+  try {
+    return await Promise.race([initializePhoneCache(raw, attempt, controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function initializePhoneCache(raw: string, attempt: number, signal: AbortSignal) {
   let db: IDBDatabase | undefined;
   try {
     const scope = await digestText("scope:" + raw);
@@ -103,7 +127,7 @@ export async function activatePhoneCache(raw: unknown) {
       "AES-GCM", false, ["encrypt", "decrypt"]);
     db = await database();
     if (attempt !== generation) { db.close(); return false; }
-    await resetStore(db, scope);
+    await resetStore(db, scope, undefined, signal);
     if (attempt !== generation) { db.close(); return false; }
     owner = { db, scope, key };
     revoked = false;
@@ -146,11 +170,14 @@ export async function phoneRead<T>(key: string): Promise<T | undefined> {
   } catch { /* Corrupt, evicted or inaccessible rows are misses. */ }
 }
 
-async function store(ctx: Owner, key: string, json?: string) {
+async function store(ctx: Owner, key: string, payload?: string | Uint8Array) {
   const id = await digestText(key);
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const bytes = json === undefined ? undefined : await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv, additionalData: enc.encode(id) }, ctx.key, enc.encode(json));
+  const plain = payload === undefined
+    ? undefined
+    : (typeof payload === "string" ? enc.encode(payload) : payload);
+  const bytes = plain === undefined ? undefined : await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: enc.encode(id) }, ctx.key, plain);
   if (owner !== ctx) return;
   const tx = ctx.db.transaction(["meta", "rows", "sizes"], "readwrite");
   const check = tx.objectStore("meta").get("scope");
@@ -179,12 +206,107 @@ async function store(ctx: Owner, key: string, json?: string) {
   };
   await finished(tx);
 }
+let serializeWorker: Worker | null | undefined;
+let serializeSeq = 0;
+type WorkerReply = { id: number; bytes?: Uint8Array; ok?: boolean; match?: boolean };
+const serializePending = new Map<number, (reply: WorkerReply | undefined) => void>();
+
+function getSerializeWorker(): Worker | null {
+  if (serializeWorker !== undefined) return serializeWorker;
+  if (typeof Worker !== "function") {
+    serializeWorker = null;
+    return null;
+  }
+  try {
+    const worker = new Worker(new URL("./phoneCache.worker.ts", import.meta.url), {
+      type: "module",
+    });
+    worker.onmessage = (event: MessageEvent<WorkerReply>) => {
+      const resolve = serializePending.get(event.data.id);
+      if (!resolve) return;
+      serializePending.delete(event.data.id);
+      resolve(event.data);
+    };
+    worker.onerror = () => {
+      for (const resolve of serializePending.values()) resolve(undefined);
+      serializePending.clear();
+      worker.terminate();
+      serializeWorker = null;
+    };
+    serializeWorker = worker;
+    return worker;
+  } catch {
+    serializeWorker = null;
+    return null;
+  }
+}
+
+function serializeOffMainThread(value: unknown): Promise<Uint8Array | undefined> {
+  const worker = getSerializeWorker();
+  if (!worker) return Promise.resolve(undefined);
+  const id = ++serializeSeq;
+  return new Promise<Uint8Array | undefined>((resolve) => {
+    serializePending.set(id, (reply) => resolve(reply?.bytes));
+    try {
+      worker.postMessage({ id, value });
+    } catch {
+      serializePending.delete(id);
+      resolve(undefined);
+    }
+  });
+}
+
+export function phoneVerifyAndEncodeReplica(
+  revision: string,
+  value: unknown,
+): Promise<{ match: boolean; bytes?: Uint8Array } | undefined> {
+  const worker = getSerializeWorker();
+  if (!worker) return Promise.resolve(undefined);
+  const id = ++serializeSeq;
+  return new Promise<{ match: boolean; bytes?: Uint8Array } | undefined>((resolve) => {
+    serializePending.set(id, (reply) => {
+      if (!reply || reply.ok !== true) return resolve(undefined);
+      resolve({ match: reply.match === true, bytes: reply.bytes });
+    });
+    try {
+      worker.postMessage({ id, op: "replica", revision, value });
+    } catch {
+      serializePending.delete(id);
+      resolve(undefined);
+    }
+  });
+}
+
+export function phoneWriteEncoded(key: string, bytes: Uint8Array): Promise<void> {
+  const ctx = owner;
+  if (!ctx) return Promise.resolve();
+  const work = (writes.get(key) ?? Promise.resolve())
+    .then(async () => {
+      if (owner !== ctx) return;
+      return store(ctx, key, bytes);
+    })
+    .catch(() => {}).finally(() => { if (writes.get(key) === work) writes.delete(key); });
+  writes.set(key, work);
+  return work;
+}
+
 export function phoneWrite(key: string, value: unknown): Promise<void> {
   const ctx = owner;
   if (!ctx) return Promise.resolve();
+  const isObject = typeof value === "object" && value !== null;
+  const useWorker = isObject && getSerializeWorker() !== null;
   let json: string | undefined;
-  try { json = JSON.stringify(value); } catch { return Promise.resolve(); }
-  const work = (writes.get(key) ?? Promise.resolve()).then(() => store(ctx, key, json))
+  if (!useWorker) {
+    try { json = JSON.stringify(value); } catch { return Promise.resolve(); }
+  }
+  const work = (writes.get(key) ?? Promise.resolve())
+    .then(async () => {
+      if (owner !== ctx) return;
+      const encoded = useWorker ? await serializeOffMainThread(value) : json;
+      if (owner !== ctx) return;
+      if (useWorker && encoded === undefined) return;
+      return store(ctx, key, encoded);
+    })
     .catch(() => {}).finally(() => { if (writes.get(key) === work) writes.delete(key); });
   writes.set(key, work);
   return work;

@@ -89,6 +89,8 @@ async function performInPlacePasskeyUnlock(): Promise<boolean> {
   return verifyRes.ok;
 }
 
+export { tracePhoneBoot } from "@/runtime/mobile";
+
 export function connectWorkbench() {
   const html = document.documentElement;
   html.dataset.lensMobile = "true";
@@ -107,14 +109,34 @@ export function connectWorkbench() {
   }
   const viewport = window.visualViewport;
   if (viewport) {
+    let lastHeight = "";
+    let lastTop = "";
+    let viewportRaf = 0;
     const sync = () => {
+      viewportRaf = 0;
       if (viewport.scale > 1.01) return;
-      html.style.setProperty("--mobile-height", viewport.height + "px");
-      html.style.setProperty("--mobile-top", viewport.offsetTop + "px");
+      const nextHeight = viewport.height + "px";
+      const nextTop = viewport.offsetTop + "px";
+      if (nextHeight !== lastHeight) {
+        lastHeight = nextHeight;
+        html.style.setProperty("--mobile-height", nextHeight);
+      }
+      if (nextTop !== lastTop) {
+        lastTop = nextTop;
+        html.style.setProperty("--mobile-top", nextTop);
+      }
+    };
+    const scheduleSync = () => {
+      if (viewportRaf) return;
+      if (typeof window.requestAnimationFrame === "function") {
+        viewportRaf = window.requestAnimationFrame(sync);
+      } else {
+        sync();
+      }
     };
     sync();
-    viewport.addEventListener("resize", sync);
-    viewport.addEventListener("scroll", sync);
+    viewport.addEventListener("resize", scheduleSync);
+    viewport.addEventListener("scroll", scheduleSync);
   }
 
   const bar = document.createElement("aside");

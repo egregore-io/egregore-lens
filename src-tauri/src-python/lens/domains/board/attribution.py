@@ -707,6 +707,11 @@ def _split_shell_segments(command: str) -> list[str]:
     return segments
 
 
+def _has_unexpanded_shell_var(token: str) -> bool:
+    """True when a CLI path token contains an unexpanded shell variable or command substitution."""
+    return "$" in token or "`" in token
+
+
 def _resolve_dir(base_cwd: str, target: str) -> str:
     clean_target = (target or "").strip()
     if not clean_target or clean_target == "-":
@@ -796,6 +801,7 @@ def _parse_single_git_segment(
         if wt_verb == "add":
             branch = ""
             worktree = ""
+            saw_path = False
             j = 0
             while j < len(args):
                 if args[j] in ("-b", "-B") and j + 1 < len(args):
@@ -809,20 +815,31 @@ def _parse_single_git_segment(
                 if args[j].startswith("-"):
                     j += 1
                     continue
-                if not worktree:
-                    worktree = _resolve_dir(eff_cwd, args[j])
+                if not saw_path:
+                    saw_path = True
+                    tok = args[j]
+                    if not _has_unexpanded_shell_var(tok) and (
+                        os.path.isabs(tok) or not _has_unexpanded_shell_var(eff_cwd)
+                    ):
+                        worktree = _resolve_dir(eff_cwd, tok)
                 j += 1
+            clean_branch = branch if not _has_unexpanded_shell_var(branch) else ""
+            if not worktree and not clean_branch:
+                return None
             return {
                 "kind": "git.worktree",
-                "branch": branch,
-                "worktree": worktree or eff_cwd,
+                "branch": clean_branch,
+                "worktree": worktree,
             }
         if wt_verb == "remove":
             worktree = ""
             for tok in args:
                 if tok.startswith("-"):
                     continue
-                worktree = _resolve_dir(eff_cwd, tok)
+                if not _has_unexpanded_shell_var(tok) and (
+                    os.path.isabs(tok) or not _has_unexpanded_shell_var(eff_cwd)
+                ):
+                    worktree = _resolve_dir(eff_cwd, tok)
                 break
             if worktree:
                 return {
@@ -1646,19 +1663,59 @@ def _auto_link_specs_for_envelope(envelope: dict[str, Any]) -> list[dict[str, An
     return links
 
 
-def _prune_removed_worktree_links(item_id: str, worktree: str, *, actor: str) -> int:
+def _prune_removed_worktree_links(
+    item_id: str,
+    worktree: str,
+    *,
+    actor: str,
+    removed_at_ms: int | None = None,
+) -> int:
     """Prune active ``implemented_in`` ``worktree`` folder links when ``git worktree remove`` succeeds.
 
+    Atomically serializes with ``board_store.add_link`` via ``board_worktree_lifecycle`` inside
+    ``BEGIN IMMEDIATE``:
+    - Records ``MAX(removed_at_ms)`` so an older retried ``git.worktree`` add cannot resurrect a
+      removed worktree.
+    - Guards against pruning when a strictly newer ``add`` (``added_at_ms > removed_at_ms``) has
+      already been recorded (including unchanged-link adds).
     Leaves ``branch``, ``pin``, ``merge_commit``, and ``push`` links intact.
     """
     clean_wt = worktree.strip()
     if not clean_wt:
         return 0
+    ts_ms = int(removed_at_ms) if removed_at_ms is not None else int(time.time() * 1000)
     conn = _connect_ui_cache_db()
     try:
         ensure_board_v2_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
         now = time.time()
+        lc_row = conn.execute(
+            """
+            SELECT added_at_ms, removed_at_ms
+            FROM board_worktree_lifecycle
+            WHERE item_id = ? AND worktree = ?
+            LIMIT 1
+            """,
+            (item_id, clean_wt),
+        ).fetchone()
+        latest_added_ms = int(lc_row[0]) if lc_row is not None else 0
+        conn.execute(
+            """
+            INSERT INTO board_worktree_lifecycle (item_id, worktree, added_at_ms, removed_at_ms)
+            VALUES (?, ?, 0, ?)
+            ON CONFLICT(item_id, worktree) DO UPDATE SET
+                removed_at_ms = CASE
+                    WHEN excluded.removed_at_ms > board_worktree_lifecycle.removed_at_ms
+                    THEN excluded.removed_at_ms
+                    ELSE board_worktree_lifecycle.removed_at_ms
+                END
+            """,
+            (item_id, clean_wt, ts_ms),
+        )
+        # Stale remove superseded by a strictly newer add: preserve the newer active worktree link.
+        if latest_added_ms > ts_ms:
+            conn.commit()
+            return 0
         cur = conn.execute(
             """
             UPDATE board_links
@@ -1680,7 +1737,7 @@ def _prune_removed_worktree_links(item_id: str, worktree: str, *, actor: str) ->
             conn.commit()
             board_lane.committed()
         else:
-            conn.rollback()
+            conn.commit()
         return pruned
     except Exception:
         conn.rollback()
@@ -1857,10 +1914,12 @@ def _ingest_single_envelope(
             }
 
         activity_rows: list[dict[str, Any]] = []
+        pending_effect_targets: list[tuple[str, str]] = []
         for idx, (item_id, _ref) in enumerate(resolution["targets"]):
+            per_target_key = f"{idem_key}#{idx}:{item_id}" if len(resolution["targets"]) > 1 else idem_key
             per_target_env = dict(env)
             if len(resolution["targets"]) > 1:
-                per_target_env["idempotencyKey"] = f"{idem_key}#{idx}:{item_id}"
+                per_target_env["idempotencyKey"] = per_target_key
             act = _record_activity_conn(
                 conn,
                 item_id=item_id,
@@ -1868,6 +1927,26 @@ def _ingest_single_envelope(
                 rule=str(resolution["rule"]),
             )
             activity_rows.append(act)
+            if not act.get("deduped"):
+                # Durably record pending side effects in the SAME transaction as the fresh activity insert.
+                # Pre-existing historical board_activity_events rows (from before upgrade) are NOT added
+                # here, so they never replay as pending.
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO board_activity_effects_pending
+                    (idempotency_key, item_id, created_at_ms)
+                    VALUES (?, ?, ?)
+                    """,
+                    (per_target_key, item_id, ts_ms),
+                )
+                pending_effect_targets.append((item_id, per_target_key))
+            else:
+                still_pending = conn.execute(
+                    "SELECT 1 FROM board_activity_effects_pending WHERE idempotency_key = ? LIMIT 1",
+                    (per_target_key,),
+                ).fetchone()
+                if still_pending is not None:
+                    pending_effect_targets.append((item_id, per_target_key))
         conn.commit()
     except Exception:
         conn.rollback()
@@ -1875,19 +1954,26 @@ def _ingest_single_envelope(
     finally:
         conn.close()
 
-    # Handle git.worktree_remove (exit 0) by pruning the folder link while preserving branch/commits
+    # Apply side effects (prune, add_link, promote) ONLY for targets with a pending marker in
+    # board_activity_effects_pending. If a crash or error occurs after activity commit and before
+    # side effects finish, replay recovers cleanly; once all side effects succeed, we delete the
+    # pending marker so future replays are strict no-ops.
     pruned_worktrees = 0
-    if env.get("kind") == "git.worktree_remove" and (env.get("exitCode") is None or int(env["exitCode"]) == 0):
-        wt = str(payload.get("worktree") or "").strip()
-        for item_id, _ref in resolution["targets"]:
-            pruned_worktrees += _prune_removed_worktree_links(
-                item_id, wt, actor=str(env.get("agentId") or "attribution")
-            )
-
-    # Apply auto-links via board_store.add_link (respects tombstones, manual-link precedence, and board_lane)
     link_specs = _auto_link_specs_for_envelope(env)
     created_links: list[dict[str, Any]] = []
-    for item_id, _ref in resolution["targets"]:
+    is_worktree_remove = env.get("kind") == "git.worktree_remove" and (
+        env.get("exitCode") is None or int(env["exitCode"]) == 0
+    )
+    remove_wt = str(payload.get("worktree") or "").strip() if is_worktree_remove else ""
+
+    for item_id, per_target_key in pending_effect_targets:
+        if is_worktree_remove and remove_wt:
+            pruned_worktrees += _prune_removed_worktree_links(
+                item_id,
+                remove_wt,
+                actor=str(env.get("agentId") or "attribution"),
+                removed_at_ms=ts_ms,
+            )
         for spec in link_specs:
             res = board_store.add_link(
                 from_id=item_id,
@@ -1900,22 +1986,37 @@ def _ingest_single_envelope(
                 origin="auto",
                 rule=str(resolution["rule"]),
                 doc_state=spec.get("docState"),
+                event_ts_ms=ts_ms,
             )
-            created_links.append(res)
-
-    # Promote any earlier open unattributed entries on the same branch or worktree
-    if len(resolution["targets"]) == 1 and str(env.get("kind") or "").startswith("git."):
-        target_item_id = resolution["targets"][0][0]
-        _promote_unattributed_for_branch(
-            item_id=target_item_id,
-            branch=str(payload.get("branch") or ""),
-            worktree=str(payload.get("worktree") or ""),
-            actor=str(env.get("agentId") or "attribution"),
-            now_ms=ts_ms,
-        )
+            if not res.get("superseded"):
+                created_links.append(res)
+        if len(resolution["targets"]) == 1 and str(env.get("kind") or "").startswith("git."):
+            _promote_unattributed_for_branch(
+                item_id=item_id,
+                branch=str(payload.get("branch") or ""),
+                worktree=str(payload.get("worktree") or ""),
+                actor=str(env.get("agentId") or "attribution"),
+                now_ms=ts_ms,
+            )
+        # Clear pending marker ONLY after prune/add_link/promote succeeded for this target.
+        mark_conn = _connect_ui_cache_db()
+        try:
+            ensure_board_v2_schema(mark_conn)
+            mark_conn.execute("BEGIN IMMEDIATE")
+            mark_conn.execute(
+                "DELETE FROM board_activity_effects_pending WHERE idempotency_key = ?",
+                (per_target_key,),
+            )
+            mark_conn.commit()
+        except Exception:
+            mark_conn.rollback()
+            raise
+        finally:
+            mark_conn.close()
 
     out: dict[str, Any] = {
         "attributed": True,
+        "deduped": not pending_effect_targets,
         "targets": [{"itemId": tid, "ref": ref} for tid, ref in resolution["targets"]],
         "rule": resolution["rule"],
         "confidence": resolution["confidence"],
@@ -1995,6 +2096,7 @@ def ingest_event(
                         all_targets.append(t)
             return {
                 "attributed": any(r.get("attributed") for r in seg_results),
+                "deduped": bool(seg_results) and all(r.get("deduped") for r in seg_results),
                 "targets": all_targets,
                 "rule": next((r["rule"] for r in seg_results if r.get("attributed")), first["rule"]),
                 "confidence": next(

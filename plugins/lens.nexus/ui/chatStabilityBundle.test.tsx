@@ -6,6 +6,7 @@ import type { LensChatViewModel } from "@/ui/features/chat/lens-copilot/adapters
 import { toast, dismissToast } from "@/stores/toasts";
 import { NexusUi, type NexusSessionLaneAuthority } from "./runtime";
 import {
+  NexusSessionStreamStore,
   SESSION_STREAM_ROW_LIMIT,
   type NexusStreamRow,
 } from "./sessionStreamStore";
@@ -1275,5 +1276,276 @@ describe("Chat stability fix bundle (phone reanchor/dedupe, Codex lane thrash, 2
     expect(loadBefore).toHaveBeenCalledTimes(2);
     resolveLoad();
     unmount();
+  });
+
+  it("keeps A,L,B when the offscreen L retires and reappears without neighbours", () => {
+    const base = 1_797_785_146_000;
+    const saved = (revision: number) => savedHookRow(
+      revision, { kind: "text", data: { text: String(revision) } }, base + revision,
+    );
+    const A = saved(2);
+    const B = saved(3);
+    const L: NexusStreamRow = {
+      id: "L", role: "agent", text: "overlay", when: base - 10 * 60_000, settled: true,
+    };
+    // The older prefix is evicted first. A,B remain saved, far above the protected tail.
+    const savedRows = [saved(1), A, B, ...Array.from(
+      { length: SESSION_STREAM_ROW_LIMIT - 4 }, (_, i) => saved(i + 4),
+    )];
+    const page = {
+      headRootId: "file-root", headRevision: SESSION_STREAM_ROW_LIMIT,
+      hasBefore: true, hasAfter: false, beforeCursor: null, afterCursor: null,
+      canonicalRowIds: savedRows.map(row => row.id!),
+    };
+    const ids = (store: NexusSessionStreamStore) =>
+      [...store.getSnapshot("lane").rows.keys()].filter(id => id === A.id || id === B.id || id === L.id);
+    const retired = () => {
+      const store = new NexusSessionStreamStore();
+      store.seed("lane", [savedRows[0]!, A, L, B, ...savedRows.slice(3)], false, 0, page);
+      expect(ids(store)).toEqual([A.id, L.id, B.id]);
+      const next = saved(SESSION_STREAM_ROW_LIMIT);
+      store.appendPage("lane", [next], { ...page, canonicalRowIds: [next.id!] });
+      expect(ids(store)).toEqual([A.id, B.id]);
+      return store;
+    };
+    const upsert = { op: "upsert" as const, session: "lane", row: L };
+    const batch = retired();
+    batch.applyBatch([upsert], { session: "lane", rowIds: ["L"] });
+    expect(ids(batch)).toEqual([A.id, L.id, B.id]);
+    const replay = retired();
+    replay.seed("lane", [L], false, replay.getSnapshot("lane").revision);
+    expect(ids(replay)).toEqual([A.id, L.id, B.id]);
+    const direct = retired();
+    direct.apply(upsert);
+    expect(ids(direct)).toEqual([A.id, L.id, B.id]);
+    const fresh = retired();
+    fresh.applyBatch([upsert], { session: "lane", rowIds: [B.id!, "L"] });
+    expect(ids(fresh)).toEqual([A.id, B.id, L.id]);
+    const replaced = retired();
+    replaced.seed("lane", [A, B, L], false, replaced.getSnapshot("lane").revision,
+      { ...page, headRootId: "other", canonicalRowIds: [A.id!, B.id!], liveRowIds: ["L"] }, true);
+    expect(ids(replaced)).toEqual([A.id, B.id, L.id]);
+  });
+
+  it("replays a 16:45:46Z agy front-eviction: never bulk-retires visible rows above bottom tool rows (no 300->136 collapse)", async () => {
+    const INTEGRATOR_LANE: NexusSessionLaneAuthority = {
+      agentId: "a_s_vector_agy",
+      sessionId: "s_01234567db3f0fd8434de1e89e6e67ae",
+      gatewayUrl: GATEWAY,
+    };
+    const logs = captureLogs();
+    try {
+      const { ui } = makeHarness({
+        agentName: "vector",
+        lane: INTEGRATOR_LANE,
+        onTranscript: () => ({ rows: [], hasBefore: false, hasAfter: false }),
+      });
+      await ui.store.refresh();
+      const key = ui.sessionLaneKey("vector", INTEGRATOR_LANE);
+      const baseTs = 1_797_785_146_000; // 2026-12-19T16:45:46Z
+
+      // Construct 300 rows matching vector's live 16:45:46Z agy snapshot (136 saved + 164 live thoughts):
+      // - 4 older saved PACT rows at the front (evicted when 4 fresh PACT rows arrive)
+      // - 140 off-screen live acp_thought_* rows (11 min older than minKeptSavedWhen)
+      // - 112 middle saved PACT rows (when >= baseTs, establishing minKeptSavedWhen = baseTs)
+      // - 24 visible live acp_thought_* rows inside the bottom 48 viewport window (7 min older)
+      // - 20 bottom saved PACT tool_call rows (when >= baseTs + 2 min)
+      const olderSaved: NexusStreamRow[] = Array.from({ length: 4 }, (_, i) =>
+        savedHookRow(
+          i + 1,
+          { kind: "tool_call", data: { id: `old-tool-${i + 1}`, name: "shell", status: "done", args: "{}" } },
+          baseTs - 15 * 60_000 + i * 1000,
+          "file-vector",
+        ),
+      );
+      const offscreenThoughts: NexusStreamRow[] = Array.from({ length: 140 }, (_, i) => ({
+        id: `acp_thought_${1700 + i}`,
+        occurrenceId: `acp_thought_${1700 + i}`,
+        role: "agent",
+        channel: "reasoning",
+        text: `Earlier reasoning step ${i}`,
+        when: baseTs - 11 * 60_000 + i * 1000,
+        settled: true,
+      }));
+      const middleSavedTools: NexusStreamRow[] = Array.from({ length: 112 }, (_, i) =>
+        savedHookRow(
+          100 + i,
+          { kind: "tool_call", data: { id: `mid-tool-${i}`, name: "shell", status: "done", args: "{}" } },
+          baseTs + i * 500,
+          "file-vector",
+        ),
+      );
+      const visibleTailThoughts: NexusStreamRow[] = Array.from({ length: 24 }, (_, i) => ({
+        id: `acp_thought_${4660 + i}`,
+        occurrenceId: `acp_thought_${4660 + i}`,
+        role: "agent",
+        channel: "reasoning",
+        text: `Visible reasoning above tools ${i}`,
+        when: baseTs - 7 * 60_000 + i * 1000,
+        settled: true,
+      }));
+      const bottomSavedTools: NexusStreamRow[] = Array.from({ length: 20 }, (_, i) =>
+        savedHookRow(
+          220 + i,
+          { kind: "tool_call", data: { id: `recent-tool-${i}`, name: "shell", status: "done", args: "{}" } },
+          baseTs + 120_000 + i * 1000,
+          "file-vector",
+        ),
+      );
+
+      const initial300 = [
+        ...olderSaved,
+        ...offscreenThoughts,
+        ...middleSavedTools,
+        ...visibleTailThoughts,
+        ...bottomSavedTools,
+      ];
+      expect(initial300).toHaveLength(SESSION_STREAM_ROW_LIMIT);
+
+      const allSaved = [...olderSaved, ...middleSavedTools, ...bottomSavedTools];
+      ui.sessionStream.seed(key, initial300, false, 0, {
+        canonicalRowIds: allSaved.map((r) => r.id!),
+        canonicalContent: allSaved,
+        hasBefore: true,
+        hasAfter: false,
+        beforeCursor: { rowId: "opaque-vector-b1", seq: 1 },
+        afterCursor: { rowId: "opaque-vector-a239", seq: 239 },
+        headRootId: "file-vector",
+        headRevision: 239,
+      });
+
+      // Capture the visible bottom-tail thought rows that sit right above the bottom tool rows.
+      const visibleThoughtIds = visibleTailThoughts.map((r) => r.id!);
+      const auditor = new SessionOrderAuditor();
+      const beforeProjected = ui.sessionConversationRows("vector", "Owner", INTEGRATOR_LANE);
+      auditor.observe(beforeProjected, { session: "vector", harness: "agy" });
+
+      // transcript.updated seq=891 appends 4 new saved PACT tool_call rows,
+      // front-evicting the 4 older saved rows so minKeptSavedWhen advances to baseTs
+      // (making all 164 live thought rows older than minKeptSavedWhen - 5 min).
+      const incoming4: NexusStreamRow[] = Array.from({ length: 4 }, (_, i) =>
+        savedHookRow(
+          240 + i,
+          { kind: "tool_call", data: { id: `new-tool-${i}`, name: "shell", status: "done", args: "{}" } },
+          baseTs + 180_000 + i * 1000,
+          "file-vector",
+        ),
+      );
+      const appended = ui.sessionStream.appendPage(key, incoming4, {
+        canonicalRowIds: incoming4.map((r) => r.id!),
+        canonicalContent: incoming4,
+        hasBefore: true,
+        hasAfter: false,
+        beforeCursor: { rowId: "opaque-vector-b1", seq: 1 },
+        afterCursor: { rowId: "opaque-vector-a243", seq: 243 },
+        headRootId: "file-vector",
+        headRevision: 243,
+      });
+      expect(appended).toBe(true);
+
+      const snapAfter = ui.sessionStream.getSnapshot(key);
+      // Must NEVER bulk-collapse 300 -> 136 in one frame! At most 16 off-screen rows retired.
+      expect(snapAfter.rows.size).toBe(SESSION_STREAM_ROW_LIMIT - 16);
+      // Every visible thought row sitting above the bottom tool rows MUST stay present!
+      for (const id of visibleThoughtIds) {
+        expect(snapAfter.rows.has(id)).toBe(true);
+      }
+      // Every recent saved tool row MUST stay present and stationary relative to visible thoughts.
+      const afterProjected = ui.sessionConversationRows("vector", "Owner", INTEGRATOR_LANE);
+      const audit = auditor.observe(afterProjected, { session: "vector", harness: "agy" });
+      expect(audit.every((e) => e.stepMovedBy === 0)).toBe(true);
+
+      logs.flush();
+      const retireLogs = logs.logged.filter(
+        (e) => e.event === "chat.stream.detached_live_retired",
+      );
+      expect(retireLogs).toHaveLength(1);
+      const data = retireLogs[0]!.data as {
+        heuristicRetiredCount?: number;
+        retiredCount?: number;
+        remainingRows?: number;
+      };
+      expect(data.heuristicRetiredCount).toBe(16);
+      expect(data.retiredCount).toBe(16);
+      expect(data.remainingRows).toBe(SESSION_STREAM_ROW_LIMIT - 16);
+
+      // Phase 2: even with ZERO off-screen live rows (so heuristic cap is unused),
+      // the 24 visible live thoughts inside the bottom 48 viewport window must
+      // STILL be 100% protected when front-eviction advances minKeptSavedWhen.
+      const TAIL_ONLY_AGY_LANE: NexusSessionLaneAuthority = {
+        agentId: "a_s_vector_agy_2",
+        sessionId: "s_vector_tail_only_protect",
+        gatewayUrl: GATEWAY,
+      };
+      const key2 = ui.sessionLaneKey("vector-tail-only", TAIL_ONLY_AGY_LANE);
+      const olderSaved2: NexusStreamRow[] = Array.from({ length: 4 }, (_, i) =>
+        savedHookRow(
+          i + 1,
+          { kind: "tool_call", data: { id: `old2-tool-${i + 1}`, name: "shell", status: "done", args: "{}" } },
+          baseTs - 15 * 60_000 + i * 1000,
+          "file-vector-2",
+        ),
+      );
+      const saved252: NexusStreamRow[] = Array.from({ length: 252 }, (_, i) =>
+        savedHookRow(
+          500 + i,
+          { kind: "tool_call", data: { id: `mid2-tool-${i}`, name: "shell", status: "done", args: "{}" } },
+          baseTs + i * 200,
+          "file-vector-2",
+        ),
+      );
+      const bottomSaved2: NexusStreamRow[] = Array.from({ length: 20 }, (_, i) =>
+        savedHookRow(
+          760 + i,
+          { kind: "tool_call", data: { id: `bot2-tool-${i}`, name: "shell", status: "done", args: "{}" } },
+          baseTs + 120_000 + i * 1000,
+          "file-vector-2",
+        ),
+      );
+      const incoming4_2: NexusStreamRow[] = Array.from({ length: 4 }, (_, i) =>
+        savedHookRow(
+          790 + i,
+          { kind: "tool_call", data: { id: `new2-tool-${i}`, name: "shell", status: "done", args: "{}" } },
+          baseTs + 180_000 + i * 1000,
+          "file-vector-2",
+        ),
+      );
+      const tailOnly300 = [
+        ...olderSaved2,
+        ...saved252,
+        ...visibleTailThoughts,
+        ...bottomSaved2,
+      ];
+      expect(tailOnly300).toHaveLength(SESSION_STREAM_ROW_LIMIT);
+      const tailOnlySaved = [...olderSaved2, ...saved252, ...bottomSaved2];
+      ui.sessionStream.seed(key2, tailOnly300, false, 0, {
+        canonicalRowIds: tailOnlySaved.map((r) => r.id!),
+        canonicalContent: tailOnlySaved,
+        hasBefore: true,
+        hasAfter: false,
+        beforeCursor: { rowId: "opaque-v2-b1", seq: 1 },
+        afterCursor: { rowId: "opaque-v2-a779", seq: 779 },
+        headRootId: "file-vector-2",
+        headRevision: 779,
+      });
+      const appended2 = ui.sessionStream.appendPage(key2, incoming4_2, {
+        canonicalRowIds: incoming4_2.map((r) => r.id!),
+        canonicalContent: incoming4_2,
+        hasBefore: true,
+        hasAfter: false,
+        beforeCursor: { rowId: "opaque-v2-b1", seq: 1 },
+        afterCursor: { rowId: "opaque-v2-a793", seq: 793 },
+        headRootId: "file-vector-2",
+        headRevision: 793,
+      });
+      expect(appended2).toBe(true);
+      const snapTailOnly = ui.sessionStream.getSnapshot(key2);
+      expect(snapTailOnly.rows.size).toBe(SESSION_STREAM_ROW_LIMIT);
+      for (const id of visibleThoughtIds) {
+        expect(snapTailOnly.rows.has(id)).toBe(true);
+      }
+    } finally {
+      logs.restore();
+    }
   });
 });

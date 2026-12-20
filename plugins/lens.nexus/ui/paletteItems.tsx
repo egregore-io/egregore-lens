@@ -173,6 +173,7 @@ export function createPaletteItemSource(ui: NexusUi): PaletteItemSource & {
     store.getSnapshot().conversationRevisions;
   let snapshot: readonly PaletteItem[] = NO_ITEMS;
   let active = true;
+  let dirty = true;
   let request = 0;
   // Adding the first account must work before the roster has loaded.
   const commands: readonly PaletteItem[] = [{
@@ -193,6 +194,16 @@ export function createPaletteItemSource(ui: NexusUi): PaletteItemSource & {
 
   function emit(): void {
     for (const listener of listeners) listener();
+  }
+
+  function scheduleRebuild(): void {
+    if (!active) return;
+    if (listeners.size === 0) {
+      dirty = true;
+      return;
+    }
+    dirty = false;
+    rebuild();
   }
 
   function noteRecent(key: string, at: number, persist: boolean): boolean {
@@ -244,25 +255,29 @@ export function createPaletteItemSource(ui: NexusUi): PaletteItemSource & {
     const now = Date.now();
     let changed = false;
     if (lane.mode === "thread") {
-      changed = noteRecent(recentChannelKey(live.gateway, lane.target), now, true);
+      changed = noteRecent(recentChannelKey(live.gateway, lane.target), now, false);
     } else if (lane.mode === "session" || lane.mode === "dm") {
       changed = noteRecent(
         recentAgentKey(live.gateway, { agentId: lane.agentId, name: lane.target }),
         now,
-        true,
+        false,
       );
       // Also record under name when agentId was present so pre-agentId lookups match.
       if (lane.agentId) {
-        if (noteRecent(recentAgentKey(live.gateway, { name: lane.target }), now, true)) {
+        if (noteRecent(recentAgentKey(live.gateway, { name: lane.target }), now, false)) {
           changed = true;
         }
       }
     }
-    if (changed) rebuild();
+    if (changed) {
+      persistRecentMap(ui, recent);
+      scheduleRebuild();
+    }
   }
 
   function rebuild(): void {
     if (!active) return;
+    dirty = false;
     const live = currentPaletteSource(store);
     syncConversationRevisions(live);
     if (!live) {
@@ -419,16 +434,19 @@ export function createPaletteItemSource(ui: NexusUi): PaletteItemSource & {
     emit();
   }
 
-  const offStore = store.subscribe(rebuild);
-  const offAttention = subscribeLaneAttention(rebuild);
-  const offArchive = ui.onArchiveChange(rebuild);
+  const offStore = store.subscribe(scheduleRebuild);
+  const offAttention = subscribeLaneAttention(scheduleRebuild);
+  const offArchive = ui.onArchiveChange(scheduleRebuild);
   const offLane = ui.onLaneChange(recordActiveLane);
-  rebuild();
 
   return {
-    getSnapshot: () => snapshot,
+    getSnapshot: () => {
+      if (active && dirty) rebuild();
+      return snapshot;
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
+      if (active && dirty) rebuild();
       return () => {
         listeners.delete(listener);
       };
@@ -439,6 +457,7 @@ export function createPaletteItemSource(ui: NexusUi): PaletteItemSource & {
     },
     dispose() {
       active = false;
+      dirty = false;
       offStore();
       offAttention();
       offArchive();

@@ -11,10 +11,40 @@ function holdFeedback() {
     .lensHaptic?.postMessage("hold");
 }
 
+const phoneLayoutListeners = new Set<() => void>();
+let phoneLayoutUnsub: (() => void) | null = null;
+
 function subscribe(listener: () => void) {
-  const media = phoneMedia();
-  media?.addEventListener?.("change", listener);
-  return () => media?.removeEventListener?.("change", listener);
+  phoneLayoutListeners.add(listener);
+  if (phoneLayoutListeners.size === 1) {
+    const media = phoneMedia();
+    let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+    const onChange = () => {
+      // Yield one macrotask after matchMedia change so phoneViewport's
+      // data-lens-phone attribute toggle settles before React remounts
+      // desktop/phone chrome (avoids forced layout inside the media listener).
+      if (pendingTimer !== null) clearTimeout(pendingTimer);
+      pendingTimer = setTimeout(() => {
+        pendingTimer = null;
+        for (const fn of [...phoneLayoutListeners]) fn();
+      }, 0);
+    };
+    media?.addEventListener?.("change", onChange);
+    phoneLayoutUnsub = () => {
+      if (pendingTimer !== null) {
+        clearTimeout(pendingTimer);
+        pendingTimer = null;
+      }
+      media?.removeEventListener?.("change", onChange);
+    };
+  }
+  return () => {
+    phoneLayoutListeners.delete(listener);
+    if (phoneLayoutListeners.size === 0) {
+      phoneLayoutUnsub?.();
+      phoneLayoutUnsub = null;
+    }
+  };
 }
 function phoneLayout() {
   const media = phoneMedia();

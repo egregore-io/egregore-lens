@@ -24,6 +24,8 @@ describe("Nexus plugin lanes", () => {
     const stop = subscribeNexusLanes(lanes as never, { onFleet, onTranscript, onGap });
     await flush();
     expect(lanes.subscribe).toHaveBeenCalledTimes(4);
+    expect(lanes.subscribe).toHaveBeenCalledWith(NEXUS_TRANSCRIPTS_LANE,
+      expect.any(Function), expect.objectContaining({ foreground: true }));
     handlers.get("lens.nexus/agents")!({ payload: { topic: "sys.fleet.status" } });
     handlers.get("lens.nexus/messages")!({ payload: { kind: "message", thread: "general" } });
     handlers.get(NEXUS_TRANSCRIPTS_LANE)!({ payload: { op: "transcript_updated", session: "s1" } });

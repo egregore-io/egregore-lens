@@ -27,6 +27,39 @@ function fixture() {
 }
 afterEach(() => vi.useRealTimers());
 describe("plugin interop kernel adapter", () => {
+  it.each(["bootstrap", "bind_frontend", "activate"])("recovers an interrupted %s without replaying prior stages", async stage => {
+    vi.useFakeTimers();
+    const { caller, transport } = fixture();
+    const original = transport.getMockImplementation()!;
+    let fail = true;
+    const target = "plugins.interop_" + stage;
+    transport.mockImplementation((wire, args) => {
+      if (fail && wire === target) { fail = false; return Promise.reject(new Error("offline")); }
+      return original(wire, args);
+    });
+    const pending = caller.activate();
+    await vi.advanceTimersByTimeAsync(250);
+    await pending;
+    expect(transport.mock.calls.map(([wire]) => wire)).toEqual(
+      ["plugins.interop_bootstrap", "plugins.interop_bind_frontend", "plugins.interop_activate"]
+        .flatMap(wire => wire === target ? [wire, wire] : [wire]));
+  });
+  it("retiring a handle cancels a delayed activation", async () => {
+    vi.useFakeTimers();
+    const { caller, transport } = fixture();
+    transport.mockRejectedValueOnce(new Error("offline"));
+    const pending = expect(caller.activate()).rejects.toMatchObject({ code: "retired" });
+    await vi.advanceTimersByTimeAsync(0);
+    await caller.retire();
+    await pending;
+    expect(transport.mock.calls.some(([wire]) => wire.endsWith("_activate"))).toBe(false);
+  });
+  it("does not retry broker denial", async () => {
+    const { caller, transport } = fixture();
+    transport.mockResolvedValueOnce({ ok: false, error: { code: "denied", outcomeUnknown: false } });
+    await expect(caller.activate()).rejects.toMatchObject({ code: "denied" });
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
   it("routes only admitted calls through captured caller/owner leases and settles once", async () => {
     const { caller, provider, transport } = fixture();
     const handler = vi.fn((_args, context) => ({ caller: context.callerPluginId }));

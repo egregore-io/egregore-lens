@@ -242,3 +242,12 @@ ID; it does not allow a home directory or disable `fs.strict`. CodeMirror and
 Lezer packages are deduplicated with the host so linked editors share module
 identity. This development support grants no runtime interop access and is not
 live desktop or provider acceptance evidence.
+
+### Interrupted renderer registration
+
+The kernel may retry a transport failure during bootstrap, frontend binding or
+activation on the same live handle. Retry only the interrupted registration
+step, at most ten times with exponential delay from 250 ms to 5 s. Retirement
+cancels the delay. A revoked or replaced lease, denial or invalid binding
+remains an error. Record stage, plugin id, attempt and next delay without
+payloads or leases. This does not retry plugin code, invocation or dispatch.

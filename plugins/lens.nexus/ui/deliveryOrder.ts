@@ -19,6 +19,14 @@ import {
 
 export type NexusDeliveryConfirmationTier = "proxy" | "transcript" | "hook" | "pact" | "acp";
 
+export type NexusDeliveryNormalizedStage =
+  | "accepted"
+  | "queued_in_tui"
+  | "in_context"
+  | "failed"
+  | "deferred"
+  | "sent";
+
 export type NexusNativeDeliveryPosition = {
   /** Monotonic 0-based index/ordinal from proxy request or harness transcript JSON. */
   index?: number;
@@ -26,34 +34,100 @@ export type NexusNativeDeliveryPosition = {
   tsMs?: number;
 };
 
+/** Extract all non-empty deduplicated clientMessageIds carried by a delivery_status event (T-1897). */
+export function deliveryStatusClientIds(
+  event: NexusDeliveryStatusEvent | undefined | null,
+): string[] {
+  if (!event || typeof event !== "object") return [];
+  const out: string[] = [];
+  const add = (value: unknown) => {
+    if (typeof value !== "string") return;
+    const trimmed = value.trim();
+    if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+  };
+  if (Array.isArray(event.clientMessageIds)) {
+    for (const id of event.clientMessageIds) add(id);
+  }
+  add(event.clientMessageId);
+  return out;
+}
+
+/** Resolve the normalized T-1897 stage from either new `stage` or legacy `state`/`kind` fields. */
+export function deliveryStatusStage(
+  event: NexusDeliveryStatusEvent | undefined | null,
+): NexusDeliveryNormalizedStage | undefined {
+  if (!event || typeof event !== "object") return undefined;
+  const rawStage = typeof event.stage === "string" ? event.stage.trim() : "";
+  if (rawStage === "in_context") return "in_context";
+  if (rawStage === "accepted" || rawStage === "accepted_by_harness") return "accepted";
+  if (rawStage === "queued_in_tui") return "queued_in_tui";
+  if (rawStage === "deferred") return "deferred";
+  if (rawStage === "failed") return "failed";
+  if (event.state === "in_context" || event.kind === "pact_recorded") return "in_context";
+  if (event.state === "failed" || event.kind === "proxy_error" || event.kind === "turn_error") {
+    return "failed";
+  }
+  if (event.state === "sent") return "sent";
+  return undefined;
+}
+
+/** True when Nexus proved the message entered the harness's own TUI queue (suspends Unconfirmed timer). */
+export function isNexusDeliveryQueuedInHarness(
+  event: NexusDeliveryStatusEvent | undefined | null,
+): boolean {
+  return deliveryStatusStage(event) === "queued_in_tui";
+}
+
 /**
- * Single Lens helper interpreting Nexus's unified delivery-confirmation signal (T-1786).
+ * Single Lens helper interpreting Nexus's unified delivery-confirmation signal (T-1786 / T-1897).
  *
- * Nexus owns delivery confirmation via its harness ordering provider hierarchy
- * (proxy when installed & routed, else harness transcript JSON). Lens never branches on
- * harness and treats any non-failed Nexus confirmation or PACT recording as confirmed.
+ * Nexus owns delivery confirmation via its single normalized DeliveryStatus contract.
+ * `queued_in_tui` proves terminal admission (holding the queue row without timing out)
+ * but is NOT final delivery; `accepted` / `accepted_by_harness` / `in_context` / proxy /
+ * transcript confirmations leave the queue immediately.
  */
 export function isNexusDeliveryConfirmed(
   event: NexusDeliveryStatusEvent | undefined | null,
 ): boolean {
-  if (!event || event.state === "failed") return false;
+  if (!event) return false;
+  const stage = deliveryStatusStage(event);
+  if (stage === "failed" || stage === "deferred" || stage === "queued_in_tui") return false;
+  if (stage === "in_context" || stage === "accepted") return true;
   if (event.confirmed === true) return true;
-  if (event.confirmedBy === "proxy" || event.confirmedBy === "transcript") return true;
+  if (
+    event.confirmedBy === "proxy" ||
+    event.confirmedBy === "transcript" ||
+    event.confirmedBy === "acp"
+  ) {
+    return true;
+  }
   return (
     event.kind === "input_seen" ||
     event.kind === "transcript_seen" ||
     (event.kind === "hook_seen" && event.confirmed !== false) ||
-    event.kind === "pact_recorded" ||
-    event.state === "in_context"
+    event.kind === "pact_recorded"
   );
+}
+
+/** Section 11 #8 edit lock: non-editable at `in_context`, and at `accepted` unless adapter sets `locksEdit: false`. */
+export function isNexusDeliveryEditLocked(
+  event: NexusDeliveryStatusEvent | undefined | null,
+): boolean {
+  if (!event) return false;
+  const stage = deliveryStatusStage(event);
+  if (stage === "in_context") return true;
+  if (stage === "accepted") return event.locksEdit !== false;
+  return isNexusDeliveryConfirmed(event) && event.locksEdit !== false;
 }
 
 /** Resolve the canonical delivery tier from a Nexus `delivery_status` event. */
 export function nexusConfirmationTier(
   event: NexusDeliveryStatusEvent | undefined | null,
 ): NexusDeliveryConfirmationTier | undefined {
-  if (!event || event.state === "failed") return undefined;
-  if (event.state === "in_context" || event.kind === "pact_recorded" || event.tier === "pact") {
+  if (!event) return undefined;
+  const stage = deliveryStatusStage(event);
+  if (stage === "failed" || stage === "deferred" || stage === "queued_in_tui") return undefined;
+  if (stage === "in_context" || event.kind === "pact_recorded" || event.tier === "pact") {
     return "pact";
   }
   if (
@@ -71,6 +145,14 @@ export function nexusConfirmationTier(
     event.kind === "transcript_seen"
   ) {
     return "transcript";
+  }
+  if (
+    event.tier === "acp" ||
+    event.confirmedBy === "acp" ||
+    event.transport === "acp" ||
+    stage === "accepted"
+  ) {
+    return "acp";
   }
   if (event.tier === "hook" || event.kind === "hook_seen") {
     return "hook";
@@ -374,8 +456,10 @@ function findPrimaryPositionSlot(
   row: NexusConversationRow,
   pos: NexusRowProxyOrder | NexusRowTranscriptOrder,
   ignoreResetTranscript: boolean,
+  baseOriginalIndices?: readonly number[],
+  rowOriginalIndex?: number,
 ): number {
-  const myTs = validPositiveNumber(pos.tsMs);
+  const myTs = effectiveTimestampOf(row);
   const myPact = pactOrderOf(row);
   if (rows.length === 0) return 0;
 
@@ -392,6 +476,7 @@ function findPrimaryPositionSlot(
       if (tsMatch !== null && tsMatch < minSlot) tsMatch = null;
     }
   };
+  const isHumanPrompt = Boolean(row.mine) || row.authorKind === "human";
   for (let i = 0; i < rows.length; i += 1) {
     const candidate = rows[i]!;
     const candPos = effectivePrimaryPositionOf(candidate, ignoreResetTranscript);
@@ -412,6 +497,31 @@ function findPrimaryPositionSlot(
       advanceMinSlot(i + 1);
       continue;
     }
+    const candPact = pactOrderOf(candidate);
+    const candOrigIdx = baseOriginalIndices?.[i];
+    const candWasEarlierUnsettledAgentRow =
+      isHumanPrompt &&
+      candPact === null &&
+      !candidate.mine &&
+      candidate.authorKind !== "human" &&
+      candOrigIdx !== undefined &&
+      rowOriginalIndex !== undefined &&
+      candOrigIdx >= 0 &&
+      candOrigIdx < rowOriginalIndex;
+    // T-1909: An unsettled live agent/tool row from an earlier turn that was
+    // ALREADY visible at or before this user message's timestamp (msg1 ->
+    // reply1 -> msg2 while reply1 is still streaming/unrecorded in PACT) MUST
+    // stay ahead of msg2 so msg2 never transiently sorts above reply1 and
+    // reshuffles when PACT settles. Require `candTs <= myTs` so an early ACP
+    // reply TO this user prompt (`candTs > myTs`) is never treated as an
+    // earlier turn.
+    if (candWasEarlierUnsettledAgentRow) {
+      const candTs = effectiveTimestampOf(candidate);
+      if (myTs !== null && candTs !== null && candTs <= myTs) {
+        advanceMinSlot(i + 1);
+        continue;
+      }
+    }
     // 2. Against a row that has no primary key of its own (e.g. a PACT assistant reply whose
     //    projected `when` is 0 on Back/Forward remount): align by shared PACT file order.
     //    - Earlier PACT predecessors (`candPact < myPact`) establish a lower bound `minSlot = i + 1`
@@ -419,7 +529,6 @@ function findPrimaryPositionSlot(
     //      predecessors (T-1891: prevented -210 jump to index 0).
     //    - Later PACT successors (`candPact > myPact`) establish an upper bound `pactMatch = i`.
     if (myPact !== null) {
-      const candPact = pactOrderOf(candidate);
       if (candPact && candPact.fileIdentity === myPact.fileIdentity) {
         const pactCmp = comparePactOrder(candPact, myPact);
         if (pactCmp < 0) {
@@ -727,13 +836,28 @@ export function orderConversationRows<T extends NexusConversationRow>(
     ...primaryRows.map((entry) => entry.row),
     ...placedArrival.map((entry) => entry.row),
   ]);
-  const base = result.filter((row) => !movingRows.has(row));
+  const base: T[] = [];
+  const baseOriginalIndices: number[] = [];
+  for (let i = 0; i < result.length; i += 1) {
+    const row = result[i]!;
+    if (!movingRows.has(row)) {
+      base.push(row);
+      baseOriginalIndices.push(i);
+    }
+  }
   const placedMovingKeys = new Set<string>();
 
   // Insert primary (`proxy` / monotonic `transcript`) rows strictly by their normalized order key.
   const orderedPrimary = [...primaryRows].sort(comparePrimaryEntries);
   for (const entry of orderedPrimary) {
-    let insertAt = findPrimaryPositionSlot(base, entry.row, entry.pos, ignoreResetTranscript);
+    let insertAt = findPrimaryPositionSlot(
+      base,
+      entry.row,
+      entry.pos,
+      ignoreResetTranscript,
+      baseOriginalIndices,
+      entry.originalIndex,
+    );
     while (insertAt < base.length && placedMovingKeys.has(base[insertAt]!.key)) {
       const existingPos = effectivePrimaryPositionOf(base[insertAt]!, ignoreResetTranscript);
       if (
@@ -748,6 +872,7 @@ export function orderConversationRows<T extends NexusConversationRow>(
       insertAt += 1;
     }
     base.splice(insertAt, 0, entry.row);
+    baseOriginalIndices.splice(insertAt, 0, entry.originalIndex);
     placedMovingKeys.add(entry.row.key);
   }
 
@@ -1010,7 +1135,7 @@ export interface SessionOrderAuditContext {
  * Only rows that actually crossed existing neighbours receive a non-zero
  * relative displacement.
  */
-function computeRelativeOrderMoves(
+export function computeRelativeOrderMoves(
   shared: ReadonlyArray<{
     id: string;
     prevIndex: number;
@@ -1046,61 +1171,87 @@ function computeRelativeOrderMoves(
     return moves;
   }
 
-  // Weighted LIS where primary weight is sequence length (1) and tie-breaker
-  // prefers keeping unchanged rows (!keyChanged) on the stationary backbone.
-  const len = new Array<number>(n).fill(1);
-  const stableWeight = new Array<number>(n);
-  const parent = new Array<number>(n).fill(-1);
-  for (let i = 0; i < n; i += 1) {
-    stableWeight[i] = shared[i]!.keyChanged ? 0 : 1;
-  }
+  // O(n log n) weighted LIS over dense prevRankOf[0..n-1] using a 1-indexed
+  // Fenwick tree (BIT) storing the best (len, stableWeight, index) prefix max.
+  // Primary weight is sequence length (1); tie-breaker prefers keeping
+  // unchanged rows (!keyChanged) on the stationary backbone — mathematically
+  // identical to the quadratic DP without blocking on large transcripts.
+  const bitLen = new Int32Array(n + 1);
+  const bitStable = new Int32Array(n + 1);
+  const bitIdx = new Int32Array(n + 1).fill(-1);
+  const parent = new Int32Array(n).fill(-1);
 
+  let bestLen = 0;
+  let bestStable = -1;
   let bestEnd = 0;
+
   for (let i = 0; i < n; i += 1) {
     const ri = prevRankOf[i]!;
     const selfStable = shared[i]!.keyChanged ? 0 : 1;
-    for (let j = 0; j < i; j += 1) {
-      if (prevRankOf[j]! >= ri) continue;
-      const candLen = len[j]! + 1;
-      const candStable = stableWeight[j]! + selfStable;
+
+    // Prefix max over strictly smaller previous ranks [0 .. ri - 1].
+    let prevBestLen = 0;
+    let prevBestStable = 0;
+    let prevBestIdx = -1;
+    for (let p = ri; p > 0; p -= p & -p) {
+      const candLen = bitLen[p]!;
+      if (candLen === 0) continue;
+      const candStable = bitStable[p]!;
       if (
-        candLen > len[i]! ||
-        (candLen === len[i]! && candStable > stableWeight[i]!)
+        candLen > prevBestLen ||
+        (candLen === prevBestLen && candStable > prevBestStable)
       ) {
-        len[i] = candLen;
-        stableWeight[i] = candStable;
-        parent[i] = j;
+        prevBestLen = candLen;
+        prevBestStable = candStable;
+        prevBestIdx = bitIdx[p]!;
       }
     }
+
+    const curLen = prevBestLen + 1;
+    const curStable = prevBestStable + selfStable;
+    parent[i] = prevBestIdx;
+
     if (
-      len[i]! > len[bestEnd]! ||
-      (len[i]! === len[bestEnd]! && stableWeight[i]! > stableWeight[bestEnd]!)
+      curLen > bestLen ||
+      (curLen === bestLen && curStable > bestStable)
     ) {
+      bestLen = curLen;
+      bestStable = curStable;
       bestEnd = i;
+    }
+
+    // Update Fenwick tree at 1-indexed position (ri + 1).
+    for (let p = ri + 1; p <= n; p += p & -p) {
+      const curBitLen = bitLen[p]!;
+      if (
+        curLen > curBitLen ||
+        (curLen === curBitLen && curStable > bitStable[p]!)
+      ) {
+        bitLen[p] = curLen;
+        bitStable[p] = curStable;
+        bitIdx[p] = i;
+      }
     }
   }
 
-  const inBackbone = new Set<number>();
+  const inBackbone = new Uint8Array(n);
   for (let cur = bestEnd; cur !== -1; cur = parent[cur]!) {
-    inBackbone.add(cur);
+    inBackbone[cur] = 1;
   }
 
+  let maxPrevRankSoFar = -1;
   for (let i = 0; i < n; i += 1) {
-    if (inBackbone.has(i)) {
+    const ri = prevRankOf[i]!;
+    const crossedLaterPredecessor = maxPrevRankSoFar > ri;
+    if (ri > maxPrevRankSoFar) maxPrevRankSoFar = ri;
+    if (inBackbone[i] === 1) {
       moves.set(shared[i]!.id, 0);
       continue;
     }
-    const delta = i - prevRankOf[i]!;
+    const delta = i - ri;
     if (delta !== 0) {
       moves.set(shared[i]!.id, delta);
     } else {
-      let crossedLaterPredecessor = false;
-      for (let j = 0; j < i; j += 1) {
-        if (prevRankOf[j]! > prevRankOf[i]!) {
-          crossedLaterPredecessor = true;
-          break;
-        }
-      }
       moves.set(shared[i]!.id, crossedLaterPredecessor ? 1 : -1);
     }
   }

@@ -476,7 +476,9 @@ class NexusGatewayHttpTransport:
         self._lock = threading.Lock()
         self._boot = f"gw_{uuid.uuid4().hex[:10]}"
         self._boot_checked_at = 0.0
-        self._boot_ttl_s = 2.0
+        # T-1902: avoid polling GET /api/v1/health every 2s while idle; transport
+        # errors and 404/5xx responses call invalidate_cached_state() immediately.
+        self._boot_ttl_s = 60.0
         self._closed = False
 
     def invalidate_cached_state(self) -> None:

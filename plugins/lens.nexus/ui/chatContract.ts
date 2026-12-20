@@ -152,7 +152,7 @@ export type NexusConversationRow = {
   /** `waiting` / `not_delivered`: a DM to an away peer the Gateway queued
    * (`outgoingReason` carries its waiting reason or delivery error). */
   outgoingStatus?: "sending" | "sent" | "in_context" | "delivered" | "unconfirmed" | "failed" | "waiting" | "not_delivered";
-  outgoingWaiting?: "busy" | "compacting";
+  outgoingWaiting?: "busy" | "compacting" | "harness_queued";
   outgoingReason?: string;
   /** Who a peer DM did not reach (its peer reported the failure): the
    * Not delivered line names them. */
@@ -227,12 +227,14 @@ function toToolChip(
     ? { command: tool.name }
     : {};
   if (tool.args) {
-    const parsed = parseToolArgs(tool.args);
+    const parsed = parseToolArgsMemoized(tool);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       params = { ...(parsed as Record<string, unknown>), ...params };
     } else if (parsed !== undefined) {
       params = { args: parsed, ...params };
     }
+  } else if (tool.summary && !params.command && !params.description) {
+    params = { description: tool.summary, ...params };
   }
   const anonymous = !looksLikeCommand && (tool.name === "tool" || !tool.name);
   const isShell =
@@ -275,10 +277,28 @@ function toToolChip(
         ? tool.status
         : "done",
     result: tool.result || undefined,
+    ...(tool.detailsOmitted ? { detailsOmitted: true } : {}),
     timestamp: row.when,
     toolCallId: tool.id,
     sessionId: row.sessionId,
   };
+}
+
+const PARSED_TOOL_ARGS_CACHE = new WeakMap<
+  NexusObserveToolCall,
+  { raw: string; parsed: unknown }
+>();
+
+/** Memoize parsed tool args per tool object so chat re-renders never
+ * re-parse large live JSON payloads (T-1909). */
+function parseToolArgsMemoized(tool: NexusObserveToolCall): unknown {
+  const cached = PARSED_TOOL_ARGS_CACHE.get(tool);
+  if (cached && cached.raw === tool.args) {
+    return cached.parsed;
+  }
+  const parsed = parseToolArgs(tool.args);
+  PARSED_TOOL_ARGS_CACHE.set(tool, { raw: tool.args, parsed });
+  return parsed;
 }
 
 /** Args arrive JSON-encoded — and from claude-harness sessions DOUBLE-encoded

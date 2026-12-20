@@ -1892,6 +1892,12 @@ class NexusObserveArgs(_GatewaySelectorArgs):
     )
     # Optional original submission selector for queue_snapshot only, never a resend.
     client_message_id: str | None = Field(default=None, alias="clientMessageId")
+    # Optional delivery-status cursor (T-1897): return only delivery events after this sequence
+    # within the same ObserveReader generation (`afterDeliveryEpoch`).
+    after_delivery_seq: int | None = Field(default=None, alias="afterDeliverySeq", ge=0)
+    after_delivery_epoch: StrictStr | None = Field(
+        default=None, alias="afterDeliveryEpoch", max_length=128
+    )
 
 
 class NexusObserveReleaseClientArgs(_Camel):
@@ -2047,6 +2053,16 @@ class NexusObserveTailResult(_Camel):
     #: Agent mid-turn (RUN_STARTED..RUN_FINISHED) — drives Queue/Steer fork.
     turn_active: bool = Field(default=False, alias="turnActive")
     queue: dict[str, Any] | None = None
+    delivery_epoch: StrictStr | None = Field(
+        default=None,
+        alias="deliveryEpoch",
+        exclude_if=lambda value: value is None,
+    )
+    delivery_events: list[dict[str, Any]] | None = Field(
+        default=None,
+        alias="deliveryEvents",
+        exclude_if=lambda value: not value,
+    )
 
 
 class NexusLoginArgs(_Camel):

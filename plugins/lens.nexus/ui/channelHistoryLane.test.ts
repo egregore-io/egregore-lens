@@ -178,6 +178,22 @@ describe("ChannelHistoryLane", () => {
 });
 
 describe("ChannelLanes", () => {
+  it("limits restore reads across overlapping reconnects and skips evicted lanes", async () => {
+    const fake = fakeIo({ hold: true });
+    const lanes = new ChannelLanes(fake.io);
+    for (const name of ["old", "next", "recent", "active"]) lanes.lane(A, name);
+    lanes.syncAll();
+    lanes.syncAll();
+    expect(fake.syncCalls.map(c => c.name)).toEqual(["active", "recent"]);
+    fake.held.shift()!();
+    await flush();
+    expect(fake.syncCalls.map(c => c.name)).toEqual(["active", "recent", "next"]);
+    lanes.clear();
+    for (const release of fake.held) release();
+    await flush();
+    expect(fake.syncCalls).toHaveLength(3);
+  });
+
   it("keeps each Gateway's channel apart and switches without a read", async () => {
     const fake = fakeIo({
       answers: [(call) => ({ mode: "replace", entries: [msg(call.gateway === A ? "m_a" : "m_b", 1000)] })],

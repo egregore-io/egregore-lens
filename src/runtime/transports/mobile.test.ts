@@ -56,6 +56,50 @@ async function connect() {
 }
 
 describe("mobile transport", () => {
+  it.each(["bootstrap", "bind_frontend", "activate"])(
+    "bounds interop %s without replaying calls or accepting late replies", async stage => {
+      const socket = await connect();
+      const command = "plugins.interop_" + stage;
+      const invoke = window.lensElectron!.invoke;
+      const expired = expect(invoke(command, {})).rejects.toMatchObject({
+        code: "BACKEND_TIMEOUT", timeoutMs: 4000,
+      });
+      const ordinary = invoke("plugins.interop_invoke", {});
+      await vi.advanceTimersByTimeAsync(4000);
+      await expired;
+      expect(socket.sent.map(frame => frame.command)).toEqual([command, "plugins.interop_invoke"]);
+      const current = invoke(command, {});
+      await vi.advanceTimersByTimeAsync(0);
+      socket.result(socket.sent[0]!.id, "old");
+      socket.result(socket.sent[1]!.id, "original");
+      socket.result(socket.sent[2]!.id, "new");
+      await expect(current).resolves.toEqual("new");
+      await expect(ordinary).resolves.toEqual("original");
+    },
+  );
+
+  it("sends only the two chat stage names once per socket and never replays them", async () => {
+    const first = await connect();
+    const trace = () => {
+      mobile.tracePhoneBoot("chat_surface_mounted");
+      mobile.tracePhoneBoot("first_transcript_rows");
+    };
+    trace();
+    trace();
+    expect(first.sent).toEqual([
+      { type: "ping", bootStage: "chat_surface_mounted" },
+      { type: "ping", bootStage: "first_transcript_rows" },
+    ]);
+    first.close();
+    trace();
+    await vi.advanceTimersByTimeAsync(1000);
+    const next = Socket.instances[1]!;
+    next.open();
+    expect(next.sent).toEqual([]);
+    trace();
+    expect(next.sent).toEqual(first.sent);
+  });
+
   it("carries the original tap time across deferred prompt preparation and logs rejection without the reason", async () => {
     const socket = await connect();
     const { traceComposerSend, bindSendTrace } = await import("@/lib/lensSendTrace");
@@ -310,6 +354,98 @@ describe("mobile transport", () => {
     expect(failed).not.toHaveBeenCalled();
   });
 
+  it("starts four restores, releases chat on its ACK, and fences old background work", async () => {
+    const first = await connect();
+    const { subscribeLane } = await import("../lanes/laneChannel");
+    const gaps: string[] = [];
+    for (const lane of ["one", "two", "three", "four", "five", "chat"]) {
+      const ack = subscribeLane(lane, vi.fn(), {
+        pluginId: "test", createChannelId: () => lane, foreground: lane === "chat",
+        onGap: () => gaps.push(lane),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      first.result(first.sent.at(-1)!.id, { ok: true });
+      await ack;
+    }
+    first.close();
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = Socket.instances[1];
+    second.open();
+    const requests = () => second.sent.filter(f => f.command === "lanes.subscribe");
+    expect(requests()).toHaveLength(4);
+    expect(requests()[0].args).toMatchObject({ lane: "chat" });
+    expect(mobile.getMobileConnectionStatus()).not.toBe("connected");
+    second.result(requests()[0].id, { ok: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mobile.getMobileConnectionStatus()).toBe("connected");
+    expect(requests()).toHaveLength(5);
+    expect(gaps).toEqual(["chat"]);
+    second.close();
+    second.result(requests()[1].id, { ok: true });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(requests()).toHaveLength(5);
+    expect(gaps).toEqual(["chat"]);
+  });
+
+  it("waits for capacity after foreground refresh and flushes each background reset once", async () => {
+    const first = await connect();
+    const { subscribeLane } = await import("../lanes/laneChannel");
+    const gaps: string[] = [];
+    for (const lane of ["chat", "one", "two", "three", "four"]) {
+      const ack = subscribeLane(lane, vi.fn(), {
+        pluginId: "test", createChannelId: () => lane, foreground: lane === "chat",
+        onGap: () => {
+          gaps.push(lane);
+          if (lane === "chat") void Promise.allSettled(
+            Array.from({ length: 45 }, () => invokeBackend("nexus.members", {})));
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      first.result(first.sent.at(-1)!.id, { ok: true });
+      await ack;
+    }
+    first.close();
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = Socket.instances[1];
+    second.open();
+    const requests = () => second.sent.filter(f => f.command === "lanes.subscribe");
+    second.result(requests()[0].id, { ok: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests()).toHaveLength(4);
+    expect(second.sent.filter(f => f.command === "nexus.members")).toHaveLength(45);
+    second.result(requests()[1].id, { ok: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests()).toHaveLength(5);
+    for (const r of requests().slice(2)) second.result(r.id, { ok: true });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(gaps).toEqual(["chat", "one", "two", "three", "four"]);
+    expect(second.readyState).toBe(Socket.OPEN);
+    second.close();
+  });
+
+  it("never reports a refused foreground restore ready or retries it automatically", async () => {
+    const first = await connect();
+    const { subscribeLane } = await import("../lanes/laneChannel");
+    const ack = subscribeLane("chat", vi.fn(), { pluginId: "test", foreground: true });
+    await vi.advanceTimersByTimeAsync(0);
+    first.result(first.sent.at(-1)!.id, { ok: true });
+    await ack;
+    first.close();
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = Socket.instances[1];
+    second.open();
+    second.result(second.sent.at(-1)!.id, { ok: false });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mobile.getMobileConnectionStatus()).toBe("disconnected");
+    expect(Socket.instances).toHaveLength(2);
+    mobile.retryMobileConnection();
+    const third = Socket.instances[2];
+    third.open();
+    third.result(third.sent.at(-1)!.id, { ok: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mobile.getMobileConnectionStatus()).toBe("connected");
+  });
+
   it("restores every lane before a fleet reset can flood the socket and disconnect history", async () => {
     const first = await connect();
     const history = vi.fn();
@@ -364,13 +500,13 @@ describe("mobile transport", () => {
     await vi.advanceTimersByTimeAsync(1000);
     const next = Socket.instances[1];
     next.open(false);
-    const ping = { type: "ping", connectionId: expect.stringMatching(/^[a-f0-9]{32}$/), previousClose };
+    const ping = { type: "ping", connectionId: expect.stringMatching(/^[a-f0-9]{32}$/), previousClose: { ...previousClose, retryMs: 1000, handshakeMs: 0 } };
     expect(next.sent).toEqual([ping]);
     next.close(1006);
     await vi.advanceTimersByTimeAsync(2000);
     const last = Socket.instances[2];
     last.open(false);
-    expect(last.sent).toEqual([ping]);
+    expect(last.sent).toEqual([{ ...ping, previousClose: { ...ping.previousClose, retryMs: 3000 } }]);
     const lastId = last.sent[0].connectionId;
     expect(new Set([firstId, next.sent[0].connectionId, lastId]).size).toBe(3);
     last.frame({ type: "pong" });
@@ -378,8 +514,34 @@ describe("mobile transport", () => {
     mobile.retryMobileConnection();
     const final = Socket.instances[3];
     final.open(false);
-    expect(final.sent[0].previousClose).toEqual({ code: 1006, cause: "socket", connectionId: lastId,
+    expect(final.sent[0].previousClose).toEqual({ code: 1006, cause: "socket", connectionId: lastId, retryMs: 0, handshakeMs: 0,
       closedAt: Date.now(), ageMs: 0, hidden: false, backgrounded: false, networkChanged: false, wasClean: false });
+  });
+
+  it("immediately replaces stale foreground peers and handshakes without waiting for a probe", async () => {
+    const tab = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    vi.stubGlobal("document", tab);
+    const old = await connect();
+    tab.visibilityState = "hidden";
+    tab.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(8000);
+    tab.visibilityState = "visible";
+    tab.dispatchEvent(new Event("visibilitychange"));
+    expect(old.sent).toEqual([]);
+    expect(Socket.instances).toHaveLength(2);
+    tab.dispatchEvent(new Event("visibilitychange"));
+    expect(Socket.instances).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1500);
+    tab.dispatchEvent(new Event("visibilitychange"));
+    expect(Socket.instances).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(120);
+    const next = Socket.instances[2];
+    next.open(false);
+    expect(next.sent[0].previousClose).toMatchObject({ cause: "foreground", retryMs: 1500, handshakeMs: 120 });
+    next.frame({ type: "pong" });
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(Socket.instances).toHaveLength(3);
+    expect(mobile.getMobileConnectionStatus()).toBe("connected");
   });
 
   it("probes a foregrounded socket, keeping a responsive tab but retiring a silent one", async () => {
@@ -432,7 +594,7 @@ describe("mobile transport", () => {
     mobile.retryMobileConnection();
     const manual = Socket.instances[2];
     manual.open(false);
-    expect(manual.sent[0].previousClose).toEqual(next.sent[0].previousClose);
+    expect(manual.sent[0].previousClose).toEqual({ ...(next.sent[0].previousClose as object), retryMs: 61000 });
   });
 
   it("uses capped backoff across prolonged restarts without giving up and retries immediately on visibility/online", async () => {
@@ -973,4 +1135,33 @@ describe("mobile transport", () => {
     await vi.advanceTimersByTimeAsync(5600);
     expect(Socket.instances.length).toBeGreaterThan(beforeProbe);
   });
+});
+
+it("opens RPC after stalled cache startup and fences a late IndexedDB open", async () => {
+  const close = vi.fn();
+  const req = { result: { close }, onsuccess: () => {} };
+  const open = vi.fn(() => req);
+  vi.stubGlobal("indexedDB", { open });
+  vi.stubGlobal("crypto", { subtle: {
+    digest: async () => new Uint8Array(32).buffer,
+    importKey: async () => ({}),
+  } });
+  const first = mobile.installMobileTransport();
+  const socket = Socket.instances[0]!;
+  socket.open(false);
+  socket.frame({ type: "pong", cacheKey: "f".repeat(64) });
+  await vi.advanceTimersByTimeAsync(1499);
+  expect(open).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  await first;
+  const result = invokeBackend("nexus.status", {});
+  await vi.advanceTimersByTimeAsync(0);
+  const call = socket.sent.find(m => m.command === "nexus.status");
+  expect(call).toBeDefined();
+  socket.result(call!.id, "online");
+  await expect(result).resolves.toBe("online");
+  req.onsuccess();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(close).toHaveBeenCalledOnce();
+  expect((await import("@/lib/phoneCache")).phoneCacheActive()).toBe(false);
 });

@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -59,6 +60,8 @@ const LOAD_BEFORE_PX = 160;
 const MIN_CONTENT_WIDTH_PX = 320;
 type RewindSnapshotStatus = "checking" | "available" | "unavailable";
 
+const EMPTY_ROWS: LensChatViewModel["rows"] = [];
+
 export function LensMessageView({
   assistantMarkdownComponents,
   assistantMarkdownTransform,
@@ -74,8 +77,27 @@ export function LensMessageView({
   const [minimizedAuxiliaryRows, setMinimizedAuxiliaryRows] = useState<
     ReadonlySet<string>
   >(() => new Set());
-  const [contentWidth, setContentWidth] = useState(720);
-  const [viewportHeight, setViewportHeight] = useState(0);
+  const [contentWidth, setContentWidth] = useState(() => {
+    if (typeof document === "undefined") return 720;
+    const rawWidth =
+      document.documentElement?.hasAttribute("data-lens-phone") &&
+      typeof window !== "undefined" &&
+      window.innerWidth > 0
+        ? window.innerWidth
+        : (document.documentElement?.clientWidth ?? 0);
+    const width = Math.round(rawWidth);
+    return width > 0 ? Math.max(MIN_CONTENT_WIDTH_PX, Math.min(720, width)) : 720;
+  });
+  const [viewportHeight, setViewportHeight] = useState(() => {
+    if (typeof document === "undefined") return 0;
+    const rawHeight =
+      document.documentElement?.hasAttribute("data-lens-phone") &&
+      typeof window !== "undefined" &&
+      window.innerHeight > 0
+        ? window.innerHeight
+        : (document.documentElement?.clientHeight ?? 0);
+    return Math.max(0, Math.round(rawHeight));
+  });
   const [rewindSnapshotStatus, setRewindSnapshotStatus] =
     useState<RewindSnapshotStatus>("unavailable");
   // Pinned-to-bottom intent captured from scroll events BEFORE rows grow, so a
@@ -114,17 +136,6 @@ export function LensMessageView({
   // height growth is the stick-to-bottom signal (see the ResizeObserver below).
   const contentRef = useRef<HTMLDivElement | null>(null);
 
-  const turns = useMemo(
-    () =>
-      chatRowsToRenderableTurns({
-        bootError: viewModel.bootError,
-        inFlight: viewModel.inFlight,
-        ready: viewModel.ready,
-        rows: viewModel.rows,
-      }),
-    [viewModel.bootError, viewModel.inFlight, viewModel.ready, viewModel.rows],
-  );
-
   // Land at the bottom when the THREAD identity changes (new session/chat), not
   // on every row-key change — two sessions can share a first-row shape, and
   // hydration can swap rows without changing the first key.
@@ -132,6 +143,45 @@ export function LensMessageView({
     chatId: viewModel.chatId,
     sessionId: viewModel.sessionId,
   });
+
+  // Defer large transcript row-array updates through React's concurrent scheduler
+  // so 300-row hydrations time-slice cleanly without blocking input, while still
+  // committing the full initial screenful in one atomic DOM commit (T-1838/T-1909).
+  const liveViewInput = useMemo(
+    () => ({
+      threadKey,
+      bootError: viewModel.bootError,
+      inFlight: viewModel.inFlight,
+      ready: viewModel.ready,
+      rows: viewModel.rows,
+    }),
+    [threadKey, viewModel.bootError, viewModel.inFlight, viewModel.ready, viewModel.rows],
+  );
+  const deferredViewInput = useDeferredValue(liveViewInput);
+  const sameDeferredThread = deferredViewInput.threadKey === threadKey;
+  const deferredRowsAligned =
+    sameDeferredThread && deferredViewInput.rows === viewModel.rows;
+  const activeRows = sameDeferredThread ? deferredViewInput.rows : EMPTY_ROWS;
+
+  const turns = useMemo(
+    () =>
+      chatRowsToRenderableTurns({
+        bootError: sameDeferredThread ? deferredViewInput.bootError : viewModel.bootError,
+        inFlight: sameDeferredThread ? deferredViewInput.inFlight : viewModel.inFlight,
+        ready: sameDeferredThread ? deferredViewInput.ready : viewModel.ready,
+        rows: activeRows,
+      }),
+    [
+      activeRows,
+      deferredViewInput.bootError,
+      deferredViewInput.inFlight,
+      deferredViewInput.ready,
+      sameDeferredThread,
+      viewModel.bootError,
+      viewModel.inFlight,
+      viewModel.ready,
+    ],
+  );
 
   // T-1823 / T-1838: measure viewport height and render enough newest turns to
   // fill the first screenful in ONE commit (batches of 5 up to 20, falling back
@@ -171,7 +221,7 @@ export function LensMessageView({
       tracker.keys = new Set();
       tracker.primed = false;
     }
-    if (!viewModel.rows.length) {
+    if (!activeRows.length) {
       return new Set<string>();
     }
     if (!tracker.primed) {
@@ -191,7 +241,7 @@ export function LensMessageView({
       }
     }
     return fresh;
-  }, [threadKey, turns, viewModel.rows.length]);
+  }, [threadKey, turns, activeRows.length]);
 
   const measuredVirtualKeysRef = useRef<{ threadKey: string; keys: Set<string> }>({
     threadKey,
@@ -202,9 +252,11 @@ export function LensMessageView({
   }
   const virtualize = shouldVirtualizeTurns(visibleTurns.length, scrollEl);
   const flatTurns = virtualize ? [] : flatTurnsToRender(visibleTurns, scrollEl);
-  const rowsCountRef = useRef(viewModel.rows.length);
-  rowsCountRef.current = viewModel.rows.length;
+  const rowsCountRef = useRef(activeRows.length);
+  rowsCountRef.current = activeRows.length;
   const virtualizer = useVirtualizer({
+    // A zero count still subscribes to scroll and reads offsetWidth on mount.
+    enabled: virtualize,
     count: virtualize ? visibleTurns.length : 0,
     getScrollElement: () => scrollEl,
     observeElementOffset: observeVirtualElementOffset,
@@ -243,19 +295,24 @@ export function LensMessageView({
     const rows = contentRef.current.querySelectorAll<HTMLElement>(
       ".lens-copilot__virtual-row[data-virtual-unmeasured]",
     );
+    // Batch all layout reads before DOM attribute writes to avoid forced-reflow thrash.
+    const measured: Array<{ row: HTMLElement; key: string }> = [];
     for (const row of rows) {
       const key = row.dataset.turnKey;
       if (!key) continue;
       if (row.getBoundingClientRect().height > 0) {
-        measuredVirtualKeysRef.current.keys.add(key);
-        row.removeAttribute("data-virtual-unmeasured");
+        measured.push({ row, key });
       }
+    }
+    for (const { row, key } of measured) {
+      measuredVirtualKeysRef.current.keys.add(key);
+      row.removeAttribute("data-virtual-unmeasured");
     }
   }, [virtualize, threadKey, virtualItemKeySignature, virtualTotalSize]);
 
   const scrollToBottom = useCallback(
     (mode: ChatScrollMode = "instant") => {
-      if (!scrollEl || viewModel.rows.length === 0) return;
+      if (!scrollEl || activeRows.length === 0) return;
       const controller = scrollControllerRef.current;
       if (controller && mode !== "instant") {
         controller.scrollToBottom(mode);
@@ -264,10 +321,14 @@ export function LensMessageView({
       controller?.cancel();
       // Both paths have a full-height wrapper. A virtual scrollToIndex would
       // keep reconciling on later frames, even after a reader scrolled away.
-      scrollEl.scrollTop = scrollEl.scrollHeight;
-      lastScrollTop.current = scrollEl.scrollTop;
+      // Read scrollHeight/clientHeight before writing scrollTop so we avoid a
+      // write-then-read forced layout flush (T-1909).
+      const height = scrollEl.scrollHeight;
+      const maxTop = Math.max(0, height - scrollEl.clientHeight);
+      scrollEl.scrollTop = height;
+      lastScrollTop.current = maxTop;
     },
-    [scrollEl, viewModel.rows.length],
+    [scrollEl, activeRows.length],
   );
 
   // Measure content width AND viewport height synchronously before first paint
@@ -279,22 +340,48 @@ export function LensMessageView({
     const column = contentRef.current;
     if (!scrollEl || !column) return;
     let pendingAfterDrag = false;
-    const measure = () => {
-      const nextWidth = Math.max(MIN_CONTENT_WIDTH_PX, column.clientWidth);
+    const applyMeasured = (rawWidth: number, rawHeight: number) => {
+      const nextWidth = Math.max(MIN_CONTENT_WIDTH_PX, rawWidth);
       setContentWidth((prev) => (prev === nextWidth ? prev : nextWidth));
-      const nextHeight = Math.max(0, Math.round(scrollEl.clientHeight));
+      const nextHeight = Math.max(0, Math.round(rawHeight));
       if (nextHeight > 0) {
         setViewportHeight((prev) => (prev === nextHeight ? prev : nextHeight));
       }
     };
-    const onResize = () => {
+    const measure = () => {
+      applyMeasured(column.clientWidth, scrollEl.clientHeight);
+    };
+    const onResize = (entries?: ResizeObserverEntry[]) => {
       if (isPanelDragActive()) {
         pendingAfterDrag = true;
         return;
       }
+      if (entries && entries.length > 0) {
+        let sawColumn = false;
+        let sawScroll = false;
+        for (const entry of entries) {
+          if (entry.target === column && entry.contentRect) {
+            sawColumn = true;
+            const nextWidth = Math.max(MIN_CONTENT_WIDTH_PX, entry.contentRect.width);
+            setContentWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+          } else if (entry.target === scrollEl && entry.contentRect) {
+            sawScroll = true;
+            const nextHeight = Math.max(0, Math.round(entry.contentRect.height));
+            if (nextHeight > 0) {
+              setViewportHeight((prev) => (prev === nextHeight ? prev : nextHeight));
+            }
+          }
+        }
+        if (sawColumn || sawScroll) return;
+      }
       measure();
     };
-    measure();
+    // Both phone and desktop initialize viewportHeight/contentWidth from
+    // documentElement on mount; skip forcing synchronous layout inside commit
+    // when ResizeObserver will deliver exact contentRect on the layout pass.
+    if (typeof ResizeObserver === "undefined") {
+      measure();
+    }
     const observer = new ResizeObserver(onResize);
     observer.observe(column);
     observer.observe(scrollEl);
@@ -327,19 +414,25 @@ export function LensMessageView({
       const canLoadRemote = Boolean(
         !canExpandLocal && pagination?.hasBefore && !pagination.loadingBefore,
       );
-      const isPinnedShortViewport =
-        pinnedRef.current && scrollEl.scrollHeight <= scrollEl.clientHeight;
-      if (!pinnedRef.current || scrollEl.scrollHeight > scrollEl.clientHeight) {
-        pinnedAutoLoadRef.current = { threadKey, count: 0 };
-      }
       if (
-        viewModel.rows.length === 0 ||
+        !deferredRowsAligned ||
+        activeRows.length === 0 ||
         !paginationReadyRef.current ||
         (!canExpandLocal && !canLoadRemote) ||
         paginationRequestRef.current ||
-        (!isUserIntent && pendingPrependRef.current !== null) ||
-        (!isUserIntent && pinnedRef.current && scrollEl.scrollHeight > scrollEl.clientHeight) ||
-        scrollEl.scrollTop > LOAD_BEFORE_PX
+        (!isUserIntent && pendingPrependRef.current !== null)
+      ) {
+        return;
+      }
+      const { scrollHeight, clientHeight, scrollTop } = scrollEl;
+      const isPinnedShortViewport =
+        pinnedRef.current && scrollHeight <= clientHeight;
+      if (!pinnedRef.current || scrollHeight > clientHeight) {
+        pinnedAutoLoadRef.current = { threadKey, count: 0 };
+      }
+      if (
+        (!isUserIntent && pinnedRef.current && scrollHeight > clientHeight) ||
+        scrollTop > LOAD_BEFORE_PX
       ) {
         return;
       }
@@ -424,6 +517,8 @@ export function LensMessageView({
       scrollEl.removeEventListener("scroll", onScroll);
     };
   }, [
+    activeRows.length,
+    deferredRowsAligned,
     follow,
     hiddenBeforeCount,
     initialScreenfulCount,
@@ -641,8 +736,11 @@ export function LensMessageView({
     // Drop cached turn heights from the previous thread before re-landing.
     // getItemKey already returns each turn's unique key (derived from row ids),
     // so different threads never reuse a key; measure() guarantees no stale cache.
-    virtualizer.measure();
-    scrollToBottom("instant");
+    // Skip virtualizer.measure() when not virtualized, and let the adjacent
+    // [threadKey, scrollEl, hasRows] layout effect perform the single scrollToBottom.
+    if (virtualize) {
+      virtualizer.measure();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadKey, scrollEl]);
 
@@ -651,7 +749,7 @@ export function LensMessageView({
   // viewModel.rows is empty); otherwise the first hydrated page arrives at
   // scrollTop=0 with paginationReady=true, fires a spurious loadBefore(), and
   // hoists the viewport to the top of the hydrated page once loadBefore settles.
-  const hasRows = viewModel.rows.length > 0;
+  const hasRows = activeRows.length > 0;
   useLayoutEffect(() => {
     paginationReadyRef.current = false;
     if (!scrollEl || !hasRows) return;
@@ -764,11 +862,14 @@ export function LensMessageView({
   useLayoutEffect(() => {
     const pending = pendingPrependRef.current;
     if (!scrollEl || !pending) return;
+    if (!deferredRowsAligned) {
+      return;
+    }
     if (
-      visibleTurns.length <= pending.turnCount &&
-      (pending.source === "remote"
-        ? viewModel.pagination?.loadingBefore || turns.length > pending.totalTurnCount
-        : false)
+      pending.source === "remote" &&
+      (viewModel.pagination?.loadingBefore ||
+        (visibleTurns.length <= pending.turnCount &&
+          turns.length > pending.totalTurnCount))
     ) {
       return;
     }
@@ -791,6 +892,8 @@ export function LensMessageView({
     });
     return () => window.cancelAnimationFrame(frame);
   }, [
+    activeRows,
+    deferredRowsAligned,
     scrollEl,
     scrollToBottom,
     turns.length,
@@ -868,7 +971,9 @@ export function LensMessageView({
 
   // Re-pin and scroll to the bottom whenever the operator submits a new local
   // outgoing message in this pane (e.g. after mobile keyboard/DPR unpin).
-  useLayoutEffect(() => {
+  // Run in passive useEffect so smooth scroll measurement never forces a
+  // synchronous layout flush inside the Send click commit (T-1909).
+  useEffect(() => {
     const currentSentIds = new Set<string>();
     for (const msg of viewModel.messages) {
       if (msg.role === "user" && msg.metadata?.outgoingStatus === "sent") {
@@ -902,7 +1007,21 @@ export function LensMessageView({
   // stays true). A ResizeObserver on the single content wrapper is the growth
   // signal for both the flat and virtual paths (mirrors CopilotKit's total-size
   // growth detection). It scrolls only when the user was pinned before the growth.
+  const prevOcclusionRef = useRef({
+    bottom: bottomOcclusionPx,
+    top: topOcclusionPx,
+  });
   useLayoutEffect(() => {
+    if (
+      prevOcclusionRef.current.bottom === bottomOcclusionPx &&
+      prevOcclusionRef.current.top === topOcclusionPx
+    ) {
+      return;
+    }
+    prevOcclusionRef.current = {
+      bottom: bottomOcclusionPx,
+      top: topOcclusionPx,
+    };
     if (pinnedRef.current) scrollToBottom();
   }, [bottomOcclusionPx, scrollToBottom, topOcclusionPx]);
 

@@ -500,3 +500,26 @@ Background interruption, including during warm-up, leaves a visible retry
 prompt on the mounted composer. Recording requires a fresh tap.
 Audio stays transient, with a 6 MiB binary limit.
 The operator reviews the inserted text and sends it separately.
+
+## Desktop renderer recovery
+
+Each visible Electron workbench sends an independent 500 ms main-frame heartbeat.
+After two seconds of silence the main process requests a best-effort JS stack.
+Only bounded symbols and source coordinates enter `lens.renderer.watchdog`.
+After eight seconds it restarts an isolated renderer through the window's existing
+crash recovery path. Shared processes get only a view reload. Hidden windows,
+quit, debugging and unsafe drafts inhibit recovery. A main-loop pause resets the
+observation window. A second restart requires one minute of healthy heartbeats.
+
+Session storage holds at most 65,536 UTF-16 units of unsent text per draft,
+scoped to its window and conversation. Restore never transmits content or
+replays an action. Attachments, in-flight actions, failed storage and ambiguous
+draft identity veto automatic recovery while active. Only draft IDs and veto
+flags cross watchdog IPC.
+
+CI runs `node scripts/check-hot-paths.cjs` against the committed inventory and
+base commit. Remove fixed entries with `--prune`. Dynamic JSON is conservatively
+flagged because its size is unknown at review time. Run `npm run test:renderer-perf`
+for the production Chromium stress fixture. Each measured phase must have zero
+tasks longer than 50 ms and p95 input-to-paint below 100 ms. The second animation
+frame estimates the previous frame's presentation time.

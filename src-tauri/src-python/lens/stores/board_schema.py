@@ -407,6 +407,22 @@ _DDL_STATEMENTS: tuple[str, ...] = (
     """,
     "CREATE INDEX IF NOT EXISTS idx_board_activity_item ON board_activity_events (item_id, timestamp_ms DESC, event_id DESC)",
     """
+    CREATE TABLE IF NOT EXISTS board_activity_effects_pending (
+        idempotency_key TEXT PRIMARY KEY,
+        item_id TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS board_worktree_lifecycle (
+        item_id TEXT NOT NULL,
+        worktree TEXT NOT NULL,
+        added_at_ms INTEGER NOT NULL DEFAULT 0,
+        removed_at_ms INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (item_id, worktree)
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS board_unattributed_queue (
         id TEXT PRIMARY KEY,
         idempotency_key TEXT NOT NULL UNIQUE,
@@ -1137,6 +1153,8 @@ def ensure_board_schema(conn: Any) -> None:
         and _table_exists(conn, "board_active_windows")
         and _table_exists(conn, "board_link_tombstones")
         and _table_exists(conn, "board_activity_events")
+        and _table_exists(conn, "board_activity_effects_pending")
+        and _table_exists(conn, "board_worktree_lifecycle")
         and _table_exists(conn, "board_unattributed_queue")
         and _table_exists(conn, "board_reminder_rate_limit")
         and _table_exists(conn, "board_audit_state")

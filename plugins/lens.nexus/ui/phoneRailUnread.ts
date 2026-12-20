@@ -36,19 +36,92 @@ export function newestPhoneOutput(rows: Iterable<NexusStreamRow>) {
 /** The phone keeps inactive pages mounted. Observe the pane's containers
  * and the navigation overlay, not transcript DOM changes on each token. */
 export function watchPhoneRailVisibility(pane: HTMLElement, notify: (visible: boolean) => void) {
+  let rafId = 0;
+  let lastDrawn = false;
+  const isCovered = () =>
+    Boolean(pane.closest("[hidden], [inert], [aria-hidden=true]")) ||
+    Boolean(pane.ownerDocument.querySelector('[data-region="left"][data-narrow-overlay="true"]'));
   const update = () => {
-    const covered = pane.closest("[hidden], [inert], [aria-hidden=true]") ||
-      pane.ownerDocument.querySelector('[data-region="left"][data-narrow-overlay="true"]');
-    notify(!covered && pane.getClientRects().length > 0);
+    rafId = 0;
+    if (!pane.isConnected) {
+      lastDrawn = false;
+      notify(false);
+      return;
+    }
+    if (isCovered()) {
+      notify(false);
+      return;
+    }
+    lastDrawn = pane.getClientRects().length > 0;
+    notify(lastDrawn);
   };
-  const changes = new MutationObserver(update);
+  const schedule = () => {
+    if (rafId) return;
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      rafId = window.requestAnimationFrame(update);
+    } else {
+      update();
+    }
+  };
+  const changes = new MutationObserver((records) => {
+    // Visibility-toggling attributes (hidden/inert/aria-hidden/data-narrow-overlay)
+    // update immediately without forcing layout when covered; when uncovered
+    // and previously drawn, reuse lastDrawn and re-verify geometry on the next
+    // rAF so chat-switch mutations never trigger synchronous mid-click
+    // getClientRects() reflows (T-1909).
+    let hasImmediate = false;
+    for (const record of records) {
+      if (record.type === "attributes") {
+        const attr = record.attributeName;
+        if (attr === "hidden" || attr === "inert" || attr === "aria-hidden" || attr === "data-narrow-overlay") {
+          hasImmediate = true;
+          break;
+        }
+      }
+    }
+    if (hasImmediate) {
+      if (rafId && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (!pane.isConnected) {
+        lastDrawn = false;
+        notify(false);
+        return;
+      }
+      if (isCovered()) {
+        notify(false);
+        return;
+      }
+      if (lastDrawn) {
+        notify(true);
+        schedule();
+        return;
+      }
+      schedule();
+    } else {
+      schedule();
+    }
+  });
+  const docEl = pane.ownerDocument.documentElement;
   for (let node = pane.parentElement; node; node = node.parentElement) {
-    changes.observe(node, { childList: true, attributeFilter: ["hidden", "inert", "aria-hidden", "style", "class"] });
+    // Skip style/class on <html> (CSS custom property writes on :root never hide the pane).
+    const attrs =
+      node === docEl
+        ? ["hidden", "inert", "aria-hidden"]
+        : ["hidden", "inert", "aria-hidden", "style", "class"];
+    changes.observe(node, { childList: node !== docEl, attributeFilter: attrs });
   }
   const rail = pane.ownerDocument.querySelector('[data-region="left"]');
   if (rail) changes.observe(rail, { attributeFilter: ["data-narrow-overlay"] });
   update();
-  return () => changes.disconnect();
+  return () => {
+    if (rafId && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    changes.disconnect();
+  };
 }
 
 function binding(snapshot: NexusSnapshot, c: RailConversation, threadId?: string) {

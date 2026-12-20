@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, MoreHorizontal, RotateCcw, Sparkles } from "lucide-react";
+import { MoreHorizontal, Sparkles } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,6 +20,7 @@ import {
   reportBoardGesture,
   type BoardIntent,
 } from "./actionBoardColumns";
+import { TicketLifecycleMenuItem } from "./ActionBoardShared";
 import { moveToIdeas } from "./ActionBoardIdeas";
 import { actionDisplayTitle, type ActionItem } from "./actionBoardModel";
 import { backendRefusalText, gestureVisit, updateActionBoardItem } from "./actionBoardStore";
@@ -75,22 +76,11 @@ export function BoardRowMenu({
             }
           }}
         >
-          {closed ? (
-            <DropdownMenuItem onSelect={() => onReopenTicket(item)}>
-              <RotateCcw aria-hidden="true" className="lens-abl-i" />
-              Reopen
-            </DropdownMenuItem>
-          ) : (
-            <DropdownMenuItem
-              onSelect={() => {
-                openingDialogRef.current = true;
-                onCloseTicket(item, triggerRef.current);
-              }}
-            >
-              <CheckCircle2 aria-hidden="true" className="lens-abl-i" />
-              Close…
-            </DropdownMenuItem>
-          )}
+          <TicketLifecycleMenuItem closed={closed} run={() => {
+            if (closed) return onReopenTicket(item);
+            openingDialogRef.current = true;
+            onCloseTicket(item, triggerRef.current);
+          }} />
           {onMoveToIdeas ? (
             <DropdownMenuItem title="Takes it off the board and out of every count" onSelect={() => onMoveToIdeas(item)}>
               <Sparkles aria-hidden="true" className="lens-abl-i" />

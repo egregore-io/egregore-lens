@@ -690,4 +690,81 @@ describe("reference chip bridge budget & lazy resolution", () => {
     expect(lookupCalls.filter((ref) => ref === "TH-45").length).toBeGreaterThanOrEqual(2);
     expect(rowClick).not.toHaveBeenCalled();
   });
+
+  it("coalesces bursts of action-board refresh events without blocking the main thread", async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    let nextRafId = 1;
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return nextRafId++;
+    };
+    window.cancelAnimationFrame = () => {};
+    try {
+      const lookupRef = vi.fn(async (ref: string) => ({
+        ref,
+        kind: "task" as const,
+        task: {
+          id: `id-${ref}`,
+          ref,
+          title: `Ticket ${ref}`,
+          description: "",
+          status: "todo",
+          assignee: { type: "profile", id: "runner" },
+          project: "Lens",
+          egregoreProjectId: "p1",
+          updatedAt: Date.now(),
+        },
+      }));
+      installLensRuntime(
+        createTestRuntime({
+          projects: { lookupRef },
+          workspace: { getUserHomePath: async () => "/home/u", readFile: vi.fn() },
+        } as never),
+      );
+      render(
+        <WorkbenchEngineProvider>
+          <LayoutStoreProvider>
+            <TicketChip alias="T-101" />
+            <TicketChip alias="T-102" />
+          </LayoutStoreProvider>
+        </WorkbenchEngineProvider>,
+      );
+      await waitFor(() => {
+        expect(lookupRef).toHaveBeenCalledWith("T-101");
+        expect(lookupRef).toHaveBeenCalledWith("T-102");
+      });
+      const beforeBurst = lookupRef.mock.calls.length;
+
+      // Simulate a 30-event link.updated / board.changed burst within one frame.
+      const t0 = performance.now();
+      act(() => {
+        for (let i = 0; i < 30; i += 1) {
+          window.dispatchEvent(
+            new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, {
+              detail: { id: "T-101", kind: "link", change: "updated" },
+            }),
+          );
+        }
+      });
+      const dispatchMs = performance.now() - t0;
+      expect(dispatchMs).toBeLessThan(50);
+      // Coalesced into a single scheduled rAF flush, not 30 synchronous invalidations.
+      expect(rafQueue).toHaveLength(1);
+
+      act(() => {
+        const flush = rafQueue.shift();
+        flush?.(performance.now());
+      });
+      await waitFor(() => {
+        expect(lookupRef.mock.calls.length).toBe(beforeBurst + 1);
+      });
+      // Only T-101 was re-read; unrelated T-102 was not churned.
+      expect(lookupRef.mock.calls.slice(beforeBurst)).toEqual([["T-101"]]);
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    }
+  });
 });

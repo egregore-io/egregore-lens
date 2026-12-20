@@ -1,0 +1,2557 @@
+{
+  "electron/artifactServer.cjs electron-sync realpathSync 3908462ddd1a2844a320": [
+    164
+  ],
+  "electron/artifactServer.cjs electron-sync realpathSync 6ff8d6ee1d7b61f5c1cf": [
+    97
+  ],
+  "electron/artifactServer.cjs electron-sync realpathSync 7a2e3292afe1c6c0359f": [
+    121
+  ],
+  "electron/artifactServer.cjs electron-sync realpathSync 86a42722622ee3e71e56": [
+    175
+  ],
+  "electron/artifactServer.cjs electron-sync realpathSync bf46397f022fdc0fa438": [
+    52
+  ],
+  "electron/artifactServer.cjs electron-sync statSync 3847dca61337d3d26f0d": [
+    165
+  ],
+  "electron/browserGuestHost.cjs electron-sync realpathSync 63e9b05a7f697437b803": [
+    214
+  ],
+  "electron/browserGuestHost.cjs electron-sync realpathSync eed67c1c95ba62e2419c": [
+    213
+  ],
+  "electron/main.cjs electron-sync existsSync 9f6247a9f219c1cd6b28": [
+    437
+  ],
+  "electron/main.cjs electron-sync existsSync ab1352b83e4be65855dc": [
+    452
+  ],
+  "electron/main.cjs electron-sync mkdirSync 9ae97499f0493af0b1a6": [
+    14
+  ],
+  "electron/main.cjs electron-sync readFileSync cf57f979c7738719f9c2": [
+    894
+  ],
+  "electron/main.cjs electron-sync renameSync 7d85d68ceed4e3cf45ae": [
+    900
+  ],
+  "electron/main.cjs electron-sync writeFileSync 254b5f4a6eaa8ea97c98": [
+    899
+  ],
+  "electron/mobileServer.cjs electron-sync lstatSync 0c0406e3bb6094ba73bc": [
+    35
+  ],
+  "electron/mobileServer.cjs electron-sync lstatSync 1b12341bd211d0ea83dd": [
+    108
+  ],
+  "electron/mobileServer.cjs electron-sync lstatSync 57134d26a5ee348e4d65": [
+    378
+  ],
+  "electron/mobileServer.cjs electron-sync lstatSync 7a47340009407dabf62d": [
+    417
+  ],
+  "electron/mobileServer.cjs electron-sync lstatSync 8930a35139e249af9e90": [
+    310
+  ],
+  "electron/mobileServer.cjs electron-sync lstatSync 8cf12a3a11061abd4132": [
+    356
+  ],
+  "electron/mobileServer.cjs electron-sync lstatSync c172c9c74a254bb86baf": [
+    231
+  ],
+  "electron/mobileServer.cjs electron-sync lstatSync d9f4112fce5ac5f0f3b9": [
+    231
+  ],
+  "electron/mobileServer.cjs electron-sync lstatSync e31ffae8620308942ad5": [
+    229
+  ],
+  "electron/mobileServer.cjs electron-sync lstatSync ee437e86fc12df0a4f25": [
+    411
+  ],
+  "electron/mobileServer.cjs electron-sync mkdirSync 1d98e7a9fc19d7b4f964": [
+    410
+  ],
+  "electron/mobileServer.cjs electron-sync mkdirSync afc902e9c53016d5733c": [
+    42
+  ],
+  "electron/mobileServer.cjs electron-sync openSync 6b04727053e119b35332": [
+    56
+  ],
+  "electron/mobileServer.cjs electron-sync openSync f563e276e7a9f4208043": [
+    290
+  ],
+  "electron/mobileServer.cjs electron-sync readFileSync 0ca67a8fb8988fab2fb3": [
+    314
+  ],
+  "electron/mobileServer.cjs electron-sync realpathSync 0003cf7a37cbc6514a25": [
+    413
+  ],
+  "electron/mobileServer.cjs electron-sync realpathSync 8c44230c2201ab8c03db": [
+    236
+  ],
+  "electron/mobileServer.cjs electron-sync realpathSync 94eec61249f204197e1f": [
+    47
+  ],
+  "electron/mobileServer.cjs electron-sync realpathSync e7b40a3190ddbf4ef6ec": [
+    234
+  ],
+  "electron/mobileServer.cjs electron-sync renameSync d063127b2ce05b757a0b": [
+    64
+  ],
+  "electron/mobileServer.cjs electron-sync rmSync c96fc3bcca608839524a": [
+    66
+  ],
+  "electron/mobileServer.cjs electron-sync unlinkSync 28e9cc942ba2ba134f85": [
+    51
+  ],
+  "electron/mobileServer.cjs electron-sync unlinkSync 649631c2e52bcc67d1aa": [
+    299
+  ],
+  "electron/mobileServer.cjs electron-sync unlinkSync 7fd315b29a5967129b82": [
+    385
+  ],
+  "electron/mobileServer.cjs electron-sync unlinkSync cb90091826a009c1bf17": [
+    322
+  ],
+  "electron/mobileServer.cjs electron-sync writeFileSync 2ee9d6b257eeaa277bce": [
+    59
+  ],
+  "electron/mobileServer.cjs electron-sync writeFileSync c39f58d27c27bb698056": [
+    292
+  ],
+  "electron/nexusSupervisor.cjs electron-sync accessSync d2f6c9c141a7f9d236c7": [
+    39
+  ],
+  "electron/nexusSupervisor.cjs electron-sync appendFileSync 4dce52e111602f521e7c": [
+    354
+  ],
+  "electron/nexusSupervisor.cjs electron-sync existsSync 36c95b766dae93096855": [
+    100
+  ],
+  "electron/nexusSupervisor.cjs electron-sync existsSync 9b61d5e546f1543e3993": [
+    392
+  ],
+  "electron/nexusSupervisor.cjs electron-sync mkdirSync 23df97e4af063fe97a8a": [
+    351
+  ],
+  "electron/nexusSupervisor.cjs electron-sync mkdirSync b4e1053fa1730ad09561": [
+    851
+  ],
+  "electron/nexusSupervisor.cjs electron-sync readFileSync 6678706760fc642aa57a": [
+    48
+  ],
+  "electron/nexusSupervisor.cjs electron-sync readFileSync 9e9a55e5cf932fde9af6": [
+    31
+  ],
+  "electron/nexusSupervisor.cjs electron-sync realpathSync 13e7239a1b75e66d3cbb": [
+    158
+  ],
+  "electron/nexusSupervisor.cjs electron-sync realpathSync 9fc1babe61f31e7fc74c": [
+    176
+  ],
+  "electron/openExternal.cjs electron-sync realpathSync 26e41b87f29f3cd8a6b5": [
+    97
+  ],
+  "electron/openExternal.cjs electron-sync realpathSync 3c7c6a23386143c8160c": [
+    106
+  ],
+  "electron/openExternal.cjs electron-sync realpathSync f5b081c01435ad242620": [
+    76
+  ],
+  "electron/operatorDrawerControl.cjs electron-sync rmSync 7670626cd1584703ed84": [
+    153
+  ],
+  "electron/operatorDrawerControl.cjs electron-sync writeFileSync ef7d906b2bc32956dfa6": [
+    167
+  ],
+  "electron/terminalPtyHost.cjs electron-sync accessSync 267a2bf65ee9b243f5e2": [
+    730
+  ],
+  "electron/terminalPtyHost.cjs electron-sync readFileSync 4b768a25bb83adaa39f2": [
+    727
+  ],
+  "electron/terminalPtyHost.cjs electron-sync realpathSync e3105464268ed8f27741": [
+    728
+  ],
+  "electron/terminalPtyHost.cjs electron-sync statSync 7d0b16f4bd467e6081bf": [
+    729
+  ],
+  "plugins/lens.action-board/lens_action_board/backend.py python-blocking execute 0d05f43ba5e02400fc7f": [
+    707
+  ],
+  "plugins/lens.action-board/lens_action_board/backend.py python-blocking execute 537fb09011740a7f4dc4": [
+    698
+  ],
+  "plugins/lens.action-board/lens_action_board/backend.py python-blocking execute ff46c02b7c09036bfa1f": [
+    682
+  ],
+  "plugins/lens.action-board/lens_action_board/backend.py python-blocking fetchone 1dbc8e5d22a352a65e0b": [
+    698
+  ],
+  "plugins/lens.action-board/lens_action_board/backend.py python-blocking fetchone 28619fa9f077afd3f064": [
+    707
+  ],
+  "plugins/lens.action-board/lens_action_board/backend.py python-blocking fetchone 67d40265a1a8394dd796": [
+    682
+  ],
+  "plugins/lens.nexus/lens_nexus_plugin/backend.py python-blocking execute 4b2a09b1fbed9d883cab": [
+    962
+  ],
+  "plugins/lens.nexus/lens_nexus_plugin/backend.py python-blocking execute 6875f321c5e49a90be64": [
+    981
+  ],
+  "plugins/lens.nexus/lens_nexus_plugin/backend.py python-blocking fetchone f1b49cc09f0a032d009c": [
+    981
+  ],
+  "plugins/lens.nexus/lens_nexus_plugin/backend.py python-blocking read_text 132afac64c331fd79811": [
+    6423
+  ],
+  "plugins/lens.nexus/lens_nexus_plugin/backend.py python-blocking read_text c9465c9b9994b5a208de": [
+    2599
+  ],
+  "plugins/lens.nexus/lens_nexus_plugin/speech_peer.cjs renderer-json parse 6f0594d28012c01db4b8": [
+    46
+  ],
+  "plugins/lens.nexus/lens_nexus_plugin/speech_peer.cjs renderer-json parse 9d4e1ef003f9085e096b": [
+    82
+  ],
+  "plugins/lens.nexus/lens_nexus_plugin/speech_peer.cjs renderer-json stringify 2eb91b9aa89e17e3cf3e": [
+    14
+  ],
+  "plugins/lens.nexus/ui/AgentTools.tsx renderer-json parse 4abd33ac271b0e7f7623": [
+    74
+  ],
+  "plugins/lens.nexus/ui/AgentTools.tsx renderer-json stringify 9987ba92aaf1820e7dc3": [
+    101
+  ],
+  "plugins/lens.nexus/ui/LoopsPage.tsx renderer-json parse 93e1a6eb9cddecef848b": [
+    46
+  ],
+  "plugins/lens.nexus/ui/LoopsPage.tsx renderer-json stringify 79c0b005ef97bc798385": [
+    71
+  ],
+  "plugins/lens.nexus/ui/LoopsPage.tsx renderer-json stringify a4225f414514e61343b9": [
+    211
+  ],
+  "plugins/lens.nexus/ui/ProjectNexusIntegration.tsx renderer-json parse 4e633faf97d2883ec149": [
+    3251
+  ],
+  "plugins/lens.nexus/ui/ProjectNexusIntegration.tsx renderer-json stringify 314064be4ef6bfe189d8": [
+    1247
+  ],
+  "plugins/lens.nexus/ui/ProjectNexusIntegration.tsx renderer-json stringify 64f528100fb39fcf7700": [
+    3304
+  ],
+  "plugins/lens.nexus/ui/ProjectNexusIntegration.tsx renderer-json stringify b53a7b8e91e463e33e0d": [
+    834
+  ],
+  "plugins/lens.nexus/ui/accountSignIn.ts renderer-json parse 9866feb2e081ccf41561": [
+    159
+  ],
+  "plugins/lens.nexus/ui/accountSignIn.ts renderer-json stringify f7a1c61e7a7e7b4a3b50": [
+    162
+  ],
+  "plugins/lens.nexus/ui/acpModelCatalog.ts renderer-json stringify 0224b0e650588b562030": [
+    278
+  ],
+  "plugins/lens.nexus/ui/acpModelCatalog.ts renderer-json stringify 67bb9f4d1acbcff11720": [
+    334
+  ],
+  "plugins/lens.nexus/ui/acpModelCatalog.ts renderer-json stringify ecef851e60d0669cdbd7": [
+    310
+  ],
+  "plugins/lens.nexus/ui/agentSheetIntent.ts renderer-json stringify 0ff88a00cefc7190e0bf": [
+    10
+  ],
+  "plugins/lens.nexus/ui/bannerSilence.ts renderer-json parse 57d2d7302d07280da9fb": [
+    192
+  ],
+  "plugins/lens.nexus/ui/bannerSilence.ts renderer-json parse de4a34bc55a5a1e67455": [
+    521
+  ],
+  "plugins/lens.nexus/ui/bannerSilence.ts renderer-json stringify 2cea2a871c116beffc82": [
+    518
+  ],
+  "plugins/lens.nexus/ui/bannerSilence.ts renderer-json stringify d2e3f52f9325ef7c36e9": [
+    209
+  ],
+  "plugins/lens.nexus/ui/channelHistoryLane.ts renderer-json stringify 34f323dcb59490af8535": [
+    95
+  ],
+  "plugins/lens.nexus/ui/channelHistoryLane.ts renderer-json stringify f25ddc6e07e440929c02": [
+    95
+  ],
+  "plugins/lens.nexus/ui/chatContract.ts renderer-json parse 3108b4d2e4814b353f4a": [
+    311
+  ],
+  "plugins/lens.nexus/ui/chatMentions.ts renderer-json stringify 154ee19c480e792df7dd": [
+    16
+  ],
+  "plugins/lens.nexus/ui/chatMentions.ts renderer-json stringify ab2b4a04e912e18355a2": [
+    45
+  ],
+  "plugins/lens.nexus/ui/components/AgentMemoryPage.tsx renderer-json stringify 2d668aaffbdabb1f9476": [
+    101
+  ],
+  "plugins/lens.nexus/ui/components/ChannelMembersHeader.tsx renderer-json stringify 1ca365747b3e8e58ee4d": [
+    160
+  ],
+  "plugins/lens.nexus/ui/components/Conversation.tsx renderer-json stringify 0581d6cb6106f14b43e7": [
+    614
+  ],
+  "plugins/lens.nexus/ui/components/Conversation.tsx renderer-json stringify 0e29602c6b360b871c7e": [
+    627
+  ],
+  "plugins/lens.nexus/ui/components/Conversation.tsx renderer-json stringify 2ac9bd7641563dc9de45": [
+    6609
+  ],
+  "plugins/lens.nexus/ui/components/Conversation.tsx renderer-json stringify 34fda2745c0e18ede8b0": [
+    2915
+  ],
+  "plugins/lens.nexus/ui/components/Conversation.tsx renderer-json stringify 58749ff343ae01a57598": [
+    6657
+  ],
+  "plugins/lens.nexus/ui/components/Conversation.tsx renderer-json stringify 5c964b12edb63ccc4a72": [
+    1333
+  ],
+  "plugins/lens.nexus/ui/components/Conversation.tsx renderer-json stringify 5e17df40d2208e86bec3": [
+    3253
+  ],
+  "plugins/lens.nexus/ui/components/Conversation.tsx renderer-json stringify 8c6d1b92ca97c3947f47": [
+    1096
+  ],
+  "plugins/lens.nexus/ui/components/Conversation.tsx renderer-json stringify 97b006b5c065b3ae43c8": [
+    615
+  ],
+  "plugins/lens.nexus/ui/components/Conversation.tsx renderer-json stringify ac1c1b240bc867346afa": [
+    6609
+  ],
+  "plugins/lens.nexus/ui/components/Conversation.tsx renderer-json stringify c8241de1872d992841a4": [
+    3185
+  ],
+  "plugins/lens.nexus/ui/components/Conversation.tsx renderer-json stringify d0eff3eafc96ce13bb9e": [
+    6657
+  ],
+  "plugins/lens.nexus/ui/components/Conversation.tsx renderer-json stringify d17c87c6387dbc4294c4": [
+    628
+  ],
+  "plugins/lens.nexus/ui/components/Conversation.tsx renderer-json stringify f7ad5f03351a57c40415": [
+    2276
+  ],
+  "plugins/lens.nexus/ui/components/DashboardActivity.tsx renderer-json parse c0d8d505bdea2ee9dcc4": [
+    75
+  ],
+  "plugins/lens.nexus/ui/components/DashboardActivity.tsx renderer-json stringify 9c4645825945989ffbd7": [
+    72
+  ],
+  "plugins/lens.nexus/ui/components/DevicesRemoteAccessView.tsx renderer-json stringify 061649f16085511ffba4": [
+    396
+  ],
+  "plugins/lens.nexus/ui/components/MessageVoice.tsx renderer-json parse e40910f20854b41b8846": [
+    189
+  ],
+  "plugins/lens.nexus/ui/components/NewChannelModal.tsx renderer-json parse c02084590b9e91535c8b": [
+    94
+  ],
+  "plugins/lens.nexus/ui/components/NexusDirectory.tsx renderer-json stringify 013276ddb3500aa54e91": [
+    225
+  ],
+  "plugins/lens.nexus/ui/components/NexusDirectory.tsx renderer-json stringify 9a439cc7360b470acdd3": [
+    189
+  ],
+  "plugins/lens.nexus/ui/components/NexusSettingsView.tsx renderer-json stringify 116359502bca953ce4b8": [
+    152
+  ],
+  "plugins/lens.nexus/ui/components/NexusUsageQuickView.tsx renderer-json stringify ad5fb6110e8c6d64304b": [
+    42
+  ],
+  "plugins/lens.nexus/ui/components/NexusUsageQuickView.tsx renderer-json stringify e62b0444549d1abb9427": [
+    42
+  ],
+  "plugins/lens.nexus/ui/components/RailPages.tsx renderer-json stringify 6d9b385336d588e29a6e": [
+    436
+  ],
+  "plugins/lens.nexus/ui/components/RailPages.tsx renderer-json stringify 9f9bcd6cc58df7734c06": [
+    202
+  ],
+  "plugins/lens.nexus/ui/components/RecordingGapNotice.tsx renderer-json parse b337fdec85def62b67bc": [
+    70
+  ],
+  "plugins/lens.nexus/ui/components/RecordingGapNotice.tsx renderer-json parse c290e2ebae93659a1310": [
+    28
+  ],
+  "plugins/lens.nexus/ui/components/RecordingGapNotice.tsx renderer-json stringify 01efb15073523cc03b8b": [
+    20
+  ],
+  "plugins/lens.nexus/ui/components/RecordingGapNotice.tsx renderer-json stringify d421c4d09a12edef7a33": [
+    21
+  ],
+  "plugins/lens.nexus/ui/conversationHeader.ts renderer-json stringify 6d36da6e381671179986": [
+    127
+  ],
+  "plugins/lens.nexus/ui/conversationHeader.ts renderer-json stringify 7a5882ccef7f025b1ecf": [
+    127
+  ],
+  "plugins/lens.nexus/ui/dmPreview.ts renderer-json stringify 71c60c5bd79872759085": [
+    45
+  ],
+  "plugins/lens.nexus/ui/interop.ts renderer-json parse 0fd180d0f330691f68e2": [
+    232
+  ],
+  "plugins/lens.nexus/ui/interop.ts renderer-json stringify e99f732d32d6bbf1f9c9": [
+    235
+  ],
+  "plugins/lens.nexus/ui/jobNotice.ts renderer-json parse 5a170287d192559c0a54": [
+    132
+  ],
+  "plugins/lens.nexus/ui/jobNotice.ts renderer-json stringify f0771c40d98f38c761e5": [
+    156
+  ],
+  "plugins/lens.nexus/ui/laneHeader.tsx renderer-json stringify 5317ff7cdbe37fba064a": [
+    1099
+  ],
+  "plugins/lens.nexus/ui/laneHeader.tsx renderer-json stringify 804f2f4d0e6a4c32ad29": [
+    795
+  ],
+  "plugins/lens.nexus/ui/laneHeader.tsx renderer-json stringify 8bf05bada2b193604c3a": [
+    865
+  ],
+  "plugins/lens.nexus/ui/laneInboxReads.ts renderer-json stringify f2336ad07fc1cd9f1bcd": [
+    43
+  ],
+  "plugins/lens.nexus/ui/lensCommands.ts renderer-json parse 19bf20c5cf9c112bc261": [
+    77
+  ],
+  "plugins/lens.nexus/ui/lensCommands.ts renderer-json parse e4c0196cb4fe8cd94151": [
+    82
+  ],
+  "plugins/lens.nexus/ui/linksApi.ts renderer-json parse 914406b07b3eaec80c89": [
+    280
+  ],
+  "plugins/lens.nexus/ui/linksApi.ts renderer-json stringify 01a1ff33dffa12bf8164": [
+    583
+  ],
+  "plugins/lens.nexus/ui/liveArtifacts.ts renderer-json parse b8b85cf608418ca9e05a": [
+    238
+  ],
+  "plugins/lens.nexus/ui/liveArtifacts.ts renderer-json parse c5d0189d66f572597d62": [
+    244
+  ],
+  "plugins/lens.nexus/ui/localChatCache.ts renderer-json stringify 12eaf6cf9cd53c06bfb4": [
+    128
+  ],
+  "plugins/lens.nexus/ui/localChatCache.ts renderer-json stringify c7be570d9bea334684ae": [
+    105
+  ],
+  "plugins/lens.nexus/ui/loopsApi.ts renderer-json parse a77c73734b620b93b602": [
+    116
+  ],
+  "plugins/lens.nexus/ui/loopsApi.ts renderer-json stringify 7048c0fdc6716b5807e3": [
+    95
+  ],
+  "plugins/lens.nexus/ui/memorySettingsApi.ts renderer-json stringify 2349b677b4c670d74399": [
+    331
+  ],
+  "plugins/lens.nexus/ui/modelHub.ts renderer-json parse 97810fdf471b29a984f2": [
+    93
+  ],
+  "plugins/lens.nexus/ui/modelHub.ts renderer-json parse ff2df96dc9cc61bd3b2b": [
+    13
+  ],
+  "plugins/lens.nexus/ui/nexusManagerApi.ts renderer-json parse 4afc80fcab4acc9bc73e": [
+    164
+  ],
+  "plugins/lens.nexus/ui/nexusManagerApi.ts renderer-json stringify b08bf8467dca1ca83ddd": [
+    222
+  ],
+  "plugins/lens.nexus/ui/nexusReferences.ts renderer-json stringify 16ef1648d6072aa74c14": [
+    355
+  ],
+  "plugins/lens.nexus/ui/nexusReferences.ts renderer-json stringify 24995055f2dfff02dec4": [
+    422
+  ],
+  "plugins/lens.nexus/ui/nexusReferences.ts renderer-json stringify 4ca8d2f752d73c0df59c": [
+    285
+  ],
+  "plugins/lens.nexus/ui/nexusStatusCache.ts renderer-json parse 0b052b6f79162d7abd71": [
+    223
+  ],
+  "plugins/lens.nexus/ui/nexusStatusCache.ts renderer-json parse 6c2ac7741f2b156e5332": [
+    180
+  ],
+  "plugins/lens.nexus/ui/nexusStatusCache.ts renderer-json stringify 1c714ea7b4d302e23b9d": [
+    302
+  ],
+  "plugins/lens.nexus/ui/nexusStatusCache.ts renderer-json stringify e48e8bad153a2893e6f8": [
+    318
+  ],
+  "plugins/lens.nexus/ui/peerDeliveryFailure.ts renderer-json parse 027b4f76a43fb84f3719": [
+    37
+  ],
+  "plugins/lens.nexus/ui/permissionControls.ts renderer-json stringify 6649128cbafcc53e2949": [
+    281
+  ],
+  "plugins/lens.nexus/ui/permissionControls.ts renderer-json stringify 6d8d2df9e18933354e3f": [
+    72
+  ],
+  "plugins/lens.nexus/ui/phoneRailUnread.ts renderer-json stringify 7a4c091dc0ff1e2ac7ae": [
+    168
+  ],
+  "plugins/lens.nexus/ui/phoneRailUnread.ts renderer-json stringify a49121b0d65d80774de5": [
+    118
+  ],
+  "plugins/lens.nexus/ui/phoneRailUnread.ts renderer-json stringify c9c30cb2ad769cb147d9": [
+    113
+  ],
+  "plugins/lens.nexus/ui/phoneRailUnread.ts renderer-json stringify d7517863f51744e67380": [
+    282
+  ],
+  "plugins/lens.nexus/ui/phoneRecentAgents.ts renderer-json parse 77ee6cd9ab3820ed3c7e": [
+    34
+  ],
+  "plugins/lens.nexus/ui/phoneRecentAgents.ts renderer-json stringify 8436cfc8b5e8a5a00a87": [
+    50
+  ],
+  "plugins/lens.nexus/ui/phoneSpeech.ts renderer-json parse 9454daa8bf0211a7b551": [
+    160
+  ],
+  "plugins/lens.nexus/ui/phoneSpeech.ts renderer-json stringify 2cadc2b5c9be64fbd84d": [
+    154
+  ],
+  "plugins/lens.nexus/ui/railUnread.ts renderer-json parse 7cafdef2233aa8562812": [
+    431
+  ],
+  "plugins/lens.nexus/ui/railUnread.ts renderer-json stringify 0822244cfcb261e01da1": [
+    447
+  ],
+  "plugins/lens.nexus/ui/railUnread.ts renderer-json stringify 3a99aae5f40e3920db1c": [
+    451
+  ],
+  "plugins/lens.nexus/ui/railUnread.ts renderer-json stringify b5f4acefc6b54e6ca2bd": [
+    78
+  ],
+  "plugins/lens.nexus/ui/railUnread.ts renderer-json stringify db9e8c8c869728ccc18e": [
+    59
+  ],
+  "plugins/lens.nexus/ui/railUnread.ts renderer-json stringify dccf171ff134f7a3f23e": [
+    60
+  ],
+  "plugins/lens.nexus/ui/readAloudPrefs.ts renderer-json parse 055d6f047009344c1227": [
+    32
+  ],
+  "plugins/lens.nexus/ui/readAloudPrefs.ts renderer-json stringify aae4168cb9a14e50f9ef": [
+    48
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json parse 40ab884741d0f54e1581": [
+    8172
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json parse 6756bc0b785c6b2d98f9": [
+    16248
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 00e1b02e8946c6a9fe20": [
+    14649
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 03cb81d5eb678ed532c4": [
+    5173
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 1694969bd7579396fb0e": [
+    10728
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 252c3986b72d6c368cf3": [
+    1093
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 2d41469bb551886b83dc": [
+    4665
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 4a751cf3c661c6c5a0d2": [
+    6929
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 4d25c5716282b70d4b49": [
+    8205
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 4f2cf18e8e3f695c1b47": [
+    5315
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 50c7ebdc8f2102f1a01b": [
+    10694
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 61eb509db0c212aac236": [
+    10730
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 68a39a4f6616611ca026": [
+    7358
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 70d4152c2f360d733231": [
+    1502
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 7de0bb8c006dbd506e4c": [
+    15072
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 7f7d12b5e60aba9ce3fa": [
+    14657
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 841e2c29693853b94405": [
+    9898
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 96cf4ba61980c4060b74": [
+    10695
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify 96fdeb764679e47858a8": [
+    11158
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify ba9fb4ee926ebaf3c0c4": [
+    1477
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify baca326a1b6a5fd1a75b": [
+    15073
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify bbafe2b911a785864851": [
+    12148
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify bdfca679822fc1699759": [
+    276
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify cd32a097a249615707a7": [
+    14646
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify e30611de4c6409830daa": [
+    15982
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify e9e86657a04f805f6c47": [
+    14657
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify ed0df82615f1bee07d04": [
+    4748
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify f8cd6fe3f7d9b9755d52": [
+    13703
+  ],
+  "plugins/lens.nexus/ui/runtime.ts renderer-json stringify fcae2171a398d24efde8": [
+    15277
+  ],
+  "plugins/lens.nexus/ui/runtimeReportState.ts renderer-json stringify 12e711e43ffcecf48225": [
+    69
+  ],
+  "plugins/lens.nexus/ui/runtimeReportState.ts renderer-json stringify 22a30aa3205e74451704": [
+    69
+  ],
+  "plugins/lens.nexus/ui/runtimeWatchHub.ts renderer-json stringify 189656fe1957fdfdbe56": [
+    131
+  ],
+  "plugins/lens.nexus/ui/sessionModelState.ts renderer-json stringify 072ce3dbfadde09d8946": [
+    1130
+  ],
+  "plugins/lens.nexus/ui/sessionModelState.ts renderer-json stringify 44bdd8c783e9386fb92a": [
+    248
+  ],
+  "plugins/lens.nexus/ui/sessionModelState.ts renderer-json stringify 466e1e037cb359614d11": [
+    248
+  ],
+  "plugins/lens.nexus/ui/sessionModelState.ts renderer-json stringify 8061f9dbe1f41816091e": [
+    1190
+  ],
+  "plugins/lens.nexus/ui/sessionModelState.ts renderer-json stringify c83e8a42f32a856735bd": [
+    1191
+  ],
+  "plugins/lens.nexus/ui/sessionModelState.ts renderer-json stringify e0c5adcd79f2c6ea29ba": [
+    1134
+  ],
+  "plugins/lens.nexus/ui/sessionModelState.ts renderer-json stringify eb2437cf44a497c51be4": [
+    1130
+  ],
+  "plugins/lens.nexus/ui/sessionStreamStore.ts renderer-json stringify 243a60e78bab97a86b33": [
+    2851
+  ],
+  "plugins/lens.nexus/ui/sessionStreamStore.ts renderer-json stringify 4aee27fa640f17bb6b68": [
+    1197
+  ],
+  "plugins/lens.nexus/ui/sessionStreamStore.ts renderer-json stringify 7298cb6ae4b57a93aa51": [
+    2845
+  ],
+  "plugins/lens.nexus/ui/sessionStreamStore.ts renderer-json stringify a5b36c8dcba5b69250c2": [
+    5314
+  ],
+  "plugins/lens.nexus/ui/sessionStreamStore.ts renderer-json stringify aa3542e2073217656e95": [
+    5292
+  ],
+  "plugins/lens.nexus/ui/sessionStreamStore.ts renderer-json stringify bfd24882951db2902444": [
+    2851
+  ],
+  "plugins/lens.nexus/ui/store.ts renderer-json stringify 11fe8d696720601561f5": [
+    2319
+  ],
+  "plugins/lens.nexus/ui/store.ts renderer-json stringify 5dac9d9ae0b8a00950fa": [
+    189
+  ],
+  "plugins/lens.nexus/ui/store.ts renderer-json stringify a5afa2343c64be0b4906": [
+    2286
+  ],
+  "plugins/lens.nexus/ui/store.ts renderer-json stringify b37d2cdaceecada06231": [
+    215
+  ],
+  "plugins/lens.nexus/ui/store.ts renderer-json stringify c23a641bbde6416beeaf": [
+    2286
+  ],
+  "plugins/lens.nexus/ui/switcherRecency.ts renderer-json parse 3c1211f1fba0b05ce8d2": [
+    93
+  ],
+  "plugins/lens.nexus/ui/switcherRecency.ts renderer-json stringify 9ea90c59b0465d786f60": [
+    75
+  ],
+  "plugins/lens.nexus/ui/switcherRecency.ts renderer-json stringify ae18b4559a26647df2fd": [
+    74
+  ],
+  "plugins/lens.nexus/ui/switcherRecency.ts renderer-json stringify b80cf65ed1ac2453d4ce": [
+    76
+  ],
+  "plugins/lens.nexus/ui/terminalEndpoint.ts renderer-json stringify 94e3dce4ab1f9c82be84": [
+    15
+  ],
+  "plugins/lens.nexus/ui/terminalProvider.ts renderer-json parse 7513588792d7ad955c3a": [
+    715
+  ],
+  "plugins/lens.nexus/ui/voiceReady.ts renderer-json stringify 789e40f3466d212f562e": [
+    29
+  ],
+  "plugins/lens.slides/ui/SlidesEditor.tsx renderer-json stringify 2a34f085ca6eb616ff00": [
+    140
+  ],
+  "plugins/lens.slides/ui/SlidesEditor.tsx renderer-json stringify 805a43c8c6d5e2e6e09d": [
+    140
+  ],
+  "plugins/lens.video/ui/Handoff.tsx renderer-json parse c86509e8c01804179577": [
+    269
+  ],
+  "plugins/lens.video/ui/Handoff.tsx renderer-json parse fcdf5e22e47057f18af6": [
+    77
+  ],
+  "plugins/lens.video/ui/Handoff.tsx renderer-json stringify 5066d6151f04b30e69a2": [
+    274
+  ],
+  "plugins/lens.video/ui/Handoff.tsx renderer-json stringify 5a5d01e1585281caf2c4": [
+    296
+  ],
+  "src-tauri/src-python/lens/cli.py python-blocking read_text 6d35ce767af1f7c1f01c": [
+    648
+  ],
+  "src-tauri/src-python/lens/domains/board/service.py python-blocking commit 9613d56e51a9f66c7eb6": [
+    1796
+  ],
+  "src-tauri/src-python/lens/domains/board/service.py python-blocking execute bcb00b320d292b189319": [
+    1773
+  ],
+  "src-tauri/src-python/lens/domains/board/service.py python-blocking execute cc248bf8c459dd4adf76": [
+    1774
+  ],
+  "src-tauri/src-python/lens/domains/board/service.py python-blocking execute cf8064f729447ac08050": [
+    1792
+  ],
+  "src-tauri/src-python/lens/domains/board/service.py python-blocking execute e4090f3c187d18361427": [
+    1791
+  ],
+  "src-tauri/src-python/lens/domains/board/service.py python-blocking fetchone 063c9b834a581453d373": [
+    1774
+  ],
+  "src-tauri/src-python/lens/domains/board/service.py python-blocking fetchone aeffc1b3fb2867dd7437": [
+    1792
+  ],
+  "src-tauri/src-python/lens/domains/board/service.py python-blocking fetchone bfe48224b5cdf46621e1": [
+    1773
+  ],
+  "src-tauri/src-python/lens/domains/comments/capabilities.py python-blocking execute 548382e0ffb5dd23ac38": [
+    472,
+    476
+  ],
+  "src-tauri/src-python/lens/domains/comments/capabilities.py python-blocking execute 5e4060f9f333b5f40bd3": [
+    692
+  ],
+  "src-tauri/src-python/lens/domains/comments/capabilities.py python-blocking execute 60d13added3f8cac1110": [
+    652
+  ],
+  "src-tauri/src-python/lens/domains/comments/capabilities.py python-blocking execute 6b6f00784b76a7ced72e": [
+    680
+  ],
+  "src-tauri/src-python/lens/domains/comments/capabilities.py python-blocking execute 9da7ec40f194640e430b": [
+    702
+  ],
+  "src-tauri/src-python/lens/domains/comments/capabilities.py python-blocking execute 9ed08ae38476709b5766": [
+    677
+  ],
+  "src-tauri/src-python/lens/domains/comments/capabilities.py python-blocking execute c39cedfe911b1bd655e5": [
+    686
+  ],
+  "src-tauri/src-python/lens/domains/comments/capabilities.py python-blocking fetchone 07cd5b40ccd06b2542cb": [
+    472,
+    476
+  ],
+  "src-tauri/src-python/lens/domains/comments/capabilities.py python-blocking fetchone 980f1c13794d42acc673": [
+    677
+  ],
+  "src-tauri/src-python/lens/domains/comments/capabilities.py python-blocking fetchone c5745b6827a64fd1d125": [
+    652
+  ],
+  "src-tauri/src-python/lens/domains/comments/capabilities.py python-blocking fetchone ef53597e2415ec5b13f0": [
+    686
+  ],
+  "src-tauri/src-python/lens/domains/comments/capabilities.py python-blocking fetchone fce8e0f32041f647fc81": [
+    680
+  ],
+  "src-tauri/src-python/lens/domains/comments/delivery.py python-blocking execute 3fe0759e9795ba8fd382": [
+    159
+  ],
+  "src-tauri/src-python/lens/domains/comments/delivery.py python-blocking execute 6c6d8f4bc71cb652157c": [
+    186
+  ],
+  "src-tauri/src-python/lens/domains/comments/delivery.py python-blocking execute 8daef4480702da9f25e8": [
+    284
+  ],
+  "src-tauri/src-python/lens/domains/comments/delivery.py python-blocking execute d54a26853e1fdaceb217": [
+    192
+  ],
+  "src-tauri/src-python/lens/domains/comments/delivery.py python-blocking execute dd953978fd227b935b78": [
+    301
+  ],
+  "src-tauri/src-python/lens/domains/comments/delivery.py python-blocking execute df29aade377da73e2b79": [
+    176
+  ],
+  "src-tauri/src-python/lens/domains/comments/delivery.py python-blocking fetchone 3b386b8b19c06fe69262": [
+    159
+  ],
+  "src-tauri/src-python/lens/domains/comments/delivery.py python-blocking fetchone 6563e623de17deb51b3e": [
+    301
+  ],
+  "src-tauri/src-python/lens/domains/comments/delivery.py python-blocking fetchone be81ce6fc48f2acac505": [
+    176
+  ],
+  "src-tauri/src-python/lens/domains/comments/delivery.py python-blocking fetchone e1d1bdb4571c0f4e0692": [
+    284
+  ],
+  "src-tauri/src-python/lens/domains/comments/file_ownership.py python-blocking execute 588ce3dcf161533dbf6b": [
+    707
+  ],
+  "src-tauri/src-python/lens/domains/comments/file_ownership.py python-blocking execute b858f27dfc27fb530ba9": [
+    729
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute 03e3d5cfb5d69def4404": [
+    1162
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute 134f9cab29afab8d4007": [
+    1493
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute 1680960936feb09b9b3b": [
+    1455
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute 34524b9bed0f2472a493": [
+    1149
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute 45ae8d5486ceea0a2d4d": [
+    1248
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute 4d1ba4df90f76c1e768d": [
+    1470
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute 4fe9b93d78bd5cc81fd7": [
+    1326
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute 59653cc0f6062fe7dc0c": [
+    1442
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute 6502cc78bd0168987835": [
+    1363
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute 8b116283e6d21c7577b2": [
+    1373
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute 91af4cfb86b95c4f857f": [
+    1498
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute 943f2f8bc439c91f10c9": [
+    1460
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute 9445207d975f87408bef": [
+    1352
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute a2aefaf1683877984186": [
+    1218
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute ca8aa484bda45f1de9d8": [
+    1488
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute d3fd0a5c3eeca2a16466": [
+    1141
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking execute d7c074694fdcb1943837": [
+    1258
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking fetchone 00df6eb37eecc0e79f0e": [
+    1352
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking fetchone 38451e5994743732b636": [
+    1470
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking fetchone 69f4063db6f93d2589e5": [
+    1498
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking fetchone 78416bf37e1bc697565b": [
+    1442
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking fetchone 8803ca9c6d561047c3db": [
+    1149
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking fetchone 89b6ffe5881bedb06728": [
+    1488
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking fetchone b98a00bc5fb33be12820": [
+    1162
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking fetchone bee663bc8810b6016780": [
+    1141
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking fetchone c37cfc9b058655fcb823": [
+    1326
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking fetchone c394afa4eea3698aa0a8": [
+    1455
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking fetchone de7024cc5e9381b047a3": [
+    1373
+  ],
+  "src-tauri/src-python/lens/domains/comments/threads.py python-blocking fetchone e4969c33dbfa024cc06a": [
+    1460
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_columns.py python-blocking execute 59840f6f0fa5ddced865": [
+    281
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_columns.py python-blocking execute 6bf17b1a107ecdd27a7e": [
+    249
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_columns.py python-blocking execute 774a31272706ab666689": [
+    320
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_columns.py python-blocking execute a2b2a30f414d1f14a32e": [
+    329
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_columns.py python-blocking execute b45e458abaa65e5e919d": [
+    346
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_columns.py python-blocking execute bb72ac8570fda3183216": [
+    372
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decision_outcomes.py python-blocking execute 69b04772ad58197131e4": [
+    133
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decision_outcomes.py python-blocking execute 90bb1917d9c49d90ab35": [
+    105
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decision_outcomes.py python-blocking execute 9e031648e554fabfb9a5": [
+    101
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decision_outcomes.py python-blocking fetchone 86f4319a01aad10643a9": [
+    101
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decision_outcomes.py python-blocking fetchone f46fff7e58c85787d939": [
+    105
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decisions.py python-blocking execute 0919056199eb6cab03ef": [
+    724
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decisions.py python-blocking execute 4e084eea2e76f2cd3a7d": [
+    726
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decisions.py python-blocking execute 4fb8eca318a7cc5849ef": [
+    486
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decisions.py python-blocking execute 669c3a62d50682538c97": [
+    562
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decisions.py python-blocking execute 925d75df33f00b80a3db": [
+    482
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decisions.py python-blocking execute 9c7474aabf34c8a59a5d": [
+    730
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decisions.py python-blocking execute a27b8a3c6f33259d228f": [
+    480
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decisions.py python-blocking execute a614bfd0259950602eda": [
+    619
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decisions.py python-blocking execute eb985cfdaf660fb44825": [
+    722
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decisions.py python-blocking fetchall 7c26846ddb28ddea837d": [
+    726
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decisions.py python-blocking fetchall af7ad3ad5c5aa5f00761": [
+    486
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decisions.py python-blocking fetchall cd6c796e24f21b2c0690": [
+    482
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decisions.py python-blocking fetchone 7a961eb74cd64e36dafc": [
+    724
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_decisions.py python-blocking fetchone cc5677bb3f8d122590d2": [
+    730
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute 098cf7208558b1ea19fc": [
+    1214
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute 14ef3fe6dd692fc7e2f5": [
+    985
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute 1f2e9f475e36f38b86d1": [
+    820
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute 243e3993a73ce340477b": [
+    1176
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute 27e4ee89ee83dc4699a4": [
+    1096
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute 42f8aedc0c24e3348879": [
+    813
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute 52d2aff4227bfc83bfd9": [
+    1172
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute 6bcf5e3f106edf77329e": [
+    806
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute 7699ac39703ef02f2304": [
+    1154
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute 772bcaa6994a0977b0d4": [
+    1050
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute 8497401448cb5f24dbc8": [
+    852
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute 910156425e697e589dd6": [
+    1139
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute 96b4d08514e5678d401d": [
+    1208
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute 9ffe4a0b358dc993f2d4": [
+    1218
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute b135d6b843779d056b17": [
+    1228
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute b50f91ef267fbc928912": [
+    1150
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute b8076a9049b4cca4036e": [
+    859
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute d6d2a3a4ea210f3b3dbd": [
+    1085
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute e8a4cdfc5e17cfb39f28": [
+    1130
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking execute eb7fd4884602701a3840": [
+    1057
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking fetchone 02dc66aad05430cad91a": [
+    813
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking fetchone 0f79871c62a9343d65f8": [
+    1050
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking fetchone 21b133603a0ca12bc0ba": [
+    1096
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking fetchone 29c3e81d3b10db18265c": [
+    1218
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking fetchone 61ce1f54fcb2c50c5212": [
+    1208
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking fetchone a040dd843a8d8addf7ca": [
+    852
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking fetchone ab2a937ef8af8256ee73": [
+    1085
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking fetchone e4cd2e48eeb12f4639d2": [
+    985
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking fetchone f522f637c84b0eccbd97": [
+    806
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_associations.py python-blocking fetchone f6019bc3e7a4235aa1af": [
+    1057
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_updates.py python-blocking commit 8094f9d41622906df970": [
+    798
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_updates.py python-blocking commit f61a2dd52d10ce794550": [
+    630
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_updates.py python-blocking execute 3e75bbc28deaddcc2f99": [
+    746
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_updates.py python-blocking execute 65a6656735b7b48b9390": [
+    598
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_updates.py python-blocking execute 6bcaf4c0a13ba5a6c6bd": [
+    596
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_updates.py python-blocking execute 932d2cd5482a1c469866": [
+    744
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_updates.py python-blocking execute 9ff561894fd181d83234": [
+    763
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_updates.py python-blocking fetchone c3c3f5422911e0e55e59": [
+    598
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_updates.py python-blocking fetchone da5c35de0b71c75c428b": [
+    746
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_item_updates.py python-blocking fetchone e2f676aa1334ddb40ecd": [
+    763
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking execute 08411a476b78cccba510": [
+    1352
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking execute 29528469c18fdef458cf": [
+    1353
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking execute 3113ef22e072bf194986": [
+    1044
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking execute 4e7028802781fb067ba5": [
+    1451
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking execute 6db9cb3d0ed0318486b4": [
+    851
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking execute 9033995d08b0cab9dc35": [
+    1071
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking execute a56d5c4f33fbbe513166": [
+    791
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking execute b0f2f5e1b0536768dd07": [
+    811
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking execute bb9add39bca25c278f11": [
+    1338
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking execute c2fdc4d70bd30cda76ec": [
+    1444
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking execute d7882ffe93a136f459fc": [
+    1392
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking execute e01ae0dac3dd6e4b7d97": [
+    1396
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking execute e6229f3ef98e9771595c": [
+    1236
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking fetchone 354a436189aae3d12751": [
+    811
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking fetchone 6238df890556b7bed3da": [
+    1236
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking fetchone 8380773f8f3bb2ea87ae": [
+    1392
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking fetchone b09fd3f31f30efa49670": [
+    791
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking fetchone c8b23a7fd6297c549fda": [
+    851
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking fetchone d6f03291be0c3d80dfc2": [
+    1044
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking fetchone dec971be4b526d09af0c": [
+    1396
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking fetchone eadaf566001ac411452a": [
+    1071
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_items.py python-blocking fetchone f69f804e4061dbbd0c07": [
+    1338
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_tracks.py python-blocking execute 1b895883f037cb093e9e": [
+    236
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_tracks.py python-blocking execute 41dcd9f8fafda1e29f46": [
+    285
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_tracks.py python-blocking execute 6697c5a8df2327cd8869": [
+    202
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_tracks.py python-blocking execute 992e463eb560197d7b31": [
+    164
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_tracks.py python-blocking execute a5cab590c58356302bc4": [
+    137
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_tracks.py python-blocking execute bd0094fd49644d1baed4": [
+    157
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_tracks.py python-blocking execute be2629e1a9c4c7bc7e6c": [
+    250
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_tracks.py python-blocking execute cf12ab58cc0409d0f725": [
+    282
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_tracks.py python-blocking executemany e68c1bbc84219bc8d66d": [
+    290
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_tracks.py python-blocking fetchall 0cd371a3a8e5a4f39a02": [
+    282
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_tracks.py python-blocking fetchall fc6ebd5757a3c6874cdf": [
+    137
+  ],
+  "src-tauri/src-python/lens/domains/projects/action_tracks.py python-blocking fetchone 8af4f7eb98f5064a3768": [
+    157
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute 1ef4ad0d64ebcf3b46fb": [
+    1124
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute 1f07438a38ebf62364a0": [
+    1160
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute 330a9fcb9377410c7f69": [
+    498
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute 34ae8a21fa2d924ea630": [
+    606
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute 46b575b02924ea496430": [
+    1122
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute 5bee8bb89bfa8a6acbc2": [
+    409
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute 5f0ba71f8e9815873141": [
+    1063
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute 5ff39a53416c33dd90aa": [
+    1150
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute 6139dfcc8d916b3b64bf": [
+    504
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute 63ba54da26fa2cfdb2f1": [
+    613
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute 7ed73925d546a858cece": [
+    560
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute 7ef7b13c86aca393c0d0": [
+    1104
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute 806ab2bf78e4ae85bae7": [
+    1134
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute 93e19a295ee97b05d656": [
+    638
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute 9921336cf6ccfb238859": [
+    1075
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute a01dcf2fa8f216e4828d": [
+    1204
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute beb936e3038a1a170aa7": [
+    1110
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute c585d2c6b268f660e50c": [
+    411
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute c6ec85b9900fc6022b8e": [
+    535
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute d53c0b1ae6c471f8d004": [
+    1169
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute d62ba552e81ca9bc25f8": [
+    1055
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute d93211eea0244ef8c6ae": [
+    1217
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute e54c1420c0f6ed983a22": [
+    413
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute e79c9a6cfaeab3107fb9": [
+    1146
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute eab32fc2c1291ec5aa2d": [
+    617
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute ee79266026540090ef1a": [
+    639
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute efb210e07d7f069033af": [
+    1199
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute f79f051ab209367027fc": [
+    631
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute fa4068205e06b83bc659": [
+    1079
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking execute ff67a1d7f1d2f1ab5db0": [
+    1054
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking fetchall bb9804f679c19ee67a07": [
+    1134
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking fetchall ecfb73ba7ee6b0fa038b": [
+    1075
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking fetchone 12d972daad2d0dc16e5d": [
+    498
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking fetchone 1533ed74a6ea0888e91e": [
+    1150
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking fetchone 5167970f33f65ad3f5c2": [
+    1079
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking fetchone 8d19be7b385d14314afe": [
+    1063
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking fetchone 9cbbd0b66cacddbe353e": [
+    631
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking fetchone c55abc35001ea1f94b3d": [
+    1169
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking fetchone d69cf78ddac186eadf55": [
+    504
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking fetchone ea8653e8de3744de2381": [
+    1199
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking fetchone ee767cd65772f4a160d8": [
+    606
+  ],
+  "src-tauri/src-python/lens/domains/projects/crud.py python-blocking fetchone fac9ce3280dc761c9596": [
+    1055
+  ],
+  "src-tauri/src-python/lens/domains/projects/folders.py python-blocking execute a6e5e2c07b786e803c57": [
+    112
+  ],
+  "src-tauri/src-python/lens/domains/projects/folders.py python-blocking execute e4f7a0008c637ca2428f": [
+    92
+  ],
+  "src-tauri/src-python/lens/domains/projects/folders.py python-blocking execute e776856b12e6bf17337c": [
+    94
+  ],
+  "src-tauri/src-python/lens/domains/projects/folders.py python-blocking execute fbd0f62988478cb696c2": [
+    135
+  ],
+  "src-tauri/src-python/lens/domains/projects/folders.py python-blocking execute feef32d3dbb373faa9f2": [
+    91
+  ],
+  "src-tauri/src-python/lens/domains/projects/folders.py python-blocking fetchall dfe2df092872ccc8bbf8": [
+    94
+  ],
+  "src-tauri/src-python/lens/domains/projects/folders.py python-blocking fetchone c3376afefbd663c8864b": [
+    92
+  ],
+  "src-tauri/src-python/lens/domains/projects/page_templates.py python-blocking execute 518a15adca3c32fe3389": [
+    203
+  ],
+  "src-tauri/src-python/lens/domains/projects/page_templates.py python-blocking read_bytes 127d789061b3fd6bc960": [
+    198
+  ],
+  "src-tauri/src-python/lens/domains/projects/project_manager.py python-blocking execute 2d6e633c8221cfbd069f": [
+    653
+  ],
+  "src-tauri/src-python/lens/domains/projects/workspace.py python-blocking Popen 0bbd143c33d405fadeec": [
+    41
+  ],
+  "src-tauri/src-python/lens/domains/projects/workspace_owner.py python-blocking execute 1701b3cf11200e5a4310": [
+    105
+  ],
+  "src-tauri/src-python/lens/domains/projects/workspace_owner.py python-blocking execute 3ceb0d6c483fd4e0f831": [
+    135
+  ],
+  "src-tauri/src-python/lens/domains/projects/workspace_owner.py python-blocking execute 4db4912877238e7e9556": [
+    136
+  ],
+  "src-tauri/src-python/lens/domains/projects/workspace_owner.py python-blocking execute 5c84e294ddd037cedabf": [
+    131
+  ],
+  "src-tauri/src-python/lens/domains/projects/workspace_owner.py python-blocking execute 8c2a1e6fa5aa79ad0144": [
+    86
+  ],
+  "src-tauri/src-python/lens/domains/projects/workspace_owner.py python-blocking execute c94d21b7b998dfa1b4ac": [
+    87
+  ],
+  "src-tauri/src-python/lens/domains/projects/workspace_owner.py python-blocking fetchone 1bebb31288c941de3042": [
+    136
+  ],
+  "src-tauri/src-python/lens/domains/projects/workspace_owner.py python-blocking fetchone bd17875ea35a6d310ae1": [
+    87
+  ],
+  "src-tauri/src-python/lens/domains/projects/workspace_owner.py python-blocking fetchone dbb1d6b870efbb5919c1": [
+    105
+  ],
+  "src-tauri/src-python/lens/domains/sessions/session_admin.py python-blocking rmtree ca755ee3653448e9ad81": [
+    1150
+  ],
+  "src-tauri/src-python/lens/domains/themes/service.py python-blocking Popen 8483be1ef62399515892": [
+    186
+  ],
+  "src-tauri/src-python/lens/domains/themes/service.py python-blocking read_text 865729a968fbccf9fd8a": [
+    129
+  ],
+  "src-tauri/src-python/lens/domains/workspace/service.py python-blocking write_text e7c15f4d329b6cd58413": [
+    84
+  ],
+  "src/app/mobileEntry.ts renderer-json stringify 2b03e84cc96d67d45f41": [
+    78
+  ],
+  "src/app/mobileEntry.ts renderer-json stringify 9a43e7f83dff7dd550c9": [
+    55
+  ],
+  "src/lib/appearance.ts renderer-json stringify 0e36554e3f4cc9a7bf70": [
+    406
+  ],
+  "src/lib/appearance.ts renderer-json stringify 45cb0ea146a8970ce9c7": [
+    445
+  ],
+  "src/lib/dataLog.ts renderer-json stringify 5110a6c9f11f2a6b6405": [
+    87
+  ],
+  "src/lib/humanErrors.ts renderer-json parse e758c545996a94ae6e80": [
+    33
+  ],
+  "src/lib/interactionLog.ts renderer-json parse 1912500a538df7dc2fe6": [
+    179
+  ],
+  "src/lib/interactionLog.ts renderer-json stringify 484b0c31f4766add4db0": [
+    544
+  ],
+  "src/lib/interactionLog.ts renderer-json stringify 5110a6c9f11f2a6b6405": [
+    85
+  ],
+  "src/lib/lensSendTrace.ts renderer-json stringify 09181b4d7e7a30d0e0bf": [
+    23
+  ],
+  "src/lib/phoneCache.ts renderer-json parse 855533692b45ba775848": [
+    169
+  ],
+  "src/lib/phoneCache.ts renderer-json stringify def5f4dd0f4786a86afb": [
+    265
+  ],
+  "src/lib/phoneReplica.ts renderer-json stringify 653277ccdcf0e63ef774": [
+    15
+  ],
+  "src/lib/phoneReplica.ts renderer-json stringify 8d21a7fdcc66c47f5f1f": [
+    14
+  ],
+  "src/lib/phoneReplica.ts renderer-json stringify decb77bcfa5676755186": [
+    52
+  ],
+  "src/lib/phoneReplica.ts renderer-json stringify f45744c63ac2efa991c3": [
+    69
+  ],
+  "src/lib/rendererLog.ts renderer-json parse ee7078394fc93eba4aa3": [
+    239
+  ],
+  "src/lib/rendererLog.ts renderer-json stringify 5110a6c9f11f2a6b6405": [
+    265
+  ],
+  "src/lib/themingStore.ts renderer-json parse e002ce154758db279cbc": [
+    26
+  ],
+  "src/lib/themingStore.ts renderer-json stringify 9554318e80749854e6f8": [
+    49
+  ],
+  "src/lib/ticketOwnerNamesCache.ts renderer-json stringify 67ec948687f398089f8b": [
+    16
+  ],
+  "src/lib/ticketOwnerNamesCache.ts renderer-json stringify 69acc8822abaa5b9894c": [
+    16
+  ],
+  "src/plugin/interop.ts renderer-json parse 966233bd2e69137192e4": [
+    409
+  ],
+  "src/plugin/interop.ts renderer-json stringify 01a108813cca67bb38c8": [
+    71
+  ],
+  "src/plugin/interop.ts renderer-json stringify 2e0e136bb508b1c84650": [
+    409
+  ],
+  "src/plugin/interop.ts renderer-json stringify fc8f5c0114726d036734": [
+    58
+  ],
+  "src/plugin/pluginLogo.tsx renderer-json stringify 3fe8b1b01d635aec2a3c": [
+    31
+  ],
+  "src/plugin/projectIntegrationSideOpen.ts renderer-json stringify c721c25e6a0662498b2e": [
+    123
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json parse ec9a4881d4e131bb2f38": [
+    958
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json stringify 05384030620025a7a08f": [
+    1614
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json stringify 09c637b44c7116610ef3": [
+    1531,
+    1541,
+    1554
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json stringify 25b1eb981f818ad11944": [
+    1562
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json stringify 2b9d93135c8d766eaa58": [
+    205
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json stringify 2ec1a38af93753ab53e5": [
+    1595
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json stringify 59965e20c94e2b756c14": [
+    205
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json stringify 9351a3d30ecf3d942f4d": [
+    1080,
+    1090,
+    1096,
+    1130,
+    1182,
+    1195,
+    1203,
+    1233,
+    1258
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json stringify 9b41be55b7bf65ff6cae": [
+    1057
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json stringify b347d591a7902fe44c62": [
+    1375
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json stringify c3b5b4bf56b7070cee98": [
+    1376
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json stringify cb2ddd15dab347acaa9b": [
+    1580
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json stringify cee408171b8115873f83": [
+    2965
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json stringify d48e572704e50e6c5a17": [
+    1571
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json stringify dd1e7dad28ed74654a1b": [
+    967
+  ],
+  "src/plugin/registerManifestPlugins.tsx renderer-json stringify e5a117e5013f48d76c9a": [
+    1074
+  ],
+  "src/plugin/runtime/backendInvoke.ts renderer-json stringify b385d94764abc7655f70": [
+    189
+  ],
+  "src/plugin/schema/interop.ts renderer-json stringify 2139e761b4297dad3c96": [
+    152
+  ],
+  "src/plugin/schema/interop.ts renderer-json stringify 3d27088e683e1b2ce21f": [
+    46
+  ],
+  "src/plugin/schema/interop.ts renderer-json stringify 5fc0c9bf1a52466454d8": [
+    145
+  ],
+  "src/ports/comments/CommentsPort.ts renderer-json stringify 0a9a943d03c5e78b2a6f": [
+    143
+  ],
+  "src/ports/comments/CommentsPort.ts renderer-json stringify 40a5afd57d72bae5e7df": [
+    129
+  ],
+  "src/runtime/agui/types.ts renderer-json parse 05a40f4532de67342af2": [
+    41
+  ],
+  "src/runtime/agui/types.ts renderer-json stringify 39a38ebce8dde577bed6": [
+    85
+  ],
+  "src/runtime/agui/types.ts renderer-json stringify 5110a6c9f11f2a6b6405": [
+    88
+  ],
+  "src/runtime/lanes/laneChannel.ts renderer-json parse 3fafbc282054f3711e52": [
+    76
+  ],
+  "src/runtime/transports/mobile.ts renderer-json parse 47edf3a80bc416cd3d3e": [
+    651
+  ],
+  "src/runtime/transports/mobile.ts renderer-json parse 9e5a36846b800dc49c5e": [
+    645
+  ],
+  "src/runtime/transports/mobile.ts renderer-json parse d12680bdc927461ae1a9": [
+    494
+  ],
+  "src/runtime/transports/mobile.ts renderer-json stringify 00f864df534110157946": [
+    328
+  ],
+  "src/runtime/transports/mobile.ts renderer-json stringify 0718d1849f0d2a83663a": [
+    189
+  ],
+  "src/runtime/transports/mobile.ts renderer-json stringify 15e1dbf2a2490e7fb5f4": [
+    174
+  ],
+  "src/stores/extensions/commentDelivery.ts renderer-json stringify 2136ba4d18d14677d67e": [
+    222
+  ],
+  "src/stores/extensions/commentDelivery.ts renderer-json stringify 7ba302519354504375a1": [
+    243
+  ],
+  "src/stores/extensions/commentDelivery.ts renderer-json stringify 7bfb7016802c687450d8": [
+    230
+  ],
+  "src/stores/extensions/commentDelivery.ts renderer-json stringify c2a87fccb20606af1eb5": [
+    238
+  ],
+  "src/stores/extensions/commentDelivery.ts renderer-json stringify e371c22c0b5ce08e5dbd": [
+    190
+  ],
+  "src/stores/extensions/projectLinkedTargets.ts renderer-json stringify e262fe4904d2876b9c53": [
+    96
+  ],
+  "src/stores/extensions/surfaceHeaderDescriptor.ts renderer-json stringify 31cd1c447076be0c0cf0": [
+    172
+  ],
+  "src/stores/extensions/surfaceHeaderDescriptor.ts renderer-json stringify 9b384a6342c6093f437f": [
+    196
+  ],
+  "src/stores/extensions/surfaceHeaderDescriptor.ts renderer-json stringify c4cee301dca8a09901b5": [
+    156
+  ],
+  "src/stores/extensions/surfaceHeaderDescriptor.ts renderer-json stringify d374d512e292aac6f767": [
+    172
+  ],
+  "src/stores/extensions/surfaceHeaderOwners.ts renderer-json stringify 07182b949fc47c2dc7f5": [
+    341
+  ],
+  "src/stores/extensions/surfaceHeaderOwners.ts renderer-json stringify e1c932dec642a56623cb": [
+    109
+  ],
+  "src/stores/extensions/ticketClose.ts renderer-json stringify ddd6f2d322d06aedbf07": [
+    81
+  ],
+  "src/stores/projects/projectReadCache.ts renderer-json stringify 120b5dfed5d48f64a436": [
+    371
+  ],
+  "src/stores/projects/projectReadCache.ts renderer-json stringify ed7e8500284c242920c3": [
+    320
+  ],
+  "src/stores/roles/projectRoles.ts renderer-json parse 07705af0b26d8af22cde": [
+    515
+  ],
+  "src/stores/roles/projectRoles.ts renderer-json parse 1312e33f1b27d342c884": [
+    478
+  ],
+  "src/stores/roles/projectRoles.ts renderer-json parse 4c9216a13195590b8a3f": [
+    397
+  ],
+  "src/stores/roles/projectRoles.ts renderer-json parse 6e2f7ec4b4d630a43063": [
+    306
+  ],
+  "src/stores/roles/projectRoles.ts renderer-json parse febe7b566c8df1d29579": [
+    501
+  ],
+  "src/stores/roles/projectRoles.ts renderer-json stringify b1cb0c75d24c40452d3d": [
+    527
+  ],
+  "src/stores/roles/projectRoles.ts renderer-json stringify e2d97615971b9729058b": [
+    490
+  ],
+  "src/stores/roles/projectRoles.ts renderer-json stringify e5740bd4d9461ca0eef1": [
+    417
+  ],
+  "src/stores/session/sessions/displayShape/chatRowCache.ts renderer-json stringify 1472d88a104b7f8f9a74": [
+    459
+  ],
+  "src/stores/session/sessions/displayShape/useDisplayWindow.ts renderer-json stringify da8b369551ce78b7e48d": [
+    78
+  ],
+  "src/stores/session/sessions/runtime/aguiRowSink.ts renderer-json parse 5ec02c5c06076522093a": [
+    36
+  ],
+  "src/stores/session/sessions/runtime/chat.ts renderer-json stringify 5e7b8bdb1d80dc3c232e": [
+    657
+  ],
+  "src/stores/session/sessions/runtime/chat.ts renderer-json stringify df2c208f52f7fbe353ce": [
+    205
+  ],
+  "src/stores/session/sessions/runtime/tools.ts renderer-json stringify 30a9b298340923980ddf": [
+    275
+  ],
+  "src/stores/session/sessions/runtime/tools.ts renderer-json stringify 8cba21030d28efb20130": [
+    272
+  ],
+  "src/stores/usage/usageStripPreferenceStore.ts renderer-json parse d4fd44db54ec5ee6263b": [
+    39
+  ],
+  "src/stores/usage/usageStripPreferenceStore.ts renderer-json stringify cebb3303786794ac2e46": [
+    74
+  ],
+  "src/stores/userActions/userActionContract.ts renderer-json parse bda75eb51db305039a87": [
+    118
+  ],
+  "src/stores/userActions/userActionContract.ts renderer-json stringify 33e5162279f6a4f2ce7b": [
+    116
+  ],
+  "src/stores/userActions/userActionContract.ts renderer-json stringify 5d812b59c58187f10d98": [
+    157
+  ],
+  "src/stores/workbench/appChrome/experimentalSettings.ts renderer-json parse d175811680f01087427a": [
+    38
+  ],
+  "src/stores/workbench/appChrome/experimentalSettings.ts renderer-json stringify 3ec33342fb53e14d4511": [
+    57
+  ],
+  "src/stores/workbench/appChrome/jobRolesSettings.ts renderer-json parse 6efb8cf065e3273a3f1b": [
+    231
+  ],
+  "src/stores/workbench/appChrome/jobRolesSettings.ts renderer-json stringify fd8be6bbc3dec567f7c2": [
+    175
+  ],
+  "src/stores/workbench/engine/surfaceStateSlice.ts renderer-json parse bd272d0956f2900b83a5": [
+    373
+  ],
+  "src/stores/workbench/engine/surfaceStateSlice.ts renderer-json stringify 02d0a53958f534b27b30": [
+    439
+  ],
+  "src/stores/workbench/layout/persistence.ts renderer-json parse 6bea877702db8cf149f2": [
+    353
+  ],
+  "src/stores/workbench/layout/persistence.ts renderer-json parse fea691c7916b0b6ccb54": [
+    163
+  ],
+  "src/stores/workbench/layout/persistence.ts renderer-json stringify 8b3bbbe8b9a7adf0f6e9": [
+    194
+  ],
+  "src/stores/workbench/navigation/navHeadInvariant.ts renderer-json stringify 75581b0870833486b71e": [
+    25
+  ],
+  "src/stores/workbench/navigation/navHeadInvariant.ts renderer-json stringify f0fb1f3ebe29bab06c95": [
+    26
+  ],
+  "src/stores/workbench/navigation/navigationEffects.ts renderer-json stringify 4d850fcd4550655e6779": [
+    126
+  ],
+  "src/stores/workbench/navigation/viewRef.ts renderer-json stringify 08a7c58601cf82c09817": [
+    131
+  ],
+  "src/stores/workbench/navigation/viewRef.ts renderer-json stringify 80bba87f52a524f5f620": [
+    81
+  ],
+  "src/stores/workbench/navigation/viewRef.ts renderer-json stringify d6077230e6c4c2123e8a": [
+    70
+  ],
+  "src/stores/workbench/windows/tabStateCarriers.ts renderer-json parse 078977600938d8794956": [
+    64
+  ],
+  "src/stores/workbench/windows/tabStateCarriers.ts renderer-json stringify 5bedb40ca1cf0672c905": [
+    63
+  ],
+  "src/testing/wire/snapshot.ts renderer-json stringify 317f27ac69b9a93e6916": [
+    74
+  ],
+  "src/testing/wire/wireSnapshotSchema.ts renderer-json parse 123b6bb4a74e68c2044d": [
+    177
+  ],
+  "src/testing/wire/wireSnapshotSchema.ts renderer-json stringify 738edcb566cc447d51d2": [
+    177
+  ],
+  "src/ui/design/primitives/controls/EffortSlider.tsx renderer-json stringify 8fe1e965fe07e5248544": [
+    23
+  ],
+  "src/ui/dev/DevInspector.tsx renderer-json stringify 296e18d9409e76f03892": [
+    291
+  ],
+  "src/ui/dev/DevInspector.tsx renderer-json stringify ab113723d1bf293d4313": [
+    314
+  ],
+  "src/ui/dev/inspector-plugin.ts renderer-json parse 15b42ee38e54da1786a2": [
+    482
+  ],
+  "src/ui/dev/inspector-plugin.ts renderer-json parse 214b06874f4ad8cc76db": [
+    30,
+    54
+  ],
+  "src/ui/dev/inspector-plugin.ts renderer-json parse f518c801c54d003d1e8c": [
+    189
+  ],
+  "src/ui/dev/inspector-plugin.ts renderer-json stringify 3ac78476733dad5d1644": [
+    69
+  ],
+  "src/ui/dev/inspector-plugin.ts renderer-json stringify 838669f8cde1bed05846": [
+    608
+  ],
+  "src/ui/dev/inspector-plugin.ts renderer-json stringify 9e1680995b81769b33ef": [
+    42
+  ],
+  "src/ui/dev/inspector-plugin.ts renderer-json stringify ca54fc6bd860e62df55e": [
+    176
+  ],
+  "src/ui/dev/perfTrace.ts renderer-json stringify 6549ed42fcb5bed1ea5c": [
+    63
+  ],
+  "src/ui/extensions/action-board/ActionBoardCreation.tsx renderer-json parse 247e0a760d5bd9d88474": [
+    45
+  ],
+  "src/ui/extensions/action-board/ActionBoardCreation.tsx renderer-json stringify 23db5be5e3a016a78a5b": [
+    93
+  ],
+  "src/ui/extensions/action-board/ActionBoardCreation.tsx renderer-json stringify 51c74e8e686478012427": [
+    115
+  ],
+  "src/ui/extensions/action-board/ActionBoardList.tsx renderer-json parse 095406f53d8c70879b59": [
+    85
+  ],
+  "src/ui/extensions/action-board/ActionBoardList.tsx renderer-json stringify ed4349d1c4c2f8579102": [
+    110
+  ],
+  "src/ui/extensions/action-board/ActionBoardSurface.tsx renderer-json parse e0e64ee3fed5df40996c": [
+    294
+  ],
+  "src/ui/extensions/action-board/ActionBoardSurface.tsx renderer-json stringify baa8075910118d305db2": [
+    624
+  ],
+  "src/ui/extensions/action-board/ActionBoardSurface.tsx renderer-json stringify cdfc6d4c4a84b2567155": [
+    291
+  ],
+  "src/ui/extensions/action-board/ActionBoardViews.tsx renderer-json parse e7b4005a831e00388ce2": [
+    176
+  ],
+  "src/ui/extensions/action-board/ActionBoardViews.tsx renderer-json stringify 04ea7c824b05219c03d7": [
+    209
+  ],
+  "src/ui/extensions/action-board/BoardLinkPicker.tsx renderer-json stringify ab3f81e3458b38b0add0": [
+    153
+  ],
+  "src/ui/extensions/action-board/PhoneTicketRow.tsx renderer-json stringify 5653833ad82ab3fad650": [
+    28
+  ],
+  "src/ui/extensions/action-board/SavedFilters.tsx renderer-json stringify 86674dfc924fe63f5243": [
+    27
+  ],
+  "src/ui/extensions/action-board/TicketPage.tsx renderer-json stringify a177bf9dce174f57a60e": [
+    318
+  ],
+  "src/ui/extensions/action-board/TicketProjectAudit.tsx renderer-json stringify 3fdfc2565953a9d665ac": [
+    40
+  ],
+  "src/ui/extensions/action-board/actionBoardAssistant.ts renderer-json stringify 08cbd8208afce62eabd2": [
+    386
+  ],
+  "src/ui/extensions/action-board/actionBoardAssistant.ts renderer-json stringify 5733fd5a322e1ac7dd87": [
+    151
+  ],
+  "src/ui/extensions/action-board/actionBoardAssistant.ts renderer-json stringify 6052b20fd90219789189": [
+    517
+  ],
+  "src/ui/extensions/action-board/actionBoardAssistant.ts renderer-json stringify 9df7b6539e88c5816bba": [
+    147
+  ],
+  "src/ui/extensions/action-board/actionBoardDraft.ts renderer-json stringify ccabd4904aa8bf0dcc9f": [
+    60
+  ],
+  "src/ui/extensions/action-board/actionBoardDraft.ts renderer-json stringify e50d98cd24cba1997487": [
+    60
+  ],
+  "src/ui/extensions/action-board/actionBoardModel.ts renderer-json parse 1b8fedcefe5ccb377a59": [
+    1048
+  ],
+  "src/ui/extensions/action-board/actionBoardModel.ts renderer-json parse b5475876b974232381eb": [
+    1057
+  ],
+  "src/ui/extensions/action-board/actionBoardProjectsSource.ts renderer-json stringify 5742c863a0fabcb605fa": [
+    91
+  ],
+  "src/ui/extensions/action-board/actionBoardProjectsSource.ts renderer-json stringify 8bf3d9f68ef444b13c12": [
+    91
+  ],
+  "src/ui/extensions/action-board/actionBoardProjectsSource.ts renderer-json stringify fc237617e5df73711c37": [
+    189
+  ],
+  "src/ui/extensions/action-board/actionBoardStore.ts renderer-json parse 2cf1f2103e4a9fce76b1": [
+    277
+  ],
+  "src/ui/extensions/action-board/actionBoardStore.ts renderer-json stringify 017ea4abca27e740348c": [
+    1272
+  ],
+  "src/ui/extensions/action-board/actionBoardStore.ts renderer-json stringify 223ef3a50cfbc8824bfa": [
+    363
+  ],
+  "src/ui/extensions/action-board/actionBoardStore.ts renderer-json stringify 631d489ef91eb8a406f5": [
+    1165
+  ],
+  "src/ui/extensions/action-board/actionBoardStore.ts renderer-json stringify 805954d33209095ac5e3": [
+    1929
+  ],
+  "src/ui/extensions/action-board/actionBoardStore.ts renderer-json stringify 9f080b1eb73113c99554": [
+    313
+  ],
+  "src/ui/extensions/action-board/actionBoardStore.ts renderer-json stringify cd75ad33c7223c302a82": [
+    1272
+  ],
+  "src/ui/extensions/action-board/actionBoardStore.ts renderer-json stringify d5c6bbe0f371416301c7": [
+    2111
+  ],
+  "src/ui/extensions/action-board/actionBoardStore.ts renderer-json stringify fb2876474be9da5e54d4": [
+    1165
+  ],
+  "src/ui/extensions/action-board/jira/JiraRouting.tsx renderer-json stringify e2bb0f397b40ca2e7255": [
+    201
+  ],
+  "src/ui/extensions/action-board/jira/JiraRouting.tsx renderer-json stringify f078d7bb274da31512fd": [
+    182
+  ],
+  "src/ui/extensions/action-board/jira/JiraRouting.tsx renderer-json stringify f33a9cb1f47771754634": [
+    201
+  ],
+  "src/ui/extensions/action-board/jira/jiraTicketSync.ts renderer-json parse 52a1e54ad98e7d505e0f": [
+    31
+  ],
+  "src/ui/extensions/action-board/jira/readJiraLink.ts renderer-json parse 389ac71a87c3337409c7": [
+    24
+  ],
+  "src/ui/extensions/action-board/settings/ticketViewPrefs.ts renderer-json parse f01968e9f5e5156ce284": [
+    57
+  ],
+  "src/ui/extensions/host.ts renderer-json parse 65f6dd6e180d65e1fe17": [
+    497
+  ],
+  "src/ui/extensions/host.ts renderer-json stringify e27f8ae6c9c52a3d91e9": [
+    525
+  ],
+  "src/ui/extensions/project-wiki/CoverageDoor.tsx renderer-json stringify 4aee4e8a4073d5ba42d9": [
+    31
+  ],
+  "src/ui/extensions/project-wiki/DocumentTable.tsx renderer-json stringify 32bdb67ad075d5071cf1": [
+    26
+  ],
+  "src/ui/extensions/project-wiki/DocumentTable.tsx renderer-json stringify 7ccbc8218179975567e6": [
+    88
+  ],
+  "src/ui/extensions/project-wiki/DocumentationCoverage.tsx renderer-json stringify aa47fe1931d33e842abc": [
+    111
+  ],
+  "src/ui/extensions/project-wiki/DocumentationCoverage.tsx renderer-json stringify f3f686fe49f2c5d6f4b7": [
+    117
+  ],
+  "src/ui/extensions/project-wiki/KnowledgeExplorer.tsx renderer-json stringify 4cedf0692a7be9a2b9ce": [
+    172
+  ],
+  "src/ui/extensions/project-wiki/KnowledgeExplorer.tsx renderer-json stringify b65863363b298a06d319": [
+    184
+  ],
+  "src/ui/extensions/project-wiki/PageApproval.tsx renderer-json stringify 26bc338acef002b302e1": [
+    21
+  ],
+  "src/ui/extensions/project-wiki/PageHistory.tsx renderer-json stringify 288249900044d3447736": [
+    61
+  ],
+  "src/ui/extensions/project-wiki/PageHistory.tsx renderer-json stringify 711965bff856df9646e4": [
+    48
+  ],
+  "src/ui/extensions/project-wiki/ProjectDocumentSurface.tsx renderer-json stringify 3a93f362616e85a80a01": [
+    128
+  ],
+  "src/ui/extensions/project-wiki/ProjectDocumentSurface.tsx renderer-json stringify e4284c4ecdee5068473c": [
+    128
+  ],
+  "src/ui/extensions/project-wiki/ProjectDocumentView.tsx renderer-json stringify 2f4a09c350d041e26429": [
+    423
+  ],
+  "src/ui/extensions/project-wiki/ProjectPageSource.tsx renderer-json stringify cc33d6bad0cfd4ba8126": [
+    166
+  ],
+  "src/ui/extensions/project-wiki/pageComments/PageComments.tsx renderer-json stringify d5c40b6c5c962766dee3": [
+    286
+  ],
+  "src/ui/extensions/project-wiki/pageComments/PageNoteReview.tsx renderer-json stringify 668cf1950b93edab9feb": [
+    163
+  ],
+  "src/ui/extensions/project-wiki/pageComments/PageNoteReview.tsx renderer-json stringify 8a26ad91261ac1f0d5ae": [
+    34
+  ],
+  "src/ui/extensions/project-wiki/pageComments/PageNoteReview.tsx renderer-json stringify c24f306d6fd99f93c71b": [
+    39
+  ],
+  "src/ui/extensions/project-wiki/pageComments/PageNoteReview.tsx renderer-json stringify f4c7da0add98151200e6": [
+    163
+  ],
+  "src/ui/extensions/project-wiki/pageComponents/documentExamples.tsx renderer-json parse 92dcecdfc3f2e72496c5": [
+    15
+  ],
+  "src/ui/extensions/project-wiki/pageFormat/chapters.ts renderer-json stringify 143d03bdcc0e1f300af3": [
+    87
+  ],
+  "src/ui/extensions/project-wiki/pageFormat/parse.ts renderer-json parse 7e0a88a6bf8a25d578bf": [
+    405
+  ],
+  "src/ui/extensions/project-wiki/projectDocumentModel.ts renderer-json parse 25308baf8ae1e755f59a": [
+    134
+  ],
+  "src/ui/extensions/project-wiki/projectDocumentModel.ts renderer-json stringify 5e319b9280b84d99d4d1": [
+    149
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectActivityPanel.tsx renderer-json stringify 8948a9818c8d7ecb2718": [
+    283
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectCodingPanelsSurface.tsx renderer-json parse ce6886a81a9cac5b21c8": [
+    975
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectCommentThreads.tsx renderer-json stringify 651ac092d143cf38bb0b": [
+    121
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectPolicies.tsx renderer-json stringify 0c1775ee2433bd0e9e50": [
+    91
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectStatistics.tsx renderer-json stringify 530547c713d2f51da495": [
+    42
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectStatistics.tsx renderer-json stringify c642fe83eb43098b9bfb": [
+    15
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectThemeScope.tsx renderer-json parse cba4f69dc531dc06235e": [
+    97
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectThemeScope.tsx renderer-json stringify 68aa8e75f99753638fbc": [
+    70
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectThemeScope.tsx renderer-json stringify a1ab664f6f9b684cbb59": [
+    161
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectThemeScope.tsx renderer-json stringify a39d9a0d1f2d4ac92ebf": [
+    145
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectThemes.tsx renderer-json stringify f6f19fc7191a287f3e47": [
+    95
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.tsx renderer-json parse b05d27441e919b11b51c": [
+    595
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.tsx renderer-json stringify 1875461a2fc7e632a92e": [
+    532
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.tsx renderer-json stringify 7da21ff5215676642b9e": [
+    533
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.tsx renderer-json stringify 864974cd086a2ab35d5d": [
+    532
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.tsx renderer-json stringify bcc9e01c3544947729e5": [
+    1328
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.tsx renderer-json stringify c7bb8afe25b22077d73c": [
+    590
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.tsx renderer-json stringify dce6182048ee170b370f": [
+    1528
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.tsx renderer-json stringify e6271b6bc58d93fd554b": [
+    533
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.tsx renderer-json stringify fb8d4e1673ba66d86c6a": [
+    574
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectsHomeCardsModel.ts renderer-json parse 2da1609851a7fddedad0": [
+    22
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectsHomeCardsModel.ts renderer-json parse 6bfa8bd5c77abf63b218": [
+    20
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectsHomeCardsModel.ts renderer-json stringify cba7223dd8b8cfd55a22": [
+    145
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectsHomeCardsModel.ts renderer-json stringify f7067ecc910147701d06": [
+    15
+  ],
+  "src/ui/extensions/projects-dashboard/ProjectsHomeProjection.tsx renderer-json stringify 5d80496f5a21a80966ab": [
+    45
+  ],
+  "src/ui/extensions/projects-dashboard/SurfaceThreadPanel.tsx renderer-json stringify 87593d74bad52bb7f6c7": [
+    19
+  ],
+  "src/ui/extensions/projects-dashboard/projectAppearance.ts renderer-json parse fd1241e909b330d140bc": [
+    133
+  ],
+  "src/ui/extensions/projects-dashboard/projectCodingModel.ts renderer-json stringify 30befae3e35bb5dd1aa9": [
+    284
+  ],
+  "src/ui/extensions/projects-dashboard/projectFleetSeats.ts renderer-json stringify bb340359cda8e0891d8b": [
+    53
+  ],
+  "src/ui/extensions/projects-dashboard/projectFleetSeats.ts renderer-json stringify ed3b2fc340e7a37d9294": [
+    110
+  ],
+  "src/ui/extensions/projects-dashboard/projectRepoReads.ts renderer-json stringify 86f21fb041082703e6ae": [
+    21
+  ],
+  "src/ui/extensions/projects-dashboard/projectRepoReads.ts renderer-json stringify a39e8c0c601688814c1a": [
+    89
+  ],
+  "src/ui/extensions/projects-dashboard/projectStatisticsCache.ts renderer-json stringify 864e2f41a29d2aca6570": [
+    8
+  ],
+  "src/ui/extensions/projects-dashboard/projectsDashboardNavigation.ts renderer-json stringify bc756ba8d56bebf25877": [
+    50
+  ],
+  "src/ui/extensions/projects-dashboard/projectsDashboardNavigation.ts renderer-json stringify c0b6f52c4f5f04ce8a97": [
+    50
+  ],
+  "src/ui/extensions/projects-dashboard/usage/UsageDetails.tsx renderer-json stringify 3dc80120d072694de6c7": [
+    128
+  ],
+  "src/ui/extensions/projects-dashboard/usage/UsageDetails.tsx renderer-json stringify b04d6f51dcba458d4e19": [
+    179
+  ],
+  "src/ui/features/analytics/AgentUsageCard.tsx renderer-json stringify 13583b1f7b5d45e4182f": [
+    39
+  ],
+  "src/ui/features/analytics/AnalyticsChecker.tsx renderer-json stringify 14c06ac54bfdb9ad84b3": [
+    147
+  ],
+  "src/ui/features/analytics/ProjectModelUsage.tsx renderer-json stringify e2d03ab1ab44d11101c6": [
+    36
+  ],
+  "src/ui/features/analytics/ProjectWorkUsage.tsx renderer-json stringify fa9ca3404dd5908a5285": [
+    59
+  ],
+  "src/ui/features/analytics/RequestLog.tsx renderer-json stringify 14a6c65138e05fe0d77c": [
+    41
+  ],
+  "src/ui/features/analytics/RequestLog.tsx renderer-json stringify 24d3bb0ab58a3df62df6": [
+    64
+  ],
+  "src/ui/features/analytics/TeamUsage.tsx renderer-json stringify 1901626596cfa6a8758d": [
+    54
+  ],
+  "src/ui/features/analytics/useAnalytics.ts renderer-json parse 5d023d7f4267b694ea83": [
+    96
+  ],
+  "src/ui/features/analytics/useAnalytics.ts renderer-json stringify e612f2f2a95277bf4017": [
+    133
+  ],
+  "src/ui/features/app-pages/MarketplaceScaffoldViews.tsx renderer-json parse 36d3d7a9de7a4f31988b": [
+    358
+  ],
+  "src/ui/features/app-pages/MarketplaceScaffoldViews.tsx renderer-json stringify 84a34e10d1c99d4d0f40": [
+    346
+  ],
+  "src/ui/features/app-pages/MarketplaceScaffoldViews.tsx renderer-json stringify c8047a1c468ca1657cd5": [
+    341
+  ],
+  "src/ui/features/app-pages/marketplace/model/navigation.ts renderer-json stringify 40259e6e87c375f8ce15": [
+    220
+  ],
+  "src/ui/features/app-pages/marketplace/model/navigation.ts renderer-json stringify acb01bffa4d8e502ca7d": [
+    220
+  ],
+  "src/ui/features/app-pages/settings/AppearancePage.tsx renderer-json parse aa1b60e93b1195ce3c30": [
+    192
+  ],
+  "src/ui/features/app-pages/settings/agent-profile/useAgentProfilePageModel.ts renderer-json parse f278ad1e458183acfcd9": [
+    684
+  ],
+  "src/ui/features/app-pages/settings/agent-profile/useAgentProfilePageModel.ts renderer-json stringify 27f1f592e1b0ecf556cd": [
+    656
+  ],
+  "src/ui/features/app-pages/settings/settingsContribution.ts renderer-json stringify 5539c375fb2d6c15637b": [
+    273
+  ],
+  "src/ui/features/app-pages/settings/settingsContribution.ts renderer-json stringify fbc7d8ccf2feff28ccde": [
+    286
+  ],
+  "src/ui/features/app-pages/settings/settingsShellStore.ts renderer-json parse ec9e99fe9f6a7126ccb7": [
+    31
+  ],
+  "src/ui/features/app-pages/settings/settingsShellStore.ts renderer-json stringify 6dd9196993bc57dbab88": [
+    54
+  ],
+  "src/ui/features/chat/askUser/askUserModel.ts renderer-json parse 07a776355b3e270b108f": [
+    253
+  ],
+  "src/ui/features/chat/askUser/askUserModel.ts renderer-json parse e254d0676e64c247b310": [
+    422
+  ],
+  "src/ui/features/chat/askUser/askUserModel.ts renderer-json stringify e1fca9a9509a33d9eaeb": [
+    375
+  ],
+  "src/ui/features/chat/askUser/askUserModel.ts renderer-json stringify f7b26a4d5e11584cfb8c": [
+    366
+  ],
+  "src/ui/features/chat/askUser/useAskUserThreadReply.ts renderer-json stringify 5ac7b6d3bf6f0026d82e": [
+    14
+  ],
+  "src/ui/features/chat/attachments/chatImageMedia.ts renderer-json stringify db0537b843e79a0cc087": [
+    28
+  ],
+  "src/ui/features/chat/composer/AuxiliaryChatBar.tsx renderer-json stringify 0632d61170d48d97067c": [
+    3053
+  ],
+  "src/ui/features/chat/composer/ComposerInput.tsx renderer-json parse 975c1e68482cfbd497c9": [
+    3667
+  ],
+  "src/ui/features/chat/composer/ComposerInput.tsx renderer-json stringify 7b1fd556c9ee7a2a1d19": [
+    3700
+  ],
+  "src/ui/features/chat/composer/ComposerInput.tsx renderer-json stringify 94afdb43932eaefa94df": [
+    522
+  ],
+  "src/ui/features/chat/composer/ComposerInput.tsx renderer-json stringify ce161cd3d3cea67fd9cc": [
+    434
+  ],
+  "src/ui/features/chat/composer/ComposerInput.tsx renderer-json stringify eb34ab81dc23224a664a": [
+    434
+  ],
+  "src/ui/features/chat/controlRequestFormat.ts renderer-json stringify 3ae8156e268e2cf7f670": [
+    450
+  ],
+  "src/ui/features/chat/controlRequestFormat.ts renderer-json stringify 4e2c37cc2912c2f0e92b": [
+    294
+  ],
+  "src/ui/features/chat/controlRequestFormat.ts renderer-json stringify bf2491b1abd6a3906bdd": [
+    227
+  ],
+  "src/ui/features/chat/controlRequestFormat.ts renderer-json stringify cc44a9407be72f8d6a77": [
+    298
+  ],
+  "src/ui/features/chat/interactive/boundedLocalRecords.ts renderer-json parse 2e5fea9a61e15e5c40f6": [
+    41
+  ],
+  "src/ui/features/chat/interactive/boundedLocalRecords.ts renderer-json stringify 36746dae28e8446233a5": [
+    67
+  ],
+  "src/ui/features/chat/interactive/interactiveElementPins.ts renderer-json stringify fa79474e9f68ce75c968": [
+    15
+  ],
+  "src/ui/features/chat/lastChatTarget.ts renderer-json stringify 0fc294ed2a106417e58e": [
+    53
+  ],
+  "src/ui/features/chat/rendering/componentRegistry.tsx renderer-json stringify 85f363a4ab043488d3f0": [
+    40
+  ],
+  "src/ui/features/chat/rows/tool-call/values.ts renderer-json stringify 09b590c83ccc4a8f6c94": [
+    25
+  ],
+  "src/ui/features/chat/rows/tool-call/values.ts renderer-json stringify 78e9430a1714162a08b3": [
+    37
+  ],
+  "src/ui/features/chat/rows/tool-call/values.ts renderer-json stringify fd5879660b002793c6d2": [
+    6
+  ],
+  "src/ui/features/comments/taskDiscussionSeen.ts renderer-json parse 030417b9cfc6998a894f": [
+    16
+  ],
+  "src/ui/features/comments/taskDiscussionSeen.ts renderer-json stringify e45f887a1ccbf2698d70": [
+    47
+  ],
+  "src/ui/features/comments/useDecisionOutcomeSender.ts renderer-json stringify 51a1f2f63e9c21ea2393": [
+    10
+  ],
+  "src/ui/features/comments/useTaskDiscussionRows.ts renderer-json parse 13e286233fdb997e910a": [
+    27
+  ],
+  "src/ui/features/comments/useTaskDiscussionRows.ts renderer-json stringify f5c4baac8e1bcd73ec5b": [
+    25
+  ],
+  "src/ui/features/context-explorer/analysis/contextComparison.ts renderer-json stringify 58bbfca01cb2c6e598f2": [
+    233
+  ],
+  "src/ui/features/context-explorer/analysis/pactFormatting.ts renderer-json stringify 4d96dd5a829cf54d9142": [
+    291
+  ],
+  "src/ui/features/context-explorer/analysis/tokenAccounting.ts renderer-json stringify 12ff9a420548d584d1d6": [
+    559
+  ],
+  "src/ui/features/context-explorer/helpers/debug.ts renderer-json stringify 1f3954de7a67cb05c2a0": [
+    11
+  ],
+  "src/ui/features/context-explorer/helpers/tokenStats.ts renderer-json stringify 4251b9b8a1227faaa082": [
+    23
+  ],
+  "src/ui/features/context-explorer/runtimeViews.tsx renderer-json stringify 73a25d380a56000a3ca3": [
+    198
+  ],
+  "src/ui/features/editor/features/lineComments.ts renderer-json stringify 2cdd5cb9b64b204b2a1b": [
+    319
+  ],
+  "src/ui/features/editor/features/lineComments.ts renderer-json stringify 698b9515dac0268a7d57": [
+    319
+  ],
+  "src/ui/features/editor/features/lineComments.ts renderer-json stringify 9334f151ab41398191f0": [
+    646
+  ],
+  "src/ui/features/explorer/ExplorerSurface.tsx renderer-json stringify ff5f81e294143c0aae37": [
+    490
+  ],
+  "src/ui/features/explorer/FileRowPeek.tsx renderer-json stringify 06015837676ad1b579e0": [
+    17
+  ],
+  "src/ui/features/explorer/crossProjectCommentDelivery.ts renderer-json stringify 3b4725b075a5a1c942b3": [
+    243
+  ],
+  "src/ui/features/explorer/crossProjectCommentDelivery.ts renderer-json stringify 58a7f2c3653b79e7342c": [
+    216
+  ],
+  "src/ui/features/explorer/crossProjectCommentDelivery.ts renderer-json stringify aacf389b12a8cb45ff29": [
+    395
+  ],
+  "src/ui/features/explorer/crossProjectCommentDelivery.ts renderer-json stringify c1b860058d7bac9e6e8a": [
+    416
+  ],
+  "src/ui/features/explorer/crossProjectCommentDelivery.ts renderer-json stringify f7d1a7624e9604742fe6": [
+    402
+  ],
+  "src/ui/features/explorer/crossProjectCommentDelivery.ts renderer-json stringify fd82b7582c13597ef39a": [
+    409
+  ],
+  "src/ui/features/explorer/pdf/PdfSignDrawer.tsx renderer-json parse 801028d450b5c9344750": [
+    15
+  ],
+  "src/ui/features/explorer/pdf/PdfSignDrawer.tsx renderer-json stringify 44c03762cbf89eeacc5a": [
+    28
+  ],
+  "src/ui/features/explorer/pdf/pdfDocumentModel.ts renderer-json stringify 3769499f997188fb35d5": [
+    250
+  ],
+  "src/ui/features/explorer/pdf/pdfDocumentModel.ts renderer-json stringify 8a3ccd09ba7197995c8c": [
+    255
+  ],
+  "src/ui/features/explorer/pdf/pdfDocumentModel.ts renderer-json stringify a1a664f1399c94eb3a5a": [
+    236
+  ],
+  "src/ui/features/explorer/pdf/pdfDocumentModel.ts renderer-json stringify e8904d58b9b224644993": [
+    237
+  ],
+  "src/ui/features/explorer/review/ReviewMedia.tsx renderer-json stringify 90259bb5d53855aed038": [
+    164
+  ],
+  "src/ui/features/explorer/review/ReviewNotesRail.tsx renderer-json stringify fa1369432c1cd819a574": [
+    245
+  ],
+  "src/ui/features/logs/LogsDockSurface.tsx renderer-json parse 7397cfa21df9e6322271": [
+    496
+  ],
+  "src/ui/features/logs/LogsDockSurface.tsx renderer-json stringify e008fa210efc5b71ab6b": [
+    1450
+  ],
+  "src/ui/features/mockups/MobileMockupFrame.tsx renderer-json parse 2500b51c1096ec0ebe92": [
+    259
+  ],
+  "src/ui/features/mockups/MobileMockupFrame.tsx renderer-json stringify 6a9167b920f4ff8a08f9": [
+    181
+  ],
+  "src/ui/features/mockups/MobileMockupFrame.tsx renderer-json stringify b35f679640d7962c1fcb": [
+    254
+  ],
+  "src/ui/features/mockups/MobileMockupFrame.tsx renderer-json stringify fc5e11976476e322c0cf": [
+    256
+  ],
+  "src/ui/features/mockups/MockupCanvas.tsx renderer-json parse 0b621f7ae03ea5c226df": [
+    284
+  ],
+  "src/ui/features/mockups/MockupCanvas.tsx renderer-json parse 869b9e05eedc55a3b03e": [
+    282
+  ],
+  "src/ui/features/mockups/MockupCanvas.tsx renderer-json parse b505746f2e91ebea3614": [
+    281
+  ],
+  "src/ui/features/mockups/MockupCanvas.tsx renderer-json parse f40fa5030e48f339b372": [
+    102
+  ],
+  "src/ui/features/mockups/MockupCanvas.tsx renderer-json stringify 8e54dd3aa6f2fd4ba355": [
+    235
+  ],
+  "src/ui/features/mockups/MockupCanvas.tsx renderer-json stringify a99c04e12b5d2e50dc99": [
+    98
+  ],
+  "src/ui/features/mockups/MockupCanvas.tsx renderer-json stringify f23a224057b6e9970fbe": [
+    234
+  ],
+  "src/ui/features/mockups/MockupCanvas.tsx renderer-json stringify f5ff8061a826306228dd": [
+    519
+  ],
+  "src/ui/features/mockups/MockupsSurface.tsx renderer-json stringify 7cca331ddb01ab600abe": [
+    643
+  ],
+  "src/ui/features/mockups/designRun/boardPreviews.tsx renderer-json stringify c6f93ed428af20dbbcd5": [
+    21
+  ],
+  "src/ui/features/mockups/elementEdit/elementEditModel.ts renderer-json stringify b198a3692ea71bf9e942": [
+    96
+  ],
+  "src/ui/features/mockups/elementEdit/elementEditModel.ts renderer-json stringify f1617888813dd84afda1": [
+    96
+  ],
+  "src/ui/features/mockups/elementEdit/elementEditSave.ts renderer-json stringify 8367bd8d4a196369983e": [
+    31
+  ],
+  "src/ui/features/mockups/elementEdit/elementEditSave.ts renderer-json stringify 9240e2514b2c27ab24a9": [
+    196
+  ],
+  "src/ui/features/mockups/mobilePicker.js renderer-json stringify 490e5f57afa80625b3b4": [
+    76
+  ],
+  "src/ui/features/mockups/mockupDiscovery.ts renderer-json stringify e3f298da9ca32b0d05d5": [
+    460
+  ],
+  "src/ui/features/projects/codingModeState.ts renderer-json parse c0c4e0b43fe8497276c6": [
+    105
+  ],
+  "src/ui/features/projects/codingModeState.ts renderer-json stringify 4b51ab03ea96abb2e439": [
+    136
+  ],
+  "src/ui/features/projects/rail/WorkspaceDockPreferences.ts renderer-json parse 72fbf5cd46b284ef3811": [
+    18
+  ],
+  "src/ui/features/projects/rail/WorkspaceDockPreferences.ts renderer-json stringify 047389ad2a562cc8787e": [
+    77
+  ],
+  "src/ui/features/projects/usePinnedExtensions.ts renderer-json parse 28e507942aa3add867b6": [
+    45
+  ],
+  "src/ui/features/projects/usePinnedExtensions.ts renderer-json stringify 37199e997c3e45c59cd0": [
+    30
+  ],
+  "src/ui/features/projects/usePinnedSessions.ts renderer-json parse 28e507942aa3add867b6": [
+    10
+  ],
+  "src/ui/features/projects/usePinnedSessions.ts renderer-json stringify 5c34a03bdd44aac1df76": [
+    28
+  ],
+  "src/ui/features/references/chips/PeekDiscussion.tsx renderer-json stringify 35fdbb3273a5ca9ee94e": [
+    307
+  ],
+  "src/ui/features/references/chips/PeekDiscussion.tsx renderer-json stringify beb97a93dee8e1f5b83e": [
+    331
+  ],
+  "src/ui/features/references/chips/ReferencePeek.tsx renderer-json stringify 9c36a2a91ea2970e4203": [
+    76
+  ],
+  "src/ui/features/references/chips/agentPeekDrafts.ts renderer-json stringify 54218866642b179ae80a": [
+    36
+  ],
+  "src/ui/features/references/chips/kindChips.tsx renderer-json stringify bbf6b22f535f6ccc1c46": [
+    507
+  ],
+  "src/ui/features/references/chips/kindChips.tsx renderer-json stringify be4362bf0920b42eab7d": [
+    886
+  ],
+  "src/ui/features/references/chips/peekCards.tsx renderer-json stringify bffa45766506c624ffe2": [
+    129
+  ],
+  "src/ui/features/references/chips/peekMessageContent.ts renderer-json parse 2b26e6fb445f0b16576d": [
+    14
+  ],
+  "src/ui/features/references/chips/referenceData.ts renderer-json stringify 88f693e70266e98b9fe0": [
+    101
+  ],
+  "src/ui/features/references/chips/referenceLoaders.ts renderer-json stringify e37243fdcb8fe1b36299": [
+    143
+  ],
+  "src/ui/features/sessionBrief/egregoreBrief.ts renderer-json stringify cfb6e8bca195ec12c685": [
+    572
+  ],
+  "src/ui/scaffolds/shell/operatorSessionSelection.ts renderer-json stringify df590de5b26c45c92be2": [
+    13
+  ],
+  "src/ui/terminal/TerminalPane.tsx renderer-json stringify 89490f3d231087279f49": [
+    35
+  ],
+  "src/ui/terminal/localShell.ts renderer-json parse a54133df893eff4b3666": [
+    75
+  ],
+  "src/ui/workbench/chrome/AppHeader.tsx renderer-json stringify 472f1199a1dfe51bb45f": [
+    295
+  ],
+  "src/ui/workbench/chrome/MobileHeader.tsx renderer-json stringify 00f25d37728663879598": [
+    150
+  ],
+  "src/ui/workbench/contracts/conformanceGate.ts renderer-json stringify 13db7e3f13e8e86ab098": [
+    260
+  ],
+  "src/ui/workbench/contracts/conformanceGate.ts renderer-json stringify 243c530500cc57afe379": [
+    371
+  ],
+  "src/ui/workbench/contracts/conformanceGate.ts renderer-json stringify 46abe832fc95d056ae8e": [
+    259
+  ],
+  "src/ui/workbench/contracts/conformanceGate.ts renderer-json stringify 4a02d0a612d1846139a4": [
+    279
+  ],
+  "src/ui/workbench/contracts/conformanceGate.ts renderer-json stringify 782e4313a00598956880": [
+    329,
+    330
+  ],
+  "src/ui/workbench/contracts/conformanceGate.ts renderer-json stringify b414f18d61abfc2ad747": [
+    301
+  ],
+  "src/ui/workbench/contracts/conformanceGate.ts renderer-json stringify b999629dacafa5854d7a": [
+    238
+  ],
+  "src/ui/workbench/contracts/conformanceGate.ts renderer-json stringify f961f4bfc3fb98c16889": [
+    299
+  ],
+  "src/ui/workbench/contracts/scaffoldAssociations.ts renderer-json stringify cbf300ab71c66102bbee": [
+    103
+  ],
+  "src/ui/workbench/contracts/surfaceInstanceState.ts renderer-json parse 9a70ad265a8f2608bcae": [
+    40
+  ],
+  "src/ui/workbench/contracts/surfaceInstanceState.ts renderer-json stringify 9295e1d3fcf854b1345f": [
+    33
+  ],
+  "src/ui/workbench/protocol/chatPaneBinding.ts renderer-json stringify 0a01801f4c7292b1ea18": [
+    618
+  ],
+  "src/ui/workbench/protocol/chatPaneBinding.ts renderer-json stringify d6dfad7d2d0de81d3c0b": [
+    622
+  ],
+  "src/ui/workbench/protocol/chatPaneBinding.ts renderer-json stringify f93a72f87cbaaea82483": [
+    224,
+    227,
+    229,
+    231
+  ],
+  "src/ui/workbench/protocol/surfaceOpenInputContract.ts renderer-json stringify 1355d110767a921dc2de": [
+    191
+  ],
+  "src/ui/workbench/protocol/surfaceOpenInputContract.ts renderer-json stringify ab98dcc5f3411fcfcf94": [
+    187
+  ],
+  "src/ui/workbench/protocol/surfaceOpenInputContract.ts renderer-json stringify abf1bf1234664564b68a": [
+    187
+  ],
+  "src/ui/workbench/routing/viewActivation.ts renderer-json parse c8f2ca1eb6689ade9d6c": [
+    322
+  ],
+  "src/ui/workbench/routing/viewActivation.ts renderer-json stringify b6ddc0b500be718df3e2": [
+    344
+  ],
+  "src/ui/workbench/windows/tabTransfer.ts renderer-json parse fd6fb9be40e79f69710e": [
+    52
+  ],
+  "src/ui/workbench/windows/tabTransfer.ts renderer-json stringify 3d27088e683e1b2ce21f": [
+    52
+  ],
+  "src/ui/workbench/windows/useOsWindowHost.ts renderer-json parse 4353caaf940c705081ea": [
+    53
+  ],
+  "src/ui/workbench/windows/useOsWindowHost.ts renderer-json stringify 4e0ac168806da3f1fd9b": [
+    53
+  ]
+}

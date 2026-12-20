@@ -1,6 +1,8 @@
 // lens.nexus — the plugin UI entry (contract §2: one default export, one
 // activate(ctx); the manifest declares EXISTENCE, this module binds
 // BEHAVIOR).
+import { lazy, Suspense, type ComponentType } from "react";
+import type { SurfaceRenderProps } from "./plugin-api";
 import { inspectGestureDetail, mainInspectLane } from "./inspectGesture";
 import "./nexus.css";
 import "./nexusOverview.css";
@@ -54,12 +56,8 @@ import {
 import { makeConversationHeaderRightControls } from "./components/ChannelMembersHeader";
 import { connectBannerSilenceBackend } from "./bannerSilence";
 import { makeFramedConversation } from "./laneHeader";
-import { makeArchivedThreadsPage } from "./components/ArchivedThreadsPage";
 import { makeConversationHeader } from "./conversationHeader";
-import { makeDashboard, makeNexusSettings } from "./components/Dashboard";
 import { makeNexusUsageStrip } from "./components/NexusUsageStrip";
-import { makeNexusPane } from "./components/NexusPane";
-import { makeNexusContextPane } from "./components/NexusContextPane";
 import { makeRailSection } from "./components/RailSection";
 import { conversationTitle, NexusUi } from "./runtime";
 import { normalizeNexusChatBindingTarget } from "./exactAgentSideChat";
@@ -72,6 +70,19 @@ import { channelPeekRuntime } from "./nexusChannelPeek";
 import { createWaitingRequestSource } from "./waitingRequests";
 import { createAgentHealthSource } from "./agentHealth";
 import { createPaletteItemSource } from "./paletteItems";
+
+// Create one lazy component per binding, never per render. Chat, rail and
+// subscriptions should not fetch the dashboard or unopened auxiliary panes.
+function deferredSurface(load: () => Promise<ComponentType<SurfaceRenderProps>>) {
+  const Surface = lazy(async () => ({ default: await load() }));
+  return function DeferredSurface(props: SurfaceRenderProps) {
+    return (
+      <Suspense fallback={<div role="status" className="nx-banner">Loading…</div>}>
+        <Surface {...props} />
+      </Suspense>
+    );
+  };
+}
 
 let unregisterTerminalProvider: (() => void) | null = null;
 let unregisterBriefLane: (() => void) | null = null;
@@ -370,9 +381,15 @@ const plugin: LensPlugin = {
       },
     );
 
-    ctx.surfaces.bind("nexus", makeDashboard(ui));
-    ctx.surfaces.bind("nexus-settings", makeNexusSettings(ui));
-    ctx.surfaces.bind("nexus-archived-threads", makeArchivedThreadsPage(ui));
+    ctx.surfaces.bind("nexus", deferredSurface(
+      async () => (await import("./components/Dashboard")).makeDashboard(ui),
+    ));
+    ctx.surfaces.bind("nexus-settings", deferredSurface(
+      async () => (await import("./components/Dashboard")).makeNexusSettings(ui),
+    ));
+    ctx.surfaces.bind("nexus-archived-threads", deferredSurface(
+      async () => (await import("./components/ArchivedThreadsPage")).makeArchivedThreadsPage(ui),
+    ));
     // The surface frame draws the lane's/channel's own header items in every
     // placement (laneHeader.tsx); the lane flips in place to its terminal.
     const channelMembers = makeConversationHeaderRightControls(ui);
@@ -383,8 +400,12 @@ const plugin: LensPlugin = {
     });
     ctx.surfaces.bind("nexus-agent-brief", makeAgentBriefSurface(ui));
     ctx.surfaces.bind("nexus-thread-brief", makeThreadBriefSurface(ui));
-    ctx.surfaces.bind("nexus-pane", makeNexusPane(ui));
-    ctx.surfaces.bind("nexus-context", makeNexusContextPane(ui));
+    ctx.surfaces.bind("nexus-pane", deferredSurface(
+      async () => (await import("./components/NexusPane")).makeNexusPane(ui),
+    ));
+    ctx.surfaces.bind("nexus-context", deferredSurface(
+      async () => (await import("./components/NexusContextPane")).makeNexusContextPane(ui),
+    ));
     ctx.rail.bind("nexus-section", makeRailSection(ui));
     ctx.rail.bind("nexus-usage-strip", makeNexusUsageStrip(ui));
     ctx.commands.bind("open-dashboard", () => ctx.nav.openSurface("nexus"));

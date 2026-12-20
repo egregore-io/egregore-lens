@@ -754,3 +754,34 @@ Every producer-emitted renderable item (`user_input` via `clientMessageId`, assi
 - **Read-only command denylist:** Harness commands whose information Lens already surfaces natively (`/usage`, `/status`, `/context`, `/cost`, etc.) are filtered out of the composer `/` catalog (`HIDDEN_READONLY_COMMANDS`) so the menu exposes actionable commands, skills, and custom commands.
 - **Bare `/compact` folding boundary:** `foldBareCompactBubbles` folds a bare `/compact` operator bubble only into an immediately following, affirmatively-matched manual compaction row (`compaction.trigger === "manual"`) within the same gap-free window, carrying any `gapBefore` unread-history divider onto the compaction row. Folding never crosses an unread gap, never absorbs `trigger: "auto"` or unlabelled compactions, never invents `trigger: "manual"` from adjacency alone, and never folds `/compact <note>` bubbles.
 - **Request-witness correlation:** When a manual compaction episode carries a producer `clientMessageId` request witness (parsed from `clientMessageId` / `client_message_id` / `requestId` / `request_id` on live `observe.py` events or saved recording hooks and preserved across `started -> ended` merges), folding requires an exact `clientMessageId` match with the bare `/compact` bubble. A mismatched witness or an unwitnessed `/compact` bubble before a witnessed manual compaction keeps both rows visible so an adjacent manual compaction started from another console cannot absorb an unrelated `/compact` request. When the producer does not emit a compaction request witness, adjacent affirmative manual folding applies within the gap-free window.
+
+## Retired live row placement (T-1891)
+
+When a heuristic retires a live overlay, retain its ID and the next surviving
+canonical row ID in that session for up to one row window of hints. If the
+same live row returns alone, prefer its previous slot before that neighbour.
+Canonical order and fresh explicit observations take precedence. A hint
+cannot restore content or establish delivery. Drop hints on ledger change,
+session eviction and viewer or source replacement.
+
+## Index-only placement (T-1891)
+
+A native position can carry an index without a timestamp. For placement
+against live replies, use the positive native timestamp when available,
+then the row’s positive `when`. Keep native index ordering between prompts
+and shared PACT coordinates between saved rows.
+
+### Reconnect occurrence matching (T-1891)
+
+When a live row arrives during a transcript read, the projection uses the same
+occurrence identifier for indexing, matching and detecting ambiguous matches.
+An explicit `occurrenceId` takes precedence. If absent, a scoped
+`nexus-occurrence:v1:<id>` in `messageId` supplies that identifier. Preserve
+both source records. Render a single reply for a unique compatible match within
+the same lane and kind. Equal text alone never proves a match.
+
+A settled assistant reply may arrive with only its stable producer ID before
+the recording supplies an occurrence. Project one reply only if that producer
+is unique on both sides within the same lane and kind, both timestamps are
+positive and identical, the nonblank bodies match byte for byte and known
+turn IDs agree. A live occurrence peer takes precedence over this fallback.

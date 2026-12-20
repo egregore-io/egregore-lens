@@ -415,6 +415,7 @@ export function activateSurfaceInTree(
 ): TileNode {
   if (node.type === "leaf") {
     if (!leafHasSurface(node, surfaceId)) return node;
+    if (node.surfaceId === surfaceId) return node;
     return { ...node, surfaceId };
   }
   const next0 = activateSurfaceInTree(node.children[0], surfaceId);
@@ -2520,8 +2521,17 @@ export function focusSurface(
 ): WorkbenchLayoutState {
   const regionId = findSurfaceRegion(state, surfaceId);
   if (!regionId) return state;
-  const region = cloneRegion(state.regions[regionId]);
-  const tree = region.tree ? activateSurfaceInTree(region.tree, surfaceId) : region.tree;
+  const currentRegion = state.regions[regionId];
+  const tree = currentRegion.tree ? activateSurfaceInTree(currentRegion.tree, surfaceId) : currentRegion.tree;
+  if (
+    tree === currentRegion.tree &&
+    currentRegion.activeSurfaceId === surfaceId &&
+    state.activeRegionId === regionId &&
+    state.activeSurfaceId === surfaceId
+  ) {
+    return state;
+  }
+  const region = cloneRegion(currentRegion);
   const next = withRegion(state, regionId, { ...region, tree, activeSurfaceId: surfaceId });
   return { ...next, activeRegionId: regionId, activeSurfaceId: surfaceId };
 }

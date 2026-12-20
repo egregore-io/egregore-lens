@@ -177,15 +177,18 @@ export function measureRenderedVirtualRows(
   rows: Iterable<HTMLElement>,
   resizeItem: (index: number, size: number) => void,
 ): number {
-  let measured = 0;
+  // Batch all geometry reads before committing virtualizer writes (zero read-write thrash).
+  const batch: Array<{ index: number; size: number }> = [];
   for (const row of rows) {
     const index = Number(row.dataset.index);
     const size = row.getBoundingClientRect().height;
     if (!Number.isInteger(index) || index < 0 || !Number.isFinite(size) || size <= 0) {
       continue;
     }
-    resizeItem(index, size);
-    measured += 1;
+    batch.push({ index, size });
   }
-  return measured;
+  for (const item of batch) {
+    resizeItem(item.index, item.size);
+  }
+  return batch.length;
 }

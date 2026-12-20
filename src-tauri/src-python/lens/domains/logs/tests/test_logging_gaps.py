@@ -51,7 +51,9 @@ def test_emit_lens_nexus_event_posts_to_gateway_without_touching_logs_db(tmp_pat
             raise urllib_error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
         return _FakeResp()
 
-    def fake_token(home: Path, *, force_refresh: bool = False) -> str:  # noqa: ARG001
+    def fake_token(
+        home: Path, *, force_refresh: bool = False, denied_token: str | None = None
+    ) -> str:  # noqa: ARG001
         return tokens[1] if force_refresh else tokens[0]
 
     with (
@@ -382,3 +384,248 @@ def test_bridge_invoke_error_populates_structured_error_and_component(tmp_path: 
     assert isinstance(ev.get("error"), dict)
     assert ev["error"]["kind"] == "RuntimeError"
     assert "synthetic boom" in ev["error"]["message"]
+
+
+def test_fetch_local_operator_token_parses_real_ipc_response_and_caches_until_rotation(
+    tmp_path: Path,
+) -> None:
+    """Real AF_UNIX DaemonIpcResponse ({version:1, requestId, result, error:null}, no 'ok' field)
+    must cache the token across repeated calls and only re-fetch when daemonBootId rotates or
+    force_refresh=True.
+    """
+    import socket as _socket
+    import struct as _struct
+    import threading as _threading
+
+    from lens import trace_context
+
+    sock_path = tmp_path / "daemon-ipc.sock"
+    endpoint_path = tmp_path / "daemon-ipc-endpoint.json"
+    state = {
+        "boot_id": "boot-1",
+        "token": "nx_op_tok_boot1",
+        "calls": 0,
+        "stop": False,
+        "mode": "ok",
+    }
+
+    def _write_endpoint(boot_id: str) -> None:
+        endpoint_path.write_text(
+            json.dumps({"version": 1, "path": str(sock_path), "token": "ipc_secret", "daemonBootId": boot_id}),
+            encoding="utf-8",
+        )
+
+    _write_endpoint("boot-1")
+
+    server = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    server.bind(str(sock_path))
+    server.listen(8)
+    server.settimeout(0.05)
+
+    def _serve() -> None:
+        while not state["stop"]:
+            try:
+                conn, _ = server.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with conn:
+                conn.settimeout(1.0)
+                hdr = conn.recv(4)
+                if len(hdr) < 4:
+                    continue
+                (n,) = _struct.unpack(">I", hdr)
+                buf = b""
+                while len(buf) < n:
+                    chunk = conn.recv(n - len(buf))
+                    if not chunk:
+                        break
+                    buf += chunk
+                req = json.loads(buf.decode("utf-8"))
+                state["calls"] += 1
+                assert req["call"] == {
+                    "mode": "query",
+                    "method": "local.operator.token",
+                    "params": None,
+                }
+                # Exact DaemonIpcResponse wire contract: NO top-level "ok" key!
+                if state["mode"] == "bad_length":
+                    conn.sendall(_struct.pack(">I", 0))
+                    continue
+                if state["mode"] == "non_object_result":
+                    resp = {
+                        "version": 1,
+                        "requestId": req["requestId"],
+                        "result": "not-an-object",
+                        "error": None,
+                    }
+                elif state["mode"] == "empty_token":
+                    resp = {
+                        "version": 1,
+                        "requestId": req["requestId"],
+                        "result": {"token": "   ", "daemonBootId": state["boot_id"]},
+                        "error": None,
+                    }
+                else:
+                    resp = {
+                        "version": 1,
+                        "requestId": req["requestId"],
+                        "result": {
+                            "token": state["token"],
+                            "daemonBootId": state["boot_id"],
+                            "name": "lens",
+                            "project": "default",
+                        },
+                        "error": None,
+                    }
+                raw = json.dumps(resp).encode("utf-8")
+                conn.sendall(_struct.pack(">I", len(raw)) + raw)
+
+    thread = _threading.Thread(target=_serve, daemon=True)
+    thread.start()
+    try:
+        with trace_context._TOKEN_CACHE_LOCK:
+            trace_context._OPERATOR_TOKEN_CACHE.pop(str(tmp_path), None)
+
+        # 10 consecutive fetches under the same daemonBootId MUST make only 1 IPC call.
+        for _ in range(10):
+            assert trace_context._fetch_local_operator_token(tmp_path) == "nx_op_tok_boot1"
+        assert state["calls"] == 1
+
+        # Rotating daemonBootId triggers exactly 1 new IPC fetch and caches the new token.
+        state["boot_id"] = "boot-2"
+        state["token"] = "nx_op_tok_boot2"
+        _write_endpoint("boot-2")
+        for _ in range(5):
+            assert trace_context._fetch_local_operator_token(tmp_path) == "nx_op_tok_boot2"
+        assert state["calls"] == 2
+
+        # Explicit force_refresh (e.g. on 401) triggers 1 refresh and updates cache.
+        state["token"] = "nx_op_tok_boot2_rotated"
+        assert (
+            trace_context._fetch_local_operator_token(tmp_path, force_refresh=True)
+            == "nx_op_tok_boot2_rotated"
+        )
+        assert state["calls"] == 3
+        assert trace_context._fetch_local_operator_token(tmp_path) == "nx_op_tok_boot2_rotated"
+        assert state["calls"] == 3
+
+        # Malformed forced refresh (bad_length, non_object_result, empty_token) MUST evict
+        # the denied/stale cache entry so the next ordinary lookup re-fetches from the daemon.
+        for bad_mode, next_tok in (
+            ("bad_length", "nx_op_recovered_1"),
+            ("non_object_result", "nx_op_recovered_2"),
+            ("empty_token", "nx_op_recovered_3"),
+        ):
+            state["mode"] = bad_mode
+            assert (
+                trace_context._fetch_local_operator_token(tmp_path, force_refresh=True)
+                is None
+            )
+            state["mode"] = "ok"
+            state["token"] = next_tok
+            assert trace_context._fetch_local_operator_token(tmp_path) == next_tok
+
+        # A late forced refresh carrying an older denied_token MUST NOT evict a newer cached token
+        # and returns the newer cached token immediately without an IPC round-trip.
+        calls_before = state["calls"]
+        assert (
+            trace_context._fetch_local_operator_token(
+                tmp_path, force_refresh=True, denied_token="nx_op_stale_old"
+            )
+            == "nx_op_recovered_3"
+        )
+        assert state["calls"] == calls_before
+        assert trace_context._fetch_local_operator_token(tmp_path) == "nx_op_recovered_3"
+        assert state["calls"] == calls_before
+    finally:
+        state["stop"] = True
+        thread.join(timeout=2.0)
+        server.close()
+        with trace_context._TOKEN_CACHE_LOCK:
+            trace_context._OPERATOR_TOKEN_CACHE.pop(str(tmp_path), None)
+
+
+def test_deliver_records_401_interleaving_preserves_newer_cached_token_and_handles_none_first_lookup(
+    tmp_path: Path,
+) -> None:
+    """Interleaving via _deliver_records_to_nexus:
+    1. Thread A gets 401 with stale token while Thread B concurrently caches a newer token ->
+       Thread A passes denied_token=op_token, reuses newer token without evicting it, and succeeds.
+    2. First lookup returns None -> 401 -> concurrent thread caches a fresh token ->
+       _deliver_records_to_nexus reuses it without evicting it and succeeds.
+    """
+    from lens import trace_context
+
+    cache_key = str(tmp_path)
+    sent_tokens: list[str | None] = []
+
+    class _OkResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    # Case 1: stale token hits 401; during the 401, another thread populates a newer token in cache.
+    with trace_context._TOKEN_CACHE_LOCK:
+        trace_context._OPERATOR_TOKEN_CACHE[cache_key] = ("boot-1", "nx_op_stale")
+
+    endpoint_path = tmp_path / "daemon-ipc-endpoint.json"
+    endpoint_path.write_text(
+        json.dumps({"version": 1, "path": str(tmp_path / "missing.sock"), "token": "ipc", "daemonBootId": "boot-1"}),
+        encoding="utf-8",
+    )
+
+    def fake_open_case1(req, timeout=1.5):  # noqa: ARG001
+        tok = {k.lower(): v for k, v in req.header_items()}.get("x-nexus-operator-token")
+        sent_tokens.append(tok)
+        if tok == "nx_op_stale":
+            # Concurrent thread refreshes cache to nx_op_newer before our 401 handler runs!
+            with trace_context._TOKEN_CACHE_LOCK:
+                trace_context._OPERATOR_TOKEN_CACHE[cache_key] = ("boot-1", "nx_op_newer")
+            raise urllib_error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+        return _OkResp()
+
+    try:
+        with patch("lens.trace_context._NO_PROXY_OPENER.open", side_effect=fake_open_case1):
+            trace_context._deliver_records_to_nexus(
+                tmp_path,
+                [{"event": "test.case1"}],
+                gateway_url="http://127.0.0.1:4100",
+            )
+        assert sent_tokens == ["nx_op_stale", "nx_op_newer"]
+        with trace_context._TOKEN_CACHE_LOCK:
+            assert trace_context._OPERATOR_TOKEN_CACHE[cache_key] == ("boot-1", "nx_op_newer")
+
+        # Case 2: first lookup returns None (e.g. cache empty & socket unreachable), POST hits 401,
+        # concurrent thread populates cache with nx_op_concurrent -> retry uses it without evicting!
+        sent_tokens.clear()
+        with trace_context._TOKEN_CACHE_LOCK:
+            trace_context._OPERATOR_TOKEN_CACHE.pop(cache_key, None)
+
+        def fake_open_case2(req, timeout=1.5):  # noqa: ARG001
+            tok = {k.lower(): v for k, v in req.header_items()}.get("x-nexus-operator-token")
+            sent_tokens.append(tok)
+            if tok is None:
+                with trace_context._TOKEN_CACHE_LOCK:
+                    trace_context._OPERATOR_TOKEN_CACHE[cache_key] = ("boot-1", "nx_op_concurrent")
+                raise urllib_error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+            return _OkResp()
+
+        with patch("lens.trace_context._NO_PROXY_OPENER.open", side_effect=fake_open_case2):
+            trace_context._deliver_records_to_nexus(
+                tmp_path,
+                [{"event": "test.case2"}],
+                gateway_url="http://127.0.0.1:4100",
+            )
+        assert sent_tokens == [None, "nx_op_concurrent"]
+        with trace_context._TOKEN_CACHE_LOCK:
+            assert trace_context._OPERATOR_TOKEN_CACHE[cache_key] == ("boot-1", "nx_op_concurrent")
+    finally:
+        with trace_context._TOKEN_CACHE_LOCK:
+            trace_context._OPERATOR_TOKEN_CACHE.pop(cache_key, None)
+

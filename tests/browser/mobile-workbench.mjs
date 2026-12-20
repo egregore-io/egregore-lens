@@ -1,13 +1,16 @@
 // Run: node tests/browser/mobile-workbench.mjs
 // Exercise the real /lens/ entry and runtime, never an installed desktop or Gateway.
 import assert from "node:assert/strict";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { createServer } from "vite";
+import { WebSocket, WebSocketServer } from "ws";
 import { auditPhoneLayout as audit } from "./phone-layout.mjs";
 import { replicaResult } from "../../electron/mobileReplica.cjs";
 import { editorFixture, checkLineComments } from "./phone-line-comments.mjs";
@@ -22,7 +25,10 @@ const probe = Number(process.env.LENS_PROBE_CALLS);
 const replicaProbe = process.env.LENS_PROBE_REPLICA === "1";
 const editor = process.env.LENS_PROBE_EDITOR === "1";
 const restoreHistory = process.env.LENS_PROBE_HISTORY === "1";
-const composerProbe = process.env.LENS_PROBE_COMPOSER === "1";
+const perfProbe = process.env.LENS_PROBE_PERF === "1";
+if (perfProbe) assert(release, "Perf checks require LENS_TEST_DIST pointing at production assets");
+const lastChatProbe = process.env.LENS_PROBE_LAST_CHAT === "1";
+const composerProbe = lastChatProbe || perfProbe || process.env.LENS_PROBE_COMPOSER === "1";
 const boardCacheProbe = process.env.LENS_PROBE_BOARD_CACHE === "1";
 const projectsProbe = process.env.LENS_PROBE_PROJECTS === "1";
 const boardProbe = projectsProbe || boardCacheProbe || process.env.LENS_PROBE_BOARD === "1";
@@ -224,9 +230,205 @@ async function interruptedStartup(origin) {
   }
 }
 
+const PERF_MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".wasm": "application/wasm",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+};
+
+function isLoopbackAddress(address) {
+  return address === "127.0.0.1" || address === "::ffff:127.0.0.1" || address === "::1";
+}
+
+function hasValidCookieToken(cookieHeader, name, expectedHex) {
+  if (typeof cookieHeader !== "string" || !cookieHeader) return false;
+  const expected = Buffer.from(expectedHex, "utf8");
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    if (part.slice(0, eq).trim() !== name) continue;
+    const actual = Buffer.from(part.slice(eq + 1).trim(), "utf8");
+    if (actual.length === expected.length && timingSafeEqual(actual, expected)) return true;
+  }
+  return false;
+}
+
+async function startPerfLoopbackHarness(distDir, attachSocket, faults) {
+  const distRoot = await realpath(resolve(distDir));
+  const nonce = randomBytes(16).toString("hex");
+  const cookieName = "lens_perf_ws";
+  const wss = new WebSocketServer({ noServer: true });
+  let expectedHost = "";
+  let expectedOrigin = "";
+
+  const httpServer = createHttpServer(async (req, res) => {
+    if (
+      !isLoopbackAddress(req.socket.remoteAddress ?? "") ||
+      req.headers.host !== expectedHost ||
+      !hasValidCookieToken(req.headers.cookie, cookieName, nonce)
+    ) {
+      res.writeHead(403, { Connection: "close" });
+      res.end("Forbidden");
+      return;
+    }
+    const pathname = new URL(req.url || "/", expectedOrigin).pathname;
+    if (pathname === "/__inspect/perf") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.method !== "GET" || !pathname.startsWith("/lens/")) {
+      res.writeHead(404);
+      res.end("Not found");
+      return;
+    }
+    let relPath;
+    try {
+      relPath = decodeURIComponent(pathname.slice(6) || "index.html");
+    } catch {
+      res.writeHead(400);
+      res.end("Bad request");
+      return;
+    }
+    const candidate = resolve(distRoot, relPath);
+    if (candidate !== distRoot && !candidate.startsWith(distRoot + sep)) {
+      res.writeHead(403);
+      res.end("Forbidden");
+      return;
+    }
+    try {
+      const real = await realpath(candidate);
+      if (real !== distRoot && !real.startsWith(distRoot + sep)) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      const body = await readFile(real);
+      const mime = PERF_MIME_TYPES[extname(real).toLowerCase()] ?? "application/octet-stream";
+      res.writeHead(200, { "Content-Type": mime, "Cache-Control": "no-store" });
+      res.end(body);
+    } catch {
+      res.writeHead(404);
+      res.end("Not found");
+    }
+  });
+
+  httpServer.on("upgrade", (req, sock, head) => {
+    if (
+      !isLoopbackAddress(req.socket.remoteAddress ?? "") ||
+      req.headers.host !== expectedHost ||
+      req.headers.origin !== expectedOrigin ||
+      !hasValidCookieToken(req.headers.cookie, cookieName, nonce)
+    ) {
+      sock.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      sock.destroy();
+      return;
+    }
+    const pathname = new URL(req.url || "/", expectedOrigin).pathname;
+    if (pathname !== "/lens/socket") {
+      faults.push("Unexpected socket: " + pathname);
+      sock.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+      sock.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, sock, head, rawWs => {
+      attachSocket({
+        send: data => rawWs.send(data),
+        close: opts => rawWs.close(opts?.code ?? 1000, opts?.reason ?? ""),
+        onMessage: fn => rawWs.on("message", buf => fn(buf.toString())),
+      });
+    });
+  });
+
+  const sockets = new Set();
+  httpServer.on("connection", sock => {
+    sockets.add(sock);
+    sock.on("close", () => sockets.delete(sock));
+  });
+
+  let closing;
+  const close = () => {
+    if (!closing) {
+      closing = (async () => {
+        for (const client of wss.clients) client.terminate();
+        for (const sock of sockets) sock.destroy();
+        await new Promise(resolveClose => wss.close(() => resolveClose()));
+        httpServer.closeAllConnections?.();
+        if (httpServer.listening) {
+          await new Promise(resolveClose => httpServer.close(() => resolveClose()));
+        }
+      })();
+    }
+    return closing;
+  };
+
+  try {
+    httpServer.listen(0, "127.0.0.1");
+    await once(httpServer, "listening");
+    const { port } = httpServer.address();
+    expectedHost = "127.0.0.1:" + port;
+    expectedOrigin = "http://" + expectedHost;
+
+    // Prove unauthenticated same-host loopback processes cannot attach.
+    await new Promise((resolveProbe, rejectProbe) => {
+      const probe = new WebSocket("ws://" + expectedHost + "/lens/socket", {
+        origin: expectedOrigin,
+        handshakeTimeout: 3000,
+      });
+      let settled = false;
+      const finish = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (err) rejectProbe(err);
+        else resolveProbe();
+      };
+      const timer = setTimeout(() => {
+        probe.terminate();
+        finish(new Error("Loopback WS negative probe timed out"));
+      }, 3000);
+      timer.unref?.();
+      probe.once("unexpected-response", (_req, res) => {
+        res.resume();
+        probe.terminate();
+        if (res.statusCode === 403) finish();
+        else finish(new Error("Expected 403 for unauthenticated loopback WS, got " + res.statusCode));
+      });
+      probe.once("open", () => {
+        probe.terminate();
+        finish(new Error("Unauthenticated loopback WS was accepted"));
+      });
+      probe.once("error", err => {
+        finish(err);
+      });
+    });
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
+  }
+
+  return {
+    origin: expectedOrigin,
+    cookie: { name: cookieName, value: nonce, url: expectedOrigin, httpOnly: true, sameSite: "Strict" },
+    close,
+  };
+}
+
 async function smoke(width, origin, profiles) {
   const context = await browser.newContext({
-    viewport: { width, height: 844 }, screen: boardProbe && !boardCacheProbe ? { width: 1280, height: 900 } : { width, height: 844 },
+    viewport: { width, height: 844 }, screen: perfProbe || (boardProbe && !boardCacheProbe) ? { width: 1280, height: 900 } : { width, height: 844 },
     hasTouch: true, isMobile: true,
   });
   const faults = [];
@@ -309,17 +511,9 @@ async function smoke(width, origin, profiles) {
     for (let i = 1; i < probe; i++) members.push({ ...members[0],
       agentId: "a_" + i, sessionId: "s_" + i, identity: "reader" + i, name: "Reader" + i });
   }
-  await context.route("**/*", route => {
-    const url = new URL(route.request().url());
-    if (url.origin === "https://guide.invalid") return route.fulfill({ contentType: "text/html", body: "<p>Guide content</p>" });
-    if (release && url.origin === origin && url.pathname.startsWith("/lens/")) {
-      return route.fulfill({ path: join(release, url.pathname.slice(6) || "index.html") });
-    }
-    if (url.origin === origin && route.request().method() === "GET") return route.continue();
-    if (url.origin === origin && url.pathname === "/__inspect/perf") return route.fulfill({ status: 204 });
-    faults.push("Unexpected HTTP request to " + url.origin);
-    return route.abort();
-  });
+  const stress = perfProbe ? await import("./renderer-perf.mjs") : null;
+  let perfHarness;
+  let pageOrigin = origin;
   const socketOrigin = origin.replace("http:", "ws:");
   let interrupted = false;
   let restored = false;
@@ -327,22 +521,34 @@ async function smoke(width, origin, profiles) {
   let socket;
   const budget = {};
   const deltas = [];
+  let restoring = false;
+  let readyWhileHeld = false;
+  let silentSocket;
+  let readyAt;
+  const heldChannels = [];
+  const restoreOrder = [];
   let holdReads = false;
   const held = [];
   let holdBoard = false;
   const heldBoard = [];
   let broken;
   let recovered = 0;
-  await context.routeWebSocket(/.*/, ws => {
-    // Vite's development client: leave its mocked connection idle.
-    if (ws.url().startsWith(socketOrigin + "/lens/?")) return;
-    if (ws.url() !== socketOrigin + "/lens/socket") {
-      faults.push("Unexpected socket: " + new URL(ws.url()).pathname);
-      return ws.close();
-    }
+  let dropBinding = false;
+  const stages = [];
+  const attachSocket = ws => {
     socket = ws;
     ws.onMessage(data => {
       const frame = JSON.parse(data);
+      if (ws === silentSocket) return;
+      if (lastChatProbe && frame.bootStage) stages.push(frame.bootStage);
+      if (dropBinding && frame.command === "plugins.interop_bind_frontend") {
+        dropBinding = false;
+        return;
+      }
+      if (restoring && frame.bootStage === "rpc_ready") {
+        readyAt = Date.now();
+        readyWhileHeld = true;
+      }
       if (frame.type === "ping") return ws.send(JSON.stringify({
         type: "pong", cacheKey: frame.replica === 1 ? "1".repeat(64) : undefined,
       }));
@@ -369,12 +575,16 @@ async function smoke(width, origin, profiles) {
         restored = true;
       }
       commands.add(frame.command);
-      const value = replicaProbe && frame.command === "nexus.observe_tail" && frame.args.sessionId === "s_lake"
+      const value = stress ? stress.reply(frame, replies) : replicaProbe && frame.command === "nexus.observe_tail" && frame.args.sessionId === "s_lake"
         ? { live: true, turnActive: false, events: [{ id: "lake", role: "agent", text: "Lake's saved page", when: 1 }] }
         : replies[frame.command] ?? { ok: true };
       const result = replicaResult(budget, frame, { type: "result", id: frame.id, envelope: { __lensInvokeResult: true, value } });
       if (result.replica?.ops) deltas.push(frame.command);
       const respond = () => ws.send(JSON.stringify(result));
+      if (restoring && frame.command === "lanes.subscribe") {
+        restoreOrder.push(frame.args.lane);
+        if (frame.args.lane !== "lens.nexus/transcripts") return heldChannels.push(respond);
+      }
       if (holdBoard && frame.command === "projects.action_items_list") heldBoard.push({ result, respond });
       else if (holdReads && ["nexus.members", "nexus.session_transcript", "nexus.observe_tail"].includes(frame.command)) held.push(respond);
       else respond();
@@ -382,15 +592,44 @@ async function smoke(width, origin, profiles) {
         const emit = payload => ws.send(JSON.stringify({ type: "event", event: "nexus:terminal",
           payload: { attachId: "fixture-attachment", ...payload } }));
         emit({ seq: 1, kind: "resize", cols: 140, rows: 50 });
+        if (stress) return stress.burst(emit);
         emit({ seq: 2, kind: "output", chunk: btoa("Viewer sample " + "x".repeat(115)) });
       }
     });
-  });
-  const page = await context.newPage();
-  page.setDefaultTimeout(5000);
-  page.on("pageerror", e => faults.push(e.message));
+  };
   try {
-    await page.goto(origin + "/lens/", { waitUntil: "domcontentloaded" });
+    if (perfProbe) {
+      perfHarness = await startPerfLoopbackHarness(release, attachSocket, faults);
+      pageOrigin = perfHarness.origin;
+      await context.addCookies([perfHarness.cookie]);
+    }
+    await context.route("**/*", route => {
+      const url = new URL(route.request().url());
+      if (url.origin === "https://guide.invalid") return route.fulfill({ contentType: "text/html", body: "<p>Guide content</p>" });
+      if (perfHarness && url.origin === pageOrigin) return route.continue();
+      if (release && url.origin === origin && url.pathname.startsWith("/lens/")) {
+        return route.fulfill({ path: join(release, url.pathname.slice(6) || "index.html") });
+      }
+      if (url.origin === origin && route.request().method() === "GET") return route.continue();
+      if (url.origin === origin && url.pathname === "/__inspect/perf") return route.fulfill({ status: 204 });
+      faults.push("Unexpected HTTP request to " + url.origin);
+      return route.abort();
+    });
+    if (!perfHarness) {
+      await context.routeWebSocket(/.*/, ws => {
+        // Vite's development client: leave its mocked connection idle.
+        if (ws.url().startsWith(socketOrigin + "/lens/?")) return;
+        if (ws.url() !== socketOrigin + "/lens/socket") {
+          faults.push("Unexpected socket: " + new URL(ws.url()).pathname);
+          return ws.close();
+        }
+        attachSocket(ws);
+      });
+    }
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    page.on("pageerror", e => faults.push(e.message));
+    await page.goto(pageOrigin + "/lens/", { waitUntil: "domcontentloaded" });
     const nav = page.getByRole("navigation", { name: "Workspace" });
     await nav.waitFor({ timeout: 30000 });
     assert.deepEqual(await nav.getByRole("button").allTextContents(), ["Chats", "Board", "Projects", "More"]);
@@ -457,6 +696,11 @@ async function smoke(width, origin, profiles) {
       node => Promise.all(node.getAnimations().map(animation => animation.finished)));
     if (probe) await chats.scrollIntoViewIfNeeded();
     await onScreen(chats, "Initial roster");
+    if (stress) {
+      await stress.run({ page, nav, counts });
+      assert.deepEqual(faults, []);
+      return;
+    }
     if (replicaProbe) {
       const { checkWarmSwitch } = await import("./phone-warm-switch.mjs");
       await checkWarmSwitch({ page, nav, commands, counts, deltas, hold: () => { holdReads = true; } });
@@ -471,6 +715,37 @@ async function smoke(width, origin, profiles) {
       await chats.tap();
       await chats.waitFor({ state: "hidden" });
       await page.locator(".nx-main:visible").getByText("Latest submission", { exact: true }).waitFor();
+      if (process.env.LENS_PROBE_RESTORE === "1") {
+        restoring = true;
+        const before = socket;
+        let wakeAt;
+        if (process.env.LENS_PROBE_STALE === "1") {
+          silentSocket = before;
+          await page.waitForTimeout(1300);
+          wakeAt = Date.now();
+          await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        } else {
+          await socket.close({ code: 1011, reason: "isolated reconnect" });
+        }
+        const deadline = Date.now() + 6000;
+        while ((!readyWhileHeld || !heldChannels.length) && Date.now() < deadline) {
+          await page.waitForTimeout(50);
+        }
+        assert.notEqual(socket, before);
+        if (wakeAt) {
+          console.log(width, "isolated wake to rpc_ready ms", readyAt - wakeAt);
+          assert(readyAt - wakeAt < 1000);
+        }
+        assert.equal(restoreOrder[0], "lens.nexus/transcripts");
+        assert(readyWhileHeld && heldChannels.length > 0 && heldChannels.length <= 4);
+        restoring = false;
+        for (const reply of heldChannels) reply();
+        await page.waitForTimeout(400);
+        await page.locator(".nx-main:visible").getByText("Latest submission", { exact: true }).waitFor();
+        assert.equal(counts["nexus.prompt"] ?? 0, 0);
+        console.log(width, "chat ready before", heldChannels.length, "background acknowledgements");
+        return;
+      }
       await nav.getByRole("button", { name: "Projects", exact: true }).tap();
       await nav.locator('button[aria-current="page"]').filter({ hasText: "Projects" }).waitFor();
       await nav.getByRole("button", { name: "More", exact: true }).tap();
@@ -500,6 +775,27 @@ async function smoke(width, origin, profiles) {
       await chats.tap();
       await chats.waitFor({ state: "hidden" });
       await page.locator(".nx-main:visible").getByText("Latest submission", { exact: true }).waitFor();
+      if (lastChatProbe) {
+        const composer = page.locator(".lens-composer-input:visible");
+        await composer.waitFor();
+        await page.waitForLoadState("networkidle");
+        const activations = counts["plugins.interop_activate"];
+        stages.length = 0;
+        dropBinding = true;
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await nav.waitFor();
+        await page.getByRole("status").filter({ hasText: "Opening Nexus" }).first().waitFor();
+        await composer.waitFor({ timeout: 10000 });
+        await page.locator(".nx-main:visible").getByText("Latest submission", { exact: true }).waitFor();
+        assert.equal(dropBinding, false);
+        assert.equal(counts["plugins.interop_activate"], activations + 1);
+        assert.deepEqual(stages.filter(s => ["chat_surface_mounted", "first_transcript_rows"].includes(s)),
+          ["chat_surface_mounted", "first_transcript_rows"]);
+        assert.equal(counts["nexus.prompt"] ?? 0, 0);
+        assert.deepEqual(faults, []);
+        console.log("Restored chat after a lost binding reply without switching tabs");
+        return;
+      }
       await checkComposer(page);
       assert.equal(counts["nexus.terminal_input"] ?? 0, 0);
       assert.equal(counts["nexus.terminal_resize"] ?? 0, 0);
@@ -612,11 +908,18 @@ async function smoke(width, origin, profiles) {
     assert.deepEqual(faults, []);
     console.log("Mobile workbench passed:", width);
   } catch (error) {
-    console.error({ width, faults: faults.slice(0, 6), commands: [...commands],
-      visible: (await page.locator("body").innerText()).slice(0, 900) });
+    const activePage = context.pages()[0];
+    const visible = activePage
+      ? (await activePage.locator("body").innerText().catch(() => "")).slice(0, 900)
+      : "";
+    console.error({ width, faults: faults.slice(0, 6), commands: [...commands], visible });
     throw error;
   } finally {
-    await context.close();
+    try {
+      await context.close();
+    } finally {
+      await perfHarness?.close();
+    }
   }
 }
 

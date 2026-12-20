@@ -55,3 +55,39 @@ it("distinguishes a short fast flick from jitter and slow movement", () => {
   expect(isPhoneFlick(40, 300)).toBe(false);
   expect(isPhoneFlick(-40, 32)).toBe(false);
 });
+
+it("traps Tab and Shift+Tab focus inside the sheet and restores previous focus on close", () => {
+  const trigger = document.createElement("button");
+  trigger.textContent = "Outside trigger";
+  document.body.appendChild(trigger);
+  trigger.focus();
+  expect(document.activeElement).toBe(trigger);
+
+  const { unmount } = render(
+    <PhoneSheet label="Focus Trap" onClose={() => {}}>
+      <button type="button">Action 1</button>
+      <button type="button">Action 2</button>
+    </PhoneSheet>,
+  );
+
+  const dialog = screen.getByRole("dialog");
+  const closeBtn = screen.getByRole("button", { name: "Close" });
+  const action2 = screen.getByRole("button", { name: "Action 2" });
+
+  // Focus enters the dialog on mount.
+  expect(dialog.contains(document.activeElement)).toBe(true);
+
+  // Tab on the last focusable wraps to the first (Close).
+  action2.focus();
+  fireEvent.keyDown(dialog, { key: "Tab" });
+  expect(document.activeElement).toBe(closeBtn);
+
+  // Shift+Tab on the first focusable wraps to the last (Action 2).
+  fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(action2);
+
+  // Unmounting restores focus back to the original outside trigger.
+  unmount();
+  expect(document.activeElement).toBe(trigger);
+  trigger.remove();
+});

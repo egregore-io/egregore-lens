@@ -1,3 +1,4 @@
+import { forgetDraft } from "./draftRecovery";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import {
@@ -277,6 +278,7 @@ function installWindowCarrier(): void {
     release(surface) {
       const registry = nativeDrafts();
       for (const key of draftKeysOf(registry, surface)) {
+        forgetDraft("native:" + key);
         registry.seats.delete(key);
         const retained = registry.retained.get(key);
         registry.retained.delete(key);

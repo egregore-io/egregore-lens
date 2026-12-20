@@ -1,4 +1,5 @@
 export {
+  tracePhoneBoot,
   MOBILE_RETRY_BASE_MS,
   MOBILE_RETRY_CAP_MS,
   getMobileConnectionDetail,

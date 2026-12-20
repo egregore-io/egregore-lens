@@ -293,10 +293,13 @@ export async function createWtermGhosttyAdapter(
   // outside write/resize. Keep the private integration local to the adapter.
   const terminalInternal = terminal as unknown as Record<string, unknown>;
   let lastFontKey = "";
+  let lastFontCheckAt = 0;
+  const FONT_METRIC_CHECK_INTERVAL_MS = 500;
   const syncRowHeight = (): { charWidth: number; rowHeight: number } | null => {
     const cell = measureTerminalCell(host);
     if (!cell) return null;
     lastFontKey = fontMetricKey(host);
+    lastFontCheckAt = typeof performance !== "undefined" ? performance.now() : Date.now();
     terminalInternal["_charWidth"] = cell.charWidth;
     terminalInternal["_rowHeight"] = cell.rowHeight;
     const nextRowHeight = `${cell.rowHeight}px`;
@@ -328,8 +331,14 @@ export async function createWtermGhosttyAdapter(
   const render = terminal["_doRender"].bind(terminal);
   terminal["_doRender"] = () => {
     const rendered = guard(() => {
-      if (initialized && fontMetricKey(host) !== lastFontKey) {
-        syncRowHeight();
+      if (initialized) {
+        const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+        if (now - lastFontCheckAt >= FONT_METRIC_CHECK_INTERVAL_MS) {
+          lastFontCheckAt = now;
+          if (fontMetricKey(host) !== lastFontKey) {
+            syncRowHeight();
+          }
+        }
       }
       render();
       return true;
@@ -366,6 +375,7 @@ export async function createWtermGhosttyAdapter(
     if (!Number.isFinite(cols) || !Number.isFinite(rows) || cols <= 0 || rows <= 0) return;
     if (terminal.cols === cols && terminal.rows === rows) return;
     guard(() => {
+      lastFontCheckAt = 0;
       invalidateAll();
       resize(cols, rows);
       updatePaintPending();

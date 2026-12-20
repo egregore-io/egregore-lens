@@ -418,6 +418,36 @@ const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
   },
 };
 
+const PLAIN_TEXT_MARKDOWN_OR_REF_SPECIAL_RE = /[*_`#[\]<>~|!\\/@:$=&^]/;
+const PLAIN_TEXT_REF_OR_LIST_OR_FILE_RE =
+  /(?:\b(?:[A-Z]{1,4}-\d+|https?:|www\.|[0-9a-f]{7,40})\b|[A-Za-z0-9_-]\.[A-Za-z0-9_-]|^\s*(?:[-+*>]|(?:\d+[.)]))\s| {2,}$)/m;
+
+function canRenderAsPlainStaticParagraph(
+  text: string,
+  mode: StreamdownMarkdownProps["mode"],
+  components: StreamdownMarkdownProps["components"],
+  documentPath: StreamdownMarkdownProps["documentPath"],
+  blockComponent: StreamdownMarkdownProps["BlockComponent"],
+  plugins: StreamdownMarkdownProps["plugins"],
+): boolean {
+  if (
+    (mode !== "static" && mode !== undefined) ||
+    components?.p ||
+    documentPath ||
+    blockComponent ||
+    plugins ||
+    !text ||
+    text.length > 16_384 ||
+    text.includes("\n")
+  ) {
+    return false;
+  }
+  return (
+    !PLAIN_TEXT_MARKDOWN_OR_REF_SPECIAL_RE.test(text) &&
+    !PLAIN_TEXT_REF_OR_LIST_OR_FILE_RE.test(text)
+  );
+}
+
 export default function StreamdownMarkdown({
   components,
   content,
@@ -432,6 +462,16 @@ export default function StreamdownMarkdown({
   workspaceRoot,
   webLinkTarget,
 }: StreamdownMarkdownProps) {
+  const deferredContent = useDeferredValue(content);
+  const effectiveContent = mode === "static" ? content : deferredContent;
+  const isPlainStaticParagraph = canRenderAsPlainStaticParagraph(
+    effectiveContent,
+    mode,
+    components,
+    documentPath,
+    BlockComponent,
+    plugins,
+  );
   const rehypePlugins = useMemo<RehypePlugins>(() => {
     if (relativeLinksAsText) {
       return htmlAsText ? PLAIN_LINKS_HTML_AS_TEXT_REHYPE : PLAIN_LINKS_REHYPE;
@@ -460,11 +500,12 @@ export default function StreamdownMarkdown({
     }),
     [documentPath, webLinkTarget],
   );
-  const deferredContent = useDeferredValue(content);
-  const effectiveContent = mode === "static" ? content : deferredContent;
   const markdownContent = useMemo(
-    () => linkifyBareLocalFilePaths(effectiveContent, { provenance: true }),
-    [effectiveContent],
+    () =>
+      isPlainStaticParagraph
+        ? effectiveContent
+        : linkifyBareLocalFilePaths(effectiveContent, { provenance: true }),
+    [effectiveContent, isPlainStaticParagraph],
   );
   const merged = useMemo(() => {
     const caller = components?.a as ComponentType<AnchorProps> | string | undefined;
@@ -490,6 +531,9 @@ export default function StreamdownMarkdown({
     const original = htmlAsText === "allow-br" ? DISCUSSION_PLUGINS : REMARK_PLUGINS;
     return runNonce ? [...original, [remarkOperatorShellFences, runNonce]] : original;
   }, [htmlAsText, runNonce]);
+  if (isPlainStaticParagraph) {
+    return <p>{effectiveContent}</p>;
+  }
   // Inside a chat row this opens nothing (the row's budget holds); alone, it is this text's budget.
   return (
     <ReferenceBudget>

@@ -37,10 +37,118 @@ MAX_CONVERSATIONS_PER_VIEWER = 128
 MAX_VIEWERS = 32
 MAX_CONVERSATION_BYTES = 512 * 1024
 MAX_TOTAL_BYTES = 16 * 1024 * 1024
+MAX_CACHED_BODY_CHARS = 32 * 1024
+MAX_TOOL_SUMMARY_CHARS = 200
+_FAST_ARG_PREFIX_SCAN_LIMIT = 4096
+_SALIENT_TOOL_ARG_KEYS = (
+    "command",
+    "cmd",
+    "path",
+    "file_path",
+    "query",
+    "operation",
+    "action",
+    "pattern",
+    "url",
+    "description",
+)
 
 VALID_KINDS = frozenset({"session", "thread", "dm"})
 
 _INITIALIZED_DBS: set[tuple[str, int, int]] = set()
+
+
+def _collapse_one_line(raw: str, max_chars: int = MAX_TOOL_SUMMARY_CHARS) -> str:
+    collapsed = " ".join(raw.split())
+    if not collapsed:
+        return ""
+    if len(collapsed) <= max_chars:
+        return collapsed
+    return f"{collapsed[: max(1, max_chars - 1)]}…"
+
+
+def _extract_one_line_tool_summary(tool: dict[str, Any]) -> tuple[str | None, str]:
+    existing_summary = tool.get("summary")
+    if isinstance(existing_summary, str) and existing_summary.strip():
+        return "command", _collapse_one_line(existing_summary)
+    raw_args = tool.get("args")
+    if isinstance(raw_args, str):
+        stripped = raw_args.strip()
+        if stripped:
+            if len(stripped) <= _FAST_ARG_PREFIX_SCAN_LIMIT:
+                parsed: Any = stripped
+                for _ in range(2):
+                    if not isinstance(parsed, str):
+                        break
+                    try:
+                        parsed = json.loads(parsed)
+                    except (ValueError, TypeError):
+                        break
+                if isinstance(parsed, dict):
+                    for key in _SALIENT_TOOL_ARG_KEYS:
+                        val = parsed.get(key)
+                        if isinstance(val, str) and val.strip():
+                            norm = "path" if key == "file_path" else ("command" if key == "cmd" else key)
+                            return norm, _collapse_one_line(val)
+                elif isinstance(parsed, str) and parsed.strip():
+                    return None, _collapse_one_line(parsed)
+            else:
+                # Oversized args: scan only a bounded prefix rather than parsing huge JSON.
+                import re
+
+                prefix = stripped[:_FAST_ARG_PREFIX_SCAN_LIMIT]
+                for key in _SALIENT_TOOL_ARG_KEYS:
+                    match = re.search(
+                        rf'\\?"{key}\\?"\s*:\s*\\?"((?:\\.|[^"\\]){{1,400}})\\?"',
+                        prefix,
+                    )
+                    if match:
+                        cleaned = (
+                            match.group(1)
+                            .replace("\\n", " ")
+                            .replace('\\"', '"')
+                            .replace("\\\\", "\\")
+                        )
+                        one_line = _collapse_one_line(cleaned)
+                        if one_line:
+                            norm = "path" if key == "file_path" else ("command" if key == "cmd" else key)
+                            return norm, one_line
+    name = tool.get("name")
+    return None, _collapse_one_line(str(name or ""))
+
+
+def _project_tool_for_cache(tool: dict[str, Any]) -> dict[str, Any]:
+    """Keep only paint-only tool metadata (never full tool args or results)."""
+    key, summary = _extract_one_line_tool_summary(tool)
+    compact_args = json.dumps({key: summary}, ensure_ascii=False, separators=(",", ":")) if (key and summary) else ""
+    projected: dict[str, Any] = {
+        "id": str(tool.get("id") or ""),
+        "name": str(tool.get("name") or ""),
+        "status": str(tool.get("status") or ""),
+        "args": compact_args,
+        "result": "",
+        "detailsOmitted": True,
+    }
+    if summary:
+        projected["summary"] = summary
+    return projected
+
+
+def sanitize_message_for_cache(message: dict[str, Any]) -> dict[str, Any]:
+    """Project one cached chat row down to paint-only fields (T-1909).
+
+    Strips full tool arguments/results and raw evidence blobs so cached rows
+    never bloat SQLite or freeze the renderer on read/write.
+    """
+    clean = dict(message)
+    clean.pop("evidence", None)
+    body = clean.get("body")
+    if isinstance(body, str) and len(body) > MAX_CACHED_BODY_CHARS:
+        clean["body"] = f"{body[: MAX_CACHED_BODY_CHARS - 1]}…"
+    tool = clean.get("tool")
+    if isinstance(tool, dict):
+        clean["tool"] = _project_tool_for_cache(tool)
+    return clean
 
 
 def chat_cache_viewer(gateway: str, operator: str, project: str) -> str:
@@ -125,29 +233,32 @@ def _trim_to_budget(
     limit: int,
     max_bytes: int,
 ) -> tuple[list[dict[str, Any]], bytes]:
-    """Keep at most ``limit`` newest messages fitting within ``max_bytes``."""
+    """Keep at most ``limit`` newest paint-only messages fitting within ``max_bytes``.
+
+    Encodes each kept message at most ONCE newest-to-oldest (no binary-search
+    repeated ``json.dumps`` passes).
+    """
     capped = max(1, min(int(limit), MAX_CHAT_CACHE_LIMIT))
-    trimmed = messages[-capped:]
-    payload = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    if len(payload) <= max_bytes:
-        return trimmed, payload
-    # Drop oldest messages until serialized size fits max_bytes.
-    lo = 0
-    hi = len(trimmed)
-    while lo < hi:
-        mid = (lo + hi) // 2
-        candidate = trimmed[mid:]
-        encoded = json.dumps(candidate, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(encoded) <= max_bytes:
-            hi = mid
-        else:
-            lo = mid + 1
-    result = trimmed[lo:]
-    encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    if len(encoded) > max_bytes:
-        # Even the single newest message exceeds max_bytes; store empty rather than blowing budget.
+    tail = [sanitize_message_for_cache(item) for item in messages[-capped:] if isinstance(item, dict)]
+    if not tail:
         return [], b"[]"
-    return result, encoded
+
+    kept_rev: list[dict[str, Any]] = []
+    chunks_rev: list[bytes] = []
+    total_bytes = 2  # b"[]"
+    for item in reversed(tail):
+        encoded = json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        added = len(encoded) + (1 if chunks_rev else 0)
+        if total_bytes + added > max_bytes:
+            break
+        total_bytes += added
+        kept_rev.append(item)
+        chunks_rev.append(encoded)
+    if not kept_rev:
+        return [], b"[]"
+    kept_rev.reverse()
+    chunks_rev.reverse()
+    return kept_rev, b"[" + b",".join(chunks_rev) + b"]"
 
 
 def _unlink_sqlite_files(path: Path) -> None:
@@ -292,7 +403,11 @@ class LocalChatCacheStore:
         if not isinstance(parsed, list):
             return None
         capped = max(1, min(int(limit), self.max_messages))
-        messages = [item for item in parsed if isinstance(item, dict)][-capped:]
+        messages = [
+            sanitize_message_for_cache(item)
+            for item in parsed
+            if isinstance(item, dict)
+        ][-capped:]
         return {
             "cached": True,
             "kind": kind,

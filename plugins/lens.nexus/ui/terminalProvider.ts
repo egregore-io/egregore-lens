@@ -262,6 +262,156 @@ export function createNexusTerminalProvider(
         lastError = clean;
         for (const listener of [...errorListeners]) listener(clean);
       };
+      const SYNC_CHUNK_B64_LIMIT = 4096;
+      const OUTPUT_SLICE_BUDGET_MS = 4;
+      const COALESCE_QUEUE_THRESHOLD = 256;
+      type QueuedOutputItem =
+        | {
+            kind: "raw";
+            chunk: string;
+            attachId?: string;
+            seq?: number;
+            held: boolean | undefined;
+          }
+        | {
+            kind: "bytes";
+            bytes: Uint8Array;
+            held: boolean | undefined;
+          };
+      const pendingOutput: QueuedOutputItem[] = [];
+      let outputDrainScheduled = false;
+      let pendingExitAfterDrain: TerminalExit | null = null;
+
+      const decodeQueuedItem = (item: QueuedOutputItem): Uint8Array | null =>
+        item.kind === "bytes"
+          ? item.bytes
+          : base64ToBytes(item.chunk, {
+              attachId: item.attachId,
+              seq: item.seq,
+            });
+
+      // Lossless backpressure coalescing: never drop queued terminal output.
+      // When burst volume exceeds COALESCE_QUEUE_THRESHOLD, compact adjacent
+      // chunks sharing the same `held` boundary into a single contiguous byte
+      // buffer so memory/queue-length stay bounded with zero data loss.
+      const coalescePendingOutput = () => {
+        if (pendingOutput.length < COALESCE_QUEUE_THRESHOLD) return;
+        const compacted: QueuedOutputItem[] = [];
+        let runHeld: boolean | undefined;
+        let runBuffers: Uint8Array[] = [];
+        let runTotalBytes = 0;
+
+        const flushRun = () => {
+          if (runBuffers.length === 0) return;
+          if (runBuffers.length === 1) {
+            compacted.push({ kind: "bytes", bytes: runBuffers[0]!, held: runHeld });
+          } else {
+            const merged = new Uint8Array(runTotalBytes);
+            let offset = 0;
+            for (const buf of runBuffers) {
+              merged.set(buf, offset);
+              offset += buf.byteLength;
+            }
+            compacted.push({ kind: "bytes", bytes: merged, held: runHeld });
+          }
+          runBuffers = [];
+          runTotalBytes = 0;
+        };
+
+        for (const item of pendingOutput) {
+          const decoded = decodeQueuedItem(item);
+          if (decoded === null || decoded.byteLength === 0) continue;
+          if (runBuffers.length > 0 && item.held !== runHeld) {
+            flushRun();
+          }
+          if (runBuffers.length === 0) {
+            runHeld = item.held;
+          }
+          runBuffers.push(decoded);
+          runTotalBytes += decoded.byteLength;
+        }
+        flushRun();
+        pendingOutput.length = 0;
+        for (const item of compacted) pendingOutput.push(item);
+      };
+
+      const deliverOutputChunk = (
+        item: QueuedOutputItem,
+        deferSnapshotPublish: boolean,
+      ): boolean => {
+        const bytes = decodeQueuedItem(item);
+        if (bytes === null) return false;
+        let snapshotDirty = false;
+        if (trackedHandle && trackedSessionId && item.held === undefined) {
+          const tailSlice =
+            bytes.byteLength > MAX_SCREEN_TAIL_CHARS * 4
+              ? bytes.subarray(bytes.byteLength - MAX_SCREEN_TAIL_CHARS * 4)
+              : bytes;
+          const decoded = stripAnsiForScreenTail(textDecoder.decode(tailSlice, { stream: true }));
+          if (decoded) {
+            const combined = trackedHandle.screenTail + decoded;
+            trackedHandle.screenTail =
+              combined.length > MAX_SCREEN_TAIL_CHARS
+                ? combined.slice(-MAX_SCREEN_TAIL_CHARS)
+                : combined;
+            trackedHandle.lastOutputAtMs = Date.now();
+            if (!deferSnapshotPublish) {
+              publishTerminalSnapshot(trackedSessionId, trackedHandle);
+            } else {
+              snapshotDirty = true;
+            }
+          }
+        }
+        for (const listener of outputListeners) listener(bytes);
+        return snapshotDirty;
+      };
+
+      const scheduleOutputDrain = () => {
+        if (outputDrainScheduled || closed) return;
+        outputDrainScheduled = true;
+        const run = () => {
+          outputDrainScheduled = false;
+          if (closed) {
+            pendingOutput.length = 0;
+            pendingExitAfterDrain = null;
+            return;
+          }
+          const start = typeof performance !== "undefined" ? performance.now() : Date.now();
+          let snapshotDirty = false;
+          let processed = 0;
+          while (processed < pendingOutput.length) {
+            const item = pendingOutput[processed]!;
+            processed += 1;
+            if (deliverOutputChunk(item, true)) snapshotDirty = true;
+            const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+            if (processed < pendingOutput.length && now - start >= OUTPUT_SLICE_BUDGET_MS) {
+              break;
+            }
+          }
+          if (processed > 0) {
+            pendingOutput.splice(0, processed);
+          }
+          if (snapshotDirty && trackedHandle && trackedSessionId) {
+            publishTerminalSnapshot(trackedSessionId, trackedHandle);
+          }
+          if (pendingOutput.length > 0 && !closed) {
+            scheduleOutputDrain();
+          } else if (pendingExitAfterDrain && !closed) {
+            const exit = pendingExitAfterDrain;
+            pendingExitAfterDrain = null;
+            markExited(exit);
+          }
+        };
+        const useRaf =
+          typeof requestAnimationFrame === "function" &&
+          (typeof document === "undefined" || document.visibilityState !== "hidden");
+        if (useRaf) {
+          requestAnimationFrame(() => run());
+        } else {
+          setTimeout(run, 0);
+        }
+      };
+
       off = deps.events.on("terminal", (raw) => {
         if (closed) return;
         const event = raw as TerminalOutputEvent;
@@ -278,24 +428,22 @@ export function createNexusTerminalProvider(
         }
         if (held !== undefined) setHeld(held);
         if (event.kind === "output" && typeof event.chunk === "string") {
-          const bytes = base64ToBytes(event.chunk, {
+          const item: QueuedOutputItem = {
+            kind: "raw",
+            chunk: event.chunk,
             attachId: event.attachId,
             seq: event.seq,
-          });
-          if (bytes === null) return;
-          if (trackedHandle && trackedSessionId && held === undefined) {
-            const decoded = stripAnsiForScreenTail(textDecoder.decode(bytes, { stream: true }));
-            if (decoded) {
-              const combined = trackedHandle.screenTail + decoded;
-              trackedHandle.screenTail =
-                combined.length > MAX_SCREEN_TAIL_CHARS
-                  ? combined.slice(-MAX_SCREEN_TAIL_CHARS)
-                  : combined;
-              trackedHandle.lastOutputAtMs = Date.now();
-              publishTerminalSnapshot(trackedSessionId, trackedHandle);
+            held,
+          };
+          if (pendingOutput.length === 0 && event.chunk.length <= SYNC_CHUNK_B64_LIMIT) {
+            deliverOutputChunk(item, false);
+          } else {
+            pendingOutput.push(item);
+            if (pendingOutput.length >= COALESCE_QUEUE_THRESHOLD) {
+              coalescePendingOutput();
             }
+            scheduleOutputDrain();
           }
-          for (const listener of outputListeners) listener(bytes);
         } else if (
           event.kind === "resize" &&
           typeof event.cols === "number" &&
@@ -311,7 +459,12 @@ export function createNexusTerminalProvider(
         } else if (event.kind === "error") {
           emitError(typeof event.message === "string" ? event.message : "Terminal connection error.");
         } else if (event.kind === "exit") {
-          markExited(toTerminalExit(event));
+          const exit = toTerminalExit(event);
+          if (pendingOutput.length > 0) {
+            pendingExitAfterDrain = exit;
+          } else {
+            markExited(exit);
+          }
         }
       });
 
@@ -449,6 +602,8 @@ export function createNexusTerminalProvider(
         close() {
           if (closed) return;
           closed = true;
+          pendingOutput.length = 0;
+          pendingExitAfterDrain = null;
           if (trackedSessionId && trackedHandle) {
             trackedHandle.closed = true;
             if (activeTerminalHandles.get(trackedSessionId) === trackedHandle) {

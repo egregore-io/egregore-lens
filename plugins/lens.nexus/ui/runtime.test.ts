@@ -637,7 +637,7 @@ describe("NexusUi session runtime contract", () => {
       }
     });
 
-    it("reconciles historical delivered nativeQueued rows on load against Gateway history while keeping genuinely queued rows", async () => {
+    it("retires nativeQueued rows strictly from Nexus deliveryEvents catch-up and never polls reconcile_native_queued", async () => {
       const delivered = nativeCommand(1);
       const stillWaiting = nativeCommand(2);
       const status = {
@@ -654,7 +654,22 @@ describe("NexusUi session runtime contract", () => {
           target, sessionId: authority.sessionId, sourceGeneration: "source",
           seq: 2, revision: 2, commands: [delivered, stillWaiting],
         },
-        observe_tail: { events: [], live: true, sourceGeneration: "source" },
+        observe_tail: {
+          events: [],
+          live: true,
+          sourceGeneration: "source",
+          deliveryEvents: [
+            {
+              stage: "in_context",
+              sessionId: authority.sessionId,
+              agentId: authority.agentId,
+              clientMessageIds: [delivered.clientMessageId!],
+              deliveredSeq: 12,
+              cursor: "rev_12",
+              ts: 2000,
+            },
+          ],
+        },
         submission_recovery: {
           sessionId: authority.sessionId, sourceGeneration: "source", entries: [], dismissed: [],
         },
@@ -665,18 +680,6 @@ describe("NexusUi session runtime contract", () => {
           head: { root_id: "file-1", revision: 2600 },
           recording_mode: "gateway",
         },
-        reconcile_native_queued: {
-          sessionId: authority.sessionId,
-          sourceGeneration: "source",
-          delivered: [
-            {
-              commandId: delivered.commandId,
-              clientMessageId: delivered.clientMessageId,
-              text: delivered.text,
-            },
-          ],
-          complete: true,
-        },
       };
       const { ctx, invoke } = fakeCtx(responses);
       const ui = new NexusUi(ctx);
@@ -685,226 +688,24 @@ describe("NexusUi session runtime contract", () => {
         const lane = ui.sessionLaneKey(target, authority);
         ui.beginSessionOutgoing(target, delivered.text, delivered.clientMessageId!, authority);
         ui.beginSessionOutgoing(target, stillWaiting.text, stillWaiting.clientMessageId!, authority);
-        // T-1513: messages in `sending` state live in the composer aux bar only,
-        // never as transcript bubbles until confirmed sent.
         expect(ui.sessionOutgoing.project(lane, [], "operator")).toEqual([]);
         expect(ui.sessionOutgoing.pendingAuxMessages(lane).map((row) => row.clientMessageId))
           .toEqual([delivered.clientMessageId, stillWaiting.clientMessageId]);
         await ui.bootstrapSession(target, authority.sessionId, true, authority);
+        await ui.refreshQueueProjection(target, authority);
         await ui.reconcileNativeQueued(target, authority);
         const reconcileCalls = invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued");
-        expect(reconcileCalls).toHaveLength(1);
-        expect(reconcileCalls[0][1]).toEqual(
-          expect.objectContaining({
-            agentId: authority.agentId,
-            sessionId: authority.sessionId,
-            expectedGatewayUrl: authority.gatewayUrl,
-            sourceGeneration: "source",
-          }),
-        );
+        expect(reconcileCalls).toHaveLength(0);
         expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
           .toEqual([stillWaiting.commandId]);
-        // Proof was fetched from the recording outside any loaded page, not
-        // from a live echo or the durable command's queue completion.
-        // T-1433: settled (delivered/in_context) outgoing rows without an anchor
-        // or canonical echo in an empty window are dropped rather than dumped.
-        expect(ui.sessionOutgoing.project(lane, [], "operator").map((row) => row.outgoingStatus))
-          .toEqual(["sent"]);
+        expect(ui.sessionStream.getSnapshot(lane).lastDeliveredSeq).toBe(12);
+        expect(ui.sessionStream.getSnapshot(lane).deliveryCursor).toBe("rev_12");
       } finally {
         ui.dispose();
       }
     });
 
-    it("rejects stale-generation or mismatched-text reconcile replies and retries after transient failure", async () => {
-      const command = nativeCommand(1);
-      const status = {
-        ...CONNECTED.status,
-        recordingMode: "gateway",
-        localOperatorName: "operator",
-        localOperatorProject: "default",
-        writeAuthenticated: true,
-      };
-      let mode: "fail" | "stale_gen" | "wrong_text" | "valid" = "fail";
-      let queueSeq = 1;
-      const { ctx, invoke } = fakeCtx({
-        ...CONNECTED,
-        status,
-        queue_snapshot: () => ({
-          target, sessionId: authority.sessionId, sourceGeneration: "source",
-          seq: queueSeq, revision: queueSeq, commands: [command],
-        }),
-        observe_tail: { events: [], live: true, sourceGeneration: "source" },
-        submission_recovery: {
-          sessionId: authority.sessionId, sourceGeneration: "source", entries: [], dismissed: [],
-        },
-        session_transcript_cached: null,
-        session_transcript: {
-          events: [], has_before: false, has_after: false,
-          cursors: { before: null, after: null },
-          head: { root_id: "file-1", revision: 10 },
-          recording_mode: "gateway",
-        },
-        reconcile_native_queued: () => {
-          if (mode === "fail") return Promise.reject(new Error("Gateway temporarily unavailable"));
-          if (mode === "stale_gen") {
-            return {
-              sessionId: authority.sessionId,
-              sourceGeneration: "older-source",
-              delivered: [{ commandId: command.commandId, clientMessageId: command.clientMessageId, text: command.text }],
-              complete: true,
-            };
-          }
-          if (mode === "wrong_text") {
-            return {
-              sessionId: authority.sessionId,
-              sourceGeneration: "source",
-              delivered: [{ commandId: command.commandId, clientMessageId: command.clientMessageId, text: "different text" }],
-              complete: true,
-            };
-          }
-          return {
-            sessionId: authority.sessionId,
-            sourceGeneration: "source",
-            delivered: [{ commandId: command.commandId, clientMessageId: command.clientMessageId, text: command.text }],
-            complete: true,
-          };
-        },
-      });
-      const ui = new NexusUi(ctx);
-      try {
-        await ui.store.refresh();
-        await ui.bootstrapSession(target, authority.sessionId, true, authority);
-        await ui.reconcileNativeQueued(target, authority);
-        // Transient failure must not hide the row and must remain retryable.
-        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
-          .toEqual([command.commandId]);
-
-        mode = "stale_gen";
-        await ui.reconcileNativeQueued(target, authority);
-        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
-          .toEqual([command.commandId]);
-
-        mode = "wrong_text";
-        await ui.reconcileNativeQueued(target, authority);
-        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
-          .toEqual([command.commandId]);
-
-        // A rejected wrong-text proof must NOT permanently suppress later production reconciliation:
-        // once accepted queue progress advances and valid history lands, production reconcile retires it.
-        mode = "valid";
-        queueSeq = 2;
-        await ui.refreshQueueProjection(target, authority);
-        for (let i = 0; i < 6; i += 1) await Promise.resolve();
-        expect(ui.queueProjection(target, authority).messages).toEqual([]);
-        expect(invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued").length).toBeGreaterThanOrEqual(4);
-      } finally {
-        ui.dispose();
-      }
-    });
-
-    it("retries empty complete and bounded partial misses on later accepted queue/history progress and retires only proved rows", async () => {
-      const flush = async () => {
-        for (let i = 0; i < 8; i += 1) await Promise.resolve();
-      };
-      const cmd1 = nativeCommand(1);
-      const cmd2 = nativeCommand(2);
-      const status = {
-        ...CONNECTED.status,
-        recordingMode: "gateway",
-        localOperatorName: "Owner",
-        localOperatorProject: "default",
-        writeAuthenticated: true,
-      };
-      let queueSeq = 2;
-      let historyRevision = 10;
-      let reconcileResult: {
-        delivered: Array<{ commandId: string; clientMessageId: string; text: string }>;
-        complete: boolean;
-      } = { delivered: [], complete: true };
-      const { ctx, invoke } = fakeCtx({
-        ...CONNECTED,
-        status,
-        queue_snapshot: () => ({
-          target, sessionId: authority.sessionId, sourceGeneration: "source",
-          seq: queueSeq, revision: queueSeq, commands: [cmd1, cmd2],
-        }),
-        observe_tail: { events: [], live: true, sourceGeneration: "source" },
-        submission_recovery: {
-          sessionId: authority.sessionId, sourceGeneration: "source", entries: [], dismissed: [],
-        },
-        session_transcript_cached: null,
-        session_transcript: () => ({
-          events: [], has_before: false, has_after: false,
-          cursors: { before: null, after: null },
-          head: { root_id: "file-1", revision: historyRevision },
-          recording_mode: "gateway",
-        }),
-        reconcile_native_queued: () => ({
-          sessionId: authority.sessionId,
-          sourceGeneration: "source",
-          ...reconcileResult,
-        }),
-      });
-      const reconcileCount = () =>
-        invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued").length;
-
-      const ui = new NexusUi(ctx);
-      try {
-        await ui.store.refresh();
-        await ui.bootstrapSession(target, authority.sessionId, true, authority);
-        await flush();
-        const afterInitial = reconcileCount();
-        expect(afterInitial).toBe(1);
-        // First reconcile returned empty complete while genuinely queued: both rows stay Queued.
-        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
-          .toEqual([cmd1.commandId, cmd2.commandId]);
-
-        // Unchanged same-source queue snapshot within backoff does NOT bypass backoff.
-        await ui.refreshQueueProjection(target, authority);
-        await flush();
-        expect(reconcileCount()).toBe(afterInitial);
-
-        // Commit only cmd1 to saved history and advance accepted queue sequence:
-        // reconcile becomes eligible immediately and retires ONLY cmd1 while cmd2 remains Queued.
-        queueSeq = 3;
-        reconcileResult = {
-          delivered: [{ commandId: cmd1.commandId, clientMessageId: cmd1.clientMessageId, text: cmd1.text }],
-          complete: false, // bounded partial scan still leaves cmd2 unproved
-        };
-        await ui.refreshQueueProjection(target, authority);
-        await flush();
-        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
-          .toEqual([cmd2.commandId]);
-        const afterPartial = reconcileCount();
-        expect(afterPartial).toBe(afterInitial + 1);
-
-        // Unchanged snapshot after bounded partial miss is still deduplicated inside backoff.
-        await ui.refreshQueueProjection(target, authority);
-        await flush();
-        expect(reconcileCount()).toBe(afterPartial);
-
-        // Advancing accepted saved-history revision retires cmd2 on the next hydration.
-        historyRevision = 11;
-        reconcileResult = {
-          delivered: [{ commandId: cmd2.commandId, clientMessageId: cmd2.clientMessageId, text: cmd2.text }],
-          complete: true,
-        };
-        await ui.bootstrapSession(target, authority.sessionId, true, authority);
-        await flush();
-        expect(ui.queueProjection(target, authority).messages).toEqual([]);
-        // Durable positive proofs prevent any further reconcile calls even if revisions advance.
-        const afterSettled = reconcileCount();
-        queueSeq = 4;
-        await ui.refreshQueueProjection(target, authority);
-        await flush();
-        await ui.reconcileNativeQueued(target, authority);
-        expect(reconcileCount()).toBe(afterSettled);
-      } finally {
-        ui.dispose();
-      }
-    });
-
-    it("keeps single-flight deduplication, preserves in-flight progress, and enforces backoff on the 2s mounted poll", async () => {
+    it("never invokes reconcile_native_queued across transcript pushes or queue refreshes on headless/headed lanes", async () => {
       vi.useFakeTimers();
       const cmd = nativeCommand(9);
       const status = {
@@ -914,9 +715,6 @@ describe("NexusUi session runtime contract", () => {
         localOperatorProject: "default",
         writeAuthenticated: true,
       };
-      let releaseFirst!: () => void;
-      let calls = 0;
-      let deliverNow = false;
       let queueSeq = 9;
       let historyRevision = 10;
       const { ctx, invoke, emit } = fakeCtx({
@@ -945,54 +743,18 @@ describe("NexusUi session runtime contract", () => {
           head: { root_id: "file-1", revision: historyRevision },
           recording_mode: "gateway",
         }),
-        reconcile_native_queued: async () => {
-          calls += 1;
-          if (calls === 1) {
-            await new Promise<void>((resolve) => { releaseFirst = resolve; });
-            return { sessionId: authority.sessionId, sourceGeneration: "source", delivered: [], complete: false };
-          }
-          return {
-            sessionId: authority.sessionId,
-            sourceGeneration: "source",
-            delivered: deliverNow
-              ? [{ commandId: cmd.commandId, clientMessageId: cmd.clientMessageId, text: cmd.text }]
-              : [],
-            complete: true,
-          };
-        },
       });
       const ui = new NexusUi(ctx);
       let releaseObserver: (() => void) | null = null;
       try {
         await ui.store.refresh();
-        ui.sessionStream.bindRuntimeSession(ui.sessionLaneKey(target, authority), authority.sessionId);
-        // Call #1 starts in flight.
+        const lane = ui.sessionLaneKey(target, authority);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
         await ui.refreshQueueProjection(target, authority);
-        expect(calls).toBe(1);
-
-        // Overlapping call shares single-flight deduplication.
-        await ui.reconcileNativeQueued(target, authority);
-        expect(calls).toBe(1);
-
-        // Accepted queue progress lands while call #1 is still in flight; call #1 then misses.
-        queueSeq = 10;
-        await ui.refreshQueueProjection(target, authority);
-        expect(calls).toBe(1);
-        releaseFirst();
-        for (let i = 0; i < 6; i += 1) await Promise.resolve();
-
-        // Because accepted progress landed during the in-flight miss, the preserved witness
-        // differs and call #2 runs immediately without waiting for backoff.
-        await ui.reconcileNativeQueued(target, authority);
-        expect(calls).toBe(2);
-        expect(ui.queueProjection(target, authority).messages.map(({ commandId }) => commandId))
-          .toEqual([cmd.commandId]);
-
-        // Now mount the observer and drive history reads via pushed session.transcript.updated (T-1159).
-        // Push 1 loads saved history for the first time (pactRevision null -> 10),
-        // which is genuine accepted history progress and runs call #3 (miss #3 -> 16s backoff).
+        releaseObserver = ui.retainSessionObserver(target, authority.sessionId, authority);
         let pushSeq = 0;
-        const pushTranscript = async () => {
+        for (let tick = 0; tick < 5; tick += 1) {
+          await vi.advanceTimersByTimeAsync(2_000);
           emit("session-stream", {
             session: target,
             gateway: status.gatewayUrl,
@@ -1002,46 +764,369 @@ describe("NexusUi session runtime contract", () => {
             latestSeq: ++pushSeq,
           });
           await vi.advanceTimersByTimeAsync(16);
-        };
-        releaseObserver = ui.retainSessionObserver(target, authority.sessionId, authority);
-        await vi.advanceTimersByTimeAsync(2_000);
-        await pushTranscript();
-        expect(calls).toBe(3);
-
-        // With queue and history revisions unchanged, the next 7 consecutive pushes (+4s..+16s)
-        // must all respect the 16s backoff and NOT re-scan.
-        for (let tick = 0; tick < 7; tick += 1) {
-          await vi.advanceTimersByTimeAsync(2_000);
-          await pushTranscript();
-          expect(calls).toBe(3);
         }
-        expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").length).toBeGreaterThanOrEqual(8);
-
-        // At +18s (16s after miss #3), bounded backoff elapses and one push retry runs (miss #4 -> 30s backoff).
-        await vi.advanceTimersByTimeAsync(2_000);
-        await pushTranscript();
-        expect(calls).toBe(4);
-
-        // Next unchanged push (+20s) stays quiet under 30s backoff.
-        await vi.advanceTimersByTimeAsync(2_000);
-        await pushTranscript();
-        expect(calls).toBe(4);
-
-        // Publish a newer accepted saved-history revision with the proof committed:
-        // the very next push bypasses the remaining 30s backoff, retires the row in one retry,
-        // and subsequent pushes issue no more reconciles.
-        historyRevision = 11;
-        deliverNow = true;
-        await vi.advanceTimersByTimeAsync(2_000);
-        await pushTranscript();
-        expect(calls).toBe(5);
+        expect(invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued")).toHaveLength(0);
+        // Delivery event immediately retires the queued row without any history scan.
+        emit("session-stream", {
+          session: target,
+          gateway: status.gatewayUrl,
+          agentId: authority.agentId,
+          runtimeSessionId: authority.sessionId,
+          sourceGeneration: "source",
+          op: "delivery_status",
+          delivery: {
+            stage: "accepted_by_harness",
+            transport: "acp",
+            sessionId: authority.sessionId,
+            agentId: authority.agentId,
+            clientMessageIds: [cmd.clientMessageId!],
+            deliveredSeq: 1,
+            ts: Date.now(),
+          },
+        });
+        await vi.advanceTimersByTimeAsync(16);
         expect(ui.queueProjection(target, authority).messages).toEqual([]);
-
-        await vi.advanceTimersByTimeAsync(4_000);
-        await pushTranscript();
-        expect(calls).toBe(5);
+        expect(invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued")).toHaveLength(0);
       } finally {
         releaseObserver?.();
+        ui.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("restart missed while disconnected marks pre-restart outgoing Resend, advances cursor, and preserves new sends across reconnects", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000);
+      const preRestartCmd = { ...nativeCommand(1), createdAt: 1_000 };
+      const postRestartCmd = { ...nativeCommand(2), createdAt: 5_000 };
+      const status = {
+        ...CONNECTED.status,
+        recordingMode: "gateway",
+        localOperatorName: "Owner",
+        localOperatorProject: "default",
+        writeAuthenticated: true,
+      };
+      let phase: "reconnect1" | "reconnect2_same_epoch" | "reconnect3_new_epoch" = "reconnect1";
+      const observeTailCalls: Array<Record<string, unknown>> = [];
+      let queueSeq = 1;
+      let queueCommands = [preRestartCmd];
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        status,
+        queue_snapshot: () => ({
+          target,
+          sessionId: authority.sessionId,
+          sourceGeneration: "source",
+          seq: queueSeq,
+          revision: queueSeq,
+          commands: queueCommands,
+        }),
+        observe_tail: (args: Record<string, unknown>) => {
+          observeTailCalls.push({ ...args });
+          if (phase === "reconnect1") {
+            return {
+              events: [],
+              live: true,
+              activityLive: true,
+              sourceGeneration: "source",
+              deliveryEpoch: "de_reader_1",
+              deliveryEvents: [
+                {
+                  kind: "runtime_restarted",
+                  sessionId: authority.sessionId,
+                  agentId: authority.agentId,
+                  deliveryEpoch: "de_reader_1",
+                  deliveredSeq: 5,
+                  cursor: "rev_5",
+                  ts: 3_000,
+                },
+                // Foreign-session restart must never affect this lane.
+                {
+                  kind: "runtime_restarted",
+                  sessionId: "s_other_session",
+                  agentId: authority.agentId,
+                  deliveryEpoch: "de_reader_1",
+                  deliveredSeq: 6,
+                  ts: 3_500,
+                },
+              ],
+            };
+          }
+          if (phase === "reconnect2_same_epoch") {
+            // Even if the same-epoch restart is replayed, cursor fencing keeps it idempotent.
+            return {
+              events: [],
+              live: true,
+              activityLive: true,
+              sourceGeneration: "source",
+              deliveryEpoch: "de_reader_1",
+              deliveryEvents: [
+                {
+                  kind: "runtime_restarted",
+                  sessionId: authority.sessionId,
+                  agentId: authority.agentId,
+                  deliveryEpoch: "de_reader_1",
+                  deliveredSeq: 5,
+                  cursor: "rev_5",
+                  ts: 3_000,
+                },
+              ],
+            };
+          }
+          // Replacement reader with new epoch replaying the historical restart (ts=3000)
+          // must still never touch postRestartCmd (createdAt=5000).
+          return {
+            events: [],
+            live: true,
+            activityLive: true,
+            sourceGeneration: "source",
+            deliveryEpoch: "de_reader_2",
+            deliveryEvents: [
+              {
+                kind: "runtime_restarted",
+                sessionId: authority.sessionId,
+                agentId: authority.agentId,
+                deliveryEpoch: "de_reader_2",
+                deliveredSeq: 1,
+                cursor: "rev_5",
+                ts: 3_000,
+              },
+            ],
+          };
+        },
+        submission_recovery: {
+          sessionId: authority.sessionId,
+          sourceGeneration: "source",
+          entries: [],
+          dismissed: [],
+        },
+        session_transcript_cached: null,
+        session_transcript: {
+          events: [],
+          has_before: false,
+          has_after: false,
+          cursors: { before: null, after: null },
+          head: { root_id: "file-1", revision: 10 },
+          recording_mode: "gateway",
+        },
+      });
+
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        const lane = ui.sessionLaneKey(target, authority);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        // Pre-restart send at t=1000 sits in harness queue while disconnected.
+        ui.beginSessionOutgoing(target, preRestartCmd.text, preRestartCmd.clientMessageId!, authority);
+        applySnapshot(ui, lane, 1, [preRestartCmd]);
+        expect(ui.queueProjection(target, authority).messages.map((m) => m.commandId)).toEqual([
+          preRestartCmd.commandId,
+        ]);
+
+        // Reconnect #1: catch-up delivers missed runtime_restarted (seq=5, ts=3000).
+        vi.setSystemTime(4_000);
+        await ui.bootstrapSession(target, authority.sessionId, true, authority);
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+        expect(ui.sessionStream.getSnapshot(lane).deliveryEpoch).toBe("de_reader_1");
+        expect(ui.sessionStream.getSnapshot(lane).lastDeliveredSeq).toBe(5);
+        const afterReconnect1 = ui.sessionOutgoing.project(lane, [], "Owner");
+        expect(afterReconnect1).toHaveLength(1);
+        expect(afterReconnect1[0]).toMatchObject({
+          clientMessageId: preRestartCmd.clientMessageId,
+          outgoingStatus: "failed",
+          outgoingReason: "not delivered, the agent restarted",
+          outgoingRetryable: true,
+        });
+
+        // User sends a NEW message on the same session at t=5000 (after restart ts=3000).
+        vi.setSystemTime(5_000);
+        ui.beginSessionOutgoing(target, postRestartCmd.text, postRestartCmd.clientMessageId!, authority);
+        queueSeq = 2;
+        queueCommands = [postRestartCmd];
+        applySnapshot(ui, lane, 2, [postRestartCmd]);
+        expect(ui.queueProjection(target, authority).messages.map((m) => m.commandId)).toEqual([
+          postRestartCmd.commandId,
+        ]);
+
+        // Reconnect #2 (same reader epoch): observe_tail sends afterDeliverySeq=5 + afterDeliveryEpoch=de_reader_1,
+        // and even a replayed seq=5 restart leaves postRestartCmd untouched!
+        phase = "reconnect2_same_epoch";
+        await ui.bootstrapSession(target, authority.sessionId, true, authority);
+        expect(observeTailCalls[1]).toMatchObject({
+          afterDeliverySeq: 5,
+          afterDeliveryEpoch: "de_reader_1",
+        });
+        expect(ui.queueProjection(target, authority).messages.map((m) => m.commandId)).toEqual([
+          postRestartCmd.commandId,
+        ]);
+        expect(
+          ui.sessionOutgoing
+            .project(lane, [], "Owner")
+            .find((r) => r.clientMessageId === postRestartCmd.clientMessageId)?.outgoingStatus,
+        ).toBe("sent");
+
+        // Reconnect #3 (replacement reader epoch de_reader_2): cursor advances to de_reader_2/seq=1,
+        // and pre-restart ts=3000 still leaves postRestartCmd (t=5000) intact!
+        phase = "reconnect3_new_epoch";
+        await ui.bootstrapSession(target, authority.sessionId, true, authority);
+        expect(ui.sessionStream.getSnapshot(lane).deliveryEpoch).toBe("de_reader_2");
+        expect(ui.sessionStream.getSnapshot(lane).lastDeliveredSeq).toBe(1);
+        expect(ui.queueProjection(target, authority).messages.map((m) => m.commandId)).toEqual([
+          postRestartCmd.commandId,
+        ]);
+        expect(
+          ui.sessionOutgoing
+            .project(lane, [], "Owner")
+            .find((r) => r.clientMessageId === postRestartCmd.clientMessageId)?.outgoingStatus,
+        ).toBe("sent");
+        expect(invoke.mock.calls.filter(([verb]) => verb === "reconcile_native_queued")).toHaveLength(0);
+      } finally {
+        ui.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("explicit clientMessageIds=[A] on runtime_restarted (live and catch-up) discards only A and preserves pre-restart B + nativeQueue", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000);
+      const cmdA: NexusQueueCommand = {
+        ...nativeCommand(31),
+        clientMessageId: "cmsg_pre_a",
+        text: "first pre-restart message",
+        createdAt: 1_000,
+      };
+      const cmdB: NexusQueueCommand = {
+        ...nativeCommand(32),
+        clientMessageId: "cmsg_pre_b",
+        text: "second pre-restart message",
+        createdAt: 1_500,
+      };
+      const nativeQueue = {
+        sessionId: authority.sessionId,
+        revision: 1,
+        trayObservable: true,
+        trayCount: 2,
+        trayMessageCount: 2,
+        trayCapacity: 10,
+        autoSendNowThreshold: 1,
+        sendNowAvailable: true,
+        sending: false,
+        tray: [],
+        overflowCount: 0,
+        overflow: [],
+      };
+      const status = {
+        ...CONNECTED.status,
+        recordingMode: "gateway",
+        sourceGeneration: "source",
+      };
+      const { ctx } = fakeCtx({
+        ...CONNECTED,
+        status,
+        queue_snapshot: () => ({
+          target,
+          sessionId: authority.sessionId,
+          sourceGeneration: "source",
+          seq: 1,
+          revision: 1,
+          commands: [cmdA, cmdB],
+          nativeQueue,
+        }),
+        submission_recovery: {
+          sessionId: authority.sessionId,
+          sourceGeneration: "source",
+          entries: [],
+          dismissed: [],
+        },
+        session_transcript_cached: null,
+        session_transcript: () => ({
+          events: [],
+          has_before: false,
+          has_after: false,
+          cursors: { before: null, after: null },
+          head: { root_id: "file-1", revision: 10 },
+          recording_mode: "gateway",
+        }),
+        observe_tail: () => ({
+          events: [],
+          live: true,
+          activityLive: true,
+          sourceGeneration: "source",
+          deliveryEpoch: "de_scoped_1",
+          deliveryEvents: [
+            {
+              kind: "runtime_restarted",
+              stage: "failed",
+              tier: "acp",
+              sessionId: authority.sessionId,
+              agentId: authority.agentId,
+              clientMessageIds: [cmdA.clientMessageId],
+              reason: "not delivered, the agent restarted",
+              ts: 3_000,
+              deliveredSeq: 1,
+              deliveryEpoch: "de_scoped_1",
+            },
+          ],
+        }),
+      });
+      const ui = new NexusUi(ctx);
+      try {
+        await ui.store.refresh();
+        const lane = ui.sessionLaneKey(target, authority);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        ui.beginSessionOutgoing(target, cmdA.text, cmdA.clientMessageId!, authority);
+        vi.setSystemTime(1_500);
+        ui.beginSessionOutgoing(target, cmdB.text, cmdB.clientMessageId!, authority);
+        ui.sessionStream.apply({
+          session: lane,
+          runtimeSessionId: authority.sessionId,
+          op: "queue_snapshot",
+          correlationCurrent: true,
+          queueSequence: 1,
+          queueRevision: 1,
+          commands: [cmdA, cmdB],
+          nativeQueue,
+        });
+
+        // 1. Catch-up runtime_restarted naming only A discards A, preserves B in both queueCommands & outgoing, and preserves nativeQueue.
+        vi.setSystemTime(4_000);
+        await ui.bootstrapSession(target, authority.sessionId, true, authority);
+        const snapAfterCatchup = ui.sessionStream.getSnapshot(lane);
+        expect(ui.queueProjection(target, authority).messages.map((m) => m.clientMessageId)).toEqual([
+          cmdB.clientMessageId,
+        ]);
+        expect(snapAfterCatchup.nativeQueue).not.toBeNull();
+        expect(snapAfterCatchup.nativeQueue?.trayCount).toBe(2);
+        const outAfterCatchup = ui.sessionOutgoing.project(lane, [], "Owner");
+        expect(outAfterCatchup.find((r) => r.clientMessageId === cmdA.clientMessageId)).toMatchObject({
+          outgoingStatus: "failed",
+          outgoingReason: "not delivered, the agent restarted",
+          outgoingRetryable: true,
+        });
+        expect(outAfterCatchup.find((r) => r.clientMessageId === cmdB.clientMessageId)).toMatchObject({
+          outgoingStatus: "sent",
+        });
+
+        // 2. Live runtime_restarted on the same epoch naming B now discards B (the last remaining item).
+        ui.sessionStream.apply({
+          session: lane,
+          runtimeSessionId: authority.sessionId,
+          op: "delivery_status",
+          delivery: {
+            kind: "runtime_restarted",
+            stage: "failed",
+            tier: "acp",
+            sessionId: authority.sessionId,
+            agentId: authority.agentId,
+            clientMessageIds: [cmdB.clientMessageId!],
+            reason: "not delivered, the agent restarted",
+            ts: 4_500,
+            deliveredSeq: 2,
+            deliveryEpoch: "de_scoped_1",
+          },
+        });
+        expect(ui.queueProjection(target, authority).messages).toEqual([]);
+      } finally {
         ui.dispose();
         vi.useRealTimers();
       }

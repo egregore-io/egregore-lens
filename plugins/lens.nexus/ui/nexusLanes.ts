@@ -111,7 +111,11 @@ export function subscribeNexusLanes(lanes: PluginLanes, handlers: NexusLaneHandl
           }
           deliver(event.payload);
         },
-        { onGap: (reason) => handlers.onGap(lane, reason) },
+        {
+          // All mounted chat sessions share this live channel.
+          foreground: lane === NEXUS_TRANSCRIPTS_LANE,
+          onGap: (reason) => handlers.onGap(lane, reason),
+        },
       )
       .then((subscription) => {
         if (closed) {

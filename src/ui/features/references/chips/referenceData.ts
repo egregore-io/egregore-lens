@@ -336,16 +336,117 @@ export function refreshReferenceData<T>(key: string, confirmed?: T): void {
 /** Mark every answer whose key starts with one of `prefixes` as stale: its readers read again. */
 export function invalidateReferenceData(prefixes: readonly string[]): void {
   for (const hook of invalidateHooks) hook(prefixes);
+  const matching: string[] = [];
   for (const key of new Set([...entries.keys(), ...flights.keys()])) {
-    if (prefixes.some((prefix) => key.startsWith(prefix))) refreshReferenceData(key);
+    if (prefixes.some((prefix) => key.startsWith(prefix))) {
+      matching.push(key);
+    }
   }
+  // Small sets (and headless tests) refresh synchronously; large caches chunk
+  // active-subscriber notifications across animation frames so a board burst
+  // never causes a multi-second synchronous redraw stall (T-1909).
+  const SYNC_CHUNK_LIMIT = 24;
+  if (
+    matching.length <= SYNC_CHUNK_LIMIT ||
+    typeof window === "undefined" ||
+    typeof window.requestAnimationFrame !== "function"
+  ) {
+    for (const key of matching) refreshReferenceData(key);
+    return;
+  }
+  const active: string[] = [];
+  for (const key of matching) {
+    const hasSubscribers = (keyListeners.get(key)?.size ?? 0) > 0;
+    if (!hasSubscribers) {
+      // Unmounted keys only need their cache timestamp marked stale (no React notify).
+      const flight = flights.get(key);
+      if (flight) {
+        flights.delete(key);
+        flight.cancelled = true;
+        flight.controller.abort();
+        if (!flight.started) removeFromQueues(flight);
+      }
+      const entry = entries.get(key);
+      if (entry) {
+        entries.set(key, { ...entry, at: -Infinity, generation: entry.generation + 1 });
+      }
+    } else {
+      active.push(key);
+    }
+  }
+  if (active.length <= SYNC_CHUNK_LIMIT) {
+    for (const key of active) refreshReferenceData(key);
+    return;
+  }
+  let idx = 0;
+  const epoch = resetEpoch;
+  const drainChunk = () => {
+    if (epoch !== resetEpoch) return;
+    const end = Math.min(idx + SYNC_CHUNK_LIMIT, active.length);
+    for (; idx < end; idx += 1) {
+      refreshReferenceData(active[idx]!);
+    }
+    if (idx < active.length) {
+      window.requestAnimationFrame(drainChunk);
+    }
+  };
+  drainChunk();
 }
 
 // Re-read ticket and decision chips when their board changes.
+// Coalesce burst events within a single frame so rapid link/board updates while
+// opening a popover never trigger repeated full-cache invalidation storms (T-1909).
 function listenForChanges() {
   if (listening || typeof window === "undefined") return;
   listening = true;
-  window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, () => invalidateReferenceData(["ref:"]));
+  let pendingRaf = 0;
+  let pendingFull = false;
+  const pendingItemIds = new Set<string>();
+  const flush = () => {
+    pendingRaf = 0;
+    const full = pendingFull;
+    const ids = [...pendingItemIds];
+    pendingFull = false;
+    pendingItemIds.clear();
+    if (full || ids.length === 0) {
+      invalidateReferenceData(["ref:"]);
+      return;
+    }
+    // Invalidate matching item ref keys when a board event names a specific ticket/decision id.
+    const matchingKeys: string[] = [];
+    for (const key of new Set([...entries.keys(), ...flights.keys()])) {
+      if (!key.startsWith("ref:")) continue;
+      if (ids.some((id) => key.includes(id))) matchingKeys.push(key);
+    }
+    if (matchingKeys.length > 0) {
+      for (const hook of invalidateHooks) hook(["ref:"]);
+      for (const key of matchingKeys) refreshReferenceData(key);
+    } else {
+      invalidateReferenceData(["ref:"]);
+    }
+  };
+  window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, (event: Event) => {
+    const detail =
+      event instanceof CustomEvent && event.detail && typeof event.detail === "object"
+        ? (event.detail as Record<string, unknown>)
+        : null;
+    const itemId =
+      typeof detail?.id === "string" && detail.id.trim()
+        ? detail.id.trim()
+        : typeof detail?.item_id === "string" && detail.item_id.trim()
+          ? detail.item_id.trim()
+          : null;
+    if (!itemId || detail?.resync === true) {
+      pendingFull = true;
+    } else {
+      pendingItemIds.add(itemId);
+    }
+    if (typeof window.requestAnimationFrame === "function") {
+      if (!pendingRaf) pendingRaf = window.requestAnimationFrame(flush);
+    } else {
+      flush();
+    }
+  });
 }
 
 /**

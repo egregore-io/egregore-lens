@@ -80,7 +80,7 @@ function lensBootPreloadPlugin(): Plugin {
           if (html.includes(href)) continue;
           tags.push({
             tag: "link",
-            attrs: { rel: "preload", as: "style", crossorigin: true, href },
+            attrs: { rel: "preload", as: "style", crossorigin: true, "data-lens-main-style": "", href },
             injectTo: "head",
           });
         }

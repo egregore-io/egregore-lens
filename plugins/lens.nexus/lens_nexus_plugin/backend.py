@@ -1687,6 +1687,18 @@ class NexusBackend:
         self._affordance_ref_gen: dict[str, int] = {}
         self._affordance_cache_ttl_s: float = 300.0
         self._affordance_cache_max: int = 512
+        # Event-invalidated, generation-fenced, single-flight caches for
+        # GET /api/v1/members and GET /api/v1/runtimes (T-1902): active only
+        # while the Gateway /api/v1/members/events push stream is live.
+        self._roster_cache_lock = threading.Lock()
+        self._members_cache: OrderedDict[tuple[str, str], tuple[float, NexusMembersResult]] = OrderedDict()
+        self._members_inflight: dict[tuple[str, str], asyncio.Task[NexusMembersResult]] = {}
+        self._members_cache_gen: int = 0
+        self._members_cache_ttl_s: float = 15.0
+        self._runtimes_cache: OrderedDict[tuple[str, str], tuple[float, NexusRuntimesResult]] = OrderedDict()
+        self._runtimes_inflight: dict[tuple[str, str], asyncio.Task[NexusRuntimesResult]] = {}
+        self._runtimes_cache_gen: int = 0
+        self._runtimes_cache_ttl_s: float = 15.0
         # Per-scope TTL + single-flight cache for live MCP Hub provider probes (T-1902
         # bridge latency tail: prevents 3.1s agent_config_library stalls on repeated opens).
         self._hub_providers_cache: OrderedDict[tuple[str, str, str], tuple[float, float, dict[str, dict[str, Any]], bool]] = OrderedDict()
@@ -1801,6 +1813,7 @@ class NexusBackend:
             self._last_proved_viewer = None
             self._session_source_generation = uuid.uuid4().hex
         self._invalidate_affordance_cache(reason="source_invalidated")
+        self._invalidate_roster_cache(reason="source_invalidated")
         self._invalidate_hub_providers_cache(reason="source_invalidated")
         accounts_mgr = getattr(self, "_accounts_mgr", None)
         if accounts_mgr is not None and hasattr(accounts_mgr, "invalidate_cache"):
@@ -2346,14 +2359,43 @@ class NexusBackend:
             if _is_ticket_updates_event(event):
                 await self._handle_ticket_updates_event(url, event, app_handle)
                 return
-            # T-1902: keep the per-agent metadata affordance cache consistent with
-            # Gateway events (resync, agent-metadata changes, structural lifecycle).
+            # T-1902: keep the per-agent metadata affordance cache and event-backed
+            # members/runtimes caches consistent with Gateway events.
             ev_kind = event.get("kind")
             if ev_kind == "roster_changed":
                 ev_keys = event.get("keys") or ()
                 is_resync = bool(event.get("resync"))
-                if is_resync or "agent-metadata" in ev_keys:
+                specific_meta_refs = [
+                    k[len("agent-metadata:"):].strip()
+                    for k in ev_keys
+                    if isinstance(k, str)
+                    and k.startswith("agent-metadata:")
+                    and k[len("agent-metadata:"):].strip()
+                ]
+                if is_resync or ("agent-metadata" in ev_keys and not specific_meta_refs):
                     self._invalidate_affordance_cache(gateway=url, reason="roster_changed")
+                elif specific_meta_refs:
+                    for meta_ref in specific_meta_refs:
+                        self._invalidate_affordance_cache(
+                            gateway=url,
+                            agent_ref=meta_ref,
+                            reason="roster_changed:agent-metadata",
+                        )
+                members_changed = (
+                    is_resync
+                    or "fleet-roster" in ev_keys
+                    or "agent-metadata" in ev_keys
+                    or "permissions" in ev_keys
+                    or bool(specific_meta_refs)
+                )
+                runtimes_changed = is_resync or "runtimes" in ev_keys
+                if members_changed or runtimes_changed:
+                    self._invalidate_roster_cache(
+                        gateway=url,
+                        members=members_changed,
+                        runtimes=runtimes_changed,
+                        reason="resync" if is_resync else "roster_changed",
+                    )
                 if is_resync or "permissions" in ev_keys:
                     self._invalidate_hub_providers_cache(reason="roster_changed")
                 if is_resync or "account-roster" in ev_keys or "accounts" in ev_keys:
@@ -2362,13 +2404,20 @@ class NexusBackend:
                         accounts_mgr.invalidate_cache(
                             reason="resync" if is_resync else "roster_changed:account-roster"
                         )
-            elif ev_kind == "agent_lifecycle" and event.get("lifecycle") in ("spawned", "removed", "rename"):
-                ev_data = event.get("data") if isinstance(event.get("data"), dict) else {}
-                ref = event.get("agentId") or ev_data.get("agentId") or event.get("sessionId")
-                if isinstance(ref, str) and ref.strip():
-                    self._invalidate_affordance_cache(gateway=url, agent_ref=ref.strip(), reason=f"lifecycle:{event.get('lifecycle')}")
-                else:
-                    self._invalidate_affordance_cache(gateway=url, reason=f"lifecycle:{event.get('lifecycle')}")
+            elif ev_kind == "agent_lifecycle":
+                self._invalidate_roster_cache(
+                    gateway=url,
+                    members=True,
+                    runtimes=True,
+                    reason=f"lifecycle:{event.get('lifecycle')}",
+                )
+                if event.get("lifecycle") in ("spawned", "removed", "rename"):
+                    ev_data = event.get("data") if isinstance(event.get("data"), dict) else {}
+                    ref = event.get("agentId") or ev_data.get("agentId") or event.get("sessionId")
+                    if isinstance(ref, str) and ref.strip():
+                        self._invalidate_affordance_cache(gateway=url, agent_ref=ref.strip(), reason=f"lifecycle:{event.get('lifecycle')}")
+                    else:
+                        self._invalidate_affordance_cache(gateway=url, reason=f"lifecycle:{event.get('lifecycle')}")
             # T-1170 B1: into the plugin's own lanes on the Lens bus.
             self._route_fleet(url, event)
 
@@ -4411,56 +4460,123 @@ class NexusBackend:
     async def members(
         self, body: NexusMembersArgs, app_handle: "AppHandle"
     ) -> NexusMembersResult:
-        cache_stats = {"hits": 0, "misses": 0}
         async with self._roster_source(body) as (client, captured):
-            portable = await client.members.list()
-            members = [
-                NexusMember.model_validate(row)
-                for row in portable.model_dump(by_alias=True)["members"]
-            ]
-            await asyncio.gather(
-                *(
-                    self._enrich_member_affordances(member, captured, stats=cache_stats)
-                    for member in members
-                )
+            scope_key = self._roster_cache_scope_key(
+                captured, fallback_url=getattr(client, "configured_gateway", None)
             )
-            if captured:
-                # Enrichment can outlive the list request's own transport check.
-                await self._check_captured_source(*captured)
-        if cache_stats["hits"] or cache_stats["misses"]:
-            try:
-                from lens.trace_context import emit_lens_nexus_event
+            scope_url = scope_key[0]
+            ttl_s = float(getattr(self, "_members_cache_ttl_s", 15.0))
+            cache_lock = self._get_roster_cache_lock()
+            cached_hit: NexusMembersResult | None = None
+            existing: asyncio.Task[NexusMembersResult] | None = None
+            with cache_lock:
+                push_live = bool(scope_url) and self._fleet_push_live_for(scope_url)
+                members_cache = getattr(self, "_members_cache", None)
+                if push_live and isinstance(members_cache, OrderedDict) and ttl_s > 0.0:
+                    cached = members_cache.get(scope_key)
+                    if cached is not None:
+                        cached_at, cached_result = cached
+                        if (time.monotonic() - cached_at) < ttl_s:
+                            members_cache.move_to_end(scope_key)
+                            cached_hit = cached_result
+                        else:
+                            members_cache.pop(scope_key, None)
+                if cached_hit is None:
+                    inflight = getattr(self, "_members_inflight", None)
+                    if not isinstance(inflight, dict):
+                        inflight = self._members_inflight = {}
+                    cand = inflight.get(scope_key) if scope_url else None
+                    if cand is not None and not cand.done():
+                        existing = cand
+                    else:
+                        start_gen = int(getattr(self, "_members_cache_gen", 0))
+            if cached_hit is not None:
+                return cached_hit.model_copy(deep=True)
+            if existing is not None:
+                result = await asyncio.shield(existing)
+                return result.model_copy(deep=True)
 
-                emit_lens_nexus_event(
-                    component="lens.nexus.backend",
-                    event="nexus.members.affordance_cache",
-                    level="debug",
-                    outcome="ok",
-                    summary=f"members affordance enrichment hits={cache_stats['hits']} misses={cache_stats['misses']}",
-                    data={
-                        "member_count": len(members),
-                        "cache_hits": cache_stats["hits"],
-                        "cache_misses": cache_stats["misses"],
-                    },
+            async def _fetch_members() -> NexusMembersResult:
+                cache_stats = {"hits": 0, "misses": 0}
+                portable = await client.members.list()
+                members = [
+                    NexusMember.model_validate(row)
+                    for row in portable.model_dump(by_alias=True)["members"]
+                ]
+                await asyncio.gather(
+                    *(
+                        self._enrich_member_affordances(member, captured, stats=cache_stats)
+                        for member in members
+                    )
                 )
-            except Exception:
-                pass
-        for member in members:
-            # NEVER fabricate an agent id from the session id: a durable a_*
-            # id keeps the FIRST session's suffix, so a_<currentSession> is
-            # wrong for any re-registered agent — the daemon hard-rejects
-            # prompts carrying it ("agent id does not exist"; bit Owner live
-            # 2026-07-10, "hello pylon"). The gateway now returns the real
-            # sessions.agent_id; when it's absent, leave it absent.
-            # Nameless (staged) agents arrive as name:"" — surface the REAL
-            # a_* handle as the name so rows render and clicks resolve
-            # (gateway prompt + daemon AgentRef both address a_*).
-            if not member.name and member.agent_id:
-                member.name = member.agent_id
-            if member.agent is None:
-                member.agent = (
-                    "human" if _member_has_nature(member, "human") else "other"
-                )
+                if captured:
+                    # Enrichment can outlive the list request's own transport check.
+                    await self._check_captured_source(*captured)
+                if cache_stats["hits"] or cache_stats["misses"]:
+                    try:
+                        from lens.trace_context import emit_lens_nexus_event
+
+                        emit_lens_nexus_event(
+                            component="lens.nexus.backend",
+                            event="nexus.members.affordance_cache",
+                            level="debug",
+                            outcome="ok",
+                            summary=f"members affordance enrichment hits={cache_stats['hits']} misses={cache_stats['misses']}",
+                            data={
+                                "member_count": len(members),
+                                "cache_hits": cache_stats["hits"],
+                                "cache_misses": cache_stats["misses"],
+                            },
+                        )
+                    except Exception:
+                        pass
+                for member in members:
+                    # NEVER fabricate an agent id from the session id: a durable a_*
+                    # id keeps the FIRST session's suffix, so a_<currentSession> is
+                    # wrong for any re-registered agent — the daemon hard-rejects
+                    # prompts carrying it ("agent id does not exist"; bit Owner live
+                    # 2026-07-10, "hello pylon"). The gateway now returns the real
+                    # sessions.agent_id; when it's absent, leave it absent.
+                    # Nameless (staged) agents arrive as name:"" — surface the REAL
+                    # a_* handle as the name so rows render and clicks resolve
+                    # (gateway prompt + daemon AgentRef both address a_*).
+                    if not member.name and member.agent_id:
+                        member.name = member.agent_id
+                    if member.agent is None:
+                        member.agent = (
+                            "human" if _member_has_nature(member, "human") else "other"
+                        )
+                return NexusMembersResult(members=members)
+
+            if scope_url:
+                task = asyncio.create_task(_fetch_members())
+                with cache_lock:
+                    inflight = getattr(self, "_members_inflight", None)
+                    if isinstance(inflight, dict):
+                        inflight[scope_key] = task
+                try:
+                    result = await asyncio.shield(task)
+                finally:
+                    with cache_lock:
+                        inflight = getattr(self, "_members_inflight", None)
+                        if isinstance(inflight, dict) and inflight.get(scope_key) is task:
+                            inflight.pop(scope_key, None)
+            else:
+                result = await _fetch_members()
+
+            if scope_url and ttl_s > 0.0:
+                snapshot = result.model_copy(deep=True)
+                with cache_lock:
+                    members_cache = getattr(self, "_members_cache", None)
+                    if (
+                        isinstance(members_cache, OrderedDict)
+                        and self._fleet_push_live_for(scope_url)
+                        and int(getattr(self, "_members_cache_gen", 0)) == start_gen
+                    ):
+                        members_cache[scope_key] = (time.monotonic(), snapshot)
+                        members_cache.move_to_end(scope_key)
+                        while len(members_cache) > 16:
+                            members_cache.popitem(last=False)
         try:
             if captured:
                 self._ensure_fleet_reader(captured[0], app_handle, auth=captured[1])
@@ -4470,7 +4586,7 @@ class NexusBackend:
                 self._ensure_fleet_reader(url, app_handle)
         except Exception:  # push is best effort after roster verification
             logger.exception("fleet status reader start failed")
-        return NexusMembersResult(members=members)
+        return result
 
     async def channel_roster(
         self, body: NexusChannelRosterArgs, app_handle: "AppHandle"
@@ -4491,7 +4607,9 @@ class NexusBackend:
         page = await client.members.list()
         return NexusMembersResult.model_validate(page.model_dump(by_alias=True))
 
-    def _affordance_cache_key(self, agent_ref: str, captured=None) -> tuple[str, str, str]:
+    def _roster_cache_scope_key(
+        self, captured=None, *, fallback_url: str | None = None
+    ) -> tuple[str, str]:
         gen = str(getattr(self, "_session_source_generation", ""))
         if captured is not None:
             raw_url, auth = captured
@@ -4499,10 +4617,71 @@ class NexusBackend:
             bearer = getattr(auth, "bearer", None) or ""
             cookie = getattr(auth, "human_cookie", None) or ""
             digest = hashlib.sha256(f"{bearer}\0{cookie}".encode("utf-8")).hexdigest()[:12] if (bearer or cookie) else "anon"
-            return (url, f"{gen}:{digest}", agent_ref)
+            return (url, f"{gen}:{digest}")
         scope = getattr(self, "_portable_scope", None)
-        url = str(scope[0]).rstrip("/") if isinstance(scope, tuple) and scope and scope[0] else ""
-        return (url, gen, agent_ref)
+        if isinstance(scope, tuple) and len(scope) >= 3 and scope[0]:
+            url = str(scope[0]).rstrip("/")
+            bearer = str(scope[1] or "")
+            cookie = str(scope[2] or "")
+            digest = hashlib.sha256(f"{bearer}\0{cookie}".encode("utf-8")).hexdigest()[:12] if (bearer or cookie) else "anon"
+            return (url, f"{gen}:{digest}")
+        url = str(fallback_url or "").rstrip("/")
+        return (url, f"{gen}:anon")
+
+    def _fleet_push_live_for(self, url: str) -> bool:
+        fleet = getattr(self, "_fleet", None)
+        if fleet is None:
+            return False
+        if str(getattr(fleet, "base_url", "") or "").rstrip("/") != url.rstrip("/"):
+            return False
+        if getattr(fleet, "push_unsupported", False):
+            return False
+        if getattr(self, "_fleet_reader_source_generation", None) != self._session_source_generation:
+            return False
+        return bool(
+            getattr(fleet, "live", False)
+            and getattr(fleet, "member_events_live", False)
+        )
+
+    def _get_roster_cache_lock(self) -> threading.Lock:
+        lock = getattr(self, "_roster_cache_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._roster_cache_lock = lock
+        return lock
+
+    def _invalidate_roster_cache(
+        self,
+        *,
+        gateway: str | None = None,
+        members: bool = True,
+        runtimes: bool = True,
+        reason: str = "",
+    ) -> None:
+        norm_gw = gateway.rstrip("/") if isinstance(gateway, str) and gateway else None
+        with self._get_roster_cache_lock():
+            if members:
+                self._members_cache_gen = int(getattr(self, "_members_cache_gen", 0)) + 1
+                for store_name in ("_members_cache", "_members_inflight"):
+                    store = getattr(self, store_name, None)
+                    if isinstance(store, dict):
+                        for key in list(store.keys()):
+                            if norm_gw is not None and key[0] and key[0] != norm_gw:
+                                continue
+                            store.pop(key, None)
+            if runtimes:
+                self._runtimes_cache_gen = int(getattr(self, "_runtimes_cache_gen", 0)) + 1
+                for store_name in ("_runtimes_cache", "_runtimes_inflight"):
+                    store = getattr(self, store_name, None)
+                    if isinstance(store, dict):
+                        for key in list(store.keys()):
+                            if norm_gw is not None and key[0] and key[0] != norm_gw:
+                                continue
+                            store.pop(key, None)
+
+    def _affordance_cache_key(self, agent_ref: str, captured=None) -> tuple[str, str, str]:
+        url, scope = self._roster_cache_scope_key(captured)
+        return (url, scope, agent_ref)
 
     def _affordance_gen_for(self, agent_ref: str) -> tuple[int, int]:
         global_gen = int(getattr(self, "_affordance_global_gen", 0))
@@ -4564,6 +4743,12 @@ class NexusBackend:
                 inflight.pop(key, None)
                 detached += 1
         if removed or detached:
+            self._invalidate_roster_cache(
+                gateway=gateway,
+                members=True,
+                runtimes=False,
+                reason=reason or "affordance_invalidated",
+            )
             try:
                 from lens.trace_context import emit_lens_nexus_event
 
@@ -5181,11 +5366,78 @@ class NexusBackend:
         self, body: NexusRuntimesArgs, app_handle: "AppHandle"
     ) -> NexusRuntimesResult:
         """Active fleet runtime rows. With `expectedGatewayUrl`, only that Gateway's."""
-        async with self._roster_source(body) as (client, _captured):
-            page = await client.agents.runtimes()
-        return NexusRuntimesResult.model_validate(
-            page.model_dump(by_alias=True)
-        )
+        async with self._roster_source(body) as (client, captured):
+            scope_key = self._roster_cache_scope_key(
+                captured, fallback_url=getattr(client, "configured_gateway", None)
+            )
+            scope_url = scope_key[0]
+            ttl_s = float(getattr(self, "_runtimes_cache_ttl_s", 15.0))
+            cache_lock = self._get_roster_cache_lock()
+            cached_hit: NexusRuntimesResult | None = None
+            existing: asyncio.Task[NexusRuntimesResult] | None = None
+            with cache_lock:
+                push_live = bool(scope_url) and self._fleet_push_live_for(scope_url)
+                runtimes_cache = getattr(self, "_runtimes_cache", None)
+                if push_live and isinstance(runtimes_cache, OrderedDict) and ttl_s > 0.0:
+                    cached = runtimes_cache.get(scope_key)
+                    if cached is not None:
+                        cached_at, cached_result = cached
+                        if (time.monotonic() - cached_at) < ttl_s:
+                            runtimes_cache.move_to_end(scope_key)
+                            cached_hit = cached_result
+                        else:
+                            runtimes_cache.pop(scope_key, None)
+                if cached_hit is None:
+                    inflight = getattr(self, "_runtimes_inflight", None)
+                    if not isinstance(inflight, dict):
+                        inflight = self._runtimes_inflight = {}
+                    cand = inflight.get(scope_key) if scope_url else None
+                    if cand is not None and not cand.done():
+                        existing = cand
+                    else:
+                        start_gen = int(getattr(self, "_runtimes_cache_gen", 0))
+            if cached_hit is not None:
+                return cached_hit.model_copy(deep=True)
+            if existing is not None:
+                result = await asyncio.shield(existing)
+                return result.model_copy(deep=True)
+
+            async def _fetch_runtimes() -> NexusRuntimesResult:
+                page = await client.agents.runtimes()
+                return NexusRuntimesResult.model_validate(
+                    page.model_dump(by_alias=True)
+                )
+
+            if scope_url:
+                task = asyncio.create_task(_fetch_runtimes())
+                with cache_lock:
+                    inflight = getattr(self, "_runtimes_inflight", None)
+                    if isinstance(inflight, dict):
+                        inflight[scope_key] = task
+                try:
+                    result = await asyncio.shield(task)
+                finally:
+                    with cache_lock:
+                        inflight = getattr(self, "_runtimes_inflight", None)
+                        if isinstance(inflight, dict) and inflight.get(scope_key) is task:
+                            inflight.pop(scope_key, None)
+            else:
+                result = await _fetch_runtimes()
+
+            if scope_url and ttl_s > 0.0:
+                snapshot = result.model_copy(deep=True)
+                with cache_lock:
+                    runtimes_cache = getattr(self, "_runtimes_cache", None)
+                    if (
+                        isinstance(runtimes_cache, OrderedDict)
+                        and self._fleet_push_live_for(scope_url)
+                        and int(getattr(self, "_runtimes_cache_gen", 0)) == start_gen
+                    ):
+                        runtimes_cache[scope_key] = (time.monotonic(), snapshot)
+                        runtimes_cache.move_to_end(scope_key)
+                        while len(runtimes_cache) > 16:
+                            runtimes_cache.popitem(last=False)
+        return result
 
     async def read_message(
         self, body: NexusReadMessageArgs, app_handle: "AppHandle"
@@ -5589,6 +5841,7 @@ class NexusBackend:
         """First-boot identity: POST /api/v1/register (identity.register on
         the command spine).  wire: nexus.register"""
         await (await self._nexus()).identity.register(body.name)
+        self._invalidate_roster_cache(members=True, runtimes=True, reason="register")
         return NexusOkResult()
 
     async def create_thread(
@@ -5846,7 +6099,17 @@ class NexusBackend:
 
         # Warm incremental sync: when the renderer provides its in-memory PACT
         # head (`anchor_root_id`), catch up directly against Gateway PACT with
-        # zero SQLite reads on the hot path.
+        # zero SQLite reads on the hot path and without repeating GET /recording.
+        async def read_warm(cursor, limit):
+            return await self._gateway_session_transcript(
+                body.model_copy(update={
+                    "direction": "before",
+                    "anchor_row_id": cursor,
+                    "limit": limit,
+                }),
+                with_status=False,
+            )
+
         if body.anchor_root_id:
             caller_header = {
                 "head": {"root_id": body.anchor_root_id, "revision": body.anchor_seq},
@@ -5856,7 +6119,7 @@ class NexusBackend:
             }
             try:
                 page, append = await lane_history.latest_window(
-                    read,
+                    read_warm,
                     caller_header,
                     body.limit,
                     max_catchup=lane_history.MAX_CATCHUP_RECORDS,
@@ -5985,7 +6248,10 @@ class NexusBackend:
             header = None
         try:
             page, append = await lane_history.latest_window(
-                read, header, body.limit, max_catchup=lane_history.MAX_CATCHUP_RECORDS
+                read_warm if is_held_after else read,
+                header,
+                body.limit,
+                max_catchup=lane_history.MAX_CATCHUP_RECORDS,
             )
         except RecordingPageTooLargeError as exc:
             raise PluginCommandError(str(exc), kind="unavailable") from exc
@@ -10935,6 +11201,12 @@ class NexusBackend:
             raise PluginCommandError(
                 "Nexus Gateway returned an invalid agent lifecycle result", kind="upstream"
             ) from None
+        self._invalidate_roster_cache(
+            gateway=expected_gateway_url,
+            members=True,
+            runtimes=True,
+            reason=f"agent_lifecycle:{action}",
+        )
         return NexusOkResult()
 
     # -- observe (live, never poll) ---------------------------------------------
@@ -11062,12 +11334,29 @@ class NexusBackend:
             if (reader.queue_live if has_queue_live else True)
             else None
         )
+        delivery_snapshot = getattr(reader, "delivery_events_snapshot", None)
+        delivery_epoch_val = getattr(reader, "delivery_epoch", None)
+        delivery_epoch = (
+            delivery_epoch_val
+            if isinstance(delivery_epoch_val, str) and delivery_epoch_val
+            else None
+        )
+        delivery_events = (
+            delivery_snapshot(
+                after_seq=body.after_delivery_seq,
+                after_epoch=body.after_delivery_epoch,
+            )
+            if callable(delivery_snapshot)
+            else None
+        )
         return NexusObserveTailResult(
                 events=events, **meta, **live_proof,
                 live=reader.live,
                 activityLive=bool(getattr(reader, "activity_live", False)),
                 turnActive=reader.turn_active,
                 queue=queue_payload,
+                deliveryEpoch=delivery_epoch,
+                deliveryEvents=delivery_events or None,
                 sourceGeneration=client.sessions.source_generation,
             )
 
@@ -11122,24 +11411,17 @@ class NexusBackend:
     async def reconcile_native_queued(
         self, body: NexusReconcileNativeQueuedArgs, app_handle: "AppHandle"
     ) -> NexusReconcileNativeQueuedResult:
-        """Reconcile completed nativeQueued commands against committed Gateway user_input history."""
-        from lens_nexus_plugin.gateway_recording import (
-            RecordingReadAuthError,
-            find_delivered_user_inputs,
-        )
+        """Return locally cached native-delivery proofs without scanning Gateway history (T-1897).
 
+        Delivery confirmation is driven strictly by Nexus ``delivery_status`` events;
+        full-history polling rescans via Gateway recordings are permanently removed.
+        """
         generation = self._session_source_generation
         if body.source_generation != generation:
             raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
         scope = await self._recording_auth_scope()
         if scope.gateway != body.expected_gateway_url or scope.generation != generation:
             raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
-
-        async def is_current() -> bool:
-            return (
-                self._session_source_generation == generation
-                and scope == await self._recording_auth_scope()
-            )
 
         requested = [
             {
@@ -11159,76 +11441,14 @@ class NexusBackend:
         except (OSError, sqlite3.Error, ValueError):
             logger.exception("native delivery cache read unavailable")
 
-        cached_keys = {
-            (item["commandId"], item["clientMessageId"], item["text"])
-            for item in cached
-        }
-        unresolved = [
-            item
-            for item in requested
-            if (item["commandId"], item["clientMessageId"], item["text"]) not in cached_keys
-        ]
-        if not unresolved:
-            if not await is_current():
-                raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
-            return NexusReconcileNativeQueuedResult(
-                sessionId=body.session_id,
-                sourceGeneration=generation,
-                delivered=[NexusNativeQueuedItem.model_validate(item) for item in cached],
-                complete=True,
-            )
-
-        binding = {
-            "gateway": scope.gateway,
-            "agentId": body.agent_id,
-            "sessionId": body.session_id,
-        }
-        try:
-            credential = await self._recording_auth.acquire(scope, is_current)
-            if not await is_current():
-                raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
-            try:
-                found, complete = await find_delivered_user_inputs(
-                    binding,
-                    credential.access_token,
-                    unresolved,
-                    is_current=is_current,
-                )
-            except Exception as error:
-                if not await is_current():
-                    raise PluginCommandError(
-                        "Gateway history scope changed; discard stale read", kind="config"
-                    ) from None
-                if isinstance(error, RecordingReadAuthError):
-                    self._recording_auth.invalidate_family(scope, credential)
-                raise
-        except PluginCommandError:
-            raise
-        except Exception as error:
-            raise PluginCommandError(str(error), kind="unavailable") from error
-
-        if not await is_current():
+        if self._session_source_generation != generation or scope != await self._recording_auth_scope():
             raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
 
-        if found:
-            try:
-                await asyncio.to_thread(
-                    journal.record_native_delivered,
-                    viewer,
-                    body.agent_id,
-                    body.session_id,
-                    found,
-                    now=int(time.time() * 1000),
-                )
-            except (OSError, sqlite3.Error, ValueError):
-                logger.exception("native delivery cache write unavailable")
-
-        delivered = [*cached, *found]
         return NexusReconcileNativeQueuedResult(
             sessionId=body.session_id,
             sourceGeneration=generation,
-            delivered=[NexusNativeQueuedItem.model_validate(item) for item in delivered],
-            complete=complete,
+            delivered=[NexusNativeQueuedItem.model_validate(item) for item in cached],
+            complete=True,
         )
 
     async def observe_park(

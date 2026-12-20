@@ -58,3 +58,26 @@ it("keeps desktop controls in the composer and leaves no empty viewport", () => 
   expect(screen.getByText("Respond").closest(".lens-composer-shell")).toBeTruthy();
   expect(document.querySelector(".lens-toast-viewport")).toBeNull();
 });
+
+it("skips document.body observation and composer layout reads when the phone banner lane is empty", () => {
+  document.documentElement.setAttribute("data-lens-phone", "");
+  document.documentElement.setAttribute("data-lens-mobile", "");
+  const observeCalls: Element[] = [];
+  vi.stubGlobal("ResizeObserver", class {
+    observe(target: Element) { observeCalls.push(target); }
+    disconnect() {}
+  });
+  const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+  render(
+    <PhoneBannerProvider>
+      <div className="lens-composer-shell" />
+      <ToastHost />
+    </PhoneBannerProvider>,
+  );
+  expect(observeCalls).toHaveLength(0);
+  expect(rectSpy).not.toHaveBeenCalled();
+
+  act(() => { toast({ message: "Saved" }); });
+  expect(observeCalls.length).toBeGreaterThan(0);
+  expect(rectSpy).toHaveBeenCalled();
+});

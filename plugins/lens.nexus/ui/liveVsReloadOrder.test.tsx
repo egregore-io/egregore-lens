@@ -1110,6 +1110,24 @@ describe("single conversation-order authority across live, reload, cache, and lo
     expect(secondLiveReplyMoves.every((e) => e.moved_by === 0)).toBe(true);
   });
 
+  it("an index-only transcript prompt stays behind earlier live replies as PACT arrives", () => {
+    const replies = Array.from({ length: 74 }, (_, i) => makeRow({
+      key: `reply-${i}`, body: "Reply", mine: false, authorKind: "codex", when: 1000 + i,
+      order: { kind: "arrival", tsMs: 1000 + i },
+    }));
+    const prompt = makeRow({
+      key: "next", body: "Next", mine: true, authorKind: "human", when: 2000,
+      order: { kind: "transcript", index: 8 },
+      pactOrder: { kind: "pact", fileIdentity: "lane", revision: 20, ordinal: 0 },
+    });
+    const order = (row: typeof prompt) =>
+      orderConversationRows([...replies, row]).map(item => item.key);
+    const expected = [...replies.map(item => item.key), "next"];
+    expect(order(prompt)).toEqual(expected);
+    expect(order({ ...prompt, pactOrder: undefined })).toEqual(expected);
+    expect(order({ ...prompt, order: { kind: "transcript", index: 8, tsMs: 900 } })[0]).toBe("next");
+  });
+
   it("10b. liveReplyMatch never catches earlier non-PACT rows (headless reply A before prompt B; earlier channel agent message before proxy prompt)", () => {
     // Counterexample (a): headless agy/Codex — prompt A (PACT), A's unrecorded reply (when 11s),
     // prompt B (transcript + PACT, ts 20s) => must render [A, reply, B], NOT [A, B, reply].

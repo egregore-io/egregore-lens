@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { memo, useCallback, useMemo, useRef } from "react";
 import type { ChatContract } from "@/ui/workbench/contracts";
 import type { AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 import { useChatComposerOwner } from "@/ui/features/chat/composer/composerRouting";
@@ -19,7 +19,7 @@ export type LensChatHistoryProps = {
   assistantMarkdownTransform?: (content: string) => string;
 };
 
-export function LensChatHistory({
+export const LensChatHistory = memo(function LensChatHistory({
   assistantMarkdownComponents,
   assistantMarkdownTransform,
   bottomOcclusionPx,
@@ -29,10 +29,14 @@ export function LensChatHistory({
   topOcclusionPx,
 }: LensChatHistoryProps) {
   const composerInstanceId = useChatComposerOwner() ?? undefined;
-  const viewModel = chatContractToViewModel(contract, {
-    surfaceId,
-    composerInstanceId,
-  });
+  const viewModel = useMemo(
+    () =>
+      chatContractToViewModel(contract, {
+        surfaceId,
+        composerInstanceId,
+      }),
+    [contract, surfaceId, composerInstanceId],
+  );
   // T-1619: a thumbnail steps through the whole conversation's images, read
   // from the rows at click time (long chats only mount the visible rows).
   const rowsRef = useRef(viewModel.rows);
@@ -50,4 +54,4 @@ export function LensChatHistory({
       />
     </ChatImageGalleryContext.Provider>
   );
-}
+});

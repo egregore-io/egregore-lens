@@ -217,7 +217,7 @@ function ChatTurnImpl({
     const outgoingStatus = outgoing === "sending" || outgoing === "sent" || outgoing === "in_context" ||
       outgoing === "delivered" || outgoing === "unconfirmed" || outgoing === "failed" ? outgoing : undefined;
     const outgoingWaiting = metadata?.outgoingWaiting === "compacting" || metadata?.outgoingWaiting === "busy" ||
-      metadata?.outgoingWaiting === "peer"
+      metadata?.outgoingWaiting === "harness_queued" || metadata?.outgoingWaiting === "peer"
       ? metadata.outgoingWaiting
       : undefined;
     const outgoingTier = typeof metadata?.outgoingTier === "string" ? metadata.outgoingTier : undefined;
@@ -500,8 +500,8 @@ function UserBubble({
   /** Who a Not delivered message did not reach, when known. */
   deliveryRecipient?: string;
   outgoingStatus?: "sending" | "sent" | "in_context" | "delivered" | "unconfirmed" | "failed";
-  /** `peer`: held for an away remote machine; the label is `deliveryReason`. */
-  outgoingWaiting?: "busy" | "compacting" | "peer";
+  /** `peer`: held for an away remote machine; `harness_queued`: admitted into harness TUI queue (T-1897). */
+  outgoingWaiting?: "busy" | "compacting" | "harness_queued" | "peer";
   outgoingTier?: string;
   onQuote?: (event: MouseEvent<HTMLElement>) => void;
   onCopy?: () => Promise<void>;
@@ -514,6 +514,8 @@ function UserBubble({
   const peerWaiting = status === "sent" && outgoingWaiting === "peer";
   const waitingLabel = status === "sent" && outgoingWaiting === "compacting"
     ? "Compacting…"
+    : status === "sent" && outgoingWaiting === "harness_queued"
+      ? "Queued in harness"
     : status === "sent" && outgoingWaiting === "busy"
       ? "Waiting for agent…"
       : peerWaiting
@@ -827,6 +829,11 @@ function sentenceCase(text: string): string {
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
 }
 
+const messageTimestampFormatter = new Intl.DateTimeFormat(undefined, {
+  hour: "numeric",
+  minute: "2-digit",
+});
+
 function formatMessageTimestamp(timestamp?: number | null): string | null {
   if (
     typeof timestamp !== "number" ||
@@ -835,10 +842,7 @@ function formatMessageTimestamp(timestamp?: number | null): string | null {
   ) {
     return null;
   }
-  return new Intl.DateTimeFormat(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(new Date(timestamp));
+  return messageTimestampFormatter.format(new Date(timestamp));
 }
 
 function TurnActionButton({

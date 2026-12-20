@@ -3,21 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
 
+import lens_nexus_plugin.gateway_recording as gateway_recording
 from lens_nexus_plugin.backend import NexusBackend, PluginCommandError
 from lens_nexus_plugin.bridge_models import (
     NexusNativeQueuedItem,
     NexusReconcileNativeQueuedArgs,
 )
-from lens_nexus_plugin.gateway_recording import (
-    RecordingReadAuthError,
-    extract_saved_user_input,
-    find_delivered_user_inputs,
-)
-from lens_nexus_plugin.recording_auth import RecordingAuthScope, RecordingCredential
+from lens_nexus_plugin.gateway_recording import extract_saved_user_input
+from lens_nexus_plugin.projections.observe import ObserveReader
+from lens_nexus_plugin.recording_auth import RecordingAuthScope
 from lens_nexus_plugin.submission_recovery import (
     NATIVE_DELIVERY_CAPACITY,
     SubmissionJournal,
@@ -190,132 +189,12 @@ def test_extract_saved_user_input_covers_hook_and_evidence_schemas():
     assert extract_saved_user_input(foreign_ev) is None
 
 
-def test_find_delivered_user_inputs_walks_pages_and_stops_early(monkeypatch):
-    binding = _binding()
-    pages = {
-        None: _raw_page(
-            binding,
-            [_hook_record(binding, 30, kind="text", data={"text": "latest reply"})],
-            head_rev=30,
-            before="cur-2",
-            has_before=True,
-        ),
-        "cur-2": _raw_page(
-            binding,
-            [
-                _hook_record(
-                    binding, 20, data={"text": "even plank", "clientMessageId": "cid-1"}
-                ),
-                _evidence_record(
-                    binding, 21, data={"text": "codex steer", "clientMessageId": "cid-2"}
-                ),
-            ],
-            head_rev=30,
-            before="cur-1",
-            has_before=True,
-        ),
-        "cur-1": _raw_page(
-            binding,
-            [_hook_record(binding, 10, data={"text": "older", "clientMessageId": "cid-old"})],
-            head_rev=30,
-            before=None,
-            has_before=False,
-        ),
-    }
-    fetched_cursors: list[str | None] = []
-
-    class _FakeHistory:
-        async def page(self, *, cursor=None, direction="before", limit=200):
-            assert direction == "before"
-            fetched_cursors.append(cursor)
-            return pages[cursor]
-
-    class _FakeClient:
-        def __init__(self, gateway, bearer, *, http_client=None):
-            self.sessions = SimpleNamespace(
-                bind=lambda agent_id, session_id: SimpleNamespace(history=_FakeHistory())
-            )
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return False
-
-    monkeypatch.setitem(
-        __import__("sys").modules,
-        "egregore_nexus",
-        SimpleNamespace(Client=_FakeClient, GatewayError=RuntimeError),
-    )
-
-    async def current():
-        return True
-
-    targets = [
-        {"commandId": "cmd-1", "clientMessageId": "cid-1", "text": "even plank"},
-        {"commandId": "cmd-2", "clientMessageId": "cid-2", "text": "codex steer"},
-    ]
-    matched, complete = asyncio.run(
-        find_delivered_user_inputs(binding, "tok", targets, is_current=current)
-    )
-    assert complete is True
-    assert {item["commandId"] for item in matched} == {"cmd-1", "cmd-2"}
-    # Stopped right after cur-2 without fetching cur-1.
-    assert fetched_cursors == [None, "cur-2"]
+def test_find_delivered_user_inputs_is_deleted():
+    """T-1897 Section 11 #9: full-history Gateway rescan helper is removed."""
+    assert not hasattr(gateway_recording, "find_delivered_user_inputs")
 
 
-def test_find_delivered_user_inputs_aborts_on_scope_change_and_401(monkeypatch):
-    binding = _binding()
-    state = {"current": True}
-
-    class _GatewayErr(Exception):
-        def __init__(self, status_code: int):
-            self.status_code = status_code
-
-    class _ScopeFlipHistory:
-        async def page(self, *, cursor=None, direction="before", limit=200):
-            state["current"] = False
-            return _raw_page(binding, [], head_rev=1)
-
-    class _AuthErrHistory:
-        async def page(self, *, cursor=None, direction="before", limit=200):
-            raise _GatewayErr(401)
-
-    def install(history_cls):
-        class _FakeClient:
-            def __init__(self, gateway, bearer, *, http_client=None):
-                self.sessions = SimpleNamespace(
-                    bind=lambda a, s: SimpleNamespace(history=history_cls())
-                )
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *args):
-                return False
-
-        monkeypatch.setitem(
-            __import__("sys").modules,
-            "egregore_nexus",
-            SimpleNamespace(Client=_FakeClient, GatewayError=_GatewayErr),
-        )
-
-    targets = [{"commandId": "cmd-1", "clientMessageId": "cid-1", "text": "hello"}]
-    install(_ScopeFlipHistory)
-
-    async def is_current():
-        return state["current"]
-
-    with pytest.raises(RuntimeError, match="scope changed"):
-        asyncio.run(find_delivered_user_inputs(binding, "tok", targets, is_current=is_current))
-
-    state["current"] = True
-    install(_AuthErrHistory)
-    with pytest.raises(RecordingReadAuthError):
-        asyncio.run(find_delivered_user_inputs(binding, "tok", targets, is_current=is_current))
-
-
-def test_backend_reconcile_native_queued_caches_verified_deliveries_and_fences_generation(
+def test_backend_reconcile_native_queued_is_cache_only_never_scans_gateway(
     tmp_path, monkeypatch
 ):
     host = SimpleNamespace(storage_dir=tmp_path)
@@ -330,32 +209,26 @@ def test_backend_reconcile_native_queued_caches_verified_deliveries_and_fences_g
     async def fake_scope():
         return scope
 
-    async def fake_acquire(_scope, _is_current):
-        return RecordingCredential(
-            token_id="t1",
-            family_id="f1",
-            access_token="tok",
-            refresh_token="ref",
-            expires_at=9_999_999_999,
-            refresh_expires_at=9_999_999_999,
-            local_identity=("owner", "default"),
-        )
+    async def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("reconcile_native_queued must never acquire Gateway recording auth or scan history")
 
     monkeypatch.setattr(backend, "_recording_auth_scope", fake_scope)
-    monkeypatch.setattr(backend._recording_auth, "acquire", fake_acquire)
+    monkeypatch.setattr(backend._recording_auth, "acquire", fail_if_called)
     monkeypatch.setattr(backend, "_dismissal_viewer", lambda _gw: "viewer-owner")
 
-    walk_calls: list[list[dict]] = []
-
-    async def fake_find(binding, bearer, targets, *, is_current, **kwargs):
-        assert await is_current()
-        walk_calls.append(list(targets))
-        matched = [t for t in targets if t["commandId"] == "cmd-delivered"]
-        return matched, True
-
-    monkeypatch.setattr(
-        "lens_nexus_plugin.gateway_recording.find_delivered_user_inputs",
-        fake_find,
+    journal = SubmissionJournal(tmp_path)
+    journal.record_native_delivered(
+        "viewer-owner",
+        "a_triage",
+        "s_triage",
+        [
+            {
+                "commandId": "cmd-cached",
+                "clientMessageId": "cid-cached",
+                "text": "already cached",
+            }
+        ],
+        now=100,
     )
 
     args = NexusReconcileNativeQueuedArgs(
@@ -366,9 +239,9 @@ def test_backend_reconcile_native_queued_caches_verified_deliveries_and_fences_g
         sourceGeneration="gen-1",
         commands=[
             NexusNativeQueuedItem(
-                commandId="cmd-delivered",
-                clientMessageId="cid-delivered",
-                text="even plank",
+                commandId="cmd-cached",
+                clientMessageId="cid-cached",
+                text="already cached",
             ),
             NexusNativeQueuedItem(
                 commandId="cmd-waiting",
@@ -377,27 +250,111 @@ def test_backend_reconcile_native_queued_caches_verified_deliveries_and_fences_g
             ),
         ],
     )
-    first = asyncio.run(backend.reconcile_native_queued(args, None))
-    assert [item.command_id for item in first.delivered] == ["cmd-delivered"]
-    assert len(walk_calls) == 1
+    res = asyncio.run(backend.reconcile_native_queued(args, None))
+    assert res.complete is True
+    assert [item.command_id for item in res.delivered] == ["cmd-cached"]
 
-    # Second call (e.g. after Lens restart): cmd-delivered hits SQLite verified cache,
-    # so only still-unresolved cmd-waiting is looked up in Gateway history.
-    second = asyncio.run(backend.reconcile_native_queued(args, None))
-    assert [item.command_id for item in second.delivered] == ["cmd-delivered"]
-    assert len(walk_calls) == 2
-    assert [t["commandId"] for t in walk_calls[1]] == ["cmd-waiting"]
-
-    # Request containing only cached delivered commands skips Gateway walk completely.
-    only_cached = args.model_copy(update={"commands": [args.commands[0]]})
-    third = asyncio.run(backend.reconcile_native_queued(only_cached, None))
-    assert [item.command_id for item in third.delivered] == ["cmd-delivered"]
-    assert len(walk_calls) == 2
-
-    # Stale sourceGeneration fails closed.
+    # Stale sourceGeneration still fails closed.
     stale = args.model_copy(update={"source_generation": "gen-stale"})
     with pytest.raises(PluginCommandError):
         asyncio.run(backend.reconcile_native_queued(stale, None))
+
+
+def test_observe_reader_buffers_delivery_status_with_cursor_filtering():
+    """T-1897: ObserveReader stamps consistent deliveredSeq + deliveryEpoch and fences replacement readers."""
+    emitted: list[dict] = []
+    reader = ObserveReader(
+        "http://127.0.0.1:4100",
+        {},
+        "rover",
+        on_mutation=emitted.append,
+        expected_session_id="s_rover",
+    )
+    epoch1 = reader.delivery_epoch
+    assert epoch1.startswith("de_")
+
+    reader._consume_message(
+        json.dumps(
+            {
+                "type": "CUSTOM",
+                "name": "nexus.delivery_status",
+                "value": {
+                    "stage": "queued_in_tui",
+                    "sessionId": "s_rover",
+                    "clientMessageIds": ["cm_1", "cm_2"],
+                    "deliveredSeq": 10,
+                    "cursor": "rev_10",
+                    "ts": 1000,
+                },
+            }
+        )
+    )
+    # Duplicate/older deliveredSeq must emit the exact bumped buffer sequence (never stale setdefault).
+    reader._consume_message(
+        json.dumps(
+            {
+                "type": "CUSTOM",
+                "name": "nexus.delivery_status",
+                "value": {
+                    "stage": "in_context",
+                    "sessionId": "s_rover",
+                    "clientMessageIds": ["cm_1", "cm_2"],
+                    "batchSize": 2,
+                    "deliveredSeq": 10,
+                    "cursor": "rev_11",
+                    "ts": 2000,
+                },
+            }
+        )
+    )
+
+    assert len(emitted) == 2
+    assert emitted[0]["op"] == "delivery_status"
+    assert emitted[0]["delivery"]["deliveredSeq"] == 10
+    assert emitted[0]["delivery"]["deliveryEpoch"] == epoch1
+    assert emitted[1]["delivery"]["deliveredSeq"] == 11
+    assert emitted[1]["delivery"]["upstreamDeliveredSeq"] == 10
+    assert emitted[1]["delivery"]["deliveryEpoch"] == epoch1
+
+    all_events = reader.delivery_events_snapshot()
+    assert [e["deliveredSeq"] for e in all_events] == [10, 11]
+
+    delta_events = reader.delivery_events_snapshot(after_seq=10, after_epoch=epoch1)
+    assert [e["deliveredSeq"] for e in delta_events] == [11]
+    assert delta_events[0]["stage"] == "in_context"
+
+    empty_delta = reader.delivery_events_snapshot(after_seq=11, after_epoch=epoch1)
+    assert empty_delta == []
+
+    # Replacement reader starts a fresh deliveryEpoch: a retained high cursor from epoch1
+    # must NOT drop events buffered on the new reader.
+    replacement = ObserveReader(
+        "http://127.0.0.1:4100",
+        {},
+        "rover",
+        on_mutation=lambda _m: None,
+        expected_session_id="s_rover",
+    )
+    assert replacement.delivery_epoch != epoch1
+    replacement._consume_message(
+        json.dumps(
+            {
+                "type": "CUSTOM",
+                "name": "nexus.delivery_status",
+                "value": {
+                    "kind": "runtime_restarted",
+                    "sessionId": "s_rover",
+                    "ts": 3000,
+                },
+            }
+        )
+    )
+    replayed = replacement.delivery_events_snapshot(after_seq=999, after_epoch=epoch1)
+    assert len(replayed) == 1
+    assert replayed[0]["deliveredSeq"] == 1
+    assert replayed[0]["deliveryEpoch"] == replacement.delivery_epoch
+    # Once client adopts replacement's epoch, after_seq=1 yields empty delta.
+    assert replacement.delivery_events_snapshot(after_seq=1, after_epoch=replacement.delivery_epoch) == []
 
 
 def test_backend_queue_snapshot_preserves_native_queued(tmp_path):

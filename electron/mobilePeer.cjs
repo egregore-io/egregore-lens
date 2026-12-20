@@ -6,6 +6,9 @@ const { replicaResult } = require("./mobileReplica.cjs");
 const { createHash, randomUUID } = require("node:crypto");
 const admission = require("./mobileAdmission.json");
 const reads = new Set([...require("./mobileReplica.json"), ...admission.extraReads, ...admission.ticketReads]);
+const startupCommands = new Set(["plugins.interop_bootstrap", "plugins.interop_bind_frontend",
+  "plugins.interop_activate", "nexus.status", "nexus.members", "nexus.runtimes", "lanes.subscribe",
+  "bus.subscribe", "projects.list_projects", "profile.list", "profile.get_active_profile"]);
 const sendCommands = new Set([...admission.sendCommands, ...admission.sendControls]);
 const tracedCommands = new Set(admission.sendCommands);
 
@@ -102,6 +105,10 @@ function peerLog(trace, stage) {
   } catch { /* Diagnostics cannot alter delivery. */ }
 }
 
+const bootstrapStages = new Set([
+  "pong", "rpc_ready", "main_start", "main_loaded", "css_ready", "css_slow", "css_error", "main_error", "paint",
+  "chat_surface_mounted", "first_transcript_rows",
+]);
 const voiceStages = new Set(["phone.tap", "whisper.tap", "bound", "listen", "upload", "finish",
   "pull", "recording", "stop", "preview", "cleanup", "inserted", "empty", "changed", "error", "cancel"]);
 function traceIdValid(value) {
@@ -111,9 +118,13 @@ function traceIdValid(value) {
 function recoveryReport(previous) {
   const { code, cause } = previous ?? {};
   if (!Number.isInteger(code) || code < 1000 || code >= 5000 ||
-      !["socket", "offline", "pageshow", "probe", "restore", "frame"].includes(cause)) return;
+      !["socket", "offline", "foreground", "network", "pageshow", "probe", "restore", "frame"].includes(cause)) return;
   const report = { code, cause };
   if (traceIdValid(previous.connectionId)) report.connectionId = previous.connectionId;
+  for (const key of ["retryMs", "handshakeMs"]) {
+    const ms = previous[key];
+    if (Number.isSafeInteger(ms) && ms >= 0 && ms <= 86_400_000) report[key] = ms;
+  }
   for (const key of ["closedAt", "ageMs"]) {
     if (Number.isSafeInteger(previous[key]) && previous[key] >= 0) report[key] = previous[key];
   }
@@ -145,6 +156,11 @@ function createMobilePeer(ws, options, budget) {
   let opening = 0;
   let closed = false;
   let firstPing = true;
+  const loggedStages = new Set();
+  let rpcCount = 0;
+  let extraSubscriptions = 0;
+  let openedAt;
+  let subscribed = false;
   let connectionId;
   let closeCause;
   function connectionLog(event, fields) {
@@ -292,11 +308,25 @@ function createMobilePeer(ws, options, budget) {
 
   async function dispatch(message, bytes) {
     const { type, id, command, args } = message;
+    const ordinal = ++rpcCount;
+    const started = Date.now();
+    // Never record arbitrary client strings, arguments, IDs or response bodies.
+    // A reconnect can mix snapshot reads with lane restoration. Reserve
+    // additional trace slots for registration ACKs, independent of read volume.
+    const registration = type === "invoke" && (command === "lanes.subscribe" || command === "bus.subscribe");
+    const traced = ordinal <= 8 || (registration && extraSubscriptions++ < 32);
+    if (traced) connectionLog("rpc_start", { ordinal, type, peerMs: started - openedAt,
+      operation: startupCommands.has(command) ? command : "other" });
     const sending = sendCommands.has(command);
     const trace = sending && type === "invoke" ? readTrace(message) : undefined;
     if (trace) peerLog(trace, "peer.receive");
     const result = envelope => {
       if (trace && !closed) peerLog(trace, envelope.__lensInvokeResult ? "peer.reply" : "peer.rejected");
+      if (traced) connectionLog("rpc_result", {
+        peerMs: Date.now() - openedAt,
+        ack: registration ? envelope.__lensInvokeResult === true && envelope.value?.ok === true : undefined,
+        ordinal, ok: envelope.__lensInvokeResult === true, elapsedMs: Date.now() - started, closed,
+      });
       const frame = { type: "result", id, envelope };
       if (!closed) send(message.replica && !sending ? replicaResult(budget, message, frame) : frame);
     };
@@ -369,6 +399,11 @@ function createMobilePeer(ws, options, budget) {
     try { message = JSON.parse(data); } catch { return refuse(); }
     const { type, id, event, command, args } = message ?? {};
     if (type === "ping") {
+      const stage = message.bootStage;
+      if (!firstPing && bootstrapStages.has(stage) && !loggedStages.has(stage)) {
+        loggedStages.add(stage);
+        connectionLog("bootstrap", { stage });
+      }
       const voice = message.voice;
       if (!firstPing && traceIdValid(voice?.id) && voiceStages.has(voice.stage) && Number.isSafeInteger(voice.at)) {
         connectionLog("voice", { voiceId: voice.id, stage: voice.stage, clientAt: voice.at });
@@ -377,6 +412,7 @@ function createMobilePeer(ws, options, budget) {
         const previousClose = recoveryReport(message.previousClose);
         if (traceIdValid(message.connectionId)) {
           connectionId = message.connectionId;
+          openedAt = Date.now();
           connectionLog("open", { previousClose });
         } else if (previousClose) {
           try { console.info("lens-reconnect", JSON.stringify(previousClose)); } catch {}
@@ -390,7 +426,11 @@ function createMobilePeer(ws, options, budget) {
       if (type === "unsubscribe") {
         subscriptions.delete(event);
         if (channels.has(event)) void release(event).catch(() => {});
-      } else subscriptions.add(event);
+      } else {
+        if (!subscribed) connectionLog("first_subscription", {});
+        subscribed = true;
+        subscriptions.add(event);
+      }
       if (subscriptions.size > 128) refuse();
       return;
     }

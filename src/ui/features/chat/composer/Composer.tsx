@@ -1,3 +1,4 @@
+import { useDraftRecovery } from "./draftRecovery";
 import { useEffect, useRef, type ReactNode } from "react";
 import { useComposerDrafts, type ComposerDraft } from "./ComposerDraft";
 import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
@@ -46,6 +47,8 @@ export function Composer({
   // starts a fresh, isolated draft.
   const draftVisit = useDraftChatVisit().visit;
   const ownedDraft = draftStore ?? drafts.draftFor(sessionDraftKey(contract, draftVisit), defaultValue);
+  useDraftRecovery(draftStore ? null : ownedDraft, contract.core.identity.sessionId
+    ? "native:" + sessionDraftKey(contract, draftVisit) : null);
   // A draft's first send mints its session and publishes the id before the
   // send settles: hand that sending draft to the minted session, so a
   // refusal restores into the store the pane now shows (never a hidden one).

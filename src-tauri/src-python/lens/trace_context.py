@@ -103,8 +103,31 @@ def _recv_exact(sock: socket.socket, count: int) -> bytes:
     return bytes(buf)
 
 
-def _fetch_local_operator_token(nexus_home: Path, *, force_refresh: bool = False) -> str | None:
+def _fetch_local_operator_token(
+    nexus_home: Path,
+    *,
+    force_refresh: bool = False,
+    denied_token: str | None = None,
+) -> str | None:
     """Fetch local daemon-minted `nx_op_...` operator token over `$NEXUS_HOME/daemon-ipc-endpoint.json`."""
+    cache_key = str(nexus_home)
+    if force_refresh:
+        # Invalidate the denied/stale entry upfront under lock so every early return
+        # (invalid frame length, non-object result, missing token, or socket error)
+        # cannot leave a rejected token cached. When denied_token is supplied:
+        # - if another thread already cached a different (newer) token, return it
+        #   immediately without evicting it or making a redundant IPC call;
+        # - if cached matches denied_token, evict it and proceed to IPC.
+        with _TOKEN_CACHE_LOCK:
+            cached = _OPERATOR_TOKEN_CACHE.get(cache_key)
+            if cached is not None:
+                if denied_token is None:
+                    _OPERATOR_TOKEN_CACHE.pop(cache_key, None)
+                elif cached[1] == denied_token:
+                    _OPERATOR_TOKEN_CACHE.pop(cache_key, None)
+                else:
+                    return cached[1]
+
     manifest_path = nexus_home / "daemon-ipc-endpoint.json"
     try:
         raw = manifest_path.read_bytes()
@@ -125,16 +148,16 @@ def _fetch_local_operator_token(nexus_home: Path, *, force_refresh: bool = False
     except (OSError, ValueError, UnicodeDecodeError):
         return None
 
-    cache_key = str(nexus_home)
     if not force_refresh:
         with _TOKEN_CACHE_LOCK:
             cached = _OPERATOR_TOKEN_CACHE.get(cache_key)
             if cached is not None and cached[0] == boot_id:
                 return cached[1]
 
+    request_id = str(uuid.uuid4())
     req_payload = {
         "version": 1,
-        "requestId": str(uuid.uuid4()),
+        "requestId": request_id,
         "token": ipc_token,
         "caller": {
             "name": "lens",
@@ -170,7 +193,14 @@ def _fetch_local_operator_token(nexus_home: Path, *, force_refresh: bool = False
     except (OSError, ValueError, EOFError):
         return None
 
-    if not isinstance(resp, dict) or not resp.get("ok"):
+    # DaemonIpcResponse wire contract: { version: 1, requestId, result, error: null }
+    # (never includes a top-level "ok" boolean).
+    if (
+        not isinstance(resp, dict)
+        or resp.get("version") != 1
+        or resp.get("requestId") != request_id
+        or resp.get("error") is not None
+    ):
         return None
     result = resp.get("result")
     if not isinstance(result, dict):
@@ -178,9 +208,15 @@ def _fetch_local_operator_token(nexus_home: Path, *, force_refresh: bool = False
     op_token = result.get("token")
     if not isinstance(op_token, str) or not op_token.strip():
         return None
+    live_boot_id = result.get("daemonBootId")
+    cache_boot_id = (
+        live_boot_id.strip()
+        if isinstance(live_boot_id, str) and live_boot_id.strip()
+        else boot_id
+    )
 
     with _TOKEN_CACHE_LOCK:
-        _OPERATOR_TOKEN_CACHE[cache_key] = (boot_id, op_token)
+        _OPERATOR_TOKEN_CACHE[cache_key] = (cache_boot_id, op_token)
     return op_token
 
 
@@ -270,7 +306,16 @@ def _deliver_records_to_nexus(
 
         status = _post_batch_once(endpoint, payload_bytes, operator_token=op_token)
         if status == 401:
-            refreshed = _fetch_local_operator_token(nexus_home, force_refresh=True)
+            if op_token is None:
+                # First lookup returned None: check cache (a concurrent thread may have
+                # populated a fresh token) or fetch without evicting any newer entry.
+                refreshed = _fetch_local_operator_token(nexus_home, force_refresh=False)
+            else:
+                refreshed = _fetch_local_operator_token(
+                    nexus_home,
+                    force_refresh=True,
+                    denied_token=op_token,
+                )
             if refreshed and refreshed != op_token:
                 op_token = refreshed
                 status = _post_batch_once(endpoint, payload_bytes, operator_token=op_token)

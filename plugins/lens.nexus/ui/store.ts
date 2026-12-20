@@ -238,6 +238,7 @@ const DEFAULT_STATUS_COALESCE_MS = 160;
  */
 const DEFAULT_INLINE_STATUS_ECHO_WINDOW_MS = 2_000;
 const DEFAULT_ROSTER_STATUS_ECHO_COALESCE_MS = 15_000;
+const DEFAULT_ROSTER_RUNTIME_COALESCE_MS = 10_000;
 const DEFAULT_ROSTER_STRUCTURAL_DEBOUNCE_MS = 350;
 const DEFAULT_STATUS_FALLBACK_REVALIDATE_MS = 60_000;
 const DEFAULT_THREADS_FALLBACK_REVALIDATE_MS = 60_000;
@@ -250,6 +251,8 @@ export type NexusStoreOptions = {
   inlineStatusEchoWindowMs?: number;
   /** Override trailing coalesce delay for roster.changed echoes of inline status patches. */
   rosterStatusEchoCoalesceMs?: number;
+  /** Override minimum spacing for repeated bare `["fleet-roster", "runtimes"]` projection ticks. */
+  rosterRuntimeCoalesceMs?: number;
   /** Override trailing debounce delay for structural roster.changed bursts. */
   rosterStructuralDebounceMs?: number;
   /** Override slow-fallback interval for re-checking nexus.status on scoped roster refreshes. */
@@ -322,6 +325,7 @@ export class NexusStore {
   private readonly statusCoalesceMs: number;
   private readonly inlineStatusEchoWindowMs: number;
   private readonly rosterStatusEchoCoalesceMs: number;
+  private readonly rosterRuntimeCoalesceMs: number;
   private readonly rosterStructuralDebounceMs: number;
   private readonly statusFallbackRevalidateMs: number;
   private readonly threadsFallbackRevalidateMs: number;
@@ -330,6 +334,7 @@ export class NexusStore {
   private statusCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
   private lastStatusCommitAt = 0;
   private lastInlineStatusPatchAt = 0;
+  private lastRosterRefreshAt = 0;
   private lastStatusVerifiedAt = 0;
   private lastThreadsRefreshedAt = 0;
   private unknownSessionRefreshAt = new Map<string, number>();
@@ -358,6 +363,10 @@ export class NexusStore {
       options?.rosterStatusEchoCoalesceMs !== undefined
         ? Math.max(0, options.rosterStatusEchoCoalesceMs)
         : DEFAULT_ROSTER_STATUS_ECHO_COALESCE_MS;
+    this.rosterRuntimeCoalesceMs =
+      options?.rosterRuntimeCoalesceMs !== undefined
+        ? Math.max(0, options.rosterRuntimeCoalesceMs)
+        : DEFAULT_ROSTER_RUNTIME_COALESCE_MS;
     this.rosterStructuralDebounceMs =
       options?.rosterStructuralDebounceMs !== undefined
         ? Math.max(0, options.rosterStructuralDebounceMs)
@@ -1070,6 +1079,7 @@ export class NexusStore {
     this.clearPendingRosterRefresh();
     this.unknownSessionRefreshAt.clear();
     this.lastStatusVerifiedAt = 0;
+    this.lastRosterRefreshAt = 0;
     this.lastThreadsRefreshedAt = 0;
     const prev = this.snapshot;
     this.snapshot = { ...this.snapshot, ...this.retireColdRoster(),
@@ -1089,6 +1099,7 @@ export class NexusStore {
     this.clearPendingRosterRefresh();
     this.unknownSessionRefreshAt.clear();
     this.lastStatusVerifiedAt = 0;
+    this.lastRosterRefreshAt = 0;
     this.lastThreadsRefreshedAt = 0;
     this.refreshPending = false;
     this.refreshCanQueuePending = false;
@@ -1507,9 +1518,16 @@ export class NexusStore {
       onlyPresenceEchoKeys &&
       this.lastInlineStatusPatchAt > 0 &&
       now - this.lastInlineStatusPatchAt < this.inlineStatusEchoWindowMs;
+    const remainingRuntimeCoalesceMs =
+      onlyPresenceEchoKeys &&
+      !isStatusEcho &&
+      this.rosterRuntimeCoalesceMs > 0 &&
+      this.lastRosterRefreshAt > 0
+        ? Math.max(0, this.rosterRuntimeCoalesceMs - (now - this.lastRosterRefreshAt))
+        : 0;
     const delayMs = isStatusEcho
       ? this.rosterStatusEchoCoalesceMs
-      : this.rosterStructuralDebounceMs;
+      : Math.max(this.rosterStructuralDebounceMs, remainingRuntimeCoalesceMs);
     const desiredAt = now + delayMs;
     if (this.rosterRefreshTimer !== null) {
       this.rosterCoalescedCount += 1;
@@ -1594,7 +1612,11 @@ export class NexusStore {
     const startedUnder = this.snapshot.sourceEpoch;
     const fleetRevisionAtStart = this.fleetRevision;
     const now = Date.now();
-    const includeMembers = keys.has("fleet-roster") || keys.has("agent-metadata");
+    this.lastRosterRefreshAt = now;
+    const includeMembers =
+      keys.has("fleet-roster") ||
+      keys.has("agent-metadata") ||
+      [...keys].some((k) => k.startsWith("agent-metadata:"));
     const includeRuntimes = keys.has("runtimes");
     const includeThreads =
       keys.has("threads") ||
@@ -2001,7 +2023,9 @@ export class NexusStore {
     );
     if (members !== null && this.snapshot.sourceEpoch === startedUnder) {
       this.lastProvedRefresh = { seq, sourceEpoch: startedUnder, status };
-      this.lastStatusVerifiedAt = Date.now();
+      const now = Date.now();
+      this.lastStatusVerifiedAt = now;
+      this.lastRosterRefreshAt = now;
     }
     if (threads !== null && this.snapshot.sourceEpoch === startedUnder) {
       this.lastThreadsRefreshedAt = Date.now();

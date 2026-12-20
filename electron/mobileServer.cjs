@@ -152,6 +152,33 @@ async function seedMobileAssets(dist, socketPath) {
   }
 }
 
+// Observe completion of the desktop-to-Gateway hop only. Neither the request
+// path nor the query string is safe to emit, even for a fingerprinted asset.
+function traceStaticTransfer(relative, res) {
+  let asset;
+  if (relative === "index.html") asset = "entry";
+  else if (relative === "needs-you-worker.js") asset = "worker";
+  else if (relative.startsWith("assets/") && hashedAsset.test(relative.slice(7))) {
+    const name = relative.slice(7);
+    const kind = /^(main|index|mobileEntry)-[A-Za-z0-9_-]{8}\./.exec(name)?.[1] ?? "chunk";
+    asset = kind + path.extname(name);
+  } else return;
+
+  const start = performance.now();
+  // close also fires after finish. Report exactly once, including early aborts.
+  res.once("close", () => {
+    const complete = res.writableFinished;
+    const expectedBytes = Number(res.getHeader("content-length") ?? 0);
+    try {
+      console.info("lens-static", JSON.stringify({
+        hop: "desktop", asset, at: Date.now(), status: res.headersSent ? res.statusCode : null,
+        event: complete ? "finish" : "premature_close", durationMs: Math.round(performance.now() - start),
+        bytes: complete ? expectedBytes : null, expectedBytes,
+      }));
+    } catch { /* Diagnostics cannot interrupt delivery. */ }
+  });
+}
+
 async function serve(dist, grace, req, res) {
   if (!isGateway(req)) return res.writeHead(403).end();
   if (req.method !== "GET" && req.method !== "HEAD") return res.writeHead(405).end();
@@ -161,6 +188,7 @@ async function serve(dist, grace, req, res) {
     const url = decodeURIComponent(req.url.split("?")[0]);
     if (!url.startsWith("/lens/")) return res.writeHead(404).end();
     const relative = url.slice(6) || "index.html";
+    if (req.method === "GET") traceStaticTransfer(relative, res);
     const type = types[path.extname(relative)];
     if (!type || relative.includes("\\") || relative.split("/").some(p => !p || p.startsWith("."))) {
       return res.writeHead(404).end();
@@ -178,8 +206,9 @@ async function serve(dist, grace, req, res) {
     }
     const stat = await fs.promises.stat(file);
     if (!stat.isFile()) return res.writeHead(404).end();
+    res.setHeader("Content-Length", stat.size);
     res.writeHead(200, {
-      "Content-Type": type, "Content-Length": stat.size, "X-Content-Type-Options": "nosniff",
+      "Content-Type": type, "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
     });
     if (req.method === "HEAD") return res.end();

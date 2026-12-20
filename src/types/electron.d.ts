@@ -108,6 +108,7 @@ export type LensNexusSupervisorStatus = {
 declare global {
   interface Window {
     lensElectron?: {
+      draftUnsafe?(key: string, unsafe: boolean): void;
       invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
       invokeEnvelope?<T>(
         command: string,
@@ -281,6 +282,16 @@ declare global {
       checkNexusHealth?(): Promise<LensNexusSupervisorStatus>;
       restartNexus?(reason?: string): Promise<LensNexusSupervisorStatus>;
       onNexusStatus?(callback: (status: LensNexusSupervisorStatus) => void): () => void;
+      /** T-1909: Fires when the local Python Electron bridge exits unexpectedly so desktop renderers can resubscribe. */
+      onBridgeRestarted?(
+        callback: (info: {
+          epoch?: number;
+          pid?: number | null;
+          code?: number | null;
+          signal?: string | null;
+          uptimeMs?: number;
+        }) => void,
+      ): () => void;
     };
     /** Mounted browser webviews by `<pane id>:<tab id>` (one tab can be open in two panes). */
     lensBrowserWebviews?: Record<string, {

@@ -3,6 +3,9 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 ipcRenderer.setMaxListeners(100);
 
 contextBridge.exposeInMainWorld("lensElectron", {
+  draftUnsafe(key, unsafe) {
+    ipcRenderer.send("lens:draft-unsafe", key, unsafe);
+  },
   // Plain-data transport envelope: Electron's contextBridge strips custom
   // Error properties (such as `.code`) when copying rejected promises across
   // contextIsolation boundaries, so renderer transport unwraps the envelope
@@ -266,4 +269,18 @@ contextBridge.exposeInMainWorld("lensElectron", {
     ipcRenderer.on("lens:nexus-status", wrapped);
     return () => ipcRenderer.removeListener("lens:nexus-status", wrapped);
   },
+  onBridgeRestarted(callback) {
+    const wrapped = (_event, info) => callback(info || {});
+    ipcRenderer.on("lens:bridge-restarted", wrapped);
+    return () => ipcRenderer.removeListener("lens:bridge-restarted", wrapped);
+  },
 });
+
+// Heartbeats run on the renderer thread, independently of Python IPC.
+if (process.isMainFrame) {
+  const beat = () => ipcRenderer.send("lens:renderer-heartbeat", document.visibilityState === "visible");
+  document.addEventListener("visibilitychange", beat);
+  beat();
+  const timer = setInterval(beat, 500);
+  window.addEventListener("unload", () => clearInterval(timer), { once: true });
+}

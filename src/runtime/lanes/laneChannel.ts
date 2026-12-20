@@ -7,6 +7,7 @@
  * owner's tables, then continue from `headSeq`. Events are deleted once
  * delivered, so there is never a backlog to replay here.
  */
+import { markForegroundLane } from "./restorePriority";
 import { reportRendererFailure } from "@/lib/rendererLog";
 import { invokeBackend } from "../transports/nativeBackend";
 import { nativeListen } from "../transports/nativeEvents";
@@ -52,6 +53,7 @@ export interface LaneSubscription {
 
 export interface LaneSubscribeOptions {
   readonly pluginId: string;
+  readonly foreground?: boolean;
   readonly afterSeq?: number;
   readonly epoch?: string | null;
   readonly onGap?: (reason: string) => void;
@@ -108,9 +110,52 @@ export function decodeLaneFrame(payload: unknown): LaneFrame | null {
 
 /** Channels this document holds open on the backend. A reload or a closed
  * window releases them all at once (`pagehide`), so the bus never keeps live
- * subscribers for a document that no longer exists. */
-const openChannels = new Set<string>();
+ * subscribers for a document that no longer exists. On an unexpected Python
+ * bridge exit (`lens:bridge-restarted`), every active desktop channel
+ * automatically re-subscribes and emits a `reset` gap so views resync cleanly
+ * instead of staying orphaned at `live=0` (T-1909). */
+const openChannels = new Map<string, (restartGen: number) => Promise<void>>();
 let releaseOnPageHideInstalled = false;
+let bridgeRestartGen = 0;
+let installedBridgeRestartFn: unknown = null;
+let uninstallBridgeRestartListener: (() => void) | null = null;
+
+const BRIDGE_RESTART_RETRY_DELAYS_MS = [0, 250, 500, 1000, 1500, 2000] as const;
+
+function waitRetryDelay(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (ms <= 0) return Promise.resolve(!signal?.aborted);
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(false);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function installBridgeRestartRecovery(): void {
+  const page = (globalThis as { window?: Window }).window;
+  const register = page?.lensElectron?.onBridgeRestarted;
+  if (typeof register !== "function") return;
+  if (installedBridgeRestartFn === register) return;
+  uninstallBridgeRestartListener?.();
+  installedBridgeRestartFn = register;
+  uninstallBridgeRestartListener = register(() => {
+    bridgeRestartGen += 1;
+    const gen = bridgeRestartGen;
+    for (const resubscribe of [...openChannels.values()]) {
+      void resubscribe(gen);
+    }
+  });
+}
 
 function releaseOnPageHide(): void {
   if (releaseOnPageHideInstalled) return;
@@ -121,7 +166,7 @@ function releaseOnPageHide(): void {
     // BFCache restores this same document and its listeners. Forgetting
     // the subscriptions here leaves no lanes to restore on pageshow.
     if ((event as PageTransitionEvent).persisted) return;
-    for (const channelId of [...openChannels]) {
+    for (const channelId of [...openChannels.keys()]) {
       openChannels.delete(channelId);
       // Sent now, inside the event: the document may not run another task.
       try {
@@ -142,6 +187,7 @@ export async function subscribeLane(
   const channel = `${LANES_CHANNEL_PREFIX}${channelId}`;
   let closed = false;
   let lastSeq = -1;
+  const closeAbort = new AbortController();
   const unlisten = await nativeListen<unknown>(channel, ({ payload }) => {
     if (closed) return;
     const decoded = decodeLaneFrameDetailed(payload);
@@ -183,6 +229,7 @@ export async function subscribeLane(
   const close = () => {
     if (closed) return;
     closed = true;
+    closeAbort.abort();
     openChannels.delete(channelId);
     options.signal?.removeEventListener("abort", close);
     unlisten();
@@ -192,6 +239,7 @@ export async function subscribeLane(
       .catch(() => undefined);
   };
   options.signal?.addEventListener("abort", close, { once: true });
+  const unmark = options.foreground ? markForegroundLane(channel) : undefined;
   let ack: LaneAck;
   try {
     ack = (await invokeBackend("lanes.subscribe", {
@@ -204,6 +252,8 @@ export async function subscribeLane(
   } catch (error) {
     close();
     throw error;
+  } finally {
+    unmark?.();
   }
   if (ack?.ok && closed) {
     // Aborted while the subscribe was in flight: close() already ran, before the
@@ -223,8 +273,60 @@ export async function subscribeLane(
     lastSeq = ack.headSeq;
   }
   if (ack?.ok && !closed) {
-    openChannels.add(channelId);
+    const resubscribeAfterBridgeRestart = async (gen: number): Promise<void> => {
+      lastSeq = -1;
+      for (const delayMs of BRIDGE_RESTART_RETRY_DELAYS_MS) {
+        const proceed = await waitRetryDelay(delayMs, closeAbort.signal);
+        if (!proceed || closed || gen !== bridgeRestartGen) return;
+        let nextAck: LaneAck | undefined;
+        try {
+          nextAck = (await invokeBackend("lanes.subscribe", {
+            channel_id: channelId,
+            lane,
+            plugin_id: options.pluginId,
+            after_seq: null,
+            epoch: null,
+          })) as LaneAck;
+        } catch {
+          continue;
+        }
+        if (closed || gen !== bridgeRestartGen) {
+          if (nextAck?.ok && closed) {
+            void Promise.resolve()
+              .then(() => invokeBackend("lanes.unsubscribe", { channel_id: channelId }))
+              .catch(() => undefined);
+          }
+          return;
+        }
+        if (nextAck?.ok) {
+          if (typeof nextAck.headSeq === "number" && lastSeq < nextAck.headSeq && nextAck.kind === "now") {
+            lastSeq = nextAck.headSeq;
+          }
+          options.onGap?.("reset");
+          return;
+        }
+        if (nextAck?.refused !== "undeclared_lane") {
+          reportRendererFailure(
+            "runtime.lane.subscribe_refused",
+            "lens.runtime.lanes",
+            `lane resubscription refused after bridge restart (${lane})`,
+            { level: "error", details: { lane, pluginId: options.pluginId, kind: nextAck?.kind ?? "refused", refused: nextAck?.refused } },
+          );
+          return;
+        }
+      }
+      if (!closed && gen === bridgeRestartGen) {
+        reportRendererFailure(
+          "runtime.lane.subscribe_failed",
+          "lens.runtime.lanes",
+          `lane resubscription exhausted retries after bridge restart (${lane})`,
+          { level: "error", details: { lane, pluginId: options.pluginId } },
+        );
+      }
+    };
+    openChannels.set(channelId, resubscribeAfterBridgeRestart);
     releaseOnPageHide();
+    installBridgeRestartRecovery();
   }
   return { channelId, ack, close };
 }

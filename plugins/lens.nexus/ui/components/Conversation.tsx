@@ -1,3 +1,4 @@
+import { useDraftRecovery, forgetDraft } from "@/ui/extensions/host";
 import { ConversationReplies } from "./ConversationReplies";
 // The conversation surface — thread + session + dm (synthetic DM thread) modes.
 // All modes render through the house ChatPanel. Thread mode may pass a transcript
@@ -6,6 +7,7 @@ import { ConversationReplies } from "./ConversationReplies";
 // no message markup here. Session rows are pushed; thread/DM history follows
 // the gateway read projection.
 import {
+  startTransition,
   useCallback,
   useContext,
   useEffect,
@@ -45,7 +47,7 @@ import { AuxNoticeStrip } from "@/ui/features/chat/composer/AuxNoticeStrip";
 import { ComposerDraft, composerDraftRegistry } from "@/ui/features/chat/composer/ComposerDraft";
 import { registerTabStateCarrier } from "@/stores/workbench/windows/tabStateCarriers";
 import { Composer } from "@/ui/features/chat/composer/Composer";
-import { getMobileConnectionStatus, hasMobileBridge, subscribeMobileConnection } from "@/runtime/mobile";
+import { getMobileConnectionStatus, hasMobileBridge, subscribeMobileConnection, tracePhoneBoot } from "@/runtime/mobile";
 import { VoiceInput } from "./VoiceInput";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceRenderProps } from "../plugin-api";
@@ -360,6 +362,11 @@ type RetainedSurfaceDraft = {
   optimisticClearToken: number | null;
 };
 
+// Length prefixes keep the tuple unambiguous even when ids contain separators.
+function recoveryKey(surface: string, viewer: string, transfer: string): string {
+  return `nexus:${surface.length}:${surface}${viewer.length}:${viewer}${transfer}`;
+}
+
 type NexusDraftSeat = {
   draft: HeldDraft;
   transferKey: string | null;
@@ -421,6 +428,8 @@ export function registerNexusDraftCarrier(ui: NexusUi): () => void {
       const key = `surface:${surface.id}`;
       const registry = nexusDrafts(ui);
       const transferKey = registry.seats.get(key)?.transferKey ?? registry.retained.get(key)?.transferKey ?? null;
+      const viewer = registry.seats.get(key)?.viewer ?? registry.retained.get(key)?.viewer;
+      if (viewer && transferKey) forgetDraft(recoveryKey(key, viewer, transferKey));
       registry.seats.delete(key);
       registry.retained.delete(key);
       // T-1806: the copy a closing composer also kept under the chat's identity
@@ -621,6 +630,13 @@ function threadDraftTransferKey(input: {
   return null;
 }
 
+function FirstTranscriptRows() {
+  useEffect(() => {
+    tracePhoneBoot("first_transcript_rows");
+  }, []);
+  return null;
+}
+
 export function makeConversation(ui: NexusUi) {
   const LiveConversation = makeLiveConversation(ui);
   return function Conversation(props: SurfaceRenderProps) {
@@ -636,6 +652,12 @@ export function makeConversation(ui: NexusUi) {
     const params = props.params;
     const { mode, gatewayUrl, target: rawTarget, agentId, sessionId, me, sourceSurfaceId } = params;
     const target = typeof rawTarget === "string" ? rawTarget : "";
+    // Layout precedes child passive effects even on a warm cache hit.
+    const traceChat = props.active !== false && (mode === "session" || mode === "dm")
+      && typeof document !== "undefined" && !!document.documentElement.dataset.lensMobile;
+    useLayoutEffect(() => {
+      if (traceChat) tracePhoneBoot("chat_surface_mounted");
+    }, [traceChat]);
     const bindingKind = classifySideChatBinding(props.chatBinding);
     const exact = bindingKind.kind === "exact" ? bindingKind.identity : null;
     const exactThread = bindingKind.kind === "exact-thread" ? bindingKind.identity : null;
@@ -858,6 +880,9 @@ export function makeConversation(ui: NexusUi) {
           snapshot.status.localOperatorName && snapshot.status.localOperatorProject) drafts.viewer = viewer;
     }
     const draft = drafts.current;
+    useDraftRecovery(draft.store, !mismatched && !capturedDmGatewayMismatch &&
+      drafts.viewer && transferKey && draftKey
+      ? recoveryKey(draftKey, drafts.viewer, transferKey) : null);
     const currentSourceGeneration = snapshot.status?.sourceGeneration?.trim() || "";
     const currentOperator = ui.identityName();
     if (draft.dmAttempt) {
@@ -990,8 +1015,8 @@ export function makeConversation(ui: NexusUi) {
     }
     return <MessageVoice ui={ui} active={props.active} epoch={snapshot.sourceEpoch}>
       {snapshot.gatewayOffline
-        ? <OfflineConversation ui={ui} params={params} snapshot={snapshot} draft={draft} />
-        : <LiveConversation {...props} snapshot={snapshot} draft={draft} />}
+        ? <OfflineConversation traceChat={traceChat} ui={ui} params={params} snapshot={snapshot} draft={draft} />
+        : <LiveConversation {...props} traceChat={traceChat} snapshot={snapshot} draft={draft} />}
     </MessageVoice>;
   };
 }
@@ -1003,7 +1028,8 @@ const NO_LOCAL_CACHE_VERSION = () => 0;
 // the held transcript windows first, then fall back to Lens's derived local
 // chat cache (desktop SQLite or phone IndexedDB) so sessions, channels and
 // DMs all stay visible throughout a Gateway restart, marked as cached.
-function OfflineConversation({ ui, params, snapshot, draft }: {
+function OfflineConversation({ ui, params, snapshot, draft, traceChat }: {
+  traceChat: boolean;
   ui: NexusUi; params: SurfaceRenderProps["params"]; snapshot: NexusSnapshot; draft?: HeldDraft;
 }) {
   // T-1810: while the phone's own link reconnects (not refused), keep the
@@ -1102,6 +1128,7 @@ function OfflineConversation({ ui, params, snapshot, draft }: {
       data-testid="nexus-conversation"
       data-standalone={needsAppHeaderInset && (!contract || !identity) ? "true" : undefined}
     >
+      {traceChat && contract && contract.core.transcript.rows.length > 0 && <FirstTranscriptRows />}
       {contract && identity ? (
         <ChatPanel
           contract={contract}
@@ -1135,7 +1162,7 @@ const EMPTY_SESSION_LIFECYCLE_OPS: ReadonlyMap<string, AgentLifecycleOperation> 
 const NOOP_SESSION_LIFECYCLE_SUB = () => () => {};
 
 function makeLiveConversation(ui: NexusUi) {
-  return function NexusConversation({ params, active, close, chatBinding, updateParams, snapshot, draft }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft }) {
+  return function NexusConversation({ params, active, close, chatBinding, updateParams, snapshot, draft, traceChat }: SurfaceRenderProps & { traceChat: boolean; snapshot: NexusSnapshot; draft: HeldDraft }) {
     const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
     const needsAppHeaderInset = frameUnderAppHeader ?? true;
     // In-place sign-in (Prism, dm m_4079e6ae): the human gets blocked HERE,
@@ -2572,18 +2599,56 @@ function makeLiveConversation(ui: NexusUi) {
         refuseCompact(text, errorMessage(error));
       }
     };
-    const modelReportRevision = runtimeSnapshot?.runtime?.modelReport?.reportRevision;
+    const modelReport = runtimeSnapshot?.runtime?.modelReport;
+    const modelReportRevision = modelReport?.reportRevision;
     const modelReportPhase = runtimeSnapshot?.phase;
+    // A bounded read-only confirmation pass. Reconnect/telemetry also refresh
+    // the catalog; no timer ever resubmits a model mutation.
+    const nativeSwitchId = !nativeSwitchSettled(sessionModelSnapshot.nativeSwitch?.status) ? sessionModelSnapshot.nativeSwitch?.id : undefined;
+    // T-1902: `reportRevision` bumps on every token-usage/context telemetry tick.
+    // Only bypass the warm catalog cache when actual model evidence (backend,
+    // observerActive, configured/turnSelected/responseReported) changes or while
+    // a native model switch is awaiting confirmation; picker opens always force
+    // a fresh catalog read via `refreshCatalog`.
+    const modelEvidenceFingerprint = (
+      evidence: NonNullable<typeof modelReport>["configured"] | undefined,
+    ): string => {
+      if (!evidence) return "";
+      if (evidence.status === "observed") {
+        return `o:${evidence.capability}:${evidence.observation.modelId}:${evidence.observation.providerId ?? ""}:${evidence.observation.source}`;
+      }
+      return `${evidence.status}:${evidence.capability}:${evidence.reason ?? ""}`;
+    };
+    const modelEvidenceKey = modelReport
+      ? [
+          modelReport.backend,
+          modelReport.observerActive ? "1" : "0",
+          modelEvidenceFingerprint(modelReport.configured),
+          modelEvidenceFingerprint(modelReport.turnSelected),
+          modelEvidenceFingerprint(modelReport.responseReported),
+        ].join("\u001f")
+      : "";
+    const lastModelEvidenceSessionRef = useRef<string | undefined>(catalogSessionId);
+    const lastModelEvidenceKeyRef = useRef<string>(modelEvidenceKey);
     const lastModelReportRevisionRef = useRef<unknown>(modelReportRevision);
     useEffect(() => {
       if (linkedSourceBlocked || sessionUnretained || !catalogAgentId || !catalogSessionId || !catalogGateway || !runtimeSessionId) return;
-      const revisionChanged =
+      const sameSession = lastModelEvidenceSessionRef.current === catalogSessionId;
+      const evidenceChanged =
+        sameSession &&
+        modelEvidenceKey !== "" &&
+        modelEvidenceKey !== lastModelEvidenceKeyRef.current;
+      const revisionChangedDuringSwitch =
+        sameSession &&
+        Boolean(nativeSwitchId) &&
         modelReportRevision !== undefined &&
         modelReportRevision !== lastModelReportRevisionRef.current;
+      lastModelEvidenceSessionRef.current = catalogSessionId;
+      lastModelEvidenceKeyRef.current = modelEvidenceKey;
       lastModelReportRevisionRef.current = modelReportRevision;
-      // Eagerly read once for the mounted exact lane; picker opens and telemetry
-      // revision bumps force a fresh read, while phase churn and warm switches
-      // reuse an in-flight or recently fetched catalog.
+      // Eagerly read once for the mounted exact lane; picker opens, real model
+      // evidence changes, and telemetry revisions during an active switch force
+      // a fresh read, while pure usage/context telemetry ticks reuse the warm cache.
       void ui.refreshSessionModelCatalog(
         target,
         {
@@ -2592,12 +2657,9 @@ function makeLiveConversation(ui: NexusUi) {
           gatewayUrl: catalogGateway,
           ...(sessionAuthority?.node ? { node: sessionAuthority.node } : {}),
         },
-        { reuseWarm: !revisionChanged, automatic: true },
+        { reuseWarm: !(evidenceChanged || revisionChangedDuringSwitch), automatic: true },
       ).catch(() => {});
-    }, [catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, sessionAuthority?.node, sessionUnretained, target, ui]);
-    // A bounded read-only confirmation pass. Reconnect/telemetry also refresh
-    // the catalog; no timer ever resubmits a model mutation.
-    const nativeSwitchId = !nativeSwitchSettled(sessionModelSnapshot.nativeSwitch?.status) ? sessionModelSnapshot.nativeSwitch?.id : undefined;
+    }, [catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelEvidenceKey, modelReportPhase, modelReportRevision, nativeSwitchId, runtimeSessionId, sessionAuthority?.node, sessionUnretained, target, ui]);
     useEffect(() => {
       if (!nativeSwitchId || linkedSourceBlocked) return;
       return ui.watchNativeModelConfirmation(target, nativeSwitchId, sessionAuthority);
@@ -3100,9 +3162,11 @@ function makeLiveConversation(ui: NexusUi) {
       mainRef.current = node;
       if (phone) setPhonePane(node);
     }, [phone]);
-    useLayoutEffect(() => {
+    useEffect(() => {
       if (!phonePane) return;
-      return watchPhoneRailVisibility(phonePane, setPaneVisible);
+      return watchPhoneRailVisibility(phonePane, (visible) => {
+        startTransition(() => setPaneVisible(visible));
+      });
     }, [phonePane]);
     const attended = useWindowAttended() && (!phone || (
       !!phonePane && paneVisible && !snapshot.hydratedFromCache &&
@@ -3484,7 +3548,6 @@ function makeLiveConversation(ui: NexusUi) {
           ? ui.sessionConversationRows(target, operator, sessionAuthority)
           : channelOutgoing.rows(outgoingScope, rows ?? []),
       [
-        laneMember,
         channelOutgoing,
         channelOutgoingVersion,
         outgoingScope,
@@ -3656,7 +3719,14 @@ function makeLiveConversation(ui: NexusUi) {
         }
         return true;
       });
-      const ordered = orderConversationRows(filtered);
+      // `sessionConversationRows` already returns `orderConversationRows(...)`.
+      // Skip the redundant second sort pass when no rows were withheld on a session lane.
+      const ordered =
+        mode === "session" &&
+        baseRows === liveBaseRows &&
+        filtered.length === canonicalRows.length
+          ? filtered
+          : orderConversationRows(filtered);
       const stabilized = stabilizeRows(
         prevTranscriptRowsRef.current,
         ordered,
@@ -5154,7 +5224,7 @@ function makeLiveConversation(ui: NexusUi) {
     usePublishSilencedBanners(silenceFrameKey, silencedEntries);
 
     if (waitingForRoster && explicitSessionAuthority) {
-      return <KeptSessionPreview ui={ui} target={target} authority={explicitSessionAuthority}
+      return <KeptSessionPreview traceChat={traceChat} ui={ui} target={target} authority={explicitSessionAuthority}
         operator={operator} />;
     }
 
@@ -5470,6 +5540,7 @@ function makeLiveConversation(ui: NexusUi) {
               land={rowId => setInboxLanding({key: rowId + "#" + Date.now(), rowId})}
             >
             <ChatMentionsContext.Provider value={mentionControl}>
+            {traceChat && contract.core.transcript.rows.length > 0 && <FirstTranscriptRows />}
             <ChatPanel
               contract={contract}
               surfaceId={conversationIdentity.surfaceId}
@@ -6067,7 +6138,8 @@ function programLabel(harness: string | undefined): string | undefined {
   return harness ? PROGRAM_LABELS[harness] : undefined;
 }
 
-function KeptSessionPreview({ ui, target, authority, operator }: {
+function KeptSessionPreview({ ui, target, authority, operator, traceChat }: {
+  traceChat: boolean;
   ui: NexusUi; target: string; authority: NexusSessionLaneAuthority; operator: string;
 }) {
   const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
@@ -6096,7 +6168,22 @@ function KeptSessionPreview({ ui, target, authority, operator }: {
   );
   void outgoingRev;
   const identity = ui.resolveConversationIdentity("session", target, authority);
-  const canonicalRows = ui.sessionConversationRows(target, operator, authority);
+  const canonicalRows = useMemo(
+    () => ui.sessionConversationRows(target, operator, authority),
+    [
+      authority,
+      operator,
+      state.deliveryEvents,
+      state.followingHistory,
+      state.openRowIds,
+      state.queueCommands,
+      state.rowRevisions,
+      state.rows,
+      state.settledRowRevisions,
+      target,
+      ui,
+    ],
+  );
   const keptSuppressedIds = new Set<string>();
   for (const cmd of state.queueCommands.values()) {
     if (
@@ -6161,6 +6248,7 @@ function KeptSessionPreview({ ui, target, authority, operator }: {
     onSubmit: async () => { throw new Error("The live session is still connecting"); },
   });
   return <div className="nx-main" data-testid="nexus-conversation">
+    {traceChat && contract.core.transcript.rows.length > 0 && <FirstTranscriptRows />}
     <ChatPanel
       contract={contract}
       surfaceId={identity.surfaceId}

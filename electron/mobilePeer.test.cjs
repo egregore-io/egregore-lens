@@ -309,3 +309,81 @@ test("stamps trusted per-peer observerClientId, blocks direct release, and relea
   assert.equal(calls[4].command, "nexus.observe_release_client");
   assert.deepEqual(calls[4].args, { observerClientId: calls[0].args.observerClientId });
 });
+
+test("first RPC diagnostics are connection-scoped, bounded and omit private fields", async t => {
+  const log = t.mock.method(console, "info", () => {});
+  const peer = setup(async () => ({ secret: "private" }));
+  peer.send({type:"ping", connectionId:"c".repeat(32)});
+  peer.listen("private");
+  for (let i=0; i<10; i++) {
+    peer.call(i ? "private.command" : "nexus.members", "private");
+    await tick();
+  }
+  const records = log.mock.calls.map(c => JSON.parse(c.arguments[1]));
+  assert.equal(records.filter(r => r.event === "rpc_start").length, 8);
+  assert.equal(records.filter(r => r.event === "rpc_result").length, 8);
+  assert.equal(records.find(r => r.event === "rpc_start").operation, "nexus.members");
+  assert.ok(records.every(r => r.connectionId === "c".repeat(32)));
+  assert(!JSON.stringify(records).includes("private"));
+});
+
+test("bootstrap traces accept each fixed stage once after the opening ping", t => {
+  const log = t.mock.method(console, "info", () => {});
+  const peer = setup(async () => ({}));
+  const connectionId = "d".repeat(32);
+  peer.send({ type: "ping", connectionId, bootStage: "paint" });
+  const chat = ["chat_surface_mounted", "first_transcript_rows"];
+  for (const bootStage of ["pong", "private", "pong", { private: true }, "css_ready", "paint", ...chat, ...chat]) {
+    peer.send({ type: "ping", bootStage, secret: "private" });
+  }
+  const records = log.mock.calls.map(c => JSON.parse(c.arguments[1]));
+  assert.deepEqual(records.filter(r => r.event === "bootstrap").map(r => r.stage), ["pong", "css_ready", "paint", ...chat]);
+  assert.ok(records.every(r => r.connectionId === connectionId));
+  assert(!JSON.stringify(records).includes("private"));
+});
+
+test("registration ACKs beyond RPC eight have a separate bounded, payload-free trace", async t => {
+  const log = t.mock.method(console, "info", () => {});
+  const peer = setup(async command => ({ ok: command === "lanes.subscribe", snapshot: "private" }));
+  peer.send({ type: "ping", connectionId: "d".repeat(32) });
+  for (let i = 0; i < 10; i++) {
+    peer.call("private.command", "private");
+    await tick();
+  }
+  for (let i = 0; i < 34; i++) {
+    const domain = i % 2 ? "bus" : "lanes";
+    peer.listen(domain + ":private" + i);
+    peer.call(domain + ".subscribe", "private" + i);
+    await tick();
+  }
+  const records = log.mock.calls.map(c => JSON.parse(c.arguments[1]));
+  const starts = records.filter(r => r.event === "rpc_start" && r.ordinal > 8);
+  const results = records.filter(r => r.event === "rpc_result" && r.ordinal > 8);
+  assert.equal(starts.length, 32);
+  assert.equal(results.length, 32);
+  for (const [i, result] of results.entries()) {
+    assert.equal(result.ordinal, 11 + i);
+    assert.equal(starts[i].operation, i % 2 ? "bus.subscribe" : "lanes.subscribe");
+    assert.equal(result.ack, i % 2 === 0);
+    assert.ok(result.peerMs >= starts[i].peerMs && result.elapsedMs >= 0);
+  }
+  assert(!JSON.stringify(records).includes("private"));
+  peer.close();
+});
+
+test("foreground and network recovery accept only bounded integer timings", t => {
+  const log = t.mock.method(console, "info", () => {});
+  for (const [cause, retryMs, handshakeMs] of [
+    ["foreground", 0, 86_400_000], ["network", 15, 721], ["network", -1, 86_400_001],
+    ["foreground", "private", 0.5],
+  ]) {
+    const peer = setup(() => assert.fail("Unexpected invoke"));
+    peer.send({ type: "ping", previousClose: { code: 1006, cause, retryMs, handshakeMs } });
+  }
+  assert.deepEqual(log.mock.calls.map(c => JSON.parse(c.arguments[1])), [
+    { code: 1006, cause: "foreground", retryMs: 0, handshakeMs: 86_400_000 },
+    { code: 1006, cause: "network", retryMs: 15, handshakeMs: 721 },
+    { code: 1006, cause: "network" },
+    { code: 1006, cause: "foreground" },
+  ]);
+});

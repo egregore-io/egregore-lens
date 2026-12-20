@@ -12,6 +12,7 @@ import {
 } from "@/runtime/lanes/laneChannel";
 
 export interface PluginLaneSubscribeOptions {
+  readonly foreground?: boolean;
   readonly afterSeq?: number;
   readonly epoch?: string | null;
   readonly onGap?: (reason: string) => void;

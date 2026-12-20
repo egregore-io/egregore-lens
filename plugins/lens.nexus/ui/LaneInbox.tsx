@@ -21,7 +21,7 @@
 import { createPortal } from "react-dom";
 import { registerInboxOpener, useInboxHeaderSlot } from "./inboxHeaderSlot";
 import { useSurfaceFrameKey } from "@/ui/workbench/frame/surfaceHeader";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import {
   AlarmClock,
   Bell,
@@ -578,6 +578,23 @@ function rowRect(shell: HTMLElement, rowId: string): DOMRect | null {
   return null;
 }
 
+function sameInboxMarks(a: readonly InboxMark[], b: readonly InboxMark[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (
+      x.rowId !== y.rowId ||
+      x.top !== y.top ||
+      x.left !== y.left ||
+      x.items.length !== y.items.length
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** The quiet marks the inbox leaves beside the conversation (Owner,
  * 2026-11-25: "on the side ... like an inconspicuous thing, not in the
  * middle"): one per row where deliveries arrived, in the gutter right of
@@ -600,10 +617,10 @@ function useInboxMarks(
     }
     return byRow;
   }, [items, landings]);
-  useLayoutEffect(() => {
+  useEffect(() => {
     const shell = rootRef.current?.parentElement;
     if (!shell || !groups.size) {
-      setMarks([]);
+      setMarks((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     let frame = 0;
@@ -624,14 +641,12 @@ function useInboxMarks(
         const left = gutterLeft + Math.min(8, (gutterRight - gutterLeft - MARK_PX) / 2);
         next.push({ rowId, items: group, top: Math.round(top + 2), left: Math.round(left), room: Math.floor(gutterRight - left - 4) });
       }
-      setMarks((previous) => JSON.stringify(previous.map((mark) => [mark.rowId, mark.top, mark.left, mark.items.length]))
-        === JSON.stringify(next.map((mark) => [mark.rowId, mark.top, mark.left, mark.items.length])) && previous.length === next.length
-        ? previous : next);
+      setMarks((previous) => (sameInboxMarks(previous, next) ? previous : next));
     };
     const schedule = () => {
       if (!frame) frame = window.requestAnimationFrame(measure);
     };
-    measure();
+    schedule();
     shell.addEventListener("scroll", schedule, true);
     window.addEventListener("resize", schedule);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
@@ -673,35 +688,54 @@ function MarkPeek({ mark, owner }: { mark: InboxMark; owner: string }) {
   );
 }
 
-function useMeasuredPlace(rootRef: RefObject<HTMLDivElement | null>) {
+function useMeasuredPlace(rootRef: RefObject<HTMLDivElement | null>, active: boolean) {
   const [place, setPlace] = useState<{ top: number; bottom: number; width: number }>({ top: 0, bottom: 0, width: 0 });
-  useLayoutEffect(() => {
+  useEffect(() => {
+    if (!active) return;
     const root = rootRef.current;
     const shell = root?.parentElement;
     if (!root || !shell) return;
+    let frame = 0;
     const measure = () => {
+      frame = 0;
       const shellRect = shell.getBoundingClientRect();
       const occlusion = shell.querySelector<HTMLElement>(":scope > .lens-chat-shell-occlusion-top");
       const chrome = shell.querySelector<HTMLElement>(":scope > .lens-chat-shell-bottom-chrome > .lens-chat-shell-bottom-chrome-inner");
       const top = occlusion ? Math.round(occlusion.getBoundingClientRect().height) : 0;
       // The docked composer (with its queue and quote tray): the inbox stops above it.
-      const bottom = chrome && chrome.getBoundingClientRect().height > 0
-        ? Math.max(0, Math.round(shellRect.bottom - chrome.getBoundingClientRect().top))
+      const chromeRect = chrome ? chrome.getBoundingClientRect() : null;
+      const bottom = chromeRect && chromeRect.height > 0
+        ? Math.max(0, Math.round(shellRect.bottom - chromeRect.top))
         : 0;
       const width = Math.round(shellRect.width);
       setPlace((previous) =>
         previous.top === top && previous.bottom === bottom && previous.width === width ? previous : { top, bottom, width });
     };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
+    const schedule = () => {
+      if (frame) return;
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        frame = window.requestAnimationFrame(measure);
+      } else {
+        measure();
+      }
+    };
+    schedule();
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        if (frame) window.cancelAnimationFrame(frame);
+      };
+    }
+    const observer = new ResizeObserver(schedule);
     observer.observe(shell);
     const chrome = shell.querySelector(":scope > .lens-chat-shell-bottom-chrome > .lens-chat-shell-bottom-chrome-inner");
     if (chrome) observer.observe(chrome);
     const occlusion = shell.querySelector(":scope > .lens-chat-shell-occlusion-top");
     if (occlusion) observer.observe(occlusion);
-    return () => observer.disconnect();
-  }, [rootRef]);
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [rootRef, active]);
   return place;
 }
 
@@ -713,7 +747,10 @@ export function LaneInbox({
   const panelRef = useRef<HTMLDivElement | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
-  const place = useMeasuredPlace(rootRef);
+  const frameKey = useSurfaceFrameKey();
+  const headerSlot = useInboxHeaderSlot(frameKey ?? owner);
+  const seated = headerSlot !== null;
+  const place = useMeasuredPlace(rootRef, state.open || !seated || items.length > 0);
   const marks = useInboxMarks(rootRef, items, landings, place);
   const [markPeek, setMarkPeek] = useState<string | null>(null);
   const narrow = place.width > 0 && place.width < LANE_INBOX_NARROW_PX;
@@ -949,12 +986,9 @@ export function LaneInbox({
   // v23 A-002 / A-021: in the lane header when it offers a seat, the trigger is
   // a quiet wordless icon with a subtle unread/held dot (counts stay in aria-label
   // and inside the open panel). Outside a header seat (tests/fallback), keep the pill.
-  const frameKey = useSurfaceFrameKey();
-  const headerSlot = useInboxHeaderSlot(frameKey ?? owner);
   useEffect(() => registerInboxOpener(frameKey ?? owner, () =>
     openPanel(INBOX_CATEGORIES.find(category => countOf(counts, category) > 0) ?? "dm")),
   [frameKey, owner, openPanel, counts]);
-  const seated = headerSlot !== null;
   const seatTab = (tab: ReactNode) => (headerSlot ? createPortal(tab, headerSlot) : tab);
   const hasUnreadOrHeld = !loading && (!quiet || counts.held > 0);
   const effectiveTabContent: ReactNode = seated ? (

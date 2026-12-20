@@ -367,3 +367,80 @@ def test_status_digest_never_caches_stale_snapshot_across_concurrent_wal_update_
         except Exception:
             pass
 
+
+def test_sqlite_file_stamp_preserves_wal_shm_posix_dms_lock(tmp_path: Path) -> None:
+    """T-1909: sqlite_file_stamp must NEVER open/close -shm directly and drop POSIX fcntl locks."""
+    import os
+    import subprocess
+    import sys
+    from lens.domains.projects._read_cache import (
+        close_stamp_probes,
+        sqlite_change_stamp,
+        sqlite_file_stamp,
+    )
+
+    db_path = tmp_path / "ui-cache.sqlite3"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+        conn.execute("INSERT INTO t (v) VALUES ('one')")
+        conn.commit()
+
+        shm_path = Path(f"{db_path}-shm")
+        assert shm_path.exists()
+        shm_ino = os.stat(shm_path).st_ino
+        pid = os.getpid()
+
+        def _has_dms_lock() -> bool:
+            if not Path("/proc/locks").exists():
+                return True
+            token = f":{shm_ino} "
+            pid_token = f" {pid} "
+            for line in Path("/proc/locks").read_text(encoding="ascii").splitlines():
+                if pid_token in line and token in line and "128 128" in line:
+                    return True
+            return False
+
+        assert _has_dms_lock(), "baseline WAL connection must hold byte-128 UNIX_SHM_DMS lock"
+
+        s1 = sqlite_file_stamp(db_path)
+        assert s1 is not None
+        assert _has_dms_lock(), "sqlite_file_stamp must preserve byte-128 UNIX_SHM_DMS lock on -shm"
+        assert sqlite_change_stamp(conn) == s1
+        assert _has_dms_lock(), "sqlite_change_stamp must preserve byte-128 UNIX_SHM_DMS lock on -shm"
+
+        # Even after closing cached probe connections, our open WAL connection keeps its DMS lock.
+        close_stamp_probes()
+        assert _has_dms_lock(), "closing stamp probes must preserve other connections' byte-128 lock"
+
+        # Re-probe, commit a same-tick WAL write, and verify immediate stamp invalidation.
+        s2 = sqlite_file_stamp(db_path)
+        assert s2 is not None
+        conn.execute("INSERT INTO t (v) VALUES ('two')")
+        conn.commit()
+        s3 = sqlite_file_stamp(db_path)
+        assert s3 is not None and s3 != s2
+        assert _has_dms_lock()
+
+        # Verify an external ?mode=ro reader sees byte-128 locked and cannot ftruncate(-shm, 3) / SIGBUS us.
+        for _ in range(10):
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    f'import sqlite3; c=sqlite3.connect("file:{db_path}?mode=ro", uri=True); '
+                    f'assert c.execute("SELECT count(*) FROM t").fetchone()[0] == 2',
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc.returncode == 0, proc.stderr
+            assert conn.execute("SELECT count(*) FROM t").fetchone()[0] == 2
+        assert _has_dms_lock()
+    finally:
+        close_stamp_probes()
+        conn.close()
+
+

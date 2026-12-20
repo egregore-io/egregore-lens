@@ -11,6 +11,7 @@
 import {
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -252,9 +253,11 @@ export function ChatPanel({
   [hasComposer, shellFrame, shellSessionKey, projectId, localSessionFolder, retryLocalSessionFolder, projectIsCurrent, sourceKey, sourceKeyNow, chatId]);
   useOperatorChatShellOpener(operatorChatVisit);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     let pendingAfterDrag = false;
+    let rafId = 0;
     const update = () => {
+      rafId = 0;
       const next = resolveCssLengthPx(LENS_HEADER_HEIGHT_VAR, 48);
       setChromeTopPx((previous) => {
         if (Math.abs(previous - next) < 1) return previous;
@@ -265,71 +268,104 @@ export function ChatPanel({
         return next;
       });
     };
+    const schedule = () => {
+      if (rafId) return;
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        rafId = window.requestAnimationFrame(update);
+      } else {
+        update();
+      }
+    };
     const onResize = () => {
       if (isPanelDragActive()) {
         pendingAfterDrag = true;
         return;
       }
-      update();
+      schedule();
     };
-    update();
+    schedule();
     const observer = new ResizeObserver(onResize);
     observer.observe(document.documentElement);
-    window.addEventListener("lens:appearance-changed", update);
+    window.addEventListener("lens:appearance-changed", schedule);
     const unsubDrag = subscribePanelDragActive((active) => {
       if (!active && pendingAfterDrag) {
         pendingAfterDrag = false;
-        update();
+        schedule();
       }
     });
     return () => {
+      if (rafId && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
       observer.disconnect();
-      window.removeEventListener("lens:appearance-changed", update);
+      window.removeEventListener("lens:appearance-changed", schedule);
       unsubDrag();
     };
   }, []);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const node = headerRef.current;
     if (!node) {
-      setHeaderHeightPx(0);
+      setHeaderHeightPx((prev) => (prev === 0 ? prev : 0));
       return;
     }
     let pendingAfterDrag = false;
-    const update = () => {
-      const next = Math.ceil(node.getBoundingClientRect().height);
+    let rafId = 0;
+    const applyHeight = (rawHeight: number) => {
+      const next = Math.ceil(rawHeight);
       setHeaderHeightPx((previous) => (previous === next ? previous : next));
     };
-    const onResize = () => {
+    const update = () => {
+      rafId = 0;
+      applyHeight(node.getBoundingClientRect().height);
+    };
+    const schedule = () => {
+      if (rafId) return;
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        rafId = window.requestAnimationFrame(update);
+      } else {
+        update();
+      }
+    };
+    const onResize = (entries?: ResizeObserverEntry[]) => {
       if (isPanelDragActive()) {
         pendingAfterDrag = true;
         return;
       }
-      update();
+      const entry = entries?.[0];
+      const boxHeight = entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect?.height;
+      if (typeof boxHeight === "number" && Number.isFinite(boxHeight) && boxHeight > 0) {
+        applyHeight(boxHeight);
+        return;
+      }
+      schedule();
     };
-    update();
+    schedule();
     const observer = new ResizeObserver(onResize);
     observer.observe(node);
     const unsubDrag = subscribePanelDragActive((active) => {
       if (!active && pendingAfterDrag) {
         pendingAfterDrag = false;
-        update();
+        schedule();
       }
     });
     return () => {
+      if (rafId && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
       observer.disconnect();
       unsubDrag();
     };
   }, [header != null]);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const node = bottomChromeRef.current;
     if (!node) return;
     let pendingAfterDrag = false;
-    const update = () => {
-      const rect = node.getBoundingClientRect();
+    let rafId = 0;
+    const applyHeight = (rawHeight: number) => {
       setBottomOcclusionPx((previous) => {
-        const next = Math.ceil(rect.height);
+        const next = Math.ceil(rawHeight);
         if (Math.abs(previous - next) < 1) return previous;
         recordPerfTrace("chatSurface.bottomOcclusionChange", Math.abs(next - previous), {
           from: previous,
@@ -338,23 +374,44 @@ export function ChatPanel({
         return next;
       });
     };
-    const onResize = () => {
+    const update = () => {
+      rafId = 0;
+      applyHeight(node.getBoundingClientRect().height);
+    };
+    const schedule = () => {
+      if (rafId) return;
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        rafId = window.requestAnimationFrame(update);
+      } else {
+        update();
+      }
+    };
+    const onResize = (entries?: ResizeObserverEntry[]) => {
       if (isPanelDragActive()) {
         pendingAfterDrag = true;
         return;
       }
-      update();
+      const entry = entries?.[0];
+      const boxHeight = entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect?.height;
+      if (typeof boxHeight === "number" && Number.isFinite(boxHeight) && boxHeight > 0) {
+        applyHeight(boxHeight);
+        return;
+      }
+      schedule();
     };
-    update();
+    schedule();
     const observer = new ResizeObserver(onResize);
     observer.observe(node);
     const unsubDrag = subscribePanelDragActive((active) => {
       if (!active && pendingAfterDrag) {
         pendingAfterDrag = false;
-        update();
+        schedule();
       }
     });
     return () => {
+      if (rafId && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
       observer.disconnect();
       unsubDrag();
     };
@@ -529,18 +586,8 @@ function resolveCssLengthPx(variable: string, fallback: number): number {
   const cacheKey = `${variable}\0${raw}\0${rootStyles.fontSize}\0${window.innerWidth}\0${window.innerHeight}`;
   const cached = cssLengthCache.get(cacheKey);
   if (cached !== undefined) return cached;
-  const probe = document.createElement("div");
-  probe.setAttribute("aria-hidden", "true");
-  probe.style.cssText =
-    "position:absolute;visibility:hidden;pointer-events:none;inset-inline-start:0;inset-block-start:0;" +
-    `inline-size:0;block-size:var(${variable})`;
-  document.body.appendChild(probe);
-  const measured = probe.getBoundingClientRect().height;
-  probe.remove();
-  const resolved =
-    Number.isFinite(measured) && measured > 0
-      ? Math.ceil(measured)
-      : readCssPx(rootStyles, variable, fallback);
+  // Never append a probe node to document.body during render/layout (forces full-doc reflow).
+  const resolved = readCssPx(rootStyles, variable, fallback);
   if (cssLengthCache.size > 32) cssLengthCache.clear();
   cssLengthCache.set(cacheKey, resolved);
   return resolved;

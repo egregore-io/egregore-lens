@@ -1,4 +1,5 @@
 import "./layer-order.css";
+import { registerPhoneAssets, startPhoneApp } from "./phoneBoot";
 import { installChunkRecovery } from "@/lib/chunkRecovery";
 
 if (typeof window !== "undefined" && typeof performance !== "undefined") {
@@ -11,8 +12,11 @@ async function boot() {
   if (/^https?:$/.test(location.protocol) && location.pathname.startsWith("/lens/") &&
       !window.lensElectron && !("__TAURI_INTERNALS__" in window)) {
     installChunkRecovery();
-    const { connectWorkbench } = await import("./mobileEntry");
+    registerPhoneAssets();
+    const { connectWorkbench, tracePhoneBoot } = await import("./mobileEntry");
     await connectWorkbench();
+    await startPhoneApp(() => import("./main"), tracePhoneBoot);
+    return;
   }
   await import("./main");
 }

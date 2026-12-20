@@ -424,6 +424,9 @@ the same verbs):
 - **Manual planning (O10).** Only Backlog ↔ To do moves are permitted;
   each column must still be not-started. Parents follow subtasks. Close and
   Reopen remain explicit lifecycle operations, not drag destinations.
+  Ticket detail status menus, including the pop-out, share the row menu’s
+  Close… and Reopen commands. Only eligible planning moves appear alongside
+  those commands. Closing the window never changes ticket status.
   Even without a Ready column, Close uses board.item_close with expectedProjectId
   and expectedUpdatedAt. A refusal never falls back to a status patch.
   Start and Resume require an assigned agent, turnover criteria and, for UI

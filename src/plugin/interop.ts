@@ -7,6 +7,7 @@ import {
   type PluginInteropWireCommandId,
 } from "@/runtime";
 import { PLUGIN_ID_PATTERN, type PluginManifest } from "./manifest";
+import { appendRuntimeLogRendererEvents, runtimeLogPersistenceAvailable } from "@/runtime/logPersistence";
 import { PluginInteropError } from "./interopError";
 import type {
   InteropDecision, InteropJson, InteropManagementCatalogPage, InteropPairDecisionPage,
@@ -231,6 +232,47 @@ export function createPluginInteropRuntime(transport?: InteropTransport) {
       handleOwner = current;
       return current;
     };
+    function reportRegistration(stage: string, attempt: number, delayMs?: number) {
+      const entry = {
+        t: Date.now(), component: "lens.plugin", level: delayMs === undefined ? "info" : "warn",
+        message: delayMs === undefined ? "lens.plugin.registration_recovered" : "lens.plugin.registration_failed",
+        details: { plugin: manifest.id, stage, attempt, delayMs },
+      };
+      // Logging can share the failed transport. Keep diagnostics independent of activation.
+      try {
+        if (runtimeLogPersistenceAvailable()) {
+          void appendRuntimeLogRendererEvents([entry]).catch(() => console.warn(entry));
+          return;
+        }
+      } catch { /* No bridge during bootstrap. */ }
+      console.warn(entry);
+    }
+    let cancelDelay: (() => void) | undefined;
+    // Only broker registration is idempotent. Never replay plugin code or an invocation.
+    async function register<T>(stage: string, send: () => Promise<T>): Promise<T> {
+      for (let attempt = 0; ; attempt++) {
+        live();
+        if (isHandleStale()) throw new PluginInteropError("invalid_lease");
+        try {
+          const result = await send();
+          if (attempt) reportRegistration(stage, attempt);
+          return result;
+        } catch (error) {
+          if (!(error instanceof PluginInteropError) || error.code !== "transport_failed") throw error;
+          live();
+          const delayMs = Math.min(250 * 2 ** attempt, 5000);
+          const exhausted = attempt >= 10;
+          reportRegistration(stage, attempt, exhausted ? 0 : delayMs);
+          if (exhausted) throw error;
+          if (stage === "bootstrap") leasesPromise = undefined;
+          await new Promise<void>(resolve => {
+            const timer = setTimeout(resolve, delayMs);
+            cancelDelay = () => { clearTimeout(timer); resolve(); };
+          });
+          cancelDelay = undefined;
+        }
+      }
+    }
     const leases = async (): Promise<BoundLeases> => {
       const owner = bindHandleOwner();
       if (!leasesPromise) {
@@ -442,11 +484,11 @@ export function createPluginInteropRuntime(transport?: InteropTransport) {
         handle.validateBindings();
         return activationPromise ??= sequence(manifest.id, async () => {
           live();
-          const { owner, ownerLease } = await leases();
+          const { owner, ownerLease } = await register("bootstrap", leases);
           live();
-          await callOnOwner(owner, "bind_frontend", { ownerLease, operations: declared });
+          await register("bind_frontend", () => callOnOwner(owner, "bind_frontend", { ownerLease, operations: declared }));
           live();
-          await callOnOwner(owner, "activate", { ownerLease });
+          await register("activate", () => callOnOwner(owner, "activate", { ownerLease }));
           live();
           if (!isOwnerCurrent(owner)) throw new PluginInteropError("invalid_lease");
           active = true;
@@ -456,6 +498,7 @@ export function createPluginInteropRuntime(transport?: InteropTransport) {
       async retire(options = {}) {
         if (retired) return retirementPromise;
         retired = true;
+        cancelDelay?.();
         active = false;
         if (providers.get(manifest.id)?.handle === handle) providers.delete(manifest.id);
         if (owners.get(manifest.id) === handle) owners.delete(manifest.id);

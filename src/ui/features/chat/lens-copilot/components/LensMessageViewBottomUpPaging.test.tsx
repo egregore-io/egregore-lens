@@ -317,4 +317,148 @@ describe("LensMessageView bottom-up d0..d-20 rendering and scroll-up paging", ()
       window.cancelAnimationFrame = originalCancelRaf;
     }
   });
+
+  it("does not clear remote prepend anchor before deferred rows commit (growing and same turn count)", async () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const originalRaf = window.requestAnimationFrame;
+    const originalCancelRaf = window.cancelAnimationFrame;
+    let flushRafSynchronously = false;
+    let rafCallsDuringStaleCommit = 0;
+    let expectedVisibleCountAfterPrepend = 20;
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      if (flushRafSynchronously) {
+        if (document.querySelectorAll(".lens-copilot__turn").length < expectedVisibleCountAfterPrepend) {
+          rafCallsDuringStaleCommit += 1;
+        }
+        // Simulate a browser frame firing between the urgent loadingBefore=false
+        // commit and the deferred rows commit.
+        cb(16);
+        return 1;
+      }
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    }) as typeof window.requestAnimationFrame;
+    window.cancelAnimationFrame = vi.fn();
+
+    try {
+      const initialRows = makeMessages(20, "Turn", 20);
+      const loadBefore = vi.fn(async () => undefined);
+      const view = render(
+        <LensMessageView
+          viewModel={makeViewModel({
+            rows: initialRows,
+            pagination: { hasBefore: true, loadingBefore: false, loadBefore },
+          })}
+        />,
+      );
+      const scroller = messagesElement();
+      const geometry = scrollGeometry(scroller, {
+        scrollHeight: 4000,
+        clientHeight: 600,
+        scrollTop: 3400,
+      });
+
+      // Arm pagination.
+      act(() => {
+        for (const cb of rafCallbacks.splice(0)) cb(16);
+      });
+
+      // Trigger first remote loadBefore().
+      fireEvent.wheel(scroller, { deltaY: -500 });
+      geometry.scrollTop = 20;
+      fireEvent.scroll(scroller);
+      expect(loadBefore).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Reflect loadingBefore=true while in flight.
+      view.rerender(
+        <LensMessageView
+          viewModel={makeViewModel({
+            rows: initialRows,
+            pagination: { hasBefore: true, loadingBefore: true, loadBefore },
+          })}
+        />,
+      );
+
+      // Complete remote prepend with 10 older turns while simulating rAF firing
+      // immediately if scheduled on the urgent (stale deferred rows) commit.
+      flushRafSynchronously = true;
+      expectedVisibleCountAfterPrepend = 30;
+      const older10 = makeMessages(10, "Older", 10);
+      const nextRows = [...older10, ...initialRows];
+      geometry.scrollHeight = 6000;
+      view.rerender(
+        <LensMessageView
+          viewModel={makeViewModel({
+            rows: nextRows,
+            pagination: { hasBefore: true, loadingBefore: false, loadBefore },
+          })}
+        />,
+      );
+
+      expect(rafCallsDuringStaleCommit).toBe(0);
+      expect(document.querySelectorAll(".lens-copilot__turn")).toHaveLength(30);
+      expect(geometry.scrollTop).toBe(2020);
+      expect(loadBefore).toHaveBeenCalledTimes(1);
+
+      // Now verify same-turn-count remote prepend (new rows array reference that
+      // keeps turn count at 30, e.g. older tool/detail merged into oldest turn or
+      // deduped page): must wait for deferred rows alignment, restore height delta,
+      // clear pendingPrependRef, and allow subsequent pagination.
+      flushRafSynchronously = false;
+      geometry.scrollTop = 10;
+      fireEvent.scroll(scroller);
+      expect(loadBefore).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      view.rerender(
+        <LensMessageView
+          viewModel={makeViewModel({
+            rows: nextRows,
+            pagination: { hasBefore: true, loadingBefore: true, loadBefore },
+          })}
+        />,
+      );
+
+      let sameCountRafCalls = 0;
+      let sameCountRafSawUpdatedRow = false;
+      window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+        sameCountRafCalls += 1;
+        sameCountRafSawUpdatedRow = (scroller.textContent ?? "").includes("Older-merged");
+        if (sameCountRafSawUpdatedRow) {
+          geometry.scrollHeight = 6400;
+        }
+        cb(32);
+        return sameCountRafCalls;
+      }) as typeof window.requestAnimationFrame;
+
+      const sameCountRows = nextRows.map((row, idx) =>
+        idx === 0 ? { ...row, content: "Older-merged" } : row,
+      );
+      view.rerender(
+        <LensMessageView
+          viewModel={makeViewModel({
+            rows: sameCountRows,
+            pagination: { hasBefore: true, loadingBefore: false, loadBefore },
+          })}
+        />,
+      );
+
+      expect(sameCountRafCalls).toBe(1);
+      expect(sameCountRafSawUpdatedRow).toBe(true);
+      expect(geometry.scrollTop).toBe(410);
+
+      // Confirm pendingPrependRef was cleared so a subsequent scroll to top works.
+      geometry.scrollTop = 5;
+      fireEvent.scroll(scroller);
+      expect(loadBefore).toHaveBeenCalledTimes(3);
+    } finally {
+      window.requestAnimationFrame = originalRaf;
+      window.cancelAnimationFrame = originalCancelRaf;
+    }
+  });
 });

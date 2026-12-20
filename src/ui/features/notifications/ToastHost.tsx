@@ -20,7 +20,7 @@ export function ToastHost() {
   const toasts = useToasts();
   const mount = useContext(BannerMount);
   const [lane, setLane] = useState<HTMLDivElement | null>(null);
-  useBannerBounds(mount ? lane : null);
+  useBannerBounds(mount ? lane : null, toasts.length > 0);
 
   // L7 I1 — fail loud if a second ToastHost is mounted. ToastHost is the single
   // mount for the toast lane; a second would render a parallel viewport.

@@ -20,6 +20,11 @@ if (process.env.LENS_ELECTRON_USER_DATA_DIR) {
 // proactively instead of letting dead JS objects expand toward the 4 GiB default
 // ceiling before collecting. Overridable via LENS_RENDERER_MAX_OLD_SPACE_MB.
 if (app && app.commandLine && typeof app.commandLine.appendSwitch === "function") {
+  const feature = "DocumentPolicyIncludeJSCallStacksInCrashReports";
+  const existing = app.commandLine.getSwitchValue?.("enable-features") || "";
+  if (!existing.split(",").includes(feature)) {
+    app.commandLine.appendSwitch("enable-features", [existing, feature].filter(Boolean).join(","));
+  }
   const rawMaxOldSpace = Number(process.env.LENS_RENDERER_MAX_OLD_SPACE_MB || 512);
   const maxOldSpaceMb =
     Number.isFinite(rawMaxOldSpace) && rawMaxOldSpace >= 256
@@ -65,6 +70,7 @@ const {
   stopChildGracefully,
   installGracefulBridgeQuit,
 } = require("./bridgeShutdown.cjs");
+const { installRendererWatchdog } = require("./rendererWatchdog.cjs");
 const { openExternalWebUrl, openExternalPath } = require("./openExternal.cjs");
 const { exportSlidesPdf } = require("./exportSlidesPdf.cjs");
 const { createReviewSnapshotHandler } = require("./reviewSnapshot.cjs");
@@ -123,6 +129,9 @@ class PythonBridge {
     this.child = null;
     this.shuttingDown = false;
     this.drainingPromise = null;
+    this.bridgeEpoch = 0;
+    this.startedAtMs = 0;
+    this.pendingExitRecord = null;
   }
 
   beginShutdown() {
@@ -166,6 +175,10 @@ class PythonBridge {
       },
     );
     this.child = child;
+    this.bridgeEpoch += 1;
+    this.startedAtMs = Date.now();
+    const epoch = this.bridgeEpoch;
+    const startedAtMs = this.startedAtMs;
 
     const stdout = readline.createInterface({ input: child.stdout });
     stdout.on("line", (line) => {
@@ -177,8 +190,25 @@ class PythonBridge {
     });
     child.on("exit", (code, signal) => {
       if (this.child !== child) return;
+      const uptimeMs = Math.max(0, Date.now() - startedAtMs);
       this.pending.rejectAll(new Error(`Python bridge exited (${code ?? signal})`));
       this.child = null;
+      if (!this.shuttingDown) {
+        const record = {
+          epoch,
+          pid: typeof child.pid === "number" ? child.pid : null,
+          code: code ?? null,
+          signal: signal ?? null,
+          uptimeMs,
+        };
+        process.stderr.write(`[lens-python] bridge exited unexpectedly: ${JSON.stringify(record)}\n`);
+        this.pendingExitRecord = record;
+        if (typeof BrowserWindow.getAllWindows === "function") {
+          for (const win of BrowserWindow.getAllWindows()) {
+            sendToWindow(win, "lens:bridge-restarted", record);
+          }
+        }
+      }
     });
     child.on("error", (error) => {
       if (this.child !== child) return;
@@ -186,6 +216,25 @@ class PythonBridge {
       this.pending.rejectAll(error);
       this.child = null;
     });
+    if (this.pendingExitRecord) {
+      const prevExit = this.pendingExitRecord;
+      this.pendingExitRecord = null;
+      Promise.resolve().then(() => {
+        if (this.child !== child || this.shuttingDown) return;
+        void this.invoke("logs.append_nexus_events", {
+          entries: [
+            {
+              event: "lens.bridge.exited_unexpectedly",
+              summary: `Python bridge exited unexpectedly (code=${prevExit.code}, signal=${prevExit.signal}, uptime_ms=${prevExit.uptimeMs})`,
+              level: "error",
+              component: "lens.electron",
+              outcome: "restarted",
+              data: { ...prevExit, nextEpoch: epoch },
+            },
+          ],
+        }).catch(() => {});
+      });
+    }
     return true;
   }
 
@@ -476,6 +525,7 @@ function loadAppWindow(win, windowId = null) {
   }
 }
 
+let quittingWorkbench = false;
 const workbenchWindows = new WeakSet();
 
 /** The one hardening every Lens workbench window gets: the main window and every pop-out
@@ -523,6 +573,11 @@ async function createWindow({ windowId = null, bounds = null, onCreated } = {}) 
   });
 
   workbenchWindows.add(win.webContents);
+  require("./rendererWatch.cjs").watchRenderer(win, bridge, {
+    appEntry: lensAppEntry,
+    getContents: () => webContents.getAllWebContents(),
+    quitting: () => signalQuitRequested || quittingWorkbench,
+  });
   // Before the app entry loads, so its commit is witnessed for terminal admission (T-975 L1).
   terminalIpc.trackWindow(win.webContents);
 
@@ -605,6 +660,15 @@ async function createWindow({ windowId = null, bounds = null, onCreated } = {}) 
         );
       });
     }
+  });
+  installRendererWatchdog(win, {
+    windowId: windowId || "main",
+    reportEvent: (entry) => {
+      if (!bridge.child || bridge.shuttingDown) return;
+      void bridge
+        .invoke("logs.append_nexus_events", { entries: [entry] })
+        .catch(() => {});
+    },
   });
   // Web links that ask for a new window (Streamdown "Open link", _blank) open in the
   // system browser; the app never spawns a child window for them, and main-frame
@@ -1202,6 +1266,7 @@ app.on("activate", () => {
 
 app.on("before-quit", () => {
   // T-1806: quitting keeps every pop-out (and its tabs) for the next start.
+  quittingWorkbench = true;
   osWindows.beginQuit();
   stopAttachmentRetention();
   mobileServer?.close();

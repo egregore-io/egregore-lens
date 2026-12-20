@@ -111,6 +111,7 @@ class BoardScheduler:
         self._last_tick_ms: int | None = None
         self._last_error: str | None = None
         self._is_owner = False
+        self._tool_bus_watcher: Any | None = None
 
     def _effective_lock_path(self) -> Path:
         if self._lock_path is not None:
@@ -178,17 +179,26 @@ class BoardScheduler:
                 daemon=True,
             )
             self._thread.start()
+            from lens.domains.board.bus_attribution import BoardToolBusWatcher
+
+            if self._tool_bus_watcher is None:
+                self._tool_bus_watcher = BoardToolBusWatcher()
+            self._tool_bus_watcher.start()
             return True
 
     def stop(self, *, timeout: float = 2.0) -> None:
         with self._mu:
             thread = self._thread
+            watcher = self._tool_bus_watcher
             self._stop.set()
             self._wake.set()
+        if watcher is not None:
+            watcher.stop(timeout=timeout)
         if thread is not None and thread.is_alive():
             thread.join(timeout=timeout)
         with self._mu:
             self._thread = None
+            self._tool_bus_watcher = None
             self._release_process_lock()
 
     def wake(self) -> None:
@@ -261,10 +271,12 @@ class BoardScheduler:
             overflow_dir=overflow_dir,
         )
         from lens.domains.board import attribution as board_attribution
-        from lens.domains.board import pact_git_reader
 
         spool_res = board_attribution.drain_attribution_spool()
-        pact_git_res = pact_git_reader.scan_pact_git_incremental(now_ms=ts_ms)
+        # Tool attribution on `pact.tool_events` is driven by push-wake via
+        # `BoardToolBusWatcher` (startup/reconnect drain + Unix datagram wake),
+        # never polled on periodic scheduler ticks.
+        pact_git_res = {"mode": "event_driven_push", "polled": False}
         audit_sec = _env_int_opt("LENS_BOARD_AUDIT_INTERVAL_SEC", minimum=1) or 900
         nc_env = os.environ.get("LENS_NERVE_CENTER_ROOT")
         nc_root = Path(nc_env.strip()) if nc_env and nc_env.strip() else None

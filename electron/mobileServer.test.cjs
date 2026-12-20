@@ -692,6 +692,8 @@ test("clears a dead-PID recovery lockfile, rejects a symlinked lockfile, and cle
   let readyCallback = null;
   let quitCalls = 0;
   let closedCalls = 0;
+  let markStarted;
+  const started = new Promise(resolve => { markStarted = resolve; });
   const electronStub = {
     app: {
       isPackaged: false,
@@ -711,7 +713,7 @@ test("clears a dead-PID recovery lockfile, rejects a symlinked lockfile, and cle
     shell: { openExternal() {} },
   };
   const inert = {
-    "./mobileServer.cjs": { startMobileServer: async () => ({ publish() {}, close() { closedCalls += 1; } }) },
+    "./mobileServer.cjs": { startMobileServer: async () => { markStarted(); return { publish() {}, close() { closedCalls += 1; } }; } },
     "./artifactServer.cjs": { createArtifactServerRegistry: () => ({ stopAll() {} }) },
     "./browserGuestHost.cjs": { createBrowserGuestHost: () => ({}) },
     "./browserGuestSecurity.cjs": { installBrowserGuestSecurity() {} },
@@ -757,6 +759,8 @@ test("clears a dead-PID recovery lockfile, rejects a symlinked lockfile, and cle
     { filename: "electron/main.cjs" },
   );
   readyCallback();
+  // Startup is deferred past first paint. Wait for the server and its assignment.
+  await started;
   await new Promise((resolve) => setImmediate(resolve));
   proc.emit("SIGTERM");
   proc.emit("SIGINT");
@@ -862,4 +866,19 @@ test("chunked mobile uploads stream an 18 MiB .m4a and a PDF, reject >100 MiB, a
   await once(ws, "close");
   await new Promise(resolve => setTimeout(resolve, 40));
   assert.equal(fs.readdirSync(mobileDir).some(name => name.startsWith(".part-")), false);
+});
+
+test("static transfer traces report only fixed categories and completed byte counts", async t => {
+  const { options, socketPath } = await launch(t);
+  const log = t.mock.method(console, "info", () => {});
+  fs.writeFileSync(path.join(options.dist, "assets/main-abCD1234.css"), "private");
+  await get(socketPath, "/lens/?private");
+  await get(socketPath, "/lens/assets/main-abCD1234.css?private");
+  await get(socketPath, "/lens/assets/private-abCD1234.js");
+  const rows = log.mock.calls.filter(c => c.arguments[0] === "lens-static").map(c => JSON.parse(c.arguments[1]));
+  assert.deepEqual(rows.map(r => [r.asset, r.status, r.bytes]), [
+    ["entry", 200, 9], ["main.css", 200, 7], ["chunk.js", 404, 0],
+  ]);
+  assert.ok(rows.every(r => r.event === "finish" && r.durationMs >= 0));
+  assert(!JSON.stringify(rows).includes("private"));
 });

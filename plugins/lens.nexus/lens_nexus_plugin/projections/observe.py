@@ -620,6 +620,12 @@ class ObserveReader:
         self._recording_headers = dict(headers)
         self._recording_protocols = tuple(protocols)
         self._events: deque[dict[str, Any]] = deque(maxlen=_BUFFER_SIZE)
+        # Bounded per-session delivery_status ring for reconnect/reopen catch-up (T-1897).
+        # Each ObserveReader instance owns a unique delivery_epoch so a replacement reader
+        # never drops events against a retained high cursor from a prior reader.
+        self._delivery_epoch: str = f"de_{uuid.uuid4().hex[:12]}"
+        self._delivery_events: deque[tuple[int, dict[str, Any]]] = deque(maxlen=128)
+        self._delivery_event_seq: int = 0
         # Open tool calls by toolCallId — rows are mutated IN PLACE as
         # ARGS/RESULT events land (the deque holds the same dict objects).
         self._open_tools: dict[str, dict[str, Any]] = {}
@@ -2494,6 +2500,31 @@ class ObserveReader:
                 ],
             }
 
+    @property
+    def delivery_epoch(self) -> str:
+        return getattr(self, "_delivery_epoch", "")
+
+    def delivery_events_snapshot(
+        self,
+        *,
+        after_seq: int | None = None,
+        after_epoch: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return bounded recent delivery_status events newer than ``after_seq`` (T-1897).
+
+        Sequence filtering only applies when ``after_epoch`` matches this reader's
+        ``delivery_epoch``; a replacement reader starts a fresh epoch and replays its
+        buffered events so a retained high cursor from an earlier reader never drops them.
+        """
+        with self._lock:
+            buf = getattr(self, "_delivery_events", None)
+            if not buf:
+                return []
+            current_epoch = getattr(self, "_delivery_epoch", "")
+            if after_seq is None or not after_epoch or after_epoch != current_epoch:
+                return [dict(ev) for _seq, ev in buf]
+            return [dict(ev) for seq, ev in buf if seq > after_seq]
+
     def _native_queue_send_now_handled_locked(
         self, session_id: str, owner: str | None, seq: int
     ) -> bool:
@@ -3891,7 +3922,31 @@ class ObserveReader:
         ):
             value = event.get("value")
             if isinstance(value, dict):
-                self._emit_mutation({"op": "delivery_status", "delivery": value})
+                record = dict(value)
+                with self._lock:
+                    raw_seq = record.get("deliveredSeq")
+                    prev_seq = getattr(self, "_delivery_event_seq", 0)
+                    if (
+                        isinstance(raw_seq, int)
+                        and not isinstance(raw_seq, bool)
+                        and raw_seq > prev_seq
+                    ):
+                        next_seq = raw_seq
+                    else:
+                        next_seq = prev_seq + 1
+                        if raw_seq is not None and raw_seq != next_seq:
+                            record["upstreamDeliveredSeq"] = raw_seq
+                    self._delivery_event_seq = next_seq
+                    # Always stamp the exact buffered sequence and reader generation so
+                    # emitted cursors never disagree with delivery_events_snapshot(after_seq=...).
+                    record["deliveredSeq"] = next_seq
+                    current_epoch = getattr(self, "_delivery_epoch", None)
+                    if isinstance(current_epoch, str) and current_epoch:
+                        record["deliveryEpoch"] = current_epoch
+                    buf = getattr(self, "_delivery_events", None)
+                    if buf is not None:
+                        buf.append((next_seq, record))
+                self._emit_mutation({"op": "delivery_status", "delivery": record})
             return
         if (
             isinstance(event, dict)
@@ -9148,6 +9203,7 @@ class TopicEventReader:
         )
         self._member_headers_waiter: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
         self._member_seen_ready = False
+        self.member_events_live = False
         self._thread.start()
 
     def _cold_start_set(self) -> set[str]:
@@ -9309,6 +9365,7 @@ class TopicEventReader:
                                     kind = frame.get("type")
                                     if kind == "roster.ready":
                                         backoff = _BACKOFF_BASE_S
+                                        self.member_events_live = True
                                         if self._member_seen_ready:
                                             await self._emit({"kind": "roster_changed", "keys": list(MEMBER_EVENT_KEYS),
                                                               "gatewayUrl": self.base_url, "resync": True})
@@ -9323,9 +9380,13 @@ class TopicEventReader:
                                             await self._emit({"kind": "roster_changed", "keys": keys,
                                                               "gatewayUrl": self.base_url})
                 except asyncio.CancelledError:
+                    self.member_events_live = False
                     raise
                 except (aiohttp.ClientError, OSError, asyncio.TimeoutError, ValueError) as err:
+                    self.member_events_live = False
                     logger.info("roster change stream dropped on %s: %s (retry in %.1fs)", self.base_url, err, backoff)
+                else:
+                    self.member_events_live = False
                 if refused_auth:
                     # Check and clear under the writer's lock: rotation during
                     # the request or immediately before waiting is not lost.
@@ -9340,6 +9401,7 @@ class TopicEventReader:
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, _BACKOFF_MAX_S)
         finally:
+            self.member_events_live = False
             with self._loop_lock:
                 if self._member_headers_waiter is waiter:
                     self._member_headers_waiter = None

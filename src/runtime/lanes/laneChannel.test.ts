@@ -120,4 +120,74 @@ describe("lane channel", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("resubscribes active lanes after lens:bridge-restarted, retries undeclared_lane, resets seq, and skips closed channels", async () => {
+    let triggerRestart: ((info: { epoch?: number; signal?: string | null }) => void) | undefined;
+    const onBridgeRestarted = vi.fn((cb: (info: { epoch?: number; signal?: string | null }) => void) => {
+      triggerRestart = cb;
+      return () => { triggerRestart = undefined; };
+    });
+    const page = Object.assign(new EventTarget(), {
+      lensElectron: { onBridgeRestarted },
+    });
+    vi.stubGlobal("window", page);
+    vi.useFakeTimers();
+    try {
+      let nativeOpen: ((event: { payload: unknown }) => void) | undefined;
+      listen.mockImplementation(async (channel: string, handler: typeof nativeOpen) => {
+        if (channel === "lanes:c-live") nativeOpen = handler;
+        return vi.fn();
+      });
+      send.mockResolvedValue({ ok: true, kind: "event", headSeq: 0, resync: false });
+
+      const events: number[] = [];
+      const gaps: string[] = [];
+      const openSub = await subscribeLane("lens.nexus/agents", (e) => events.push(e.seq), {
+        pluginId: "lens.nexus",
+        onGap: (r) => gaps.push(r),
+        createChannelId: () => "c-live",
+      });
+      const closedSub = await subscribeLane("lens.board/items", () => undefined, {
+        pluginId: "lens.board",
+        createChannelId: () => "c-closed",
+      });
+      nativeOpen?.({ payload: encoded({ t: "event", event: envelope(5) }) });
+      expect(events).toEqual([5]);
+
+      closedSub.close();
+      await Promise.resolve();
+      send.mockClear();
+
+      // First resubscribe hits transient undeclared_lane while replacement bridge finishes plugin warmup;
+      // second attempt succeeds.
+      send
+        .mockResolvedValueOnce({ ok: false, refused: "undeclared_lane", detail: "warming up" })
+        .mockResolvedValueOnce({ ok: true, kind: "event", headSeq: 0, resync: true });
+
+      triggerRestart?.({ epoch: 1, signal: "SIGBUS" });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(250);
+
+      const resubCalls = send.mock.calls.filter(([name]) => name === "lanes.subscribe");
+      expect(resubCalls).toHaveLength(2);
+      expect(resubCalls[0]?.[1]).toEqual({
+        channel_id: "c-live",
+        lane: "lens.nexus/agents",
+        plugin_id: "lens.nexus",
+        after_seq: null,
+        epoch: null,
+      });
+      // Closed channel must NOT be resubscribed.
+      expect(resubCalls.some(([, args]) => (args as { channel_id?: string })?.channel_id === "c-closed")).toBe(false);
+      // Reset gap notifies view to resync and allows seq=1 from the fresh bridge without non-monotonic drop.
+      expect(gaps).toEqual(["reset"]);
+      nativeOpen?.({ payload: encoded({ t: "event", event: envelope(1) }) });
+      expect(events).toEqual([5, 1]);
+
+      openSub.close();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
 });

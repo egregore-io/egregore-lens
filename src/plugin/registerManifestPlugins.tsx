@@ -1895,7 +1895,10 @@ function makeLazySurface(
     if (activation.status === "error") {
       return <GateErrorPanel pluginId={manifest.id} error={activation.error} />;
     }
-    if (activation.status !== "ready") return null;
+    if (activation.status !== "ready") {
+      return typeof document !== "undefined" && document.documentElement.dataset.lensMobile
+        ? <div role="status">Opening {manifest.name}…</div> : null;
+    }
     const binding = activation.binds.surfaces.get(surfaceId);
     if (!binding) return null; // unreachable: unbound-declared fails activation
     const regionId = props.contract?.chrome?.regionId ?? props.pane?.slot ?? "main";

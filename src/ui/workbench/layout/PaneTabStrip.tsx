@@ -100,24 +100,37 @@ export function PaneTabStrip({
   const folded = hidden.map((index) => tabs[index]!);
 
   // Measure the strip and the tabs on screen; re-run when either changes.
+  // A single tab never folds into the overflow button, so skip synchronous
+  // DOM reads until multiple tabs are present (avoids forced layout on chat
+  // switches and desktop/phone breakpoint transitions).
   const shownKey = shown.map((tab) => `${tab.id}:${tab.title}`).join("|");
+  const canOverflow = tabs.length > 1;
   useLayoutEffect(() => {
+    if (!canOverflow) return undefined;
     // Measure before folding. The overflow button already consumes part of this budget.
     const strip = containerRef.current;
     if (!strip) return undefined;
-    const measure = () => {
+    const updateAvailable = (width: number) => {
+      setAvailable((prev) => (Math.abs(prev - width) < 0.5 ? prev : width));
+    };
+    const measureTabs = () => {
       for (const [id, element] of tabRefs.current) {
         const width = element.getBoundingClientRect().width;
         if (width > 0) widths.current.set(id, width);
       }
-      setAvailable(strip.getBoundingClientRect().width);
     };
-    measure();
+    measureTabs();
+    updateAvailable(strip.getBoundingClientRect().width);
     if (typeof ResizeObserver === "undefined") return undefined;
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver((entries) => {
+      measureTabs();
+      const entry = entries[entries.length - 1];
+      const nextWidth = entry?.contentRect?.width ?? strip.getBoundingClientRect().width;
+      updateAvailable(nextWidth);
+    });
     observer.observe(strip);
     return () => observer.disconnect();
-  }, [shownKey]);
+  }, [canOverflow, shownKey]);
 
   const select = useCallback(
     (surfaceId: string) => {

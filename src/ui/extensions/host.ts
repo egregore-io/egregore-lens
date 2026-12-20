@@ -193,6 +193,7 @@ export { fireUserAction, surfaceUserActionError } from "@/stores/userActions";
 export { registerAgentHealthSource, useAgentHealthAlerts, useWaitingAgentRequests } from "@/stores/attention";
 import "@/ui/features/attention/waitingAgentRequests.css";
 export { AgentHealthGroup, NeedsYouGroupHeading, WaitingAgentGroup } from "@/ui/features/attention";
+export { useDraftRecovery, forgetDraft } from "@/ui/features/chat/composer/draftRecovery";
 export {
   useHeldControlPressGuard,
   WaitingControlRequest,

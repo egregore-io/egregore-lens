@@ -173,18 +173,23 @@ describe("phone rail unread", () => {
     root.append(rail, main);
     main.append(pane);
     document.body.append(root);
-    vi.spyOn(pane, "getClientRects").mockReturnValue([new DOMRect(0, 0, 390, 800)] as unknown as DOMRectList);
+    const rectSpy = vi.spyOn(pane, "getClientRects").mockReturnValue([new DOMRect(0, 0, 390, 800)] as unknown as DOMRectList);
     const visible = vi.fn();
     const stop = watchPhoneRailVisibility(pane, visible);
     try {
       expect(visible).toHaveBeenLastCalledWith(true);
       for (const [target, attr] of [[main, "hidden"], [main, "inert"], [rail, "data-narrow-overlay"]] as const) {
+        const beforeRectCalls = rectSpy.mock.calls.length;
         target.setAttribute(attr, "true");
         await Promise.resolve();
         expect(visible).toHaveBeenLastCalledWith(false);
+        expect(rectSpy.mock.calls.length).toBe(beforeRectCalls);
         target.removeAttribute(attr);
         await Promise.resolve();
         expect(visible).toHaveBeenLastCalledWith(true);
+        // Never force synchronous getClientRects() reflows inside the MutationObserver
+        // microtask when uncovering a previously drawn pane (T-1909).
+        expect(rectSpy.mock.calls.length).toBe(beforeRectCalls);
       }
     } finally {
       stop();

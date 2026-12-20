@@ -3214,6 +3214,46 @@ describe("NexusSessionStreamStore", () => {
       callbackSnapshot!.revision,
     );
   });
+
+  it("freezes lazy canonical digests before live mutation while keeping unmodified rows committed", () => {
+    const store = new NexusSessionStreamStore();
+    const rowA = { ...partialRow, id: "a", messageId: "a", text: "saved-a", settled: true, when: 1 };
+    const rowB = { ...partialRow, id: "b", messageId: "b", text: "saved-b", settled: true, when: 2 };
+    const meta = {
+      headRootId: "root-1",
+      headRevision: 2,
+      beforeCursor: null,
+      afterCursor: { rowId: "b", seq: 2 },
+      hasBefore: false,
+      hasAfter: false,
+      canonicalRowIds: ["a", "b"],
+    };
+
+    store.seed("osprey", [rowA, rowB], false, 0, meta, true);
+    // Live batch mutates rowB while leaving rowA untouched.
+    store.applyBatch([
+      { session: "osprey", op: "append_text", rowId: "b", delta: " + live" },
+      {
+        session: "osprey",
+        op: "upsert",
+        row: { ...rowB, text: "saved-b + live", settled: true, sourceSeq: 10 },
+      },
+    ]);
+
+    // A reload with replaceSettledRows=true drops unmodified rowA when absent
+    // from the new page, but keeps mutated rowB because its frozen canonical
+    // digest differs from the live content.
+    store.seed(
+      "osprey",
+      [],
+      false,
+      store.getSnapshot("osprey").revision,
+      { ...meta, headRevision: 3, canonicalRowIds: [] },
+      true,
+    );
+    expect(store.getSnapshot("osprey").rows.has("a")).toBe(false);
+    expect(store.getSnapshot("osprey").rows.get("b")?.text).toBe("saved-b + live");
+  });
 });
 
 it("rejects replayed START and CONTENT behind a restored finalized occurrence", () => {

@@ -2,30 +2,118 @@
 
 Caches keyed by a file-backed SQLite DB stamp automatically invalidate on every
 committed write (including WAL-mode writes within the same filesystem timestamp
-tick, via the SQLite main DB header ``file_change_counter`` and the WAL/SHM
-headers) without requiring manual write-site hooks across every table.
+tick) without requiring manual write-site hooks across every table.
+
+IMPORTANT (T-1909): Never open() or close() a live SQLite database file or its
+``-shm`` sidecar directly outside ``sqlite3``. On POSIX/Linux, closing any file
+descriptor referring to an inode releases every ``fcntl()`` byte-range lock held
+by the process on that inode — including SQLite's byte-128 ``UNIX_SHM_DMS``
+deadman-switch lock on ``-shm``. Dropping that lock lets an external reader
+truncate ``-shm`` to 3 bytes during WAL recovery and kill this process with
+``SIGBUS`` on its next access to the ``mmap()``-backed WAL index.
+
+Instead, we query ``PRAGMA data_version`` and ``PRAGMA schema_version`` through
+a tiny cached read-only ``sqlite3`` probe connection (which participates in
+``libsqlite3``'s process-global ``unixShmNode`` refcounting) paired with pure
+``os.stat()`` metadata (which never opens or closes a file descriptor).
 
 In-memory databases and active uncommitted transactions always return ``None``
 so callers bypass caching and read live state.
 """
 from __future__ import annotations
 
+import atexit
+from collections import OrderedDict
 import os
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
+_PROBE_LOCK = threading.Lock()
+_MAX_STAMP_PROBES = 4
+# Map resolved DB path -> ((st_dev, st_ino), read-only sqlite3 probe connection).
+_STAMP_PROBES: "OrderedDict[str, tuple[tuple[int, int], sqlite3.Connection]]" = OrderedDict()
 
-def _read_prefix(path: str, size: int) -> bytes:
+
+def _close_probe_quietly(conn: sqlite3.Connection | None) -> None:
+    if conn is None:
+        return
     try:
-        with open(path, "rb") as fh:
-            return fh.read(size)
-    except OSError:
-        return b""
+        conn.close()
+    except Exception:
+        pass
+
+
+def close_stamp_probes() -> None:
+    """Close any cached read-only SQLite stamp probe connections."""
+    with _PROBE_LOCK:
+        entries = list(_STAMP_PROBES.values())
+        _STAMP_PROBES.clear()
+    for _key, conn in entries:
+        _close_probe_quietly(conn)
+
+
+atexit.register(close_stamp_probes)
+
+
+def _probe_sqlite_versions(resolved: str, file_key: tuple[int, int]) -> tuple[int, int] | None:
+    """Read (data_version, schema_version) via a cached SQLite read-only probe.
+
+    Because the probe goes exclusively through ``sqlite3``, it never drops
+    POSIX ``fcntl()`` locks held by other SQLite connections in this process.
+    """
+    evicted: list[sqlite3.Connection] = []
+    with _PROBE_LOCK:
+        entry = _STAMP_PROBES.get(resolved)
+        probe: sqlite3.Connection | None = None
+        if entry is not None:
+            cached_key, cached_conn = entry
+            if cached_key == file_key:
+                _STAMP_PROBES.move_to_end(resolved)
+                probe = cached_conn
+            else:
+                _STAMP_PROBES.pop(resolved, None)
+                evicted.append(cached_conn)
+        if probe is None:
+            try:
+                uri = f"{Path(resolved).as_uri()}?mode=ro"
+                probe = sqlite3.connect(
+                    uri,
+                    uri=True,
+                    timeout=0.0,
+                    isolation_level=None,
+                    check_same_thread=False,
+                )
+                probe.execute("PRAGMA query_only=ON")
+            except sqlite3.Error:
+                _close_probe_quietly(probe)
+                probe = None
+            if probe is not None:
+                _STAMP_PROBES[resolved] = (file_key, probe)
+                while len(_STAMP_PROBES) > _MAX_STAMP_PROBES:
+                    _old_path, (_old_key, old_conn) = _STAMP_PROBES.popitem(last=False)
+                    evicted.append(old_conn)
+
+        result: tuple[int, int] | None = None
+        if probe is not None:
+            try:
+                dv_row = probe.execute("PRAGMA data_version").fetchone()
+                sv_row = probe.execute("PRAGMA schema_version").fetchone()
+                if dv_row is not None and sv_row is not None:
+                    result = (int(dv_row[0]), int(sv_row[0]))
+            except sqlite3.Error:
+                _STAMP_PROBES.pop(resolved, None)
+                evicted.append(probe)
+                result = None
+
+    for old_conn in evicted:
+        _close_probe_quietly(old_conn)
+    return result
 
 
 def sqlite_file_stamp(db_path: Path | str) -> tuple[str, tuple[Any, ...]] | None:
-    """Return ``(resolved_db_file, stamp)`` for a file-backed SQLite DB without opening a connection."""
+    """Return ``(resolved_db_file, stamp)`` for a file-backed SQLite DB without raw file opens."""
     db_file = str(db_path or "")
     if not db_file or db_file == ":memory:":
         return None
@@ -34,45 +122,33 @@ def sqlite_file_stamp(db_path: Path | str) -> tuple[str, tuple[Any, ...]] | None
         st = os.stat(resolved)
     except OSError:
         return None
+    if st.st_size < 100:
+        # Uninitialized or empty file; let the caller open and inspect live state.
+        return None
 
-    # Bytes 24..44 of the SQLite header contain file_change_counter (24..28),
-    # database size in pages (28..32), freelist info (32..40), and schema_cookie (40..44).
-    db_hdr = _read_prefix(resolved, 44)
-    if len(db_hdr) < 44:
+    file_key = (st.st_dev, st.st_ino)
+    versions = _probe_sqlite_versions(resolved, file_key)
+    if versions is None:
         return None
 
     wal_path = f"{resolved}-wal"
-    shm_path = f"{resolved}-shm"
-    wal_token: tuple[Any, ...] | None = None
-    shm_token: bytes = b""
+    wal_token: tuple[int, int, int] | None = None
     try:
         wst = os.stat(wal_path)
-        # SQLite touches/recreates a 0-byte -wal on read-only WAL open without
-        # writing any frames; an empty WAL (<= 32-byte header) carries no data.
         if wst.st_size > 32:
-            wal_hdr = _read_prefix(wal_path, 32)
-            if len(wal_hdr) < 32:
-                return None
-            # In WAL mode, a reused pre-allocated -wal file can accept commits
-            # without changing st_size or wal_hdr; bytes 0..48 of -shm hold the
-            # WalIndexHdr (mxFrame, aSalt, aCksum) which updates on every commit.
-            # If -wal has data (> 32 bytes) but -shm is missing, bypass safely.
-            shm_token = _read_prefix(shm_path, 48)
-            if len(shm_token) < 48:
-                return None
-            wal_token = (wst.st_ino, wst.st_size, wal_hdr)
+            wal_token = (wst.st_ino, wst.st_size, wst.st_mtime_ns)
     except FileNotFoundError:
         wal_token = None
     except OSError:
         return None
 
     stamp = (
+        st.st_dev,
         st.st_ino,
         st.st_size,
         st.st_mtime_ns,
-        db_hdr[24:44],
         wal_token,
-        shm_token,
+        versions,
     )
     return resolved, stamp
 

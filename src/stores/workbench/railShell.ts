@@ -93,7 +93,35 @@ function setNarrow(next: boolean) {
 if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
   try {
     const query = window.matchMedia(NARROW_QUERY);
-    const onChange = () => setNarrow(readNarrow(query));
+    // Defer matchMedia narrow/wide transitions by one animation frame + macrotask
+    // so viewport breakpoint crossings (phone <-> desktop resize) let phoneViewport
+    // + usePhoneLayout paint before mounting/unmounting the desktop left rail (T-1909).
+    let pendingNarrowTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingNarrowRaf: number | null = null;
+    const onChange = () => {
+      if (pendingNarrowTimer !== null) {
+        clearTimeout(pendingNarrowTimer);
+        pendingNarrowTimer = null;
+      }
+      if (pendingNarrowRaf !== null && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(pendingNarrowRaf);
+        pendingNarrowRaf = null;
+      }
+      const commit = () => {
+        pendingNarrowTimer = setTimeout(() => {
+          pendingNarrowTimer = null;
+          setNarrow(readNarrow(query));
+        }, 0);
+      };
+      if (typeof window.requestAnimationFrame === "function") {
+        pendingNarrowRaf = window.requestAnimationFrame(() => {
+          pendingNarrowRaf = null;
+          commit();
+        });
+      } else {
+        commit();
+      }
+    };
     if (typeof query.addEventListener === "function") query.addEventListener("change", onChange);
     else query.addListener?.(onChange);
   } catch {

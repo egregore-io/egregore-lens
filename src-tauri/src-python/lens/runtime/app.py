@@ -215,11 +215,23 @@ def main() -> int:
     from dotenv import load_dotenv
     from lens.domains.board import delivery as board_delivery
     from lens.domains.board import scheduler as board_scheduler
+    from lens.runtime.event_loop import (
+        install_preferred_event_loop,
+        log_active_event_loop,
+    )
 
     load_dotenv()
+    loop_selection = install_preferred_event_loop()
     with start_blocking_portal("asyncio") as portal:
         try:
-            board_delivery.set_host_async_loop(portal.call(asyncio.get_running_loop))
+            running_loop = portal.call(asyncio.get_running_loop)
+            portal.call(
+                log_active_event_loop,
+                running_loop,
+                component="lens.runtime.app",
+                selection=loop_selection,
+            )
+            board_delivery.set_host_async_loop(running_loop)
         except Exception:
             pass
         try:

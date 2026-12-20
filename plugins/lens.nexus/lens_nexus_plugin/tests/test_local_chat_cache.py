@@ -312,3 +312,57 @@ def test_single_discovery_gateway_restart_reports_offline_gateway_url(monkeypatc
     status_booting = asyncio.run(backend.status(None, None))
     assert status_booting.connected is False
     assert status_booting.offline_gateway_url == "http://127.0.0.1:4100"
+
+
+def test_store_projects_paint_only_tool_summaries_without_full_args_or_results(tmp_path: Path):
+    """T-1909: SQLite chat cache stores only paint-only tool summaries, never full args/results."""
+    import json
+
+    store = LocalChatCacheStore(tmp_path, max_messages=50, max_conversation_bytes=64 * 1024)
+    huge_payload = "RAW_TOOL_OUTPUT_" + ("x" * 60_000)
+    tool_rows = [
+        {
+            "key": f"k:t{i}",
+            "messageId": f"t{i}",
+            "from": "Timber",
+            "when": i,
+            "body": "",
+            "tool": {
+                "id": f"call_{i}",
+                "name": "Bash",
+                "status": "done",
+                "args": json.dumps({"command": f"cargo test --test slice{i}", "blob": huge_payload}),
+                "result": huge_payload,
+            },
+        }
+        for i in range(50)
+    ]
+    res = store.write(
+        gateway_url="http://127.0.0.1:4100",
+        operator_name="owner",
+        operator_project="default",
+        kind="session",
+        conversation_key="session:a_timber:s_timber",
+        target="Timber",
+        messages=tool_rows,
+    )
+    assert res["ok"] is True
+    assert res["storedCount"] == 50
+    # Paint-only projection keeps all 50 tool rows in a few kilobytes instead of >3 MB.
+    assert res["byteSize"] < 20 * 1024
+
+    loaded = store.read(
+        gateway_url="http://127.0.0.1:4100",
+        operator_name="owner",
+        operator_project="default",
+        kind="session",
+        conversation_key="session:a_timber:s_timber",
+    )
+    assert loaded is not None
+    assert len(loaded["messages"]) == 50
+    for idx, msg in enumerate(loaded["messages"]):
+        tool = msg["tool"]
+        assert tool["result"] == ""
+        assert tool["detailsOmitted"] is True
+        assert tool["summary"] == f"cargo test --test slice{idx}"
+        assert "RAW_TOOL_OUTPUT_" not in tool["args"]

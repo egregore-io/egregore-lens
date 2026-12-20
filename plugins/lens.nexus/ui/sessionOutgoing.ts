@@ -1,8 +1,10 @@
 import type { NexusConversationRow, NexusRowOrder } from "./chatContract";
 import {
+  deliveryStatusStage,
   extractNormalizedOrderKey,
   hasPactOrder,
   isNexusDeliveryConfirmed,
+  isNexusDeliveryQueuedInHarness,
   nexusConfirmationTier,
   orderConversationRows,
   pactOrderOf,
@@ -49,7 +51,11 @@ type Submission = {
   orderKey?: Extract<NexusRowOrder, { kind: "proxy" | "transcript" }>;
   anchors: readonly string[];
   status: NonNullable<NexusConversationRow["outgoingStatus"]>;
-  waitingState?: "busy" | "compacting";
+  waitingState?: "busy" | "compacting" | "harness_queued";
+  /** True once Nexus proved the prompt entered the harness's own TUI queue (T-1897). */
+  harnessQueued?: boolean;
+  /** Set when a runtime restart discarded an unsettled/harness-queued item (T-1897). */
+  restartedFromSessionId?: string;
   /** True once a newer live assistant/agent output arrived in this lane after send (T-1651). */
   liveReplyObserved?: boolean;
   tier?: OutgoingDeliveryTier;
@@ -61,6 +67,8 @@ type Submission = {
   settleTimer?: ReturnType<typeof setTimeout>;
   /** Only an explicit pre-dispatch or post-send failure allows this action. */
   retry?: (clientId: string) => Promise<void>;
+  /** Explicit post-restart one-click Resend callback targeting the current live session (T-1897). */
+  retryAfterRestart?: (clientId: string) => Promise<void>;
   /** T-1840 pre-retry delivery guard: checks Nexus delivery status, live transcript, and PACT by clientMessageId. */
   checkDelivered?: (
     clientMessageIds: readonly string[],
@@ -223,10 +231,10 @@ export class SessionOutgoingRows {
   }
 
   private armSettleTimer(row: Submission) {
-    if (row.settleTimer !== undefined || this.settleTimeoutMs <= 0) return;
+    if (row.settleTimer !== undefined || this.settleTimeoutMs <= 0 || row.harnessQueued) return;
     row.settleTimer = setTimeout(() => {
       row.settleTimer = undefined;
-      if (row.status !== "sent" || row.liveReplyObserved) return;
+      if (row.status !== "sent" || row.liveReplyObserved || row.harnessQueued) return;
       // T-1594: while the agent is actively compacting or busy on a turn,
       // PACT cannot record the queued prompt yet — defer the watchdog and
       // show a neutral waiting state instead of falsely failing the message.
@@ -267,6 +275,7 @@ export class SessionOutgoingRows {
     canonical: readonly NexusConversationRow[]; isCurrent(): boolean;
     activityState?: () => "idle" | "busy" | "compacting";
     retry?: (clientId: string) => Promise<void>;
+    retryAfterRestart?: (clientId: string) => Promise<void>;
     checkDelivered?: (
       clientMessageIds: readonly string[],
       context?: OutgoingDeliveryCheckContext,
@@ -300,6 +309,7 @@ export class SessionOutgoingRows {
       status: "sending",
       retryable: false,
       retry: options.retry,
+      retryAfterRestart: options.retryAfterRestart,
       checkDelivered: options.checkDelivered,
       activityState: options.activityState,
       isCurrent: options.isCurrent,
@@ -497,10 +507,73 @@ export class SessionOutgoingRows {
     return true;
   }
 
+  /** T-1897 Section 11 #5: items admitted into a harness's own queue are lost when
+   * the runtime restarts. Mark matching pre-restart rows failed with one-click Resend
+   * and never auto-redeliver or touch newer sends created after the restart. */
+  markRuntimeRestarted(
+    lane: string,
+    options?: {
+      previousSessionId?: string | null;
+      agentId?: string | null;
+      restartedAtMs?: number;
+      clientMessageIds?: readonly string[];
+      reason?: string;
+      onlyHarnessQueued?: boolean;
+    },
+  ): number {
+    const previousSessionId = options?.previousSessionId?.trim() || null;
+    const agentId = options?.agentId?.trim() || null;
+    const restartedAtMs =
+      typeof options?.restartedAtMs === "number" && Number.isFinite(options.restartedAtMs)
+        ? options.restartedAtMs
+        : undefined;
+    const explicitIds =
+      Array.isArray(options?.clientMessageIds) && options.clientMessageIds.length > 0
+        ? new Set(
+            options.clientMessageIds
+              .map((id) => (typeof id === "string" ? id.trim() : ""))
+              .filter(Boolean),
+          )
+        : null;
+    const reason = options?.reason?.trim() || "not delivered, the agent restarted";
+    const onlyHarnessQueued = options?.onlyHarnessQueued === true;
+    let marked = 0;
+    for (const item of this.rows.values()) {
+      if (item.lane !== lane) continue;
+      const row = item.row;
+      if (isSettled(row.status) || row.status === "failed") continue;
+      if (previousSessionId && row.sessionId !== previousSessionId) continue;
+      if (agentId && row.agentId && row.agentId !== agentId) continue;
+      if (explicitIds) {
+        if (!explicitIds.has(row.clientMessageId)) continue;
+      } else if (restartedAtMs !== undefined && row.when > restartedAtMs) {
+        continue;
+      }
+      if (onlyHarnessQueued && !row.harnessQueued && row.status !== "sending") continue;
+      const from = row.status;
+      this.clearTimer(row);
+      row.harnessQueued = false;
+      row.waitingState = undefined;
+      row.status = "failed";
+      row.reason = reason;
+      row.retryAfterMs = undefined;
+      row.restartedFromSessionId = previousSessionId ?? row.sessionId;
+      row.retryable = row.retryAfterRestart !== undefined || row.retry !== undefined;
+      logDeliveryTransition(row, from, "failed", row.tier, { reason });
+      marked += 1;
+    }
+    if (marked > 0) this.change();
+    return marked;
+  }
+
   async retry(lane: string, rowId: string, nextClientMessageId?: () => string) {
     const item = this.rows.get(rowId);
-    if (!item || item.lane !== lane || !item.row.isCurrent() ||
-        item.row.status !== "failed" || !item.row.retryable || !item.row.retry ||
+    const isRestartedRetry = Boolean(item?.row.restartedFromSessionId);
+    const retryFn = isRestartedRetry
+      ? (item?.row.retryAfterRestart ?? item?.row.retry)
+      : item?.row.retry;
+    if (!item || item.lane !== lane || (!isRestartedRetry && !item.row.isCurrent()) ||
+        item.row.status !== "failed" || !item.row.retryable || !retryFn ||
         item.row.retrying) {
       throw new Error("This message can no longer be retried in this conversation.");
     }
@@ -513,7 +586,8 @@ export class SessionOutgoingRows {
       // T-1840 pre-retry delivery guard: before resending, verify by clientMessageId
       // (current and any retired prior attempts) whether Nexus delivery status,
       // live transcript, in-flight queue, or PACT already recorded it.
-      if (row.checkDelivered) {
+      // Skip checking the dead pre-restart session when explicitly resending after restart (T-1897).
+      if (!isRestartedRetry && row.checkDelivered) {
         const candidateIds = [row.clientMessageId, ...row.retiredClients];
         let proof: OutgoingDeliveryCheckResult = { delivered: false };
         try {
@@ -547,6 +621,8 @@ export class SessionOutgoingRows {
       }
       const id = row.clientMessageId;
       row.status = "sending";
+      row.harnessQueued = false;
+      row.restartedFromSessionId = undefined;
       row.waitingState = undefined;
       row.tier = undefined;
       row.sentAt = undefined;
@@ -557,7 +633,7 @@ export class SessionOutgoingRows {
       row.when = this.now();
       this.change();
       try {
-        await item.row.retry!(id);
+        await retryFn(id);
       } catch (error) {
         // The owner classified any actual wire refusal before returning. Other
         // exceptions here are local validation of this exact retry.
@@ -623,14 +699,16 @@ export class SessionOutgoingRows {
           observed.gateway.replace(/\/+$/u, "") === row.gateway.replace(/\/+$/u, "") && observed.text === text;
 
         const exactEvent = deliveryEvents?.get(row.clientMessageId);
-        // PACT recording settles the row to `in_context` immediately; ordering is owned by PACT.
+        const exactStage = deliveryStatusStage(exactEvent);
+        // PACT / normalized `in_context` settles the row immediately; ordering is owned by PACT.
         const pactEventRecorded = Boolean(
-          exactEvent && (exactEvent.state === "in_context" || exactEvent.kind === "pact_recorded"),
+          exactEvent && (exactStage === "in_context" || exactEvent.kind === "pact_recorded"),
         );
 
         if (recorded || pactEventRecorded) {
           const from = row.status;
           this.clearTimer(row);
+          row.harnessQueued = false;
           row.waitingState = undefined;
           row.status = "in_context";
           row.tier = "pact";
@@ -643,31 +721,58 @@ export class SessionOutgoingRows {
           continue;
         }
 
-        // T-1786: One unified Nexus delivery-confirmation rule (proxy first, else harness
-        // transcript JSON). Exact clientMessageId confirmations always settle immediately;
-        // unkeyed session-wide `__turn_latest__` events only apply when the command is not
-        // still queued/dispatching for a later turn.
+        // T-1786 / T-1897: One unified Nexus delivery-confirmation rule across all adapters.
+        // Exact clientMessageId confirmations always settle immediately; unkeyed session-wide
+        // `__turn_latest__` failures only apply when the command is not still queued/dispatching.
         const isPendingDispatch =
           exact?.state === "queued" ||
           exact?.state === "saving" ||
           exact?.state === "claimed" ||
           exact?.state === "started" ||
           (exact?.state === "completed" && exact?.nativeQueued === true);
+        const latestStage = deliveryStatusStage(latestTurnEvent);
         const applicableEvent = exactEvent ?? (
-          !isPendingDispatch && latestTurnEvent?.state === "failed" && latestTurnEvent.ts >= row.when
+          !isPendingDispatch &&
+          (latestStage === "failed" || latestStage === "deferred") &&
+          latestTurnEvent &&
+          latestTurnEvent.ts >= row.when
             ? latestTurnEvent
             : undefined
         );
         if (applicableEvent) {
-          if (applicableEvent.state === "failed" && row.status !== "failed") {
+          const eventStage = deliveryStatusStage(applicableEvent);
+          if (isNexusDeliveryQueuedInHarness(applicableEvent)) {
+            this.clearTimer(row);
+            if (!row.harnessQueued) {
+              row.harnessQueued = true;
+              changed = true;
+            }
+            if (row.status === UNKNOWN) {
+              const from = row.status;
+              row.status = "sent";
+              row.reason = undefined;
+              row.retryable = false;
+              logDeliveryTransition(row, from, "sent", row.tier, { reason: "queued_in_tui" });
+              changed = true;
+            }
+            if (row.status === "sent" && row.waitingState !== "harness_queued") {
+              row.waitingState = "harness_queued";
+              changed = true;
+            }
+            continue;
+          }
+          if ((eventStage === "failed" || eventStage === "deferred") && row.status !== "failed") {
             const from = row.status;
             this.clearTimer(row);
+            row.harnessQueued = false;
             row.waitingState = undefined;
             row.status = "failed";
             row.tier = applicableEvent.tier;
-            row.reason = applicableEvent.reason || "Upstream delivery failed";
+            row.reason = applicableEvent.reason || (
+              eventStage === "deferred" ? "Delivery deferred" : "Upstream delivery failed"
+            );
             row.retryAfterMs = applicableEvent.retryAfterMs;
-            row.retryable = row.retry !== undefined;
+            row.retryable = row.retry !== undefined || row.retryAfterRestart !== undefined;
             logDeliveryTransition(row, from, "failed", applicableEvent.tier, {
               provider: applicableEvent.provider,
               status: applicableEvent.status,
@@ -681,6 +786,14 @@ export class SessionOutgoingRows {
           if (isNexusDeliveryConfirmed(applicableEvent)) {
             const from = row.status;
             const confirmedTier = nexusConfirmationTier(applicableEvent);
+            if (row.harnessQueued) {
+              row.harnessQueued = false;
+              changed = true;
+            }
+            if (row.waitingState === "harness_queued") {
+              row.waitingState = undefined;
+              changed = true;
+            }
             if (confirmedTier && (!row.tier || TIER_RANK[confirmedTier] > TIER_RANK[row.tier])) {
               row.tier = confirmedTier;
               changed = true;
@@ -714,7 +827,7 @@ export class SessionOutgoingRows {
         // (with T-1594 busy/compacting deferral) remains the bounded fallback.
 
         const confirmed = isNexusDeliveryConfirmed(exactEvent);
-        const uncertain = !confirmed && Boolean(exact?.deliveryEvidence);
+        const uncertain = !confirmed && !row.harnessQueued && Boolean(exact?.deliveryEvidence);
         const failed = !confirmed && (exact?.state === "failed" || exact?.state === "cancelled");
         const delivered = Boolean(exact && exact.state === "completed");
         const next = uncertain ? UNKNOWN : failed ? "failed"
@@ -731,9 +844,10 @@ export class SessionOutgoingRows {
             if (!row.tier) row.tier = "hook";
             row.sentAt = row.sentAt ?? this.now();
             row.turnEndRevisionAtSent = row.turnEndRevisionAtSent ?? snapshot.turnEndRevision;
-            if (!row.liveReplyObserved) this.armSettleTimer(row);
+            if (!row.liveReplyObserved && !row.harnessQueued) this.armSettleTimer(row);
           } else if (next === "failed" || next === UNKNOWN) {
             this.clearTimer(row);
+            row.harnessQueued = false;
             row.waitingState = undefined;
           }
           if (next !== "failed") row.retryable = false;

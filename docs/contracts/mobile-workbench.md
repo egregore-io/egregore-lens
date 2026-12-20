@@ -36,7 +36,7 @@ viewer (C18 §7). Only the terminal viewport scrolls horizontally. Opening
 or touching it must not summon a keyboard or claim the desktop PTY.
 
 The entry document owns the opening status and explicit reload link until
-React mounts. HTTP caching is private and limited to fingerprinted assets.
+React mounts and the main stylesheet loads. HTTP caching is private and limited to fingerprinted assets.
 Never cache the entry, errors or raw socket traffic.
 
 ### Phone read projections (T-1304)
@@ -80,6 +80,12 @@ Desktop operations use a distinct command family. Uploads use the browser
 picker. Shell input, size and output stay bound to the owning connection;
 disconnect retires that connection's shells, not the desktop's terminals.
 
+On foreground or focus, skip pending retry delays. Replace a socket immediately
+if it has received no frame for at least one second or its handshake has
+waited that long. Probe a recently active socket. A failed visible probe
+reconnects immediately. Subsequent failures use normal backoff. Respect
+explicit refusal and never replay interrupted writes.
+
 Browser upgrade alone is not readiness. Before sending any subscription
 or command the client requires the Electron peer's pong on that socket
 through Gateway's authenticated route. A temporary amber dot reveals reconnect
@@ -122,7 +128,13 @@ receipt. A short digest of the client key joins the submit log to the
 receipt, which carries the message or command ID for delivery logs. No
 content, user identity or credential belongs in these timing records.
 Channel registrations on the backend are connection-local, retired
-on disconnect and re-established with a reset gap on reconnect. The
+on disconnect and re-established with a reset gap on reconnect. Restore
+at most four registrations at once. The shared transcript lane is foreground.
+Publish readiness after foreground acknowledgement and restore the remaining
+subscriptions in the background. Without a foreground lane, wait for all
+registrations. Ignore retired connections and listeners. Deliver one reset
+per restored lane and limit reconnect channel history syncs to two at once.
+The
 workbench stays mounted so unsent drafts survive. Reload only
 on explicit choice except for an obsolete module import: on a Vite chunk
 load failure, recheck the uncached same-origin entry. Only a changed hashed
@@ -322,3 +334,48 @@ Never request individual histories or acknowledge a message to establish order.
 Reuse the current store, Gateway and authority epoch’s result for up to a minute
 between opens. DM revision or roster changes refresh the result. Older
 Gateways may lack this endpoint.
+
+### Phone cache and startup diagnostics
+
+After an authenticated pong, allow 1.5 seconds for initial cache activation.
+On timeout discard the cache handle, invalidate late reads and continue live
+RPC without a cached projection. Remount if an existing owner cannot be verified.
+The Electron peer logs first subscription and up to eight RPC starts/results
+per connection plus up to 32 additional subscription pairs. Record only fixed
+operation names, ordinal, timing and status. ACK measures desktop acceptance.
+The phone reports elapsed time from initial loss to the latest socket attempt
+(including failed attempts), then time to browser open, bounded to one day.
+Never include payloads, keys, raw errors or arbitrary command names.
+
+On phones, the entry starts the workbench after authenticated transport setup
+while the main stylesheet is in flight. Registration, subscriptions and reads
+are independent of style completion. Keep the opening status and reload link
+accessible until the main module and all marked styles load. A failed stylesheet
+keeps the recovery surface. Native shells retain normal Vite loading.
+
+Register the existing push worker at phone boot without requesting permission
+or awaiting registration. Cache only successful same-origin fingerprinted
+script and stylesheet GETs under /lens/assets/ (768 entries FIFO). Bypass
+navigations, unversioned paths, redirects, ranges, query strings and private data.
+An unavailable cache falls back to the network.
+
+Trace desktop static transfer completion separately from phone bootstrap
+milestones. Record only asset category, size, status, timing and completion
+on the desktop hop. Report fixed stage names once per socket. A desktop finish
+does not establish that the phone received the asset.
+
+Show a loading status while a phone surface awaits plugin activation. Give
+each bootstrap, frontend binding or activation RPC four seconds on the wire.
+Only the [registration policy](plugin-interop.md#interrupted-renderer-registration)
+may retry these steps. Never replay plugin invocations or user actions.
+
+For an active mobile Nexus agent session or DM, report `chat_surface_mounted`
+on surface commit even while waiting for binding or roster resolution.
+Report `first_transcript_rows` on the first committed nonempty chat projection,
+including a cached preview. Neither signal proves paint or live history freshness.
+Send only the stage name once per socket, without identifiers, counts or content.
+
+Activating the Nexus chat and rail must not require downloading the dashboard,
+settings, thread archive or auxiliary panes. Register their surface bindings
+during activation and load their components on first render. Keep the loading
+status local to the requested surface so other panes remain usable.

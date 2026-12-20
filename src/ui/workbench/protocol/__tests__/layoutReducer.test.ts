@@ -1953,3 +1953,12 @@ test("openFloatingSurface avoids explicit surfaceId collision with an incompatib
     [floatedUnbound.surfaceId],
   );
 });
+
+test("focusSurface preserves state identity when the target surface is already active", () => {
+  const { state } = mkStateWithRight();
+  const mainId = state.regions.main.activeSurfaceId!;
+  const focused = focusSurface(state, mainId);
+  assert.equal(focused.activeSurfaceId, mainId);
+  assert.equal(focused.activeRegionId, "main");
+  assert.equal(focusSurface(focused, mainId), focused);
+});

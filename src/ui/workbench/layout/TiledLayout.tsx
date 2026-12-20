@@ -42,12 +42,13 @@ function usePublishRegionWidths(
   showLeft: boolean,
   showRight: boolean,
 ) {
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (typeof window === "undefined") return;
     const root = document.documentElement;
     let rafId: number | null = null;
     let lastRail: string | null = null;
     let lastSide: string | null = null;
+    let cachedGap: number | null = null;
     const write = () => {
       // v23 plates: the header's edge slots must reach the CENTRE plate, so
       // publish the distance from the workbench edge to the inner edge of the
@@ -56,7 +57,10 @@ function usePublishRegionWidths(
       const rootRect = railRef.current?.parentElement?.getBoundingClientRect()
         ?? sideRef.current?.closest(".lens-tiled-root")?.getBoundingClientRect()
         ?? null;
-      const gap = rootRect ? plateGapPx(railRef.current ?? sideRef.current) : 0;
+      if (cachedGap === null && rootRect) {
+        cachedGap = plateGapPx(railRef.current ?? sideRef.current);
+      }
+      const gap = cachedGap ?? 0;
       const railWidth =
         showLeft && railRef.current
           ? `${Math.round(railRef.current.getBoundingClientRect().right - (rootRect?.left ?? 0) + gap)}px`
@@ -81,16 +85,24 @@ function usePublishRegionWidths(
         write();
       });
     };
-    write();
-    if (typeof ResizeObserver === "undefined") return;
+    const onResize = () => {
+      cachedGap = null;
+      schedule();
+    };
+    schedule();
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        if (rafId != null) window.cancelAnimationFrame(rafId);
+      };
+    }
     const observer = new ResizeObserver(schedule);
     if (railRef.current) observer.observe(railRef.current);
     if (sideRef.current) observer.observe(sideRef.current);
-    window.addEventListener("resize", schedule);
+    window.addEventListener("resize", onResize);
     return () => {
       if (rafId != null) window.cancelAnimationFrame(rafId);
       observer.disconnect();
-      window.removeEventListener("resize", schedule);
+      window.removeEventListener("resize", onResize);
     };
   }, [railRef, sideRef, showLeft, showRight]);
 }
@@ -104,9 +116,9 @@ function plateGapPx(element: Element | null): number {
 
 const SETTINGS_COMPACT_NAV_QUERY = "(max-width: 899px)";
 
-function useSettingsNavCompact(): boolean {
+function useSettingsNavCompact(enabled: boolean): boolean {
   const [compact, setCompact] = useState(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    if (!enabled || typeof window === "undefined" || typeof window.matchMedia !== "function") {
       return false;
     }
     try {
@@ -117,6 +129,10 @@ function useSettingsNavCompact(): boolean {
   });
 
   useEffect(() => {
+    if (!enabled) {
+      setCompact(false);
+      return;
+    }
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
       return;
     }
@@ -127,14 +143,35 @@ function useSettingsNavCompact(): boolean {
       return;
     }
     setCompact(query.matches);
-    const onChange = () => setCompact(query.matches);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onChange = () => {
+      // Yield one macrotask after matchMedia change so phoneViewport's
+      // attribute toggle settles before React remounts layout chrome (T-1909).
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        setCompact(query.matches);
+      }, 0);
+    };
+    const cleanupTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
     if (typeof query.addEventListener === "function") {
       query.addEventListener("change", onChange);
-      return () => query.removeEventListener("change", onChange);
+      return () => {
+        cleanupTimer();
+        query.removeEventListener("change", onChange);
+      };
     }
     query.addListener?.(onChange);
-    return () => query.removeListener?.(onChange);
-  }, []);
+    return () => {
+      cleanupTimer();
+      query.removeListener?.(onChange);
+    };
+  }, [enabled]);
 
   return compact;
 }
@@ -168,7 +205,7 @@ export function TiledLayout({
   const railShell = useRailShell();
   const isSettingsNav =
     railContract != null && railShowsSettingsNav(railContract);
-  const settingsNavCompact = useSettingsNavCompact();
+  const settingsNavCompact = useSettingsNavCompact(isSettingsNav);
   // Below 900px, Settings moves its section switcher to an in-page top bar so
   // the content plate gets full width instead of an overlay rail covering it.
   const renderLeftRail = showLeft && !(isSettingsNav && settingsNavCompact);
@@ -358,9 +395,11 @@ export function TiledLayout({
     const expiry = window.setTimeout(() => setRevealed(null), 650);
     return () => window.clearTimeout(expiry);
   }, [revealed]);
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!revealed || revealed.surfaceId !== activeSurfaceId) return;
     // Expand leaves the region frame mounted under a second, visible copy.
+    // Run in passive useEffect so focusing the revealed frame never forces a
+    // synchronous UpdateLayoutTree inside a chat-switch click commit (T-1909).
     const root = revealed.surfaceId === maximizedSurfaceId
       ? rootRef.current?.querySelector(".lens-tile-maximized-layer")
       : rootRef.current;
@@ -372,7 +411,7 @@ export function TiledLayout({
     return () => frame.removeAttribute("data-surface-revealed");
   }, [activeSurfaceId, maximizedSurfaceId, revealed]);
   const previousFloating = useRef(floating);
-  useLayoutEffect(() => {
+  useEffect(() => {
     const wasFloating = previousFloating.current.some(item => item.ref.surfaceId === activeSurfaceId);
     const isFloating = floating.some(item => item.ref.surfaceId === activeSurfaceId);
     previousFloating.current = floating;

@@ -36,6 +36,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  act(() => closeTicketPopup({ restoreFocus: false }));
   cleanup();
   await act(async () => undefined);
   await extension.dispose();
@@ -100,12 +101,13 @@ it("shows the ticket's tags beside its metadata and keeps the story and comment 
 it("keeps the popped ticket and its source on the same live board theme", async () => {
   const projectId = "ticket-owner";
   let accent = "Green";
-  const get = vi.fn(async (id: string) => ({
+  const readProject = async (id: string) => ({
     project: { id, metadata: { appearance: {
       defaults: { accent: "Blue" },
       board: { accent, finish: "Outline", layout: "cards" },
     } } },
-  }));
+  });
+  const get = vi.fn(readProject);
   installLensRuntime(createTestRuntime({
     actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime(),
     projects: { get, list: async () => ({ projects: [] }) } as never,
@@ -124,7 +126,14 @@ it("keeps the popped ticket and its source on the same live board theme", async 
   accent = "Gold";
   window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: projectId } }));
   await waitFor(() => expect(tickets().map(el => el.dataset.pcAccent)).toEqual(["Gold", "Gold"]));
-  get.mockRejectedValueOnce(new Error("removed"));
+  // A transient read failure keeps the last good theme on both surfaces.
+  get.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: projectId } }));
+  });
+  expect(tickets().map(el => el.dataset.pcAccent)).toEqual(["Gold", "Gold"]);
+  // A mismatched project must clear the scope on both surfaces.
+  get.mockResolvedValueOnce(await readProject("other"));
   window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: projectId } }));
   await waitFor(() => expect(tickets().map(el => el.dataset.pcAccent)).toEqual([undefined, undefined]));
   fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
@@ -309,4 +318,36 @@ it("keeps frame controls, status in the header, owner byline and ticket details"
   fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
   fireEvent.click(row.getByRole("button", { name: "Edit ticket" }));
   expect(screen.getByRole("button", { name: "More fields" })).toBeTruthy();
+});
+
+it.each(["page", "pop-out"] as const)("%s can reopen a completed ticket from its status menu", async placement => {
+  backend.table.set(task.id, { ...task, status: "done", completedAt: 2 });
+  act(() => closeTicketPopup({ restoreFocus: false }));
+  render(<OverlayHost />);
+  taskTab(undefined, undefined, "main");
+  await screen.findByRole("group", { name: "Task details" });
+  if (placement === "pop-out") act(() => readSurfaceHeader("ticket-test")!.popOut!());
+  const surface = placement === "pop-out" ? within(await screen.findByRole("dialog", { name: task.ref })) : screen;
+  fireEvent.keyDown(await surface.findByRole("button", { name: /^Change status/ }), { key: "Enter" });
+  const reopen = await screen.findByRole("menuitem", { name: "Reopen" });
+  expect(reopen.getAttribute("aria-disabled")).not.toBe("true");
+  expect(screen.queryByRole("menuitem", { name: "Done" })).toBeNull();
+  fireEvent.click(reopen);
+  await waitFor(() => expect(backend.table.get(task.id)?.status).toBe("todo"));
+  expect(backend.table.get("elsewhere")?.status).toBe("blocked");
+  act(() => closeTicketPopup({ restoreFocus: false }));
+});
+
+it("the pop-out opens the close form without forcing a status patch", async () => {
+  act(() => closeTicketPopup({ restoreFocus: false }));
+  render(<OverlayHost />);
+  taskTab(undefined, undefined, "main");
+  await screen.findByRole("group", { name: "Task details" });
+  act(() => readSurfaceHeader("ticket-test")!.popOut!());
+  const popup = within(await screen.findByRole("dialog", { name: task.ref }));
+  fireEvent.keyDown(await popup.findByRole("button", { name: /^Change status/ }), { key: "Enter" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Close…" }));
+  expect(await popup.findByRole("group", { name: "Close outcome" })).toBeTruthy();
+  expect(backend.table.get(task.id)?.status).toBe("blocked");
+  act(() => closeTicketPopup({ restoreFocus: false }));
 });

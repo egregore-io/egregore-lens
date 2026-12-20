@@ -1856,6 +1856,7 @@ def add_link(
     doc_state: str | None = None,
     expected_project_id: str | None = None,
     expected_updated_at: Any = None,
+    event_ts_ms: int | None = None,
 ) -> dict[str, Any]:
     norm_origin = "auto" if str(origin).strip().lower() == "auto" else "manual"
     norm_rule = (rule or ("manual" if norm_origin == "manual" else "auto")).strip()
@@ -1923,10 +1924,56 @@ def add_link(
                     "toRef": clean_to_ref,
                     "targetKey": _target_key(clean_to_type, clean_to_ref),
                 }
+            # Atomically serialize worktree add supersession check + added_at_ms high-water mark
+            # with link upsert/insert inside this BEGIN IMMEDIATE transaction.
+            worktree_lifecycle_updated = False
+            if (
+                clean_kind == "implemented_in"
+                and clean_to_type == "worktree"
+                and event_ts_ms is not None
+            ):
+                wt_ts = int(event_ts_ms)
+                lc_row = conn.execute(
+                    """
+                    SELECT added_at_ms, removed_at_ms
+                    FROM board_worktree_lifecycle
+                    WHERE item_id = ? AND worktree = ?
+                    LIMIT 1
+                    """,
+                    (from_id, clean_to_ref),
+                ).fetchone()
+                prev_added = int(lc_row[0]) if lc_row is not None else 0
+                prev_removed = int(lc_row[1]) if lc_row is not None else 0
+                if prev_removed >= wt_ts:
+                    conn.rollback()
+                    return {
+                        "suppressed": True,
+                        "superseded": True,
+                        "fromId": from_id,
+                        "kind": clean_kind,
+                        "toType": clean_to_type,
+                        "toRef": clean_to_ref,
+                        "targetKey": _target_key(clean_to_type, clean_to_ref),
+                    }
+                if lc_row is None or wt_ts > prev_added:
+                    conn.execute(
+                        """
+                        INSERT INTO board_worktree_lifecycle (item_id, worktree, added_at_ms, removed_at_ms)
+                        VALUES (?, ?, ?, 0)
+                        ON CONFLICT(item_id, worktree) DO UPDATE SET
+                            added_at_ms = CASE
+                                WHEN excluded.added_at_ms > board_worktree_lifecycle.added_at_ms
+                                THEN excluded.added_at_ms
+                                ELSE board_worktree_lifecycle.added_at_ms
+                            END
+                        """,
+                        (from_id, clean_to_ref, wt_ts),
+                    )
+                    worktree_lifecycle_updated = True
             # Never override an existing active manual link; upsert active auto-link in place.
             existing = conn.execute(
                 """
-                SELECT id, to_version, metadata_json, created_at
+                SELECT id, to_version, metadata_json, created_at, updated_at
                 FROM board_links
                 WHERE from_id = ? AND kind = ? AND to_type = ? AND to_ref = ? AND state = 'active'
                 LIMIT 1
@@ -1934,10 +1981,13 @@ def add_link(
                 (from_id, clean_kind, clean_to_type, clean_to_ref),
             ).fetchone()
             if existing is not None:
-                ex_id, ex_ver, ex_meta_raw, ex_created = existing
+                ex_id, ex_ver, ex_meta_raw, ex_created, ex_updated = existing
                 ex_meta = json.loads(ex_meta_raw) if ex_meta_raw else {}
                 if str(ex_meta.get("origin") or "manual") == "manual":
-                    conn.rollback()
+                    if worktree_lifecycle_updated:
+                        conn.commit()
+                    else:
+                        conn.rollback()
                     return _decorate_link_dict(
                         {
                             "id": str(ex_id),
@@ -1949,14 +1999,34 @@ def add_link(
                             "state": "active",
                             "metadata": ex_meta,
                             "createdAt": coerce_epoch_seconds_required(ex_created, 0.0),
-                            "updatedAt": coerce_epoch_seconds_required(ex_created, 0.0),
+                            "updatedAt": coerce_epoch_seconds_required(ex_updated, 0.0),
                             "preservedManual": True,
                         }
                     )
-                now = time.time()
                 updated_meta = dict(ex_meta)
                 updated_meta.update(merged_meta)
                 new_ver = to_version.strip() if isinstance(to_version, str) and to_version.strip() else ex_ver
+                if new_ver == ex_ver and updated_meta == ex_meta:
+                    if worktree_lifecycle_updated:
+                        conn.commit()
+                    else:
+                        conn.rollback()
+                    return _decorate_link_dict(
+                        {
+                            "id": str(ex_id),
+                            "fromId": from_id,
+                            "kind": clean_kind,
+                            "toType": clean_to_type,
+                            "toRef": clean_to_ref,
+                            "toVersion": ex_ver,
+                            "state": "active",
+                            "metadata": ex_meta,
+                            "createdAt": coerce_epoch_seconds_required(ex_created, 0.0),
+                            "updatedAt": coerce_epoch_seconds_required(ex_updated, 0.0),
+                            "unchanged": True,
+                        }
+                    )
+                now = time.time()
                 conn.execute(
                     """
                     UPDATE board_links
@@ -2014,7 +2084,7 @@ def add_link(
             if clean_ver is not None:
                 existing_manual = conn.execute(
                     """
-                    SELECT id, to_version, metadata_json, created_at
+                    SELECT id, to_version, metadata_json, created_at, updated_at
                     FROM board_links
                     WHERE from_id = ? AND kind = ? AND to_type = ? AND to_ref = ?
                       AND (to_version = ? OR to_version IS NULL) AND state = 'active'
@@ -2025,7 +2095,7 @@ def add_link(
             else:
                 existing_manual = conn.execute(
                     """
-                    SELECT id, to_version, metadata_json, created_at
+                    SELECT id, to_version, metadata_json, created_at, updated_at
                     FROM board_links
                     WHERE from_id = ? AND kind = ? AND to_type = ? AND to_ref = ? AND state = 'active'
                     ORDER BY updated_at DESC LIMIT 1
@@ -2033,12 +2103,29 @@ def add_link(
                     (from_id, clean_kind, clean_to_type, clean_to_ref),
                 ).fetchone()
             if existing_manual is not None:
-                ex_id, ex_ver, ex_meta_raw, ex_created = existing_manual
+                ex_id, ex_ver, ex_meta_raw, ex_created, ex_updated = existing_manual
                 ex_meta = json.loads(ex_meta_raw) if ex_meta_raw else {}
-                now = time.time()
                 updated_meta = dict(ex_meta)
                 updated_meta.update(merged_meta)
                 new_ver = clean_ver if clean_ver is not None else ex_ver
+                if new_ver == ex_ver and updated_meta == ex_meta:
+                    conn.rollback()
+                    return _decorate_link_dict(
+                        {
+                            "id": str(ex_id),
+                            "fromId": from_id,
+                            "kind": clean_kind,
+                            "toType": clean_to_type,
+                            "toRef": clean_to_ref,
+                            "toVersion": ex_ver,
+                            "state": "active",
+                            "metadata": ex_meta,
+                            "createdAt": coerce_epoch_seconds_required(ex_created, 0.0),
+                            "updatedAt": coerce_epoch_seconds_required(ex_updated, 0.0),
+                            "unchanged": True,
+                        }
+                    )
+                now = time.time()
                 conn.execute(
                     """
                     UPDATE board_links

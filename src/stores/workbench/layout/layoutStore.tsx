@@ -528,7 +528,12 @@ export function LayoutStoreProvider({
   const focusSurface = useCallback(
     (surfaceId: string) => {
       const before = stateRef.current;
-      const next = commitSync(focusSurfaceOp(before, surfaceId));
+      const focused = focusSurfaceOp(before, surfaceId);
+      if (focused === before) {
+        noteDeliberateMainTabTarget(surfaceId);
+        return;
+      }
+      const next = commitSync(focused);
       dispatchMainSurfaceFocused(before, next, surfaceId);
       noteDeliberateMainTabTarget(surfaceId);
     },
@@ -1083,9 +1088,12 @@ export function LayoutStoreProvider({
 
   const focusFloatingSurface = useCallback(
     (overlayId: string) => {
-      commit((prev) => focusFloatingSurfaceOp(prev, overlayId));
+      const before = stateRef.current;
+      const focused = focusFloatingSurfaceOp(before, overlayId);
+      if (focused === before) return;
+      commitSync(focused);
     },
-    [commit],
+    [commitSync],
   );
 
   const moveFloatingOverlay = useCallback(

@@ -52,12 +52,30 @@ function ProjectedControl({ target, requestKey, title, children }: {
   );
 }
 
+function hasBannerContent(viewport: HTMLDivElement): boolean {
+  for (const child of viewport.children) {
+    if (child.classList.contains("lens-phone-controls")) {
+      if (child.childElementCount > 0) return true;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
 // A tall draft, a changing keyboard or a switch of panes can reduce the
 // available space. Bound the scrollable lane to the first visible composer.
-export function useBannerBounds(viewport: HTMLDivElement | null) {
+export function useBannerBounds(viewport: HTMLDivElement | null, hasToasts = false) {
   useLayoutEffect(() => {
     if (!viewport) return;
+    let rafId = 0;
+    let active = false;
+    let resize: ResizeObserver | null = null;
+    let bodyChanges: MutationObserver | null = null;
+
     const measure = () => {
+      rafId = 0;
+      if (!active) return;
       const top = viewport.getBoundingClientRect().top;
       let end = Infinity;
       for (const shell of document.querySelectorAll(".lens-composer-shell")) {
@@ -69,27 +87,65 @@ export function useBannerBounds(viewport: HTMLDivElement | null) {
       if (Number.isFinite(end)) viewport.style.setProperty("--banner-room", Math.max(0, end - top - 8) + "px");
       else viewport.style.removeProperty("--banner-room");
     };
-    const resize = new ResizeObserver(measure);
-    const refresh = () => {
+    const scheduleMeasure = () => {
+      if (!active || rafId) return;
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        rafId = window.requestAnimationFrame(measure);
+      } else {
+        measure();
+      }
+    };
+    const refresh = (immediate: boolean) => {
+      if (!active || !resize) return;
       resize.disconnect();
       resize.observe(document.body);
       resize.observe(viewport);
       for (const el of document.querySelectorAll(".lens-composer-shell, .lens-chat-shell-bottom-chrome")) resize.observe(el);
-      measure();
+      if (immediate) measure();
+      else scheduleMeasure();
     };
-    const changes = new MutationObserver(records => {
-      const selector = ".lens-composer-shell";
-      if (records.some(record => [...record.addedNodes, ...record.removedNodes].some(
-        node => node instanceof Element && (node.matches(selector) || node.querySelector(selector)),
-      ))) refresh();
-    });
-    changes.observe(document.body, { childList: true, subtree: true });
-    refresh();
-    window.visualViewport?.addEventListener("resize", measure);
+    const activate = () => {
+      if (active) return;
+      active = true;
+      resize = new ResizeObserver(measure);
+      bodyChanges = new MutationObserver(records => {
+        const selector = ".lens-composer-shell";
+        if (records.some(record => [...record.addedNodes, ...record.removedNodes].some(
+          node => node instanceof Element && (node.matches(selector) || node.querySelector(selector)),
+        ))) refresh(false);
+      });
+      bodyChanges.observe(document.body, { childList: true, subtree: true });
+      window.visualViewport?.addEventListener("resize", scheduleMeasure);
+      refresh(true);
+    };
+    const deactivate = () => {
+      if (!active) return;
+      active = false;
+      if (rafId && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      bodyChanges?.disconnect();
+      bodyChanges = null;
+      resize?.disconnect();
+      resize = null;
+      window.visualViewport?.removeEventListener("resize", scheduleMeasure);
+      viewport.style.removeProperty("--banner-room");
+    };
+    const syncActive = () => {
+      if (hasToasts || hasBannerContent(viewport)) activate();
+      else deactivate();
+    };
+
+    // Only observe the tiny toast/banner lane itself while empty so idle phone
+    // chat switches, hydrations and terminal bursts incur zero document.body
+    // MutationObserver scans or forced composer getBoundingClientRect() reflows (T-1909).
+    const viewportChanges = new MutationObserver(syncActive);
+    viewportChanges.observe(viewport, { childList: true, subtree: true });
+    syncActive();
     return () => {
-      changes.disconnect();
-      resize.disconnect();
-      window.visualViewport?.removeEventListener("resize", measure);
+      viewportChanges.disconnect();
+      deactivate();
     };
-  }, [viewport]);
+  }, [viewport, hasToasts]);
 }

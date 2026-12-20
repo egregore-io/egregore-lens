@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as mobile from "@/runtime/mobile";
 import { Profiler } from "react";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -264,6 +265,33 @@ async function setupDmConversationHarness(initialMembersError: string | null) {
 }
 
 describe("Conversation re-render & LaneInbox observer stability", () => {
+  it("separates active mobile chat mount from the first nonempty projection without payloads", async () => {
+    const trace = vi.spyOn(mobile, "tracePhoneBoot").mockImplementation(() => {});
+    const { ui } = await setupConversationHarness();
+    const laneKey = ui.sessionLaneKey("triage", primaryAuth);
+    ui.sessionStream.bindRuntimeSession(laneKey, primaryAuth.sessionId);
+    const Conversation = makeConversation(ui);
+    const chat = (active: boolean) => <Conversation active={active} updateParams={() => {}}
+      params={{ mode: "session", target: "triage", ...primaryAuth }} />;
+    const view = render(chat(true));
+    expect(trace).not.toHaveBeenCalled();
+    document.documentElement.dataset.lensMobile = "true";
+    try {
+      view.rerender(chat(false));
+      expect(trace).not.toHaveBeenCalled();
+      view.rerender(chat(true));
+      expect(trace.mock.calls).toEqual([["chat_surface_mounted"]]);
+      act(() => ui.sessionStream.apply({
+        session: "triage", laneKey, op: "upsert",
+        row: { id: "private-id", messageId: "private-id", role: "agent", when: 300, text: "private text" },
+      }));
+      expect(await screen.findByText("private text")).toBeTruthy();
+      expect(trace.mock.calls).toEqual([["chat_surface_mounted"], ["first_transcript_rows"]]);
+    } finally {
+      delete document.documentElement.dataset.lensMobile;
+    }
+  });
+
   it("isolates open Conversation from unrelated lane stream commits and unrelated member updates", async () => {
     const { ui, setBobState } = await setupConversationHarness();
     const primaryKey = ui.sessionLaneKey("triage", primaryAuth);

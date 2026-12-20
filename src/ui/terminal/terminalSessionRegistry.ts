@@ -893,6 +893,15 @@ class TerminalView {
   private operatorFocusIntent: OperatorShellFocusIntent | null = null;
   private deferredResizeWhileUnfocused = false;
   private readonly inputClassifier = new TerminalInputActivityClassifier();
+  // T-1909: Yield large terminal output bursts in ~6 ms main-thread slices
+  // with bounded byte backpressure so heavy PTY bursts never starve typing.
+  private pendingOps: Array<
+    | { kind: "write"; data: OutputChunk; history: boolean; bytes: number }
+    | { kind: "resize"; cols: number; rows: number }
+  > = [];
+  private pendingBytes = 0;
+  private drainScheduled = false;
+  private writeGeneration = 0;
 
   private get recovering(): boolean {
     return this.recoveryPhase !== "idle";
@@ -1184,13 +1193,12 @@ class TerminalView {
     }, 250);
   }
 
-  write(data: OutputChunk): void {
-    if (!this.faultQueued) this.engine?.write(data);
-  }
-
-  /** Paint historical output: never let its query replies reach the PTY. */
-  writeHistory(data: OutputChunk): void {
+  private writeImmediate(data: OutputChunk, history: boolean): void {
     if (this.faultQueued || !this.engine) return;
+    if (!history) {
+      this.engine.write(data);
+      return;
+    }
     const wasReplaying = this.replaying;
     this.replaying = true;
     try {
@@ -1201,9 +1209,198 @@ class TerminalView {
     }
   }
 
+  private enqueueOutput(data: OutputChunk, history: boolean): void {
+    if (this.disposed || this.faultQueued || !this.engine) return;
+    const totalBytes = typeof data === "string" ? data.length : data.byteLength;
+    if (totalBytes === 0) return;
+
+    // Small interactive writes stay zero-latency when no burst is queued.
+    if (this.pendingOps.length === 0 && totalBytes <= 4096) {
+      this.writeImmediate(data, history);
+      return;
+    }
+
+    const SLICE_CHUNK_BYTES = 4096;
+    const COALESCE_OPS_THRESHOLD = 512;
+    if (typeof data === "string") {
+      let offset = 0;
+      while (offset < data.length) {
+        let end = Math.min(data.length, offset + SLICE_CHUNK_BYTES);
+        if (end < data.length) {
+          const code = data.charCodeAt(end - 1);
+          if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+        }
+        const piece = data.slice(offset, end);
+        this.pendingOps.push({ kind: "write", data: piece, history, bytes: piece.length });
+        this.pendingBytes += piece.length;
+        offset = end;
+      }
+    } else {
+      for (let offset = 0; offset < data.byteLength; offset += SLICE_CHUNK_BYTES) {
+        const piece = data.subarray(offset, Math.min(data.byteLength, offset + SLICE_CHUNK_BYTES));
+        this.pendingOps.push({ kind: "write", data: piece, history, bytes: piece.byteLength });
+        this.pendingBytes += piece.byteLength;
+      }
+    }
+
+    // Lossless backpressure coalescing: never drop queued terminal output.
+    // When burst queues grow past COALESCE_OPS_THRESHOLD, merge adjacent writes
+    // sharing the same history flag & representation (preserving every resize
+    // barrier) and drain in 4 KiB slices inside drainWriteSlice.
+    if (this.pendingOps.length >= COALESCE_OPS_THRESHOLD) {
+      this.coalescePendingWrites();
+    }
+
+    this.scheduleWriteDrain();
+  }
+
+  private coalescePendingWrites(): void {
+    const compacted: typeof this.pendingOps = [];
+    let i = 0;
+    while (i < this.pendingOps.length) {
+      const first = this.pendingOps[i]!;
+      if (first.kind !== "write") {
+        compacted.push(first);
+        i += 1;
+        continue;
+      }
+      const isStr = typeof first.data === "string";
+      const history = first.history;
+      let j = i + 1;
+      let totalBytes = first.bytes;
+      while (j < this.pendingOps.length) {
+        const next = this.pendingOps[j]!;
+        if (next.kind !== "write" || next.history !== history || (typeof next.data === "string") !== isStr) {
+          break;
+        }
+        totalBytes += next.bytes;
+        j += 1;
+      }
+      if (j === i + 1) {
+        compacted.push(first);
+      } else if (isStr) {
+        let joined = "";
+        for (let k = i; k < j; k += 1) {
+          joined += (this.pendingOps[k] as { kind: "write"; data: string }).data;
+        }
+        compacted.push({ kind: "write", data: joined, history, bytes: joined.length });
+      } else {
+        const merged = new Uint8Array(totalBytes);
+        let offset = 0;
+        for (let k = i; k < j; k += 1) {
+          const buf = (this.pendingOps[k] as { kind: "write"; data: Uint8Array }).data;
+          merged.set(buf, offset);
+          offset += buf.byteLength;
+        }
+        compacted.push({ kind: "write", data: merged, history, bytes: merged.byteLength });
+      }
+      i = j;
+    }
+    this.pendingOps = compacted;
+  }
+
+  private scheduleWriteDrain(): void {
+    if (this.drainScheduled || this.disposed || this.faultQueued) return;
+    this.drainScheduled = true;
+    const gen = this.writeGeneration;
+    const run = () => {
+      this.drainScheduled = false;
+      this.drainWriteSlice(gen);
+    };
+    const useRaf =
+      typeof requestAnimationFrame === "function" &&
+      (typeof document === "undefined" || document.visibilityState !== "hidden");
+    if (useRaf) {
+      requestAnimationFrame(() => run());
+    } else {
+      setTimeout(run, 0);
+    }
+  }
+
+  private drainWriteSlice(gen: number): void {
+    if (gen !== this.writeGeneration || this.disposed || this.faultQueued || !this.engine) {
+      return;
+    }
+    const SLICE_BUDGET_MS = 4;
+    const SLICE_CHUNK_BYTES = 4096;
+    const SLICE_MAX_BYTES = 16384;
+    const start = typeof performance !== "undefined" ? performance.now() : Date.now();
+    let head = 0;
+    let drainedBytes = 0;
+    while (head < this.pendingOps.length) {
+      if (gen !== this.writeGeneration || this.disposed || this.faultQueued || !this.engine) {
+        return;
+      }
+      const op = this.pendingOps[head]!;
+      if (op.kind === "resize") {
+        head += 1;
+        this.engine.resize(op.cols, op.rows);
+      } else if (op.bytes > SLICE_CHUNK_BYTES) {
+        if (typeof op.data === "string") {
+          let end = SLICE_CHUNK_BYTES;
+          const code = op.data.charCodeAt(end - 1);
+          if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+          const chunk = op.data.slice(0, end);
+          const rest = op.data.slice(end);
+          this.pendingOps[head] = { kind: "write", data: rest, history: op.history, bytes: rest.length };
+          this.pendingBytes = Math.max(0, this.pendingBytes - chunk.length);
+          drainedBytes += chunk.length;
+          this.writeImmediate(chunk, op.history);
+        } else {
+          const chunk = op.data.subarray(0, SLICE_CHUNK_BYTES);
+          const rest = op.data.subarray(SLICE_CHUNK_BYTES);
+          this.pendingOps[head] = { kind: "write", data: rest, history: op.history, bytes: rest.byteLength };
+          this.pendingBytes = Math.max(0, this.pendingBytes - chunk.byteLength);
+          drainedBytes += chunk.byteLength;
+          this.writeImmediate(chunk, op.history);
+        }
+      } else {
+        head += 1;
+        this.pendingBytes = Math.max(0, this.pendingBytes - op.bytes);
+        drainedBytes += op.bytes;
+        this.writeImmediate(op.data, op.history);
+      }
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      if (
+        head < this.pendingOps.length &&
+        (drainedBytes >= SLICE_MAX_BYTES || now - start >= SLICE_BUDGET_MS)
+      ) {
+        break;
+      }
+    }
+    if (head > 0) {
+      this.pendingOps = head >= this.pendingOps.length ? [] : this.pendingOps.slice(head);
+    }
+    if (this.pendingOps.length > 0 && !this.disposed && !this.faultQueued && this.engine) {
+      this.scheduleWriteDrain();
+    }
+  }
+
+  private clearPendingWrites(): void {
+    this.writeGeneration += 1;
+    this.pendingOps = [];
+    this.pendingBytes = 0;
+    this.drainScheduled = false;
+  }
+
+  write(data: OutputChunk): void {
+    this.enqueueOutput(data, false);
+  }
+
+  /** Paint historical output: never let its query replies reach the PTY. */
+  writeHistory(data: OutputChunk): void {
+    this.enqueueOutput(data, true);
+  }
+
   /** Re-size this view's grid to the (endpoint-declared) pty size. Viewport semantics stay. */
   resizeEngine(cols: number, rows: number): void {
-    if (!this.faultQueued) this.engine?.resize(cols, rows);
+    if (this.faultQueued || !this.engine) return;
+    if (this.pendingOps.length > 0) {
+      this.pendingOps.push({ kind: "resize", cols, rows });
+      this.scheduleWriteDrain();
+      return;
+    }
+    this.engine.resize(cols, rows);
   }
 
   notifyStatus(status: TerminalSessionStatus): void {
@@ -1220,6 +1417,7 @@ class TerminalView {
   }
 
   private disposeEngine(): void {
+    this.clearPendingWrites();
     this.inputClassifier.reset();
     const engine = this.engine;
     this.engine = null;
@@ -1235,6 +1433,7 @@ class TerminalView {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.clearPendingWrites();
     this.operatorFocusIntent?.release(this);
     this.operatorFocusIntent = null;
     if (this.resizeDebounce) clearTimeout(this.resizeDebounce);

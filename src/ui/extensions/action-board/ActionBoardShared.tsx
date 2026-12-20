@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { CircleAlert, Sparkles } from "lucide-react";
+import { CheckCircle2, CircleAlert, RotateCcw, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Select, StatusRingGlyph } from "@/ui/design/primitives";
 import { FormField } from "@/ui/design/patterns";
@@ -7,6 +7,7 @@ import { PeekFor } from "@/ui/extensions/host";
 import { STATUS_LABEL, statusLabel, type ActionItem, type ActionPriority, type ActionStatus } from "./actionBoardModel";
 import {
   builtInColumns,
+  boardIntentCurrent,
   captureBoardIntent,
   columnOf,
   columnsFor,
@@ -144,10 +145,26 @@ const KIND_STAGE: Record<ActionColumnKind, string> = {
   dropped: "cancelled",
 };
 
+export type TicketLifecycleChoice = {
+  closed: boolean;
+  run: () => void;
+};
+
+export function TicketLifecycleMenuItem({ closed, run, disabled }: TicketLifecycleChoice & { disabled?: boolean }) {
+  const Icon = closed ? RotateCcw : CheckCircle2;
+  return (
+    <DropdownMenuItem disabled={disabled} onSelect={run}>
+      <Icon aria-hidden="true" className="lens-abl-i" />
+      {closed ? "Reopen" : "Close…"}
+    </DropdownMenuItem>
+  );
+}
+
 /** The status menu offers the ticket's own board's columns (its scope's), in board order. */
-export function ActionStatusChip({ status, scope = "", target = "", cardTitle, disabled, onChange, onMoveToIdeas, ring = false }: {
+export function ActionStatusChip({ status, scope = "", target = "", cardTitle, disabled, onChange, onMoveToIdeas, lifecycle, ring = false }: {
   /** The open task's meta line: the status ring (the task card mock-up) in place of the dot. */
   ring?: boolean;
+  lifecycle?: TicketLifecycleChoice;
   status: ActionStatus;
   /** The ticket's project id ("" for none): whose columns to offer. */
   scope?: string;
@@ -170,14 +187,19 @@ export function ActionStatusChip({ status, scope = "", target = "", cardTitle, d
 }) {
   useActionColumnsRevision();
   // The opening intent of the menu that is open now (one per open instance).
-  const [opened, setOpened] = useState<BoardIntent | null>(null);
+  const [opened, setOpened] = useState<(BoardIntent & { status: ActionStatus }) | null>(null);
   const label = statusLabel(status, { egregoreProjectId: scope });
   const name = cardTitle ? `Change status of ${cardTitle}: ${label}` : `Change status: ${label}`;
   const column = columnOf({ status, egregoreProjectId: scope });
   // The columns offered are the ones of the board the menu was opened on.
   const offered = opened ? opened.scope : scope;
+  const options = columnsFor(offered).columns;
+  // Detail menus offer real commands, never a raw write to a workflow column.
+  const choices = lifecycle ? options.filter(next => canPlan(status, next.id, offered)) : options;
+  const current = () => opened && opened.status === status && opened.target === target &&
+    boardIntentCurrent(opened, scope) && !disabled;
   return (
-    <DropdownMenu onOpenChange={(open) => setOpened(open ? captureBoardIntent(scope, target) : null)}>
+    <DropdownMenu onOpenChange={(open) => setOpened(open ? { ...captureBoardIntent(scope, target), status } : null)}>
       <DropdownMenuTrigger asChild>
         <button type="button" className="lens-board-status-chip" disabled={disabled} aria-label={name} title={name}>
           {ring ? <StatusRing status={status} scope={scope} /> : (
@@ -187,7 +209,7 @@ export function ActionStatusChip({ status, scope = "", target = "", cardTitle, d
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
-        {columnsFor(offered).columns.map((next) => (
+        {choices.map((next) => (
           <DropdownMenuItem
             key={next.id}
             disabled={!canPlan(status, next.id, offered)}
@@ -196,6 +218,10 @@ export function ActionStatusChip({ status, scope = "", target = "", cardTitle, d
             {next.name}
           </DropdownMenuItem>
         ))}
+        {lifecycle && (
+          <TicketLifecycleMenuItem closed={lifecycle.closed} disabled={!current()}
+            run={() => { if (current()) lifecycle.run(); }} />
+        )}
         {onMoveToIdeas ? (
           <>
             <DropdownMenuSeparator />

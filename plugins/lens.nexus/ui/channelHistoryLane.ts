@@ -357,10 +357,28 @@ export class ChannelLanes {
     return () => this.listeners.delete(listener);
   };
 
-  /** Sync every open non-disposed channel lane (e.g. after a mobile reconnect). */
+  private readonly pendingSync = new Set<ChannelHistoryLane>();
+  private syncing = 0;
+
+  /** Bound reconnect history reads across overlapping recovery signals. */
   syncAll(): void {
-    for (const lane of this.lanes.values()) {
-      if (!lane.isDisposed) void lane.sync();
+    for (const lane of [...this.lanes.values()].reverse()) {
+      if (!lane.isDisposed) this.pendingSync.add(lane);
+    }
+    this.drainSync();
+  }
+
+  private drainSync(): void {
+    while (this.syncing < 2 && this.pendingSync.size) {
+      const lane = this.pendingSync.values().next().value!;
+      this.pendingSync.delete(lane);
+      if (lane.isDisposed) continue;
+      this.syncing++;
+      const done = () => {
+        this.syncing--;
+        this.drainSync();
+      };
+      void lane.sync().then(done, done);
     }
   }
 
@@ -374,7 +392,9 @@ export class ChannelLanes {
   private drop(key: string): void {
     this.unsubscribes.get(key)?.();
     this.unsubscribes.delete(key);
-    this.lanes.get(key)?.dispose();
+    const lane = this.lanes.get(key);
+    if (lane) this.pendingSync.delete(lane);
+    lane?.dispose();
     this.lanes.delete(key);
   }
 

@@ -1,6 +1,14 @@
 import type { LensInvokeEnvelope } from "@/types/electron";
 import commands from "../../electron/mobileReplica.json";
-import { digestText, phoneCacheActive, phoneRead, phoneWrite, subscribePhoneCacheReset } from "./phoneCache";
+import {
+  digestText,
+  phoneCacheActive,
+  phoneRead,
+  phoneVerifyAndEncodeReplica,
+  phoneWrite,
+  phoneWriteEncoded,
+  subscribePhoneCacheReset,
+} from "./phoneCache";
 
 export type ReplicaRequest = { v: 1; base: string | null };
 type Replica = { v: number; base?: string; revision: string; ops?: unknown[] };
@@ -61,18 +69,26 @@ export async function replicate<T>(
       const { replica, value } = reply;
       if (replica?.v !== 1) return { __lensInvokeResult: true, value };
       let result: unknown = value;
+      let encodedRow: Uint8Array | undefined;
       try {
         if (replica.ops !== undefined) {
           if (!row || !base || replica.base !== base) throw Error();
           result = patch(row.value, replica.ops);
         }
-        if (await digestText(JSON.stringify(result)) !== replica.revision) throw Error();
+        const offloaded = await phoneVerifyAndEncodeReplica(replica.revision, result);
+        if (offloaded !== undefined) {
+          if (!offloaded.match) throw Error();
+          encodedRow = offloaded.bytes;
+        } else if (await digestText(JSON.stringify(result)) !== replica.revision) {
+          throw Error();
+        }
       } catch {
         if (base) continue; // Exactly one full repair, only on malformed deltas.
         throw new Error("Invalid Lens snapshot.");
       }
       if (pending.get(key) === marker && base !== replica.revision) {
-        void phoneWrite(key, { revision: replica.revision, value: result });
+        if (encodedRow) void phoneWriteEncoded(key, encodedRow);
+        else void phoneWrite(key, { revision: replica.revision, value: result });
       }
       return { __lensInvokeResult: true, value: result as T };
     }

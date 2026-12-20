@@ -437,6 +437,17 @@ export function ActionDetail({
   };
 
   const ticketPage = placement === "companion" || placement === "page";
+  const lifecycle = closeAction.available && !editing ? {
+    closed: closeAction.closed,
+    run: () => {
+      if (closeAction.closed) {
+        void closeAction.reopenTicket();
+      } else {
+        closeAction.clearFeedback();
+        setClosePanelOpen(open => !open);
+      }
+    },
+  } : undefined;
   const story = (
   <div className="lens-task-col-text">
     {inPlace ? (
@@ -523,7 +534,7 @@ export function ActionDetail({
               <StatusRing status={stored.status} scope={stored.egregoreProjectId} />
               {alias && <CopyAlias alias={alias} what="task" className="ticket-id" />}
             </span>}
-            {showHeading && !form && <ActionStatusChip status={stored.status} scope={stored.egregoreProjectId}
+            {showHeading && !form && <ActionStatusChip lifecycle={lifecycle} status={stored.status} scope={stored.egregoreProjectId}
               target={selected.id} disabled={changingStatus || pendingSave || closeAction.busy}
               onChange={onStatusChange} onMoveToIdeas={onMoveToIdeas ? opened => onMoveToIdeas(opened, unsentReply) : null} />}
             {showHeading && !inPlace && (
@@ -1031,8 +1042,9 @@ export function ActionDetail({
                   setTab("Details");
                   onEdit();
                 }}
+                lifecycle={lifecycle}
                 lifecycleAction={
-                  closeAction.available && !inPlace ? (
+                  lifecycle ? (
                     closeAction.closed ? (
                       <button
                         type="button"
@@ -1040,7 +1052,7 @@ export function ActionDetail({
                         aria-label="Reopen ticket"
                         title="Reopen ticket"
                         disabled={changingStatus || pendingSave || closeAction.busy}
-                        onClick={() => void closeAction.reopenTicket()}
+                        onClick={lifecycle.run}
                       >
                         <RotateCcw aria-hidden="true" className="lens-project-action-glyph" />
                         <span>{closeAction.busy ? "Reopening…" : "Reopen"}</span>
@@ -1054,10 +1066,7 @@ export function ActionDetail({
                         title="Close or abandon ticket"
                         aria-expanded={closePanelOpen}
                         disabled={changingStatus || pendingSave || closeAction.busy}
-                        onClick={() => {
-                          closeAction.clearFeedback();
-                          setClosePanelOpen((open) => !open);
-                        }}
+                        onClick={lifecycle.run}
                       >
                         <CheckCircle2 aria-hidden="true" className="lens-project-action-glyph" />
                         {/* The ticket's status, not the window: the frame's × closes the window (T-1799). */}

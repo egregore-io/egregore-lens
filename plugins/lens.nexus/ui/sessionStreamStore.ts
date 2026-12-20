@@ -5,8 +5,11 @@ import {
 import type { NexusSlashCommandPayload } from "./components/SlashCommandMarker";
 import type { RecordingEvidence } from "./recordingEvidence";
 import {
+  deliveryStatusClientIds,
+  deliveryStatusStage,
   extractNormalizedOrderKey,
   isNexusDeliveryConfirmed,
+  isNexusDeliveryQueuedInHarness,
   nexusConfirmationTier,
   orderEvidenceRowIds,
   orderStreamRowsMap,
@@ -19,6 +22,8 @@ export type NexusStreamTool = {
   status: string;
   args: string;
   result: string;
+  summary?: string;
+  detailsOmitted?: boolean;
 };
 
 export type NexusCompactionTrigger = "auto" | "manual";
@@ -681,12 +686,37 @@ function acceptNativeQueueUpdate(
 
 export type NexusDeliveryStatusEvent = {
   traceId?: string;
-  kind: "input_seen" | "transcript_seen" | "proxy_error" | "hook_seen" | "turn_error" | "pact_recorded";
-  tier: "proxy" | "transcript" | "hook" | "pact" | "acp";
-  state: "sent" | "in_context" | "failed";
+  kind?:
+    | "input_seen"
+    | "transcript_seen"
+    | "proxy_error"
+    | "hook_seen"
+    | "turn_error"
+    | "pact_recorded"
+    | "delivery_status"
+    | "runtime_restarted";
+  /** Normalized T-1897 stage (single contract across headed and headless adapters). */
+  stage?:
+    | "accepted"
+    | "accepted_by_harness"
+    | "queued_in_tui"
+    | "in_context"
+    | "failed"
+    | "deferred";
+  tier?: "proxy" | "transcript" | "hook" | "pact" | "acp";
+  state?: "sent" | "in_context" | "failed" | "queued_in_tui" | "deferred";
+  transport?: string;
+  harness?: string;
   confirmed?: boolean;
-  confirmedBy?: "proxy" | "transcript";
+  confirmedBy?: "proxy" | "transcript" | "acp" | "hook" | "pty_region_count" | "pact" | string;
   proxyRouted?: boolean;
+  locksEdit?: boolean;
+  deliveredSeq?: number;
+  /** ObserveReader generation fencing delivery-status sequence cursors (T-1897). */
+  deliveryEpoch?: string;
+  tuiQueueCount?: number;
+  batchSize?: number;
+  cursor?: string;
   nativePosition?: {
     index?: number;
     tsMs?: number;
@@ -699,6 +729,8 @@ export type NexusDeliveryStatusEvent = {
   sessionId?: string;
   agentId?: string;
   clientMessageId?: string;
+  /** Coalesced batch confirmation IDs (e.g. agy 3-into-1 turn drain, T-1897). */
+  clientMessageIds?: readonly string[];
   provider?: string;
   status?: number;
   errorKind?: string;
@@ -889,6 +921,10 @@ export type NexusSessionStreamState = {
   inputResults: ReadonlyMap<string, NexusInputResult>;
   commandReceipts: ReadonlyMap<string, NexusTerminalCommandReceipt>;
   deliveryEvents: ReadonlyMap<string, NexusDeliveryStatusEvent>;
+  /** Monotonic per-lane DeliveryStatus cursor for bounded reconnect/reopen catch-up (T-1897). */
+  deliveryCursor?: string | null;
+  lastDeliveredSeq?: number | null;
+  deliveryEpoch?: string | null;
   seenSourceEvents: ReadonlySet<string>;
   rowRevisions: ReadonlyMap<string, number>;
   /** Exact rowRevision affirmatively settled by an accepted attested final
@@ -933,6 +969,9 @@ const EMPTY: NexusSessionStreamState = {
   inputResults: new Map(),
   commandReceipts: new Map(),
   deliveryEvents: new Map(),
+  deliveryCursor: null,
+  lastDeliveredSeq: null,
+  deliveryEpoch: null,
   seenSourceEvents: new Set(),
   rowRevisions: new Map(),
   settledRowRevisions: new Map(),
@@ -959,10 +998,14 @@ export class NexusSessionStreamStore {
   // at the same sequence. A fetched aggregate already includes that sequence.
   private liveFragmentRows = new WeakSet<NexusStreamRow>();
   // Ordered, disposable membership only; bounded with rows in commit().
+  // Offscreen heuristic retirement drops payloads but keeps one window of placement hints.
+  private retiredRightAnchors = new Map<string, Map<string, string>>();
   private canonicalRows = new Map<string, Set<string>>();
   // Compact content digests (no evidence or duplicate text strings) so live
   // redraws can detect uncommitted changes without pinning 2x transcript RAM.
-  private canonicalContent = new Map<string, Map<string, CanonicalRowDigest>>();
+  // Unmodified rows already held in `state.rows` defer hashing via WeakRef
+  // until mutated or replaced so large transcript hydrations stay O(N) light.
+  private canonicalContent = new Map<string, Map<string, CanonicalContentEntry>>();
   // Authentic opaque Gateway page boundaries (keyed by firstRowId of each real
   // page) so closed lanes can trim to a bounded warm window without minting a
   // synthetic cursor.
@@ -998,6 +1041,7 @@ export class NexusSessionStreamStore {
   // (leaving all previously exposed snapshots immutable) and mutated in place
   // for the rest of that batch until sealed.
   private batchOwnedCollections: Set<object> | null = null;
+  private batchPendingRowFinalize: Set<string> | null = null;
   // Bounded replay evidence is independent of visible membership: a snapshot
   // may omit settled commands before a delayed local failure arrives.
   private queueOrdering = new Map<string, QueueOrdering>();
@@ -1091,6 +1135,9 @@ export class NexusSessionStreamStore {
   }
 
   getSnapshot = (session: string): NexusSessionStreamState => {
+    if (this.batchPendingRowFinalize?.delete(session)) {
+      this.finalizeBatchRows(session, false);
+    }
     const state = this.currentState(session);
     if (this.batchOwnedCollections?.size) {
       this.sealBatchSnapshots();
@@ -1235,6 +1282,9 @@ export class NexusSessionStreamStore {
           ]),
         ),
         deliveryEvents: new Map(),
+        deliveryCursor: null,
+        lastDeliveredSeq: null,
+        deliveryEpoch: null,
       });
     }
   }
@@ -1261,6 +1311,7 @@ export class NexusSessionStreamStore {
 
   /** Revoke display rows on operator/source replacement, independently of queue ownership. */
   clearTranscriptRows(): void {
+    this.retiredRightAnchors.clear();
     this.canonicalRows.clear();
     this.canonicalContent.clear();
     this.pageBoundaries.clear();
@@ -1364,6 +1415,7 @@ export class NexusSessionStreamStore {
     this.endedCompactions.delete(session);
     const removed = this.sessions.delete(session);
     this.historyGaps.delete(session);
+    this.retiredRightAnchors.delete(session);
     this.canonicalRows.delete(session);
     this.canonicalContent.delete(session);
     this.pageBoundaries.delete(session);
@@ -1382,6 +1434,7 @@ export class NexusSessionStreamStore {
    * (T-645). Preserves lightweight queue/submission control state if present. */
   evictTranscriptCache(session: string): boolean {
     const current = this.sessions.get(session);
+    this.retiredRightAnchors.delete(session);
     const hadCanonicalRows = this.canonicalRows.delete(session);
     const hadCanonicalContent = this.canonicalContent.delete(session);
     const hadPageBoundaries = this.pageBoundaries.delete(session);
@@ -1593,6 +1646,22 @@ export class NexusSessionStreamStore {
       inputResults: new Map(),
       commandReceipts: new Map(),
       deliveryEvents: new Map(),
+      deliveryCursor: null,
+      lastDeliveredSeq: null,
+      deliveryEpoch: null,
+    });
+  }
+
+  /** Sync the active ObserveReader delivery epoch when a replacement reader starts (T-1897). */
+  syncDeliveryEpoch(session: string, epoch: string | null | undefined): void {
+    const clean = typeof epoch === "string" ? epoch.trim() : "";
+    if (!clean) return;
+    const current = this.currentState(session);
+    if (current.deliveryEpoch === clean) return;
+    this.commit(session, {
+      ...current,
+      deliveryEpoch: clean,
+      lastDeliveredSeq: null,
     });
   }
 
@@ -1770,10 +1839,21 @@ export class NexusSessionStreamStore {
     const topLevel = this.batchDepth === 0;
     if (topLevel) {
       this.batchOwnedCollections = new Set();
+      this.batchPendingRowFinalize = new Set();
     }
     this.batchDepth += 1;
     try {
       for (const mutation of mutations) this.apply(mutation);
+      if (observedOrder && this.batchPendingRowFinalize?.delete(observedOrder.session)) {
+        this.finalizeBatchRows(observedOrder.session, true);
+      }
+      if (topLevel && this.batchPendingRowFinalize && this.batchPendingRowFinalize.size > 0) {
+        const pendingSessions = [...this.batchPendingRowFinalize];
+        this.batchPendingRowFinalize.clear();
+        for (const session of pendingSessions) {
+          this.finalizeBatchRows(session, false);
+        }
+      }
       if (observedOrder) {
         const current = this.currentState(observedOrder.session);
         const batchLiveIds: string[] = [];
@@ -1794,6 +1874,7 @@ export class NexusSessionStreamStore {
               [...(this.canonicalRows.get(observedOrder.session) ?? [])],
               previousOrder.filter((id) => current.rows.has(id)),
               effectiveOrder,
+              this.retiredRightAnchors.get(observedOrder.session),
             ),
           ),
           current.deliveryEvents,
@@ -1804,6 +1885,7 @@ export class NexusSessionStreamStore {
       this.batchDepth -= 1;
       if (this.batchDepth === 0) {
         this.batchOwnedCollections = null;
+        this.batchPendingRowFinalize = null;
         if (this.batchDirty || this.batchDirtyActivityLanes.size > 0) {
           const dirty = this.batchDirty;
           this.batchDirty = false;
@@ -2081,6 +2163,7 @@ export class NexusSessionStreamStore {
     const sameLedger =
       !page?.headRootId || !current.pactRootId ||
       page.headRootId === current.pactRootId;
+    if (!sameLedger) this.retiredRightAnchors.delete(session);
     const resetSavedWindow = Boolean(page && (replaceSettledRows || page.tailReset));
     const canonicalIds = new Set<string>(
       sameLedger && !resetSavedWindow
@@ -2101,6 +2184,7 @@ export class NexusSessionStreamStore {
           .map((row) => nextRows.get(rowIdentity(row)) ?? row)
           .filter((row) => canonicalIds.has(rowIdentity(row))),
         !sameLedger || resetSavedWindow,
+        nextRows,
       );
       if (!sameLedger || resetSavedWindow) {
         this.pageBoundaries.delete(session);
@@ -2156,6 +2240,7 @@ export class NexusSessionStreamStore {
           [...canonicalIds],
           retainedIds,
           effectiveObservedOrder,
+          this.retiredRightAnchors.get(session),
         ),
       ),
       current.deliveryEvents,
@@ -2365,6 +2450,8 @@ export class NexusSessionStreamStore {
     this.rememberCanonicalContent(
       session,
       rows.map((row) => combined.get(rowIdentity(row)) ?? row),
+      false,
+      combined,
     );
     const cut = page.pageCut;
     if (cut && cut.hasBefore && cut.beforeCursor?.rowId) {
@@ -2481,7 +2568,7 @@ export class NexusSessionStreamStore {
     ]);
     orderEvidenceRowIds(canonicalIds, combined);
     this.canonicalRows.set(session, canonicalIds);
-    this.rememberCanonicalContent(session, rows);
+    this.rememberCanonicalContent(session, rows, false, combined);
     const cut = page.pageCut;
     if (cut && cut.hasBefore && cut.beforeCursor?.rowId) {
       this.rememberPageBoundary(
@@ -2952,58 +3039,212 @@ export class NexusSessionStreamStore {
     if (mutation.op === "delivery_status") {
       const delivery = mutation.delivery;
       if (!delivery || typeof delivery !== "object") return;
-      const key = typeof delivery.clientMessageId === "string" && delivery.clientMessageId.trim()
-        ? delivery.clientMessageId.trim()
-        : "__turn_latest__";
+      const stage = deliveryStatusStage(delivery);
+      const clientIds = deliveryStatusClientIds(delivery);
       const sid = current.runtimeSessionId ?? mutation.runtimeSessionId;
       const wrongLane = (delivery.sessionId && sid && delivery.sessionId !== sid) ||
         (delivery.agentId && mutation.agentId && delivery.agentId !== mutation.agentId);
+      const incomingEpoch =
+        typeof delivery.deliveryEpoch === "string" && delivery.deliveryEpoch.trim()
+          ? delivery.deliveryEpoch.trim()
+          : null;
+      const epochChanged = Boolean(
+        incomingEpoch && current.deliveryEpoch && incomingEpoch !== current.deliveryEpoch,
+      );
+      const sameEpoch = !incomingEpoch || !current.deliveryEpoch || incomingEpoch === current.deliveryEpoch;
+      const incomingSeq =
+        typeof delivery.deliveredSeq === "number" && Number.isSafeInteger(delivery.deliveredSeq)
+          ? delivery.deliveredSeq
+          : null;
+      const alreadyReplayedInEpoch = Boolean(
+        sameEpoch &&
+          incomingSeq !== null &&
+          typeof current.lastDeliveredSeq === "number" &&
+          incomingSeq <= current.lastDeliveredSeq,
+      );
+      const nextDeliveryEpoch = incomingEpoch ?? current.deliveryEpoch ?? null;
+      const nextDeliveredSeq =
+        incomingSeq !== null
+          ? epochChanged || incomingSeq > (current.lastDeliveredSeq ?? 0)
+            ? incomingSeq
+            : current.lastDeliveredSeq ?? null
+          : epochChanged
+            ? null
+            : current.lastDeliveredSeq ?? null;
+      const nextCursor =
+        typeof delivery.cursor === "string" && delivery.cursor.trim()
+          ? delivery.cursor.trim()
+          : current.deliveryCursor ?? null;
+      const cursorAdvanced =
+        nextDeliveryEpoch !== (current.deliveryEpoch ?? null) ||
+        nextDeliveredSeq !== (current.lastDeliveredSeq ?? null) ||
+        nextCursor !== (current.deliveryCursor ?? null);
+      if (!wrongLane && delivery.kind === "runtime_restarted") {
+        // T-1897 Section 11 #5: discard pre-restart harness-queued items idempotently
+        // AND always advance the delivery cursor/epoch so reconnect never replays it.
+        if (alreadyReplayedInEpoch) {
+          return;
+        }
+        const restartTs =
+          typeof delivery.ts === "number" && Number.isFinite(delivery.ts)
+            ? delivery.ts
+            : undefined;
+        const explicitIdSet = clientIds.length > 0 ? new Set(clientIds) : null;
+        let nextCommands: Map<string, NexusQueueCommand> | undefined;
+        let hasRemainingHarnessQueued = false;
+        for (const [id, cmd] of current.queueCommands) {
+          const ev = cmd.clientMessageId ? current.deliveryEvents.get(cmd.clientMessageId) : undefined;
+          const matchesExplicitId =
+            explicitIdSet !== null &&
+            Boolean(cmd.clientMessageId && explicitIdSet.has(cmd.clientMessageId));
+          const inHarnessQueue =
+            matchesExplicitId || cmd.nativeQueued === true || isNexusDeliveryQueuedInHarness(ev);
+          if (!inHarnessQueue) continue;
+          // Match sessionOutgoing.markRuntimeRestarted: when explicit clientMessageIds are
+          // named, discard ONLY those named IDs; otherwise discard pre-restart harness-queued rows.
+          const shouldDiscard =
+            explicitIdSet !== null
+              ? matchesExplicitId
+              : restartTs === undefined ||
+                !Number.isFinite(cmd.createdAt) ||
+                cmd.createdAt <= restartTs;
+          if (!shouldDiscard) {
+            hasRemainingHarnessQueued = true;
+            continue;
+          }
+          nextCommands ??= new Map(current.queueCommands);
+          nextCommands.delete(id);
+        }
+        const discardedCount = nextCommands
+          ? current.queueCommands.size - nextCommands.size
+          : 0;
+        const clearNativeQueue =
+          !hasRemainingHarnessQueued &&
+          current.nativeQueue !== null &&
+          (!sid || current.nativeQueue.sessionId === sid) &&
+          (explicitIdSet === null ||
+            (discardedCount > 0 && current.nativeQueue.trayCount <= discardedCount));
+        const clearedNativeQueue = clearNativeQueue ? null : current.nativeQueue;
+        if (nextCommands || clearedNativeQueue !== current.nativeQueue || cursorAdvanced) {
+          this.commit(mutation.session, {
+            ...current,
+            queueCommands: nextCommands ?? current.queueCommands,
+            nativeQueue: clearedNativeQueue,
+            deliveryEpoch: nextDeliveryEpoch,
+            lastDeliveredSeq: nextDeliveredSeq,
+            deliveryCursor: nextCursor,
+            seenSourceEvents: commitSeen(),
+          });
+        }
+        return;
+      }
       // Only Nexus can prove FIFO and compare the actual provider payload. A
-      // session-level success alone must never consume a later operator input.
-      const unbound = key === "__turn_latest__" && delivery.state !== "failed";
+      // session-level non-failure event with empty clientMessageId(s) must never lock on a guess.
+      const unbound = clientIds.length === 0 && stage !== "failed" && stage !== "deferred";
       if (wrongLane || unbound) {
         emitChatStreamLog({
           event: "chat.delivery.unmatched", outcome: "skip",
           summary: wrongLane ? "Delivery belongs to another lane" : "Awaiting delivery identity",
           sessionId: sid ?? delivery.sessionId,
-          data: { kind: delivery.kind, tier: delivery.tier, clientMessageId: delivery.clientMessageId,
+          data: { kind: delivery.kind, stage: delivery.stage ?? stage ?? null, tier: delivery.tier,
+            clientMessageId: delivery.clientMessageId,
             traceId: delivery.traceId ?? mutation.sourceEventId ?? null },
         });
         return;
       }
+      const keys = clientIds.length > 0 ? clientIds : ["__turn_latest__"];
       const nextDelivery = new Map(current.deliveryEvents);
-      // T-1456: PACT `in_context` is final authority and cannot be overwritten by
-      // a late proxy/hook error for the same clientMessageId.
-      const existing = nextDelivery.get(key);
-      if (key !== "__turn_latest__" && existing?.state === "in_context" && delivery.state !== "in_context") {
+      const normalizedState: NexusDeliveryStatusEvent["state"] =
+        stage === "in_context"
+          ? "in_context"
+          : stage === "failed" || stage === "deferred"
+            ? "failed"
+            : stage === "queued_in_tui"
+              ? "queued_in_tui"
+              : delivery.state ?? "sent";
+      const normalizedTier = nexusConfirmationTier(delivery) ?? delivery.tier;
+      const normalizedTs = typeof delivery.ts === "number" ? delivery.ts : Date.now();
+      let anyUpdated = false;
+      const logIds: string[] = [];
+      for (const key of keys) {
+        // T-1456: PACT `in_context` is final authority and cannot be overwritten by
+        // a late proxy/hook error or earlier stage for the same clientMessageId.
+        const existing = nextDelivery.get(key);
+        const existingStage = deliveryStatusStage(existing);
+        if (key !== "__turn_latest__" && existingStage === "in_context" && stage !== "in_context") {
+          continue;
+        }
+        // Keep the authoritative proxy position when a lower-tier echo arrives later.
+        if (
+          existing?.state === "sent" &&
+          nexusConfirmationTier(existing) === "proxy" &&
+          normalizedState === "sent" &&
+          nexusConfirmationTier(delivery) !== "proxy"
+        ) {
+          continue;
+        }
+        const entry: NexusDeliveryStatusEvent = {
+          ...delivery,
+          ...(key !== "__turn_latest__" ? { clientMessageId: key } : {}),
+          state: normalizedState,
+          ...(normalizedTier ? { tier: normalizedTier } : {}),
+          ts: normalizedTs,
+        };
+        nextDelivery.set(key, entry);
+        anyUpdated = true;
+        if (key !== "__turn_latest__") {
+          const newlyConfirmed =
+            isNexusDeliveryConfirmed(entry) &&
+            (!isNexusDeliveryConfirmed(existing) ||
+              existing?.kind !== entry.kind ||
+              existingStage !== stage);
+          const newlyQueuedInTui =
+            stage === "queued_in_tui" && existingStage !== "queued_in_tui";
+          if (newlyConfirmed || newlyQueuedInTui) {
+            logIds.push(key);
+          }
+        }
+      }
+      if (!anyUpdated && !cursorAdvanced) {
         return;
       }
-      // Keep the authoritative proxy position when a lower-tier echo arrives later.
-      if (existing?.state === "sent" && nexusConfirmationTier(existing) === "proxy" &&
-          delivery.state === "sent" && nexusConfirmationTier(delivery) !== "proxy") return;
-      nextDelivery.set(key, {
-        ...delivery,
-        ts: typeof delivery.ts === "number" ? delivery.ts : Date.now(),
-      });
-      if (nextDelivery.size > 128) {
+      while (nextDelivery.size > 128) {
         const oldestKey = nextDelivery.keys().next().value;
-        if (oldestKey !== undefined) nextDelivery.delete(oldestKey);
+        if (oldestKey === undefined) break;
+        nextDelivery.delete(oldestKey);
       }
-      if (isNexusDeliveryConfirmed(delivery) && (!isNexusDeliveryConfirmed(existing) || existing?.kind !== delivery.kind)) {
+      if (logIds.length > 0) {
+        const logStage = delivery.stage ?? stage ?? normalizedState;
         emitChatStreamLog({
-          event: "chat.delivery.confirmation", outcome: "ok",
-          summary: "Received exact delivery evidence", sessionId: sid ?? delivery.sessionId,
-          data: { kind: delivery.kind, tier: delivery.tier, clientMessageId: key,
-            traceId: delivery.traceId ?? mutation.sourceEventId ?? null },
+          event: "lens.queue.delivered_from_event",
+          outcome: "ok",
+          summary: `Delivery stage ${logStage} for ${logIds.length} message(s)`,
+          sessionId: sid ?? delivery.sessionId,
+          data: {
+            stage: logStage,
+            client_message_ids: logIds,
+            trace_id: delivery.traceId ?? mutation.sourceEventId ?? null,
+            confirmed_by: delivery.confirmedBy ?? normalizedTier ?? null,
+            delivered_seq: nextDeliveredSeq,
+            batch_size: delivery.batchSize ?? logIds.length,
+          },
         });
       }
-      const nextRows = extractNormalizedOrderKey(delivery)
-        ? orderStreamRowsMap(current.rows, nextDelivery)
-        : current.rows;
+      const needsOrder = Boolean(extractNormalizedOrderKey(delivery));
+      const nextRows =
+        needsOrder && !(this.batchDepth > 0 && this.batchPendingRowFinalize)
+          ? orderStreamRowsMap(current.rows, nextDelivery)
+          : current.rows;
+      if (needsOrder && this.batchDepth > 0 && this.batchPendingRowFinalize) {
+        this.batchPendingRowFinalize.add(mutation.session);
+      }
       this.commit(mutation.session, {
         ...current,
         rows: nextRows,
         deliveryEvents: nextDelivery,
+        deliveryEpoch: nextDeliveryEpoch,
+        deliveryCursor: nextCursor,
+        lastDeliveredSeq: nextDeliveredSeq,
         seenSourceEvents: commitSeen(),
       });
       return;
@@ -4330,7 +4571,8 @@ export class NexusSessionStreamStore {
       return;
     }
 
-    const rows = this.writableMap(current.rows);
+    let rows = this.writableMap(current.rows);
+    let returningId: string | undefined;
     const rowRevisions = this.writableMap(current.rowRevisions);
     let settledRowRevisions: ReadonlyMap<string, number> =
       current.settledRowRevisions;
@@ -4357,6 +4599,7 @@ export class NexusSessionStreamStore {
     let nativeSubmissions = current.nativeSubmissions;
     let artifactsChanged = false;
     if (mutation.op === "remove" && mutation.rowId) {
+      this.retiredRightAnchors.get(mutation.session)?.delete(mutation.rowId);
       artifactsChanged = Boolean(rows.get(mutation.rowId)?.tool);
       rows.delete(mutation.rowId);
       rowRevisions.delete(mutation.rowId);
@@ -4366,11 +4609,13 @@ export class NexusSessionStreamStore {
       this.retireCanonicalRow(mutation.session, mutation.rowId);
     } else if (mutation.op === "upsert" && mutation.row) {
       const id = rowIdentity(mutation.row);
+      if (!rows.has(id)) returningId = id;
       clearLiveCeiling(id);
       const incomingSourceSeq = mutation.sourceSeq ?? mutation.row.sourceSeq;
       // Upsert is an authoritative row snapshot, not a delta. Reconnect and
       // settled replays redraw incomplete rows by stable message/tool id.
       const nextRev = current.revision + 1;
+      this.freezeCanonicalRowBeforeReplace(mutation.session, id, rows.get(id));
       rows.set(id, {
         ...mutation.row,
         sourceSeq: incomingSourceSeq,
@@ -4403,6 +4648,7 @@ export class NexusSessionStreamStore {
       artifactsChanged = Boolean(mutation.row.tool);
     } else if (mutation.rowId && typeof mutation.delta === "string") {
       clearLiveCeiling(mutation.rowId);
+      if (!rows.has(mutation.rowId)) returningId = mutation.rowId;
       const existing = rows.get(mutation.rowId) ?? fallbackRow(mutation.rowId);
       if (mutation.op === "append_text") {
         const updated = {
@@ -4412,6 +4658,7 @@ export class NexusSessionStreamStore {
           sourceSeq: mutation.sourceSeq ?? existing.sourceSeq,
         };
         this.liveFragmentRows.add(updated);
+        this.freezeCanonicalRowBeforeReplace(mutation.session, mutation.rowId, existing);
         rows.set(mutation.rowId, updated);
         rowRevisions.set(mutation.rowId, current.revision + 1);
         openRowIds.add(mutation.rowId);
@@ -4424,6 +4671,7 @@ export class NexusSessionStreamStore {
           tool: { ...existing.tool, args: existing.tool.args + mutation.delta },
         };
         this.liveFragmentRows.add(updated);
+        this.freezeCanonicalRowBeforeReplace(mutation.session, mutation.rowId, existing);
         rows.set(mutation.rowId, updated);
         rowRevisions.set(mutation.rowId, current.revision + 1);
         openRowIds.add(mutation.rowId);
@@ -4433,6 +4681,14 @@ export class NexusSessionStreamStore {
     }
     const applyEvictedRows: Array<[string, NexusStreamRow]> = [];
     const applyCanonical = this.canonicalRows.get(mutation.session);
+    if (returningId) {
+      const right = this.retiredRightAnchors.get(mutation.session)?.get(returningId);
+      if (right && applyCanonical?.has(right) && rows.has(right) && !applyCanonical.has(returningId)) {
+        const ids = [...rows.keys()];
+        ids.splice(ids.indexOf(right), 0, returningId);
+        rows = orderRowsByIds(rows, ids);
+      }
+    }
     let applyEvictedSaved = false;
     let applyEvictedEvidence = false;
     trimRows(rows, rowRevisions, openRowIds, false, (evicted, row) => {
@@ -4461,12 +4717,18 @@ export class NexusSessionStreamStore {
         this.retireCanonicalRow(mutation.session, extraEvicted);
       },
     );
-    const orderedRows = orderStreamRowsMap(rows, current.deliveryEvents);
+    const deferSort = Boolean(this.batchDepth > 0 && this.batchPendingRowFinalize);
+    const nextRows = deferSort
+      ? rows
+      : orderStreamRowsMap(rows, current.deliveryEvents);
+    if (deferSort) {
+      this.batchPendingRowFinalize!.add(mutation.session);
+    }
     if (artifactsChanged) this.bumpArtifactRevision(mutation.session);
     this.commit(mutation.session, {
       ...current,
       seenSourceEvents: commitSeen(),
-      rows: orderedRows,
+      rows: nextRows,
       nativeSubmissions,
       rowRevisions,
       settledRowRevisions,
@@ -4475,6 +4737,16 @@ export class NexusSessionStreamStore {
       hasBefore: applyTrimmedCursor.hasBefore,
       beforeCursor: applyTrimmedCursor.beforeCursor,
       beforeCursorSynthetic: applyTrimmedCursor.beforeCursorSynthetic,
+    });
+  }
+
+  private finalizeBatchRows(session: string, skipFinalSort: boolean): void {
+    if (skipFinalSort) return;
+    const current = this.currentState(session);
+    const orderedRows = orderStreamRowsMap(current.rows, current.deliveryEvents);
+    this.sessions.set(session, {
+      ...current,
+      rows: orderedRows,
     });
   }
 
@@ -4540,13 +4812,53 @@ export class NexusSessionStreamStore {
           minKeptSavedWhen = row.when;
         }
       }
+      const entries = [...rows.entries()];
+      const totalRows = entries.length;
+      // Merge-from-the-bottom protection (T-1909): heuristic front-eviction
+      // must never bulk-retire visible rows inside the bottom viewport window
+      // (e.g. collapsing 300 -> 136 live `agy` thought/occurrence rows in one
+      // frame and blanking the top third of the pane above bottom tool rows).
+      const visibleTailStart = Math.max(0, totalRows - VISIBLE_TAIL_PROTECT_ROWS);
       const retiredLiveIds: string[] = [];
-      for (const [id, row] of [...rows.entries()]) {
+      const heuristicRetired = new Set<string>();
+      let protectedVisibleSkipped = 0;
+      for (let idx = 0; idx < totalRows; idx += 1) {
+        const [id, row] = entries[idx]!;
         if (row.evidence || openRowIds.has(id) || row.settled === false) continue;
         const anchors = liveRowAnchors(row);
         const matchedEvictedAnchor =
           evictedAnchors.size > 0 &&
           anchors.some((anchor) => evictedAnchors.has(anchor) && !keptSavedAnchors.has(anchor));
+        if (matchedEvictedAnchor) {
+          rows.delete(id);
+          rowRevisions.delete(id);
+          retiredLiveIds.push(id);
+          onExtraEvict?.(id);
+          continue;
+        }
+        if (heuristicRetired.size >= MAX_OFFSCREEN_HEURISTIC_RETIRE_PER_PASS) {
+          continue;
+        }
+        const hasKeptSavedAnchor = anchors.some((anchor) => keptSavedAnchors.has(anchor));
+        const hasValidWhen =
+          typeof row.when === "number" &&
+          Number.isFinite(row.when) &&
+          row.when >= REAL_EPOCH_MS_FLOOR;
+        const isAncientGhost = Boolean(
+          evictedEvidence &&
+            minKeptSavedWhen !== null &&
+            hasValidWhen &&
+            row.when + ANCIENT_ORPHAN_SLACK_MS < minKeptSavedWhen &&
+            !hasKeptSavedAnchor,
+        );
+        if (isAncientGhost) {
+          rows.delete(id);
+          rowRevisions.delete(id);
+          retiredLiveIds.push(id);
+          heuristicRetired.add(id);
+          onExtraEvict?.(id);
+          continue;
+        }
         const ceiling = liveSavedCeilings.get(id);
         const ceilingOlderThanFloor = Boolean(
           ceiling &&
@@ -4558,18 +4870,35 @@ export class NexusSessionStreamStore {
         const timestampOlderThanFloor = Boolean(
           evictedEvidence &&
             minKeptSavedWhen !== null &&
-            typeof row.when === "number" &&
-            Number.isFinite(row.when) &&
-            row.when >= REAL_EPOCH_MS_FLOOR &&
+            hasValidWhen &&
             row.when + STALE_LIVE_FLOOR_SLACK_MS < minKeptSavedWhen &&
-            !anchors.some((anchor) => keptSavedAnchors.has(anchor)),
+            !hasKeptSavedAnchor,
         );
-        if (matchedEvictedAnchor || ceilingOlderThanFloor || timestampOlderThanFloor) {
+        if (ceilingOlderThanFloor || timestampOlderThanFloor) {
+          if (idx >= visibleTailStart) {
+            protectedVisibleSkipped += 1;
+            continue;
+          }
           rows.delete(id);
           rowRevisions.delete(id);
           retiredLiveIds.push(id);
+          heuristicRetired.add(id);
           onExtraEvict?.(id);
         }
+      }
+      if (heuristicRetired.size) {
+        const hints = this.retiredRightAnchors.get(session) ?? new Map<string, string>();
+        const canonical = this.canonicalRows.get(session);
+        let right: string | undefined;
+        for (let i = entries.length - 1; i >= 0; i--) {
+          const id = entries[i]![0];
+          if (rows.has(id) && canonical?.has(id)) right = id;
+          if (!heuristicRetired.has(id)) continue;
+          hints.delete(id);
+          if (right) hints.set(id, right);
+        }
+        while (hints.size > SESSION_STREAM_ROW_LIMIT) hints.delete(hints.keys().next().value!);
+        this.retiredRightAnchors.set(session, hints);
       }
       if (retiredLiveIds.length > 0) {
         emitChatStreamLog({
@@ -4580,6 +4909,8 @@ export class NexusSessionStreamStore {
           summary: `retired ${retiredLiveIds.length} detached live row(s) after PACT front-eviction`,
           data: {
             retiredCount: retiredLiveIds.length,
+            heuristicRetiredCount: heuristicRetired.size,
+            protectedVisibleSkipped,
             evictedCount: evictedRows.length,
             remainingRows: rows.size,
           },
@@ -4786,12 +5117,40 @@ export class NexusSessionStreamStore {
     session: string,
     rows: readonly NexusStreamRow[],
     replace = false,
+    retainedRows?: ReadonlyMap<string, NexusStreamRow>,
   ): void {
     const content = replace
-      ? new Map<string, CanonicalRowDigest>()
-      : (this.canonicalContent.get(session) ?? new Map<string, CanonicalRowDigest>());
-    for (const row of rows) content.set(rowIdentity(row), canonicalRowDigest(row));
+      ? new Map<string, CanonicalContentEntry>()
+      : (this.canonicalContent.get(session) ?? new Map<string, CanonicalContentEntry>());
+    const canWeakRef = typeof WeakRef === "function";
+    for (const row of rows) {
+      const id = rowIdentity(row);
+      if (canWeakRef && retainedRows?.get(id) === row) {
+        content.set(id, {
+          sourceRow: new WeakRef(row),
+          ...(row.recordingGap !== undefined ? { recordingGap: row.recordingGap } : {}),
+        });
+      } else {
+        content.set(id, {
+          digest: canonicalRowDigest(row),
+          ...(row.recordingGap !== undefined ? { recordingGap: row.recordingGap } : {}),
+        });
+      }
+    }
     this.canonicalContent.set(session, content);
+  }
+
+  private freezeCanonicalRowBeforeReplace(
+    session: string,
+    rowId: string,
+    prevRow: NexusStreamRow | undefined,
+  ): void {
+    if (!prevRow) return;
+    const entry = this.canonicalContent.get(session)?.get(rowId);
+    if (!entry || entry.digest || !entry.sourceRow) return;
+    const source = entry.sourceRow.deref() ?? prevRow;
+    entry.digest = canonicalRowDigest(source);
+    entry.sourceRow = undefined;
   }
 
   private rememberPageBoundary(
@@ -4990,8 +5349,17 @@ export class NexusSessionStreamStore {
         if (!state.rows.has(id)) canonicalIds!.delete(id);
       }
       const content = this.canonicalContent.get(session);
-      for (const id of content?.keys() ?? []) {
-        if (!state.rows.has(id)) content!.delete(id);
+      for (const [id, entry] of content ?? []) {
+        const live = state.rows.get(id);
+        if (!live) {
+          content!.delete(id);
+        } else if (!entry.digest && entry.sourceRow) {
+          const source = entry.sourceRow.deref();
+          if (source && source !== live) {
+            entry.digest = canonicalRowDigest(source);
+            entry.sourceRow = undefined;
+          }
+        }
       }
       const boundaries = this.pageBoundaries.get(session);
       for (const id of boundaries?.keys() ?? []) {
@@ -5458,14 +5826,18 @@ function dualHashString(value: string): [number, number] {
   return [h1 >>> 0, h2 >>> 0];
 }
 
+const canonicalRowDigestCache = new WeakMap<NexusStreamRow, CanonicalRowDigest>();
+
 function canonicalRowDigest(row: NexusStreamRow): CanonicalRowDigest {
+  const cached = canonicalRowDigestCache.get(row);
+  if (cached) return cached;
   const text = row.text ?? "";
   const args = row.tool?.args ?? "";
   const result = row.tool?.result ?? "";
   const [textH1, textH2] = dualHashString(text);
   const [argsH1, argsH2] = args ? dualHashString(args) : [0, 0];
   const [resultH1, resultH2] = result ? dualHashString(result) : [0, 0];
-  return {
+  const digest: CanonicalRowDigest = {
     role: row.role,
     channel: row.channel ?? null,
     compactionOpId: row.compaction?.operationId ?? null,
@@ -5486,43 +5858,57 @@ function canonicalRowDigest(row: NexusStreamRow): CanonicalRowDigest {
     resultH2,
     ...(row.recordingGap !== undefined ? { recordingGap: row.recordingGap } : {}),
   };
+  canonicalRowDigestCache.set(row, digest);
+  return digest;
 }
+
+type CanonicalContentEntry = {
+  digest?: CanonicalRowDigest;
+  sourceRow?: WeakRef<NexusStreamRow>;
+  recordingGap?: NexusStreamRow["recordingGap"];
+};
 
 function sameCanonicalDigest(
   row: NexusStreamRow,
-  saved: CanonicalRowDigest | undefined,
+  saved: CanonicalContentEntry | undefined,
 ): boolean {
   if (!saved) return false;
+  if (saved.sourceRow && saved.sourceRow.deref() === row) return true;
+  const savedDigest =
+    saved.digest ??
+    (saved.sourceRow ? (() => {
+      const source = saved.sourceRow.deref();
+      return source ? canonicalRowDigest(source) : undefined;
+    })() : undefined);
+  if (!savedDigest) return false;
   if (
-    row.role !== saved.role ||
-    (row.channel ?? null) !== saved.channel ||
-    (row.compaction?.operationId ?? null) !== saved.compactionOpId ||
-    (row.compaction?.phase ?? null) !== saved.compactionPhase ||
-    (row.from ?? null) !== saved.from ||
-    (row.messageId ?? null) !== saved.messageId ||
-    (row.tool?.id ?? null) !== saved.toolId ||
-    (row.tool?.name ?? null) !== saved.toolName ||
-    (row.tool?.status ?? null) !== saved.toolStatus
+    row.role !== savedDigest.role ||
+    (row.channel ?? null) !== savedDigest.channel ||
+    (row.compaction?.operationId ?? null) !== savedDigest.compactionOpId ||
+    (row.compaction?.phase ?? null) !== savedDigest.compactionPhase ||
+    (row.from ?? null) !== savedDigest.from ||
+    (row.messageId ?? null) !== savedDigest.messageId ||
+    (row.tool?.id ?? null) !== savedDigest.toolId ||
+    (row.tool?.name ?? null) !== savedDigest.toolName ||
+    (row.tool?.status ?? null) !== savedDigest.toolStatus
   ) {
     return false;
   }
   const text = row.text ?? "";
-  if (text.length !== saved.textLen) return false;
-  const [textH1, textH2] = dualHashString(text);
-  if (textH1 !== saved.textH1 || textH2 !== saved.textH2) return false;
+  if (text.length !== savedDigest.textLen) return false;
   const args = row.tool?.args ?? "";
-  if (args.length !== saved.argsLen) return false;
-  if (args) {
-    const [argsH1, argsH2] = dualHashString(args);
-    if (argsH1 !== saved.argsH1 || argsH2 !== saved.argsH2) return false;
-  }
+  if (args.length !== savedDigest.argsLen) return false;
   const result = row.tool?.result ?? "";
-  if (result.length !== saved.resultLen) return false;
-  if (result) {
-    const [resultH1, resultH2] = dualHashString(result);
-    if (resultH1 !== saved.resultH1 || resultH2 !== saved.resultH2) return false;
-  }
-  return true;
+  if (result.length !== savedDigest.resultLen) return false;
+  const current = canonicalRowDigest(row);
+  return (
+    current.textH1 === savedDigest.textH1 &&
+    current.textH2 === savedDigest.textH2 &&
+    current.argsH1 === savedDigest.argsH1 &&
+    current.argsH2 === savedDigest.argsH2 &&
+    current.resultH1 === savedDigest.resultH1 &&
+    current.resultH2 === savedDigest.resultH2
+  );
 }
 
 function sameCanonicalContent(
@@ -6074,7 +6460,10 @@ function trimQueueCommands(
 }
 
 const REAL_EPOCH_MS_FLOOR = 1_000_000_000_000;
-const STALE_LIVE_FLOOR_SLACK_MS = 60_000;
+const STALE_LIVE_FLOOR_SLACK_MS = 5 * 60_000;
+const ANCIENT_ORPHAN_SLACK_MS = 30 * 60_000;
+const VISIBLE_TAIL_PROTECT_ROWS = 48;
+const MAX_OFFSCREEN_HEURISTIC_RETIRE_PER_PASS = 16;
 
 function nonHookOccurrenceAnchor(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -6207,6 +6596,7 @@ function mergeHistoryRowOrder(
   canonicalIds: readonly string[],
   currentIds: readonly string[],
   incomingIds: readonly string[] = [],
+  retiredRightAnchors?: ReadonlyMap<string, string>,
 ): string[] {
   const ranks = new Map(canonicalIds.map((id, index) => [id, index]));
   const currentLive = currentIds.filter((id) => !ranks.has(id));
@@ -6255,6 +6645,16 @@ function mergeHistoryRowOrder(
     const id = currentIds[index];
     if (ranks.has(id)) right = ranks.get(id)!;
     else priority.set(id, right);
+  }
+  // Replayed IDs come after retained IDs in the stable tie-break. Rank them
+  // just before their saved neighbour, without adding edges against fresh observations.
+  if (retiredRightAnchors?.size) {
+    for (const id of observed) {
+      if (ranks.has(id) || liveRanks.has(id)) continue;
+      const anchor = retiredRightAnchors.get(id);
+      const rank = anchor && ranks.get(anchor);
+      if (typeof rank === "number") priority.set(id, rank - 0.5);
+    }
   }
   const remaining = new Map(indegree);
   const topology = ids.filter((id) => remaining.get(id) === 0);

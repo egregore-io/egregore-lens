@@ -29,6 +29,11 @@ from typing import Any
 from pydantic import BaseModel
 
 from lens.json_safety import JsonReadyDict, to_jsonable, transport_truncation_marker
+from lens.runtime.event_loop import (
+    EventLoopSelection,
+    install_preferred_event_loop,
+    log_active_event_loop,
+)
 from lens.trace_context import (
     emit_lens_nexus_event,
     new_trace_id,
@@ -39,6 +44,12 @@ from lens.trace_context import (
 
 logger = logging.getLogger(__name__)
 SLOW_INVOKE_THRESHOLD_MS = int(os.getenv("LENS_BRIDGE_SLOW_INVOKE_MS", "500"))
+_EVENT_LOOP_SELECTION: EventLoopSelection | None = None
+
+
+def _dispatch_write_line(payload: dict[str, Any]) -> None:
+    """Call module-global ``write_line`` so thread offloading preserves test monkeypatches."""
+    write_line(payload)
 
 MAX_BRIDGE_STRING_CHARS = int(os.getenv("LENS_BRIDGE_MAX_STRING_CHARS", "500000"))
 MAX_BRIDGE_LINE_CHARS = int(os.getenv("LENS_BRIDGE_MAX_LINE_CHARS", "12000000"))
@@ -409,8 +420,9 @@ class InvokeScheduler:
                         )
                         terminal_sent = True
                         continue
-                    write_line(task.result())
+                    result_payload = task.result()
                     terminal_sent = True
+                    await asyncio.to_thread(_dispatch_write_line, result_payload)
                     continue
                 task.cancel()
                 write_line(self._timeout_response(message))
@@ -622,19 +634,24 @@ async def main() -> None:
     from lens.runtime.app import construct_services_fast
     from lens.runtime.command import _REGISTRY, ensure_domain_loaded
 
-    # Dev forensics: `kill -USR1 <sidecar pid>` dumps every thread's stack to
-    # stderr (→ the Electron log). ptrace is scoped on this box, so py-spy
-    # can't attach — this is the only way to see where a wedged/pinned
-    # sidecar is spending its time (bit us 2026-07-10: event loop starved,
-    # every invoke hung, zero visibility).
+    # Dev forensics: enable faulthandler on fatal native signals (SIGBUS, SIGSEGV,
+    # SIGABRT, SIGFPE) so crashes dump every thread's Python stack to stderr
+    # (captured as [lens-python] in Electron logs), and keep `kill -USR1 <pid>`
+    # for live wedge forensics (bit us 2026-07-10 and T-1909 SIGBUS 2026-12-20).
     import faulthandler
     import signal
+    _enable_crash_faulthandler()
     faulthandler.register(signal.SIGUSR1, all_threads=True)
 
     from lens.domains.board import delivery as board_delivery
     from lens.domains.board import scheduler as board_scheduler
 
     loop = asyncio.get_running_loop()
+    log_active_event_loop(
+        loop,
+        component="lens.electron_bridge",
+        selection=_EVENT_LOOP_SELECTION,
+    )
     board_delivery.set_host_async_loop(loop)
     # T-1824: bridge-first boot — register instant kernel doors + lazy loaders
     # so read_stdin accepts first-paint RPCs immediately, then warm remaining
@@ -1040,14 +1057,27 @@ def serialize(value: Any) -> Any:
     return value
 
 
+def _enable_crash_faulthandler() -> None:
+    """Dump all Python thread stacks to stderr on fatal native signals (T-1909)."""
+    import faulthandler
+
+    try:
+        faulthandler.enable(file=sys.stderr, all_threads=True)
+    except Exception:
+        # Tests may replace sys.stderr with an in-memory buffer lacking fileno().
+        pass
+
+
 if __name__ == "__main__":
     # Force-exit via os._exit because read_stdin's blocking
     # run_in_executor(sys.stdin.readline) thread would otherwise hang a clean
     # interpreter shutdown. But the exit code must reflect reality: a startup
     # failure (e.g. egregore not importable) has to be LOUD, not masked as a
     # clean "exited (0)" that leaves the Electron shell guessing.
+    _enable_crash_faulthandler()
     exit_code = 0
     try:
+        _EVENT_LOOP_SELECTION = install_preferred_event_loop()
         asyncio.run(main())
     except KeyboardInterrupt:
         pass

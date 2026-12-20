@@ -59,4 +59,37 @@ describe("runtime bus channel", () => {
 
     expect(frameHandler).not.toHaveBeenCalled();
   });
+
+  it("resubscribes open bus channels on lens:bridge-restarted and skips closed channels", async () => {
+    listen.mockResolvedValue(vi.fn());
+    send.mockReset();
+    send.mockResolvedValue({ ok: true });
+
+    let onRestart: ((payload: { epoch: number }) => void) | undefined;
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      lensElectron: {
+        onBridgeRestarted: (cb: (payload: { epoch: number }) => void) => {
+          onRestart = cb;
+          return () => { onRestart = undefined; };
+        },
+      },
+    };
+    try {
+      const openSub = await openRuntimeBusChannel(vi.fn(), { createChannelId: () => "c-open" });
+      const closedSub = await openRuntimeBusChannel(vi.fn(), { createChannelId: () => "c-closed" });
+      closedSub.close();
+      await Promise.resolve();
+      send.mockClear();
+
+      onRestart?.({ epoch: 1 });
+      await Promise.resolve();
+
+      expect(send).toHaveBeenCalledWith("bus.subscribe", { channel_id: "c-open" });
+      expect(send).not.toHaveBeenCalledWith("bus.subscribe", { channel_id: "c-closed" });
+      openSub.close();
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  });
 });

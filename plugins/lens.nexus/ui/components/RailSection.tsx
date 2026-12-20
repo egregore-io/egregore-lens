@@ -14,6 +14,7 @@ import { requestAgentSheet } from "../agentSheetIntent";
 import { openRosterAgent } from "../openRosterAgent";
 import {
   memo,
+  startTransition,
   useCallback,
   useEffect,
   useMemo,
@@ -1890,7 +1891,7 @@ const AgentRow = memo(function AgentRow({
             aria-description={presenceTitle}
             data-unreachable={!readOnly && unreachable ? "true" : undefined}
             data-sign-in={!readOnly && signIn ? "true" : undefined}
-            onClick={() => onOpen(member)}
+            onClick={() => startTransition(() => onOpen(member))}
           >
             <span className="nx-agent-ident-wrap" title={presenceTitle}>
               <span className="nx-agent-ident">
@@ -2183,7 +2184,7 @@ const ChannelRow = memo(function ChannelRow({
           type="button"
           className="nx-chan-row"
           data-nxv-ch={name}
-          onClick={() => onOpen(name)}
+          onClick={() => startTransition(() => onOpen(name))}
           onContextMenu={(event) => readOnly ? event.preventDefault() : onContextMenu(name, event)}
         >
           <span className="nx-hash">#</span>

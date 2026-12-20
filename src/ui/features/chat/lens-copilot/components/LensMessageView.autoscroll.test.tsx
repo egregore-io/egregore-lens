@@ -398,6 +398,16 @@ describe("LensMessageView autoscroll", () => {
     await waitFor(() => expect(geometry.scrollTop).toBe(350));
   });
 
+  it("skips virtualizer layout reads when mounting a flat chat", () => {
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get");
+    try {
+      render(<LensMessageView viewModel={viewModel()} />);
+      expect(width.mock.contexts).not.toContain(messagesElement());
+    } finally {
+      width.mockRestore();
+    }
+  });
+
   it("never mounts all turns unvirtualized on first render when above the virtualization threshold", () => {
     vi.useFakeTimers();
     const originalRect = HTMLElement.prototype.getBoundingClientRect;

@@ -8,6 +8,24 @@ import type {
   RuntimeBusFrame,
 } from "./types/bus";
 
+const openBusChannels = new Set<string>();
+let installedBusRestartFn: unknown = null;
+let uninstallBusRestartListener: (() => void) | null = null;
+
+function installBusBridgeRestartRecovery(): void {
+  const page = (globalThis as { window?: Window }).window;
+  const register = page?.lensElectron?.onBridgeRestarted;
+  if (typeof register !== "function") return;
+  if (installedBusRestartFn === register) return;
+  uninstallBusRestartListener?.();
+  installedBusRestartFn = register;
+  uninstallBusRestartListener = register(() => {
+    for (const channelId of [...openBusChannels]) {
+      void subscribeRuntimeBusChannel(channelId);
+    }
+  });
+}
+
 export async function openRuntimeBusChannel(
   handler: (frame: RuntimeBusFrame) => void,
   options: RuntimeBusChannelOptions = {},
@@ -20,6 +38,7 @@ export async function openRuntimeBusChannel(
   const close = () => {
     if (closed) return;
     closed = true;
+    openBusChannels.delete(channelId);
     options.signal?.removeEventListener("abort", close);
     unlisten?.();
     void unsubscribeRuntimeBusChannel(channelId);
@@ -42,6 +61,8 @@ export async function openRuntimeBusChannel(
     return { channelId, channelName, close };
   }
 
+  openBusChannels.add(channelId);
+  installBusBridgeRestartRecovery();
   void subscribeRuntimeBusChannel(channelId);
   return { channelId, channelName, close };
 }
@@ -63,6 +84,9 @@ function isRuntimeBusFrame(value: unknown): value is RuntimeBusFrame {
 async function subscribeRuntimeBusChannel(channelId: string): Promise<void> {
   try {
     await invokeBackend("bus.subscribe", { channel_id: channelId });
+    if (!openBusChannels.has(channelId)) {
+      void unsubscribeRuntimeBusChannel(channelId);
+    }
   } catch (error) {
     // Backend-less renderers (tests/previews) do not expose the app bus endpoint.
     reportRendererFailure(

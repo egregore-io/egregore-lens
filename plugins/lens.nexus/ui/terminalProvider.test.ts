@@ -363,4 +363,48 @@ describe("createNexusTerminalProvider", () => {
     await conn.close();
   });
 
+  it("coalesces bursts over 256 chunks without dropping any terminal output", async () => {
+    vi.useFakeTimers();
+    let handler: ((e: unknown) => void) | undefined;
+    const invoke = vi.fn(async (verb: string) =>
+      verb === "terminal_attach" ? { attachId: "a-burst" } : { ok: true },
+    );
+    const provider = createNexusTerminalProvider({
+      backend: { invoke },
+      events: {
+        on: (_stream, receive) => {
+          handler = receive;
+          return vi.fn();
+        },
+      },
+    } as NexusTerminalDeps);
+
+    const conn = await provider.connect({
+      providerId: "lens.plugins.nexus.terminal",
+      endpointId: "agent:burst",
+    });
+    const received: string[] = [];
+    const decoder = new TextDecoder();
+    conn.onOutput((d) => received.push(decoder.decode(d as Uint8Array)));
+
+    // Push a large initial chunk (>4096 base64 chars) so the queue enters async
+    // rAF/timer drain mode, then flood 300 more chunks (>256 coalesce threshold).
+    const firstPayload = "START-" + "A".repeat(4200) + "\n";
+    handler?.({ attachId: "a-burst", seq: 1, kind: "output", chunk: btoa(firstPayload) });
+    const expectedParts = [firstPayload];
+    for (let i = 0; i < 300; i += 1) {
+      const part = `chunk-${i};`;
+      expectedParts.push(part);
+      handler?.({ attachId: "a-burst", seq: i + 2, kind: "output", chunk: btoa(part) });
+    }
+
+    await vi.runAllTimersAsync();
+    const combined = received.join("");
+    expect(combined).toBe(expectedParts.join(""));
+    expect(combined.startsWith("START-")).toBe(true);
+    expect(combined.endsWith("chunk-299;")).toBe(true);
+
+    await conn.close();
+  });
+
 });

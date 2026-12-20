@@ -15,10 +15,18 @@ export function RawView({
   error?: string;
 }) {
   const requestPayload = rawRequestPayload(chip);
+  const requestText = paramsAsString(requestPayload);
   return (
     <>
+      {chip.detailsOmitted && rawResponse === null && (
+        <Section label="details">
+          <CodeBlock>
+            Full tool arguments and output are not stored in local cache and load on demand from saved transcript history.
+          </CodeBlock>
+        </Section>
+      )}
       <Section label="request">
-        <CodeBlock>{paramsAsString(requestPayload) || "{}"}</CodeBlock>
+        <CodeBlock>{requestText || "{}"}</CodeBlock>
       </Section>
       {error && (
         <Section label="error">

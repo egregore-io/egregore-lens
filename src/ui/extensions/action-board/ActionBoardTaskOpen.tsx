@@ -21,7 +21,7 @@ import {
   type ActionItem, type ActionStatus,
 } from "./actionBoardModel";
 import { boardIntentCurrent, captureBoardIntent, isDone, itemKind, type BoardIntent } from "./actionBoardColumns";
-import { ActionStatusChip, Pill, PriorityGlyph, StatusRing } from "./ActionBoardShared";
+import { ActionStatusChip, type TicketLifecycleChoice, Pill, PriorityGlyph, StatusRing } from "./ActionBoardShared";
 import { usePhoneBoard } from "./usePhoneBoard";
 import { ActionItemBlockedChip } from "./ActionBoardBlockedMark";
 import { useSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
@@ -98,7 +98,7 @@ export type TaskOwnerControl = {
 
 /** Status, type, priority, owner, age and Edit, on one line that wraps as a whole. */
 export function TaskMetaLine({
-  item, status, busy, editBusy, dirty, owner, showStatus = true, onStatusChange, onMoveToIdeas, onEdit, onOpenOwn, editActions, lifecycleAction, metadata,
+  item, status, busy, editBusy, dirty, owner, showStatus = true, onStatusChange, onMoveToIdeas, onEdit, onOpenOwn, editActions, lifecycleAction, lifecycle, metadata,
 }: {
   item: ActionItem;
   /** The status shown (the stored one). */
@@ -121,6 +121,7 @@ export function TaskMetaLine({
   editActions?: ReactNode;
   /** Operator-only Close / Reopen control. */
   lifecycleAction?: ReactNode;
+  lifecycle?: TicketLifecycleChoice;
   metadata?: ReactNode;
 }) {
   const type = typeMark(item);
@@ -193,7 +194,7 @@ export function TaskMetaLine({
     <div className="lens-task-meta" role="group" aria-label="Task details">
       <TicketOwnerNamesSource projectIds={[item.egregoreProjectId]} />
       {showStatus ? field("Status",
-        <ActionStatusChip status={status} scope={item.egregoreProjectId} target={item.id} disabled={busy} onChange={onStatusChange} onMoveToIdeas={onMoveToIdeas} ring />
+        <ActionStatusChip lifecycle={lifecycle} status={status} scope={item.egregoreProjectId} target={item.id} disabled={busy} onChange={onStatusChange} onMoveToIdeas={onMoveToIdeas} ring />
       ) : null}
       <ActionItemBlockedChip item={item} />
       {type && !metadata ? (

@@ -98,9 +98,12 @@ function SurfaceWarmPanel({
   useLayoutEffect(() => {
     const el = panelRef.current;
     if (!el) return;
-    el.inert = !panel.active;
+    const nextInert = !panel.active;
+    if (el.inert !== nextInert) {
+      el.inert = nextInert;
+    }
     if (panel.active) {
-      if (!wasActiveRef.current) {
+      if (!wasActiveRef.current && savedScrollsRef.current.size > 0) {
         for (const [node, pos] of savedScrollsRef.current.entries()) {
           if (node.isConnected) {
             node.scrollTop = pos.top;
@@ -133,9 +136,10 @@ function SurfaceWarmPanel({
       el.addEventListener("scroll", onScroll, { capture: true, passive: true });
       return () => {
         el.removeEventListener("scroll", onScroll, true);
-        // Capture programmatic scrollTop writes (e.g. direct scrollTop = N) if
-        // still nonzero before display:none clears layout scroll offsets.
-        if (el.scrollTop > 0 || el.scrollLeft > 0) {
+        // Capture programmatic scrollTop writes (e.g. direct scrollTop = N) only
+        // when still visible — reading scrollTop after hidden=true forces a full
+        // synchronous layout recalc on every tab/chat switch (T-1909).
+        if (!el.hidden && (el.scrollTop > 0 || el.scrollLeft > 0)) {
           record(el);
         }
       };

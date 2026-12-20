@@ -85,10 +85,17 @@ export function usePhoneOverlay(open: boolean, restore: Overlay["restore"], id?:
 }
 
 type Layer = { token: number; key: string };
+type ScrollEntry = {
+  left: number;
+  top: number;
+  kind: "id" | "testid" | "class";
+  value: string;
+  ref: WeakRef<HTMLElement>;
+};
 type Visit = {
   pages: Map<string, string>;
   layers: Layer[];
-  scroll: Map<string, [number, number]>;
+  scroll: Map<string, ScrollEntry>;
 };
 function snapshot(): Visit {
   const layers: Layer[] = [];
@@ -171,26 +178,57 @@ function watchMenus(opened: () => void) {
     }
   };
   const observer = new MutationObserver(records => {
-    if (records.some(rec => rec.type === "attributes"
-      ? rec.target instanceof HTMLElement && (seen.has(rec.target) || rec.target.matches(selector))
-      : [...rec.addedNodes, ...rec.removedNodes].some(node =>
-        node instanceof HTMLElement && (node.matches(selector) || node.querySelector(selector))))) update();
+    if (records.some(rec => {
+      if (rec.target instanceof Element && rec.target.closest(".term-grid")) return false;
+      return rec.type === "attributes"
+        ? rec.target instanceof HTMLElement && (seen.has(rec.target) || rec.target.matches(selector))
+        : [...rec.addedNodes, ...rec.removedNodes].some(node =>
+          node instanceof HTMLElement && (node.matches(selector) || node.querySelector(selector)));
+    })) update();
   });
   observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open", "data-state", "hidden"] });
   return () => observer.disconnect();
 }
 
-function scrollKey(el: HTMLElement) {
-  return el.id || el.dataset.testid || el.classList[0];
+function scrollDescriptor(el: HTMLElement): { key: string; kind: "id" | "testid" | "class"; value: string } | null {
+  if (el.id) return { key: el.id, kind: "id", value: el.id };
+  if (el.dataset.testid) return { key: el.dataset.testid, kind: "testid", value: el.dataset.testid };
+  const cls = el.classList[0];
+  if (cls) return { key: cls, kind: "class", value: cls };
+  return null;
+}
+function findScrollTargets(entry: ScrollEntry): HTMLElement[] {
+  const direct = entry.ref.deref();
+  if (direct?.isConnected) return [direct];
+  if (entry.kind === "id") {
+    const byId = document.getElementById(entry.value);
+    return byId ? [byId] : [];
+  }
+  if (entry.kind === "testid") {
+    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(entry.value)
+      : entry.value.replace(/["\\]/g, "\\$&");
+    return Array.from(document.querySelectorAll<HTMLElement>(`[data-testid="${escaped}"]`));
+  }
+  return Array.from(document.getElementsByClassName(entry.value)).filter(
+    (node): node is HTMLElement => node instanceof HTMLElement && node.classList[0] === entry.value,
+  );
 }
 function restoreScroll(visit: Visit) {
   if (!visit.scroll.size) return;
-  for (const el of document.querySelectorAll<HTMLElement>("[id],[data-testid],[class]")) {
-    const pos = visit.scroll.get(scrollKey(el));
-    if (pos && el.getClientRects().length) {
-      el.scrollLeft = pos[0];
-      el.scrollTop = pos[1];
+  // Batch all DOM lookups and visibility reads before writing scroll positions
+  // so restoring multiple scrollers never triggers interleaved read/write layout thrash.
+  const writes: Array<[HTMLElement, number, number]> = [];
+  for (const entry of visit.scroll.values()) {
+    for (const el of findScrollTargets(entry)) {
+      if (el.getClientRects().length) {
+        writes.push([el, entry.left, entry.top]);
+      }
     }
+  }
+  for (const [el, left, top] of writes) {
+    el.scrollLeft = left;
+    el.scrollTop = top;
   }
 }
 
@@ -356,8 +394,16 @@ export function installPhoneHistory() {
   function scroll(event: Event) {
     const el = event.target;
     if (restoring || stepping || !(el instanceof HTMLElement)) return;
-    const key = scrollKey(el);
-    if (key) visits.get(index)?.scroll.set(key, [el.scrollLeft, el.scrollTop]);
+    const desc = scrollDescriptor(el);
+    if (desc) {
+      visits.get(index)?.scroll.set(desc.key, {
+        left: el.scrollLeft,
+        top: el.scrollTop,
+        kind: desc.kind,
+        value: desc.value,
+        ref: new WeakRef(el),
+      });
+    }
   }
   // A new physical gesture takes precedence over the final scroll-restoration
   // frame, e.g. a tap on Open tabs as soon as Forward paints Files.

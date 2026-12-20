@@ -3250,3 +3250,71 @@ it("propagates liveTurnEnded and preserves recordedTurnEnded across saved+live m
     markdownSettled: true,
   });
 });
+
+it.each([
+  [null, 1],
+  ["nexus-occurrence:v1:different", 2],
+] as const)("reconnect reconciles mid-seed replies with explicit occurrence %s", async (explicit, count) => {
+  const { ui } = setupCustom();
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("triage", authority);
+  const occurrenceId = "nexus-occurrence:v1:reconnect-1";
+  const text = "Reconnect reply";
+  const saved = savedHookEvent(1, { kind: "text", data: { itemId: "producer-1", occurrenceId, text } }, 10);
+  const start = ui.sessionStream.getSnapshot(key).revision;
+  ui.sessionStream.apply({
+    session: "triage", laneKey: key, op: "upsert",
+    row: { id: "live-1", occurrenceId: explicit, messageId: occurrenceId, role: "agent", when: 10, text, settled: true },
+  });
+  const replies = () => ui.sessionConversationRows("triage", "Owner", authority).filter(row => row.body === text);
+  expect(replies()).toHaveLength(1);
+  ui.sessionStream.seed(key, [saved] as never, false, start, {
+    canonicalRowIds: [saved.id], canonicalContent: [saved] as never, liveRowIds: [],
+    hasBefore: false, beforeCursor: null, headRootId: "file-codex", headRevision: 1,
+  });
+  expect(ui.sessionStream.getSnapshot(key).rows.size).toBe(2);
+  expect(replies()).toHaveLength(count);
+});
+
+it.each([
+  ["same settled reply", {}, 1],
+  ["different time", { when: 11 }, 2],
+  ["ambiguous live producer", {}, 3],
+  ["missing time", { when: 0 }, 2],
+  ["whitespace body", { text: " " }, 2],
+  ["conflicting occurrence", { occurrenceId: "other" }, 2],
+  ["different body", { text: "Reconnect reply " }, 2],
+  ["still streaming", { settled: false }, 2],
+  ["different producer", { messageId: "other" }, 2],
+  ["conflicting turn", { turnId: "other-turn" }, 2],
+] as const)("reconnect producer-only live anchor: %s", async (scenario, change, count) => {
+  const { ui } = setupCustom();
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("triage", authority);
+  const data = { itemId: "producer-1", occurrenceId: "occ-1", turnId: "turn-1", text: "Reconnect reply" };
+  if (scenario === "whitespace body") data.text = " ";
+  const saved = savedHookEvent(1, { kind: "text", data }, scenario === "missing time" ? 0 : 10);
+  const start = ui.sessionStream.getSnapshot(key).revision;
+  ui.sessionStream.apply({
+    session: "triage", laneKey: key, op: "upsert",
+    row: {
+      id: "live-1", occurrenceId: null, messageId: data.itemId, role: "agent",
+      when: 10, text: data.text, settled: true, ...change,
+    },
+  });
+  if (scenario === "ambiguous live producer") {
+    ui.sessionStream.apply({
+      session: "triage", laneKey: key, op: "upsert",
+      row: {
+        id: "live-2", occurrenceId: "occ-2", messageId: data.itemId, role: "agent",
+        when: 10, text: data.text, settled: true,
+      },
+    });
+  }
+  ui.sessionStream.seed(key, [saved] as never, false, start, {
+    canonicalRowIds: [saved.id], canonicalContent: [saved] as never, liveRowIds: [],
+    hasBefore: false, beforeCursor: null, headRootId: "file-codex", headRevision: 1,
+  });
+  expect(ui.sessionStream.getSnapshot(key).rows.size).toBe(scenario === "ambiguous live producer" ? 3 : 2);
+  expect(ui.sessionConversationRows("triage", "Owner", authority)).toHaveLength(count);
+});

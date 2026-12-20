@@ -1,3 +1,4 @@
+import { isForegroundLane } from "../lanes/restorePriority";
 import type { LensInvokeEnvelope } from "@/types/electron";
 import admission from "../../../electron/mobileAdmission.json";
 import snapshotReads from "../../../electron/mobileReplica.json";
@@ -16,6 +17,7 @@ type Channel = {
   args: Record<string, unknown>;
   opening?: Pick<Pending, "resolve" | "reject">;
   interrupted?: boolean;
+  foreground: boolean;
 };
 type SendTrace = { command: string; traceId: string; tapAt: number; socketAt: number };
 type Pending = {
@@ -28,6 +30,11 @@ type Pending = {
 
 const FRAME_LIMIT = 32 * 1024 * 1024;
 const REQUEST_TIMEOUT = 60_000;
+// A lost registration reply leaves restored surfaces waiting for activation.
+// Only C34's idempotent registration steps have a kernel retry policy.
+const registrationSteps = new Set([
+  "plugins.interop_bootstrap", "plugins.interop_bind_frontend", "plugins.interop_activate",
+]);
 const KEEPALIVE_INTERVAL_MS = 5 * 60_000;
 // Sends never wait for snapshots or cross a socket boundary.
 const sendCommands = new Set([...admission.sendCommands, ...admission.sendControls]);
@@ -46,6 +53,8 @@ export function mobileRetryDelay(attempt: number, random: () => number = Math.ra
   return Math.round(Math.min(MOBILE_RETRY_CAP_MS, Math.max(MOBILE_RETRY_BASE_MS * (1 - RETRY_JITTER), jittered)));
 }
 const PROBE_TIMEOUT_MS = 4500;
+const FOREGROUND_STALE_MS = 1000;
+let lastInboundAt = 0;
 const observers = new Set<() => void>();
 const subscriptions = new Map<string, Set<Listener>>();
 const channels = new Map<string, Channel>();
@@ -77,7 +86,7 @@ let authRequired = false;
 let probe: ReturnType<typeof setTimeout> | undefined;
 let keepalive: ReturnType<typeof setInterval> | undefined;
 let sequence = 0;
-type CloseCause = "socket" | "offline" | "network" | "pageshow" | "probe" | "restore" | "frame";
+type CloseCause = "socket" | "offline" | "network" | "pageshow" | "foreground" | "probe" | "restore" | "frame";
 type SocketTrace = { connectionId: string; startedAt: number; backgrounded: boolean; networkChanged: boolean };
 let socketTrace: SocketTrace | undefined;
 let previousClose: {
@@ -160,13 +169,31 @@ function cleanPeerReplyMessage(raw: string): string {
   return text;
 }
 
-function send(frame: object) {
-  if (!peer || peer !== socket || peer.readyState !== WebSocket.OPEN) throw new MobileDisconnect();
+function send(frame: object, opening?: WebSocket) {
+  // Only a handshake ping may precede the authenticated peer's pong.
+  const owner = opening ?? peer;
+  if (!owner || owner !== socket || owner.readyState !== WebSocket.OPEN ||
+      (opening && (peer || !("type" in frame) || frame.type !== "ping"))) {
+    throw new MobileDisconnect();
+  }
   const data = JSON.stringify(frame);
-  if (data.length > FRAME_LIMIT || new TextEncoder().encode(data).length + socket.bufferedAmount > FRAME_LIMIT) {
+  if (data.length > FRAME_LIMIT || new TextEncoder().encode(data).length + owner.bufferedAmount > FRAME_LIMIT) {
     throw new Error(SOCKET_BACKED_UP_MESSAGE);
   }
-  peer.send(data);
+  owner.send(data);
+}
+
+let chatMounted = false;
+let transcriptShown = false;
+export function tracePhoneBoot(bootStage: string) {
+  if ((bootStage === "chat_surface_mounted" && chatMounted) ||
+      (bootStage === "first_transcript_rows" && transcriptShown)) return;
+  try {
+    send({ type: "ping", bootStage });
+    if (bootStage === "chat_surface_mounted") chatMounted = true;
+    if (bootStage === "first_transcript_rows") transcriptShown = true;
+  }
+  catch { /* Never queue telemetry across connections. */ }
 }
 
 function socketLog(trace: SendTrace, stage: string) {
@@ -188,6 +215,7 @@ async function request<T>(type: "invoke" | "desktop", command: string, args: Rec
 }
 
 async function wireRequest<T>(type: "invoke" | "desktop", command: string, args: Record<string, unknown>, replica?: ReplicaRequest) {
+  const timeoutMs = type === "invoke" && registrationSteps.has(command) ? 4000 : REQUEST_TIMEOUT;
   if (type === "invoke" && (command.length > 256 || !/^[\w-]+\.\w+$/.test(command))) {
     throw new Error("This action isn't supported here.");
   }
@@ -216,8 +244,8 @@ async function wireRequest<T>(type: "invoke" | "desktop", command: string, args:
         };
         const timer = setTimeout(() => {
           deferredReads.delete(resume);
-          reject(new BackendTimeoutError(command, REQUEST_TIMEOUT));
-        }, REQUEST_TIMEOUT);
+          reject(new BackendTimeoutError(command, timeoutMs));
+        }, timeoutMs);
         deferredReads.add(resume);
       });
     }
@@ -247,8 +275,8 @@ async function wireRequest<T>(type: "invoke" | "desktop", command: string, args:
       if (ticketSlot) ticketSlots.delete(ticketSlot);
       if (!sending) drainReads();
       if (trace) socketLog(trace, "socket.timeout");
-      reject(new BackendTimeoutError(command, REQUEST_TIMEOUT));
-    }, REQUEST_TIMEOUT);
+      reject(new BackendTimeoutError(command, timeoutMs));
+    }, timeoutMs);
     calls.set(id, { timer, trace, ticketSlot, resolve: reply => resolve(reply as LensInvokeEnvelope<T>), reject });
   });
 }
@@ -312,7 +340,7 @@ async function backend<T>(command: string, args: Record<string, unknown>) {
     // Only these two kernel registrations can be re-issued. Remember their
     // bounded subscription descriptors, never other invokes or payloads.
     if (JSON.stringify(args).length > 4096) throw new Error("Live updates couldn't start for this view. Reconnecting may help.");
-    const channel: Channel = { command, args: { ...args } };
+    const channel: Channel = { command, args: { ...args }, foreground: isForegroundLane(event) };
     if (channels.has(event)) throw new Error("Live updates are already active for this view.");
     return new Promise<LensInvokeEnvelope>((resolve, reject) => {
       channel.opening = { resolve, reject };
@@ -331,6 +359,14 @@ async function registerChannel(owner: WebSocket, event: string, channel: Channel
     channel.opening = undefined;
     opening?.resolve(reply);
     if (!reply.__lensInvokeResult || !reply.value?.ok) {
+      if (!opening && channel.foreground) {
+        // Preserve the registration for explicit retry. A permanent refusal
+        // must neither loop nor turn into a false "connected" indication.
+        const transient = !reply.__lensInvokeResult &&
+          (reply.code === "BACKEND_TIMEOUT" || reply.code === "NOT_ADMITTED");
+        owner.close(transient ? 4001 : 4003, "Foreground channel unavailable");
+        return;
+      }
       channels.delete(event);
       if (!opening) console.warn("Lens subscription refused during reconnect", event);
     } else if ((!opening || channel.interrupted) && channel.command === "lanes.subscribe") {
@@ -356,19 +392,30 @@ async function registerChannel(owner: WebSocket, event: string, channel: Channel
   }
 }
 
-async function activate(current: WebSocket) {
-  const reconnected = hasConnectedBefore;
-  hasConnectedBefore = true;
-  peer = current;
-  const resets = new Map<string, Channel>();
-  for (const event of subscriptions.keys()) send({ type: "subscribe", event });
-  for (const [event, channel] of [...channels]) {
-    if (peer !== current || current.readyState !== WebSocket.OPEN) return;
-    if (channels.get(event) === channel && await registerChannel(current, event, channel)) {
-      resets.set(event, channel);
-    }
-  }
-  if (peer !== current || current.readyState !== WebSocket.OPEN) return;
+// Capacity can be consumed by refreshes as soon as the foreground ACK lands.
+// Only dispatch a queued registration if its listener and socket still own it.
+function restoreChannel(current: WebSocket, event: string, channel: Channel) {
+  const valid = () => peer === current && current.readyState === WebSocket.OPEN &&
+    channels.get(event) === channel;
+  if (!valid()) return;
+  if (pending.size < admission.maxRequests) return registerChannel(current, event, channel);
+  return new Promise<boolean | void>((resolve, reject) => {
+    const resume = () => {
+      deferredReads.delete(resume);
+      clearTimeout(timer);
+      if (valid()) resolve(registerChannel(current, event, channel));
+      else resolve();
+    };
+    const timer = setTimeout(() => {
+      deferredReads.delete(resume);
+      if (valid()) reject(new BackendTimeoutError(channel.command, REQUEST_TIMEOUT));
+      else resolve();
+    }, REQUEST_TIMEOUT);
+    deferredReads.add(resume);
+  });
+}
+
+function markReady(current: WebSocket) {
   // T-1810: a proved, restored connection is success; the next drop starts at 1s.
   attempts = 0;
   clearInterval(keepalive);
@@ -380,13 +427,49 @@ async function activate(current: WebSocket) {
   interruptedSend = false;
   publish("connected");
   connected();
-  // A gap can synchronously fill all ordinary slots. Issuing it before
-  // the remaining lanes register can close this very socket with 4001.
-  for (const [event, channel] of resets) {
-    if (peer !== current) break;
-    if (channels.get(event) === channel) {
+  if (typeof document !== "undefined" && document.documentElement?.dataset?.lensMobile) tracePhoneBoot("rpc_ready");
+}
+
+async function activate(current: WebSocket) {
+  const reconnected = hasConnectedBefore;
+  hasConnectedBefore = true;
+  peer = current;
+  chatMounted = transcriptShown = false;
+  if (typeof document !== "undefined" && document.documentElement?.dataset?.lensMobile) tracePhoneBoot("pong");
+  for (const event of subscriptions.keys()) send({ type: "subscribe", event });
+  const entries = [...channels].sort((a, b) => Number(b[1].foreground) - Number(a[1].foreground));
+  let remaining = entries.filter(([, channel]) => channel.foreground).length;
+  const prioritized = remaining > 0;
+  const live = () => peer === current && current.readyState === WebSocket.OPEN;
+  const reset = (event: string, channel: Channel) => {
+    if (live() && channels.get(event) === channel) {
       emit(event, { type: "CUSTOM", name: "lane", value: { t: "gap", reason: "reset" } });
     }
+  };
+  const resets = new Map<string, Channel>();
+  let next = 0;
+  async function worker() {
+    while (live() && next < entries.length) {
+      const [event, channel] = entries[next++];
+      const gap = await restoreChannel(current, event, channel);
+      if (!live()) return;
+      if (channel.foreground && --remaining === 0) markReady(current);
+      if (gap) {
+        if (channel.foreground) reset(event, channel);
+        else resets.set(event, channel);
+      }
+    }
+  }
+  if (entries.length) {
+    await Promise.all(Array.from({ length: Math.min(4, entries.length) }, worker));
+  }
+  if (!live()) return;
+  if (!prioritized) markReady(current);
+  // Preserve every reset, but spread independent snapshot refreshes over time.
+  for (const [event, channel] of resets) {
+    if (!live()) return;
+    reset(event, channel);
+    if (prioritized) await new Promise(resolve => setTimeout(resolve, 50));
   }
   if (reconnected && peer === current && subscriptions.has("agui")) {
     emit("agui", 'data: {"type":"CUSTOM","name":"projects_changed","value":{"resync":true,"reason":"reset"}}\n\n');
@@ -495,7 +578,7 @@ function disconnect(code: number, cause: CloseCause = "socket", wasClean = false
   }
   retireTerminals(emit);
   const authRefused = [4401, 4403].includes(code);
-  refused = authRefused || [1008, 1009].includes(code);
+  refused = authRefused || [1008, 1009, 4003].includes(code);
   authRequired = authRefused;
   if (authRefused || code === 1008) {
     void wipePhoneCache();
@@ -559,13 +642,19 @@ function connect() {
   current.onopen = () => {
     if (socket !== current) return;
     try {
-      current.send(JSON.stringify({ type: "ping", connectionId: trace.connectionId, previousClose,
-        replica: typeof indexedDB === "undefined" ? undefined : 1 }));
+      send({ type: "ping", connectionId: trace.connectionId,
+        previousClose: previousClose && {
+          ...previousClose,
+          retryMs: Math.max(0, trace.startedAt - previousClose.closedAt),
+          handshakeMs: Math.max(0, Date.now() - trace.startedAt),
+        },
+        replica: typeof indexedDB === "undefined" ? undefined : 1 }, current);
     }
     catch { current.close(); }
   };
   current.onmessage = ({ data }) => {
     if (socket !== current) return;
+    lastInboundAt = Date.now();
     try {
       if (peer !== current) {
         if (typeof data !== "string" || data.length > 128 || JSON.parse(data)?.type !== "pong") {
@@ -673,7 +762,7 @@ export function installMobileTransport(): Promise<void> {
     socketTrace = undefined;
     clearTimeout(probe);
     probe = undefined;
-      clearTimeout(retry);
+    clearTimeout(retry);
     retry = undefined;
     nextRetryAt = undefined;
     socket = undefined;
@@ -681,6 +770,10 @@ export function installMobileTransport(): Promise<void> {
     attempts = 0;
     publish(hasConnectedBefore ? "reconnecting" : "connecting", true);
     connect();
+  };
+  const replaceStale = (cause: CloseCause) => {
+    retire(cause);
+    if (!networkOffline && !pageHidden()) resume();
   };
   const probeLiveSocket = (owner: WebSocket) => {
     if (probe !== undefined) return;
@@ -690,11 +783,11 @@ export function installMobileTransport(): Promise<void> {
       send({ type: "ping" });
       probe = setTimeout(() => {
         probe = undefined;
-        if (owner === socket) retire("probe");
+        if (owner === socket) replaceStale("probe");
       }, PROBE_TIMEOUT_MS);
     } catch {
       probe = undefined;
-      retire("probe");
+      replaceStale("probe");
     }
   };
   const wakeOrRecover = (trigger: "online" | "network" | "foreground" | "pageshow") => {
@@ -703,6 +796,16 @@ export function installMobileTransport(): Promise<void> {
     if (!owner) {
       resume();
       return;
+    }
+    // The OS may suspend both timers and close events. Trust recent inbound
+    // activity, never the OPEN flag alone. Preserve a closing socket's refusal.
+    if (trigger === "foreground" && socketTrace && owner.readyState <= WebSocket.OPEN) {
+      const lastProof = owner === peer ? lastInboundAt : socketTrace.startedAt;
+      if (Date.now() - lastProof >= FOREGROUND_STALE_MS) {
+        if (owner === peer) replaceStale("foreground");
+        else retireStuckHandshakeAndReconnect("foreground");
+        return;
+      }
     }
     if (owner === peer && owner.readyState === WebSocket.OPEN) {
       probeLiveSocket(owner);

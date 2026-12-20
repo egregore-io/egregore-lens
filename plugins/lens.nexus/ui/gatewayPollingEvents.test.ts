@@ -223,4 +223,38 @@ describe("event-driven roster coalescing and scoped refresh", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(invoke).toHaveBeenCalledTimes(2);
   });
+
+  it("coalesces repeated bare fleet-roster/runtimes projection ticks without inline status echo", async () => {
+    const { store, calls } = makeStore({
+      statusCoalesceMs: 0,
+      inlineStatusEchoWindowMs: 2_000,
+      rosterStatusEchoCoalesceMs: 15_000,
+      rosterRuntimeCoalesceMs: 10_000,
+      rosterStructuralDebounceMs: 350,
+      statusFallbackRevalidateMs: 60_000,
+      threadsFallbackRevalidateMs: 60_000,
+    });
+
+    await store.refresh();
+    calls.length = 0;
+
+    // 5 bare ["fleet-roster", "runtimes"] ticks spaced 1.5s apart (no inline status patch):
+    // must NOT fire every 350ms; coalesce within the 10s runtime window!
+    for (let i = 0; i < 5; i += 1) {
+      await vi.advanceTimersByTimeAsync(1_500);
+      store.refreshFromRosterEvent({ keys: ["fleet-roster", "runtimes"], resync: false });
+    }
+    expect(calls).toEqual([]);
+
+    // At 10s from the initial refresh, one single scoped refresh fires.
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(calls).toEqual(["members", "runtimes"]);
+
+    // A specific agent-metadata:<id> key short-circuits the 10s window and fires in 350ms.
+    calls.length = 0;
+    store.refreshFromRosterEvent({ keys: ["agent-metadata:a_1"], resync: false });
+    await vi.advanceTimersByTimeAsync(350);
+    expect(calls).toEqual(["members"]);
+    store.dispose();
+  });
 });

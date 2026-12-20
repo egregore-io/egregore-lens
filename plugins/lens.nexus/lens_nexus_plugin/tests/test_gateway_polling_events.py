@@ -577,3 +577,375 @@ def test_cross_client_roster_changed_invalidates_metadata_and_accounts_only(
 
     asyncio.run(run())
 
+
+def test_members_and_runtimes_event_backed_cache_per_agent_metadata_and_coalescing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When Gateway /members/events SSE is live:
+    1. Repeated/concurrent members() and runtimes() calls (across both internal
+       captured=None and UI captured=(url, auth) callers) share one cache & single-flight task.
+    2. Specific `agent-metadata:<agentId>` keys invalidate ONLY that agent's affordance cache.
+    3. `roster_changed` invalidates members/runtimes immediately and fences in-flight reads.
+    4. Dropping `member_events_live` immediately bypasses the TTL cache.
+    """
+    from contextlib import asynccontextmanager
+    from lens_nexus_plugin.bridge_models import NexusRuntimesArgs
+
+    backend = _make_backend(tmp_path, monkeypatch)
+    url = "http://127.0.0.1:4100"
+    auth = SimpleNamespace(bearer="tok-1", human_cookie=None, csrf_token=None, gateway=url)
+    backend._portable_scope = (url, "tok-1", None, None)
+
+    captured_emit: dict[str, object] = {}
+
+    class _FakeReader:
+        def __init__(self, base_url, headers, topics, emit, **kwargs):
+            self.base_url = base_url
+            self.topics = topics
+            self.live = True
+            self.member_events_live = True
+            self.push_unsupported = False
+            captured_emit["fn"] = emit
+
+        def stop(self):
+            self.live = False
+            self.member_events_live = False
+
+    monkeypatch.setattr("lens_nexus_plugin.backend.TopicEventReader", _FakeReader)
+    monkeypatch.setattr(backend, "_route_fleet", lambda u, ev: None)
+    monkeypatch.setattr(backend, "_check_captured_source", AsyncMock())
+    monkeypatch.setattr(backend, "_resolve_gateway", AsyncMock(return_value=(url, "config")))
+
+    members_calls = 0
+    runtimes_calls = 0
+    meta_calls: list[str] = []
+    members_gate = asyncio.Event()
+    members_gate.set()
+
+    async def _list_members():
+        nonlocal members_calls
+        members_calls += 1
+        await members_gate.wait()
+        return SimpleNamespace(
+            model_dump=lambda by_alias=True: {
+                "members": [
+                    {"agentId": "a_1", "sessionId": "s_1", "name": "alpha", "agent": "claude", "kind": "agent", "presence": "online"},
+                    {"agentId": "a_2", "sessionId": "s_2", "name": "beta", "agent": "codex", "kind": "agent", "presence": "online"},
+                ]
+            }
+        )
+
+    async def _list_runtimes():
+        nonlocal runtimes_calls
+        runtimes_calls += 1
+        return SimpleNamespace(
+            model_dump=lambda by_alias=True: {
+                "runtimes": [{"agentId": "a_1", "runtimeId": "s_1", "harness": "claude", "presence": "online", "active": True}],
+                "authoritative": True,
+            }
+        )
+
+    async def _fake_get(path: str, **kwargs):
+        if path.endswith("/metadata"):
+            aid = path.split("/")[4]
+            meta_calls.append(aid)
+            return {"metadata": {"lens": {"project": f"proj-{aid}"}}}
+        raise AssertionError(f"unexpected GET {path}")
+
+    fake_client = SimpleNamespace(
+        configured_gateway=url,
+        members=SimpleNamespace(list=_list_members),
+        agents=SimpleNamespace(runtimes=_list_runtimes),
+    )
+
+    @asynccontextmanager
+    async def _fake_roster_source(body):
+        if getattr(body, "expected_gateway_url", None):
+            yield fake_client, (url, auth)
+        else:
+            yield fake_client, None
+
+    monkeypatch.setattr(backend, "_roster_source", _fake_roster_source)
+    monkeypatch.setattr(backend, "_get", _fake_get)
+    monkeypatch.setattr(backend, "_scoped_bearer", lambda u: "tok-1")
+    backend._ensure_fleet_reader(url, object(), auth=auth)
+    emit = captured_emit["fn"]
+
+    async def run() -> None:
+        # 1. Burst of 6 mixed calls (internal captured=None + UI captured=(url, auth)):
+        #    ONLY 1 GET /members, 1 GET /runtimes, and 2 GET /metadata (unified cache key!).
+        r_m = await asyncio.gather(
+            backend.members(NexusMembersArgs(), object()),
+            backend.members(NexusMembersArgs(expectedGatewayUrl=url), object()),
+            backend.members(NexusMembersArgs(), object()),
+        )
+        assert len(r_m) == 3 and members_calls == 1 and len(meta_calls) == 2
+        await backend.members(NexusMembersArgs(), object())
+        await backend.members(NexusMembersArgs(expectedGatewayUrl=url), object())
+        assert members_calls == 1 and len(meta_calls) == 2
+
+        await asyncio.gather(
+            backend.runtimes(NexusRuntimesArgs(), object()),
+            backend.runtimes(NexusRuntimesArgs(expectedGatewayUrl=url), object()),
+        )
+        await backend.runtimes(NexusRuntimesArgs(), object())
+        assert runtimes_calls == 1
+
+        # 2. Specific agent-metadata:a_1 invalidates ONLY a_1 (not a_2!) and members cache.
+        await emit({"kind": "roster_changed", "keys": ["agent-metadata", "agent-metadata:a_1", "fleet-roster"], "resync": False})
+        await backend.members(NexusMembersArgs(expectedGatewayUrl=url), object())
+        assert members_calls == 2
+        assert meta_calls == ["a_1", "a_2", "a_1"]  # a_2 stayed cached!
+        # Runtimes was NOT in keys -> still cached!
+        await backend.runtimes(NexusRuntimesArgs(expectedGatewayUrl=url), object())
+        assert runtimes_calls == 1
+
+        # 3. In-flight generation fence: invalidation mid-fetch must not populate stale cache.
+        await emit({"kind": "roster_changed", "keys": ["fleet-roster"], "resync": False})
+        members_gate.clear()
+        in_flight = asyncio.create_task(backend.members(NexusMembersArgs(expectedGatewayUrl=url), object()))
+        await asyncio.sleep(0)
+        await emit({"kind": "roster_changed", "keys": ["fleet-roster"], "resync": False})
+        members_gate.set()
+        await in_flight
+        assert members_calls == 3
+        assert len(backend._members_cache) == 0  # fenced stale write dropped!
+
+        # 4. Dropping member_events_live immediately bypasses TTL cache.
+        await backend.members(NexusMembersArgs(expectedGatewayUrl=url), object())
+        assert members_calls == 4
+        backend._fleet.member_events_live = False
+        await backend.members(NexusMembersArgs(expectedGatewayUrl=url), object())
+        assert members_calls == 5
+
+    asyncio.run(run())
+
+
+def test_warm_session_transcript_skips_recording_status_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Warm incremental sync (`syncLatest=True`, `direction='after'`, `anchorRootId` set)
+    must pass `with_status=False` to `_gateway_session_transcript` so `latest_window`'s
+    `read(None, 1)` probe does not issue a redundant GET /recording on every push."""
+    from lens_nexus_plugin.bridge_models import NexusSessionTranscriptArgs
+
+    backend = _make_backend(tmp_path, monkeypatch)
+    seen_with_status: list[bool | None] = []
+
+    async def _fake_source(body):
+        return (None, ("v", "a_1", "s_1"), lambda: True, AsyncMock())
+
+    async def _fake_gw(body, *, with_status=None):
+        seen_with_status.append(with_status)
+        return {
+            "events": [],
+            "head": {"root_id": "root-1", "revision": 5},
+            "cursors": {"before": None, "after": "cur-5"},
+            "has_before": False,
+            "has_after": False,
+        }
+
+    monkeypatch.setattr(backend, "_transcript_copy_source", _fake_source)
+    monkeypatch.setattr(backend, "_gateway_session_transcript", _fake_gw)
+
+    body = NexusSessionTranscriptArgs(
+        name="alpha",
+        agentId="a_1",
+        sessionId="s_1",
+        expectedGatewayUrl="http://127.0.0.1:4100",
+        syncLatest=True,
+        direction="after",
+        anchorRowId="cur-5",
+        anchorSeq=5,
+        anchorRootId="root-1",
+        limit=40,
+    )
+    res = asyncio.run(backend.session_transcript(body, object()))
+    assert isinstance(res, dict)
+    assert seen_with_status and all(v is False for v in seen_with_status)
+
+
+def test_nexus_gateway_http_transport_boot_ttl_avoids_2s_health_polling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NexusGatewayHttpTransport.boot_id() caches daemonBootId for 60s instead of polling
+    GET /api/v1/health every 2s, and still invalidates immediately on invalidate_cached_state()."""
+    from lens.bus.nexus_transport import NexusGatewayHttpTransport
+
+    health_calls = 0
+
+    class _FakeResp:
+        def __init__(self, boot: str):
+            self._boot = boot
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return f'{{"daemonBootId": "{self._boot}"}}'.encode("utf-8")
+
+    boot_seq = ["boot-1"]
+
+    def _fake_urlopen(req, timeout=None):
+        nonlocal health_calls
+        health_calls += 1
+        return _FakeResp(boot_seq[0])
+
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen)
+    transport = NexusGatewayHttpTransport("http://127.0.0.1:4100")
+    assert transport._boot_ttl_s >= 60.0
+    assert transport.boot_id() == "boot-1"
+    assert transport.boot_id() == "boot-1"
+    assert health_calls == 1
+
+    boot_seq[0] = "boot-2"
+    transport.invalidate_cached_state()
+    assert transport.boot_id() == "boot-2"
+    assert health_calls == 2
+
+
+def test_cross_thread_invalidation_during_copy_never_publishes_stale_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SSE thread invalidation racing with model_copy(deep=True) during publish must
+    neither deadlock (copy runs outside the lock) nor repopulate the cache with stale data."""
+    import threading
+    from contextlib import asynccontextmanager
+    from lens_nexus_plugin.bridge_models import (
+        NexusMembersResult,
+        NexusRuntimesArgs,
+        NexusRuntimesResult,
+    )
+
+    backend = _make_backend(tmp_path, monkeypatch)
+    url = "http://127.0.0.1:4100"
+    auth = SimpleNamespace(bearer="tok-1", human_cookie=None, csrf_token=None, gateway=url)
+    backend._portable_scope = (url, "tok-1", None, None)
+
+    class _FakeReader:
+        def __init__(self, base_url, headers, topics, emit, **kwargs):
+            self.base_url = base_url
+            self.topics = topics
+            self.live = True
+            self.member_events_live = True
+            self.push_unsupported = False
+
+        def stop(self):
+            self.live = False
+            self.member_events_live = False
+
+    monkeypatch.setattr("lens_nexus_plugin.backend.TopicEventReader", _FakeReader)
+    monkeypatch.setattr(backend, "_route_fleet", lambda u, ev: None)
+    monkeypatch.setattr(backend, "_check_captured_source", AsyncMock())
+    monkeypatch.setattr(backend, "_resolve_gateway", AsyncMock(return_value=(url, "config")))
+    monkeypatch.setattr(backend, "_scoped_bearer", lambda u: "tok-1")
+    monkeypatch.setattr(backend, "_enrich_member_affordances", AsyncMock())
+
+    members_calls = 0
+    runtimes_calls = 0
+
+    async def _list_members():
+        nonlocal members_calls
+        members_calls += 1
+        return SimpleNamespace(
+            model_dump=lambda by_alias=True: {
+                "members": [
+                    {
+                        "agentId": "a_1",
+                        "sessionId": "s_1",
+                        "name": f"alpha-v{members_calls}",
+                        "agent": "claude",
+                        "kind": "agent",
+                        "presence": "online",
+                    }
+                ]
+            }
+        )
+
+    async def _list_runtimes():
+        nonlocal runtimes_calls
+        runtimes_calls += 1
+        return SimpleNamespace(
+            model_dump=lambda by_alias=True: {
+                "runtimes": [
+                    {
+                        "agentId": "a_1",
+                        "runtimeId": f"s_{runtimes_calls}",
+                        "harness": "claude",
+                        "presence": "online",
+                        "active": True,
+                    }
+                ],
+                "authoritative": True,
+            }
+        )
+
+    fake_client = SimpleNamespace(
+        configured_gateway=url,
+        members=SimpleNamespace(list=_list_members),
+        agents=SimpleNamespace(runtimes=_list_runtimes),
+    )
+
+    @asynccontextmanager
+    async def _fake_roster_source(body):
+        yield fake_client, (url, auth)
+
+    monkeypatch.setattr(backend, "_roster_source", _fake_roster_source)
+    backend._ensure_fleet_reader(url, object(), auth=auth)
+
+    orig_members_copy = NexusMembersResult.model_copy
+    orig_runtimes_copy = NexusRuntimesResult.model_copy
+    fired = {"members": False, "runtimes": False}
+
+    def _racing_members_copy(self, *args, **kwargs):
+        if not fired["members"]:
+            fired["members"] = True
+            t = threading.Thread(
+                target=backend._invalidate_roster_cache,
+                kwargs={"gateway": url, "members": True, "runtimes": False, "reason": "sse_race"},
+            )
+            t.start()
+            t.join(timeout=2.0)
+            assert not t.is_alive(), "invalidation deadlocked against model_copy"
+        return orig_members_copy(self, *args, **kwargs)
+
+    def _racing_runtimes_copy(self, *args, **kwargs):
+        if not fired["runtimes"]:
+            fired["runtimes"] = True
+            t = threading.Thread(
+                target=backend._invalidate_roster_cache,
+                kwargs={"gateway": url, "members": False, "runtimes": True, "reason": "sse_race"},
+            )
+            t.start()
+            t.join(timeout=2.0)
+            assert not t.is_alive(), "invalidation deadlocked against model_copy"
+        return orig_runtimes_copy(self, *args, **kwargs)
+
+    monkeypatch.setattr(NexusMembersResult, "model_copy", _racing_members_copy)
+    monkeypatch.setattr(NexusRuntimesResult, "model_copy", _racing_runtimes_copy)
+
+    async def run() -> None:
+        m1 = await backend.members(NexusMembersArgs(expectedGatewayUrl=url), object())
+        assert m1.members[0].name == "alpha-v1"
+        assert len(backend._members_cache) == 0, "stale members snapshot must not be published"
+        m2 = await backend.members(NexusMembersArgs(expectedGatewayUrl=url), object())
+        assert m2.members[0].name == "alpha-v2"
+        assert members_calls == 2 and len(backend._members_cache) == 1
+        # Subsequent call hits the fresh cache.
+        m3 = await backend.members(NexusMembersArgs(expectedGatewayUrl=url), object())
+        assert m3.members[0].name == "alpha-v2" and members_calls == 2
+
+        r1 = await backend.runtimes(NexusRuntimesArgs(expectedGatewayUrl=url), object())
+        assert r1.runtimes[0].runtime_id == "s_1"
+        assert len(backend._runtimes_cache) == 0, "stale runtimes snapshot must not be published"
+        r2 = await backend.runtimes(NexusRuntimesArgs(expectedGatewayUrl=url), object())
+        assert r2.runtimes[0].runtime_id == "s_2"
+        assert runtimes_calls == 2 and len(backend._runtimes_cache) == 1
+        r3 = await backend.runtimes(NexusRuntimesArgs(expectedGatewayUrl=url), object())
+        assert r3.runtimes[0].runtime_id == "s_2" and runtimes_calls == 2
+
+    asyncio.run(run())
+

@@ -1185,10 +1185,11 @@ def scan_pact_git_incremental(
                         break
                     trace_idx = env.pop("_traceIndex", None)
                     res = board_attribution.ingest_event(env)
-                    envelopes_ingested += 1
+                    if not res.get("deduped"):
+                        envelopes_ingested += 1
                     if isinstance(trace_idx, int):
                         last_completed_trace_idx = max(last_completed_trace_idx, trace_idx + 1)
-                    if res.get("attributed"):
+                    if res.get("attributed") and not res.get("deduped"):
                         attributed += 1
 
                 saved_idx = eff_end if not hit_env_cap else max(eff_start, last_completed_trace_idx)
@@ -1449,7 +1450,10 @@ def backfill_git_work_from_pact(
                 links_created += sum(
                     1
                     for lnk in (res.get("links") or [])
-                    if isinstance(lnk, dict) and not lnk.get("suppressed") and not lnk.get("preservedManual")
+                    if isinstance(lnk, dict)
+                    and not lnk.get("suppressed")
+                    and not lnk.get("preservedManual")
+                    and not lnk.get("unchanged")
                 )
             else:
                 skipped_unmatched += 1
